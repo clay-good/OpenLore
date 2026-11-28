@@ -19,7 +19,7 @@ import { homedir } from 'node:os';
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { OPENLORE_BLOCK_BEGIN, OPENLORE_BLOCK_END } from '../../utils/openlore-managed-file.js';
 import { digestPointerLine } from '../../core/analyzer/ai-config-generator.js';
-import { LOOP_MOMENTS } from '../../core/services/hook-session.js';
+import { LOOP_MOMENTS, readEvidenceYield, type EvidenceYield } from '../../core/services/hook-session.js';
 import { formatBuildProgress, readBuildProgress, type BuildProgress } from '../../core/services/build-progress.js';
 import { readFindingOutcomes, readHookHealth, type FindingOutcomes, type MomentHealth } from '../../core/services/hook-health.js';
 import { logger } from '../../utils/logger.js';
@@ -97,6 +97,11 @@ export interface IndexStatus {
   hookHealth?: MomentHealth[];
   /** What happened to the findings the hooks showed (change: hook-reliability, task 7.2). Absent with no hook run. */
   hookOutcomes?: FindingOutcomes;
+  /**
+   * Pushed lines per moment and kind over the last 7 days, and how many the agent followed (change:
+   * add-pushed-evidence-yield). Absent when no line was recorded.
+   */
+  evidenceYield?: EvidenceYieldStatus;
   /**
    * The live MCP session's ledger (change: add-session-structural-ledger): raw counts, named
    * background changes and edit loops — or why they are withheld. Set by `openlore status` only.
@@ -393,6 +398,43 @@ export function formatHookHealth(health: MomentHealth[], now = Date.now(), outco
   return `${moments.join('; ')} — ${errors} error(s), ${overruns} overrun(s), ${findings} (last 7 days)${lastError}`;
 }
 
+/** What `openlore status` reports about pushed evidence (change: add-pushed-evidence-yield). */
+export interface EvidenceYieldStatus {
+  windowDays: 7;
+  /** What counts as use. */
+  usedMeans: string;
+  kinds: Array<EvidenceYield & { share: number }>;
+  /** Kinds pushed {@link CUT_CANDIDATE_PUSHES} times or more and never followed: cut or fix them. */
+  cutCandidates: Array<{ moment: string; kind: string; pushed: number }>;
+}
+
+/** A kind pushed this often with no use is named as a candidate to cut or fix. */
+export const CUT_CANDIDATE_PUSHES = 20;
+
+const USED_MEANS = 'followed by an edit of a file it names, a command that runs a test it names, or an OpenLore tool call on a symbol it names';
+
+/** The yield report, or undefined when no pushed line was recorded. */
+export function collectEvidenceYield(rootPath: string, now = Date.now()): EvidenceYieldStatus | undefined {
+  const kinds = readEvidenceYield(rootPath, now);
+  if (!kinds.length) return undefined;
+  return {
+    windowDays: 7,
+    usedMeans: USED_MEANS,
+    kinds: kinds.map(k => ({ ...k, share: Math.round((k.used / k.pushed) * 100) / 100 })),
+    cutCandidates: kinds.filter(k => k.pushed >= CUT_CANDIDATE_PUSHES && k.used === 0).map(k => ({ moment: k.moment, kind: k.kind, pushed: k.pushed })),
+  };
+}
+
+/** The text lines: one per moment and kind, then the cut candidates when there are any. */
+export function formatEvidenceYield(y: EvidenceYieldStatus): { kinds: string[]; candidates?: string } {
+  return {
+    kinds: y.kinds.map(k => `${k.moment} ${k.kind}: ${k.used} of ${k.pushed} followed by use (${Math.round((k.used / k.pushed) * 100)}%)`),
+    ...(y.cutCandidates.length
+      ? { candidates: `${y.cutCandidates.map(k => `${k.moment} ${k.kind} (${k.pushed} pushed)`).join(', ')}: never followed by use — cut or fix` }
+      : {}),
+  };
+}
+
 /** Collect the index's self-state without mutating anything. */
 /**
  * "3 minutes ago (2026-11-01 20:30)" for an ISO timestamp, or the raw value when it cannot be
@@ -534,6 +576,8 @@ Read-only: this never builds, rebuilds, or locks the index.
       hookMoments: collectHookMoments(rootPath),
       ...(health.length ? { hookHealth: health, hookOutcomes: await readFindingOutcomes(rootPath) } : {}),
     };
+    const evidence = collectEvidenceYield(rootPath);
+    if (evidence) status.evidenceYield = evidence;
     Object.assign(status, await findDigestNotes(rootPath));
 
     if (options.json) {
@@ -555,6 +599,12 @@ Read-only: this never builds, rebuilds, or locks the index.
       console.log(`  ${label('Loop hooks')} ${safe(moments.map(m => m.enabled ? m.moment : `${m.moment} (off)`).join(', '))}`);
     }
     if (status.hookHealth?.length) console.log(`  ${label('Hook health')} ${safe(formatHookHealth(status.hookHealth, Date.now(), status.hookOutcomes))}`);
+    if (status.evidenceYield) {
+      const y = formatEvidenceYield(status.evidenceYield);
+      console.log(`  ${label('Evidence yield')} ${c.dim(safe(`last 7 days; used = ${USED_MEANS}`))}`);
+      for (const line of y.kinds) console.log(`  ${' '.repeat(20)} ${safe(line)}`);
+      if (y.candidates) console.log(`  ${label('Cut candidates')} ${c.yellow(safe(y.candidates))}`);
+    }
     const session = status.session;
     if (session && 'pid' in session) {
       // The ledger is a file in the repository: every value is sanitized before it reaches the terminal.

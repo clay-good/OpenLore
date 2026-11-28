@@ -5,8 +5,8 @@
  * Moved unchanged from `src/cli/commands/hook.ts`: the record of what each harness session has
  * already been told, and the commit it started from.
  */
-import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
@@ -99,9 +99,139 @@ export function findingIdentity(code: string, subject: string, proof: FindingPro
  * Per harness session: the facts already delivered (`keys`, still written so an older CLI reads
  * the record), the findings shown with their identity, and the commit the session started from.
  */
-export interface SessionRecord { keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string }
+export interface SessionRecord { keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string; pushed?: Record<string, PushedLine> }
 
 const MAX_FINDINGS = 2000;
+
+/**
+ * The kinds of pushed lines whose use is measured (change: add-pushed-evidence-yield). A closed
+ * list: a line that names no file, symbol, or test path is not recorded, because nothing could
+ * show that it was followed.
+ */
+export const PUSHED_KINDS = [
+  // The task briefing (prompt-submitted, subagent-start).
+  'briefing-function', 'briefing-files',
+  // Edit facts (before-edit, after-tools).
+  'generated-file', 'pending-reference', 'phantom-reference', 'check-weakening', 'background-change', 'edit-loop', 'peer-change',
+  // The stop receipt (before-stop).
+  'stop-receipt', 'public-surface', 'service-contract', 'test-runs',
+  // The handoff briefing (after-compact).
+  'handoff-touched', 'handoff-tests',
+] as const;
+export type PushedKind = typeof PUSHED_KINDS[number];
+
+/** What a pushed line names: root-relative files, symbols (name and file), and test paths. Never its text. */
+export interface PushedRefs { files?: readonly string[]; symbols?: ReadonlyArray<{ name: string; file: string }>; tests?: readonly string[] }
+
+/** How a line was followed: the agent read or edited a file it names, ran a command holding a test path it names, or was served a symbol it names. */
+export type UseKind = 'read' | 'edit' | 'command' | 'tool';
+
+/** One pushed line: its moment, kind, references, when it was pushed, and when it was first followed. */
+export interface PushedLine {
+  moment: LoopMoment; kind: PushedKind; at: string;
+  files: string[]; symbols: Array<{ name: string; file: string }>; tests: string[];
+  usedAt?: string; usedBy?: UseKind;
+}
+
+/** A later event of the same session that can follow a line. */
+export type UseEvent =
+  | { kind: 'read' | 'edit'; files: readonly string[] }
+  | { kind: 'command'; text: string }
+  | { kind: 'tool'; served: ReadonlyArray<{ name: string; file: string; servedAt: string }> };
+
+const MAX_PUSHED = 2000;
+const MAX_REFS = 20;
+const MAX_REF_CHARS = 512;
+const PUSHED_ID = /^[0-9a-f]{16}$/;
+
+const refPath = (p: string) => p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+const refList = (xs: unknown): string[] => (Array.isArray(xs) ? xs : [])
+  .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_REF_CHARS).map(refPath).slice(0, MAX_REFS);
+const symbolList = (xs: unknown): Array<{ name: string; file: string }> => (Array.isArray(xs) ? xs : [])
+  .filter((x): x is { name: string; file: string } => !!x && typeof x === 'object'
+    && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { file?: unknown }).file === 'string'
+    && !!(x as { name: string }).name && !!(x as { file: string }).file
+    && (x as { name: string }).name.length <= MAX_REF_CHARS && (x as { file: string }).file.length <= MAX_REF_CHARS)
+  .map(x => ({ name: x.name, file: refPath(x.file) })).slice(0, MAX_REFS);
+
+/**
+ * Record that a line of `kind` was printed at `moment`, with what it names (never its text). A line
+ * that names nothing is not recorded. Returns whether it was.
+ */
+export function markPushed(rec: SessionRecord, moment: LoopMoment, kind: PushedKind, refs: PushedRefs, at = new Date()): boolean {
+  const files = [...new Set(refList(refs.files))];
+  const symbols = symbolList(refs.symbols);
+  const tests = [...new Set(refList(refs.tests))];
+  if (!files.length && !symbols.length && !tests.length) return false;
+  rec.pushed ??= {};
+  rec.pushed[randomBytes(8).toString('hex')] = { moment, kind, at: at.toISOString(), files, symbols, tests };
+  return true;
+}
+
+/** Whether `text` holds `path` as a whole path: not inside a longer name on either side. */
+export function commandNamesPath(text: string, path: string): boolean {
+  for (let i = text.indexOf(path); i >= 0; i = text.indexOf(path, i + 1)) {
+    const before = i > 0 ? text[i - 1] : '';
+    const after = text[i + path.length] ?? '';
+    if (!/[\w.-]/.test(before) && !/[\w./-]/.test(after)) return true;
+  }
+  return false;
+}
+
+/**
+ * Mark the lines `event` follows as used: a read or edit of a file a line names, a command whose
+ * text holds a test path a line names, or a symbol a line names served by an OpenLore tool after the
+ * line was pushed. A line counts once, at its first use. Returns how many lines it marked.
+ */
+export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): number {
+  let marked = 0;
+  for (const line of Object.values(rec.pushed ?? {})) {
+    if (line.usedAt) continue;
+    let usedAt: string | undefined;
+    if (event.kind === 'read' || event.kind === 'edit') {
+      if (line.files.some(f => event.files.includes(f))) usedAt = at.toISOString();
+    } else if (event.kind === 'command') {
+      if (line.tests.some(t => commandNamesPath(event.text, t))) usedAt = at.toISOString();
+    } else if (event.kind === 'tool') {
+      const pushedAt = Date.parse(line.at);
+      const served = event.served;
+      const hit = served.find(s => Date.parse(s.servedAt) >= pushedAt && line.symbols.some(y => y.name === s.name && y.file === refPath(s.file)));
+      if (hit) usedAt = new Date(Date.parse(hit.servedAt)).toISOString();
+    }
+    if (usedAt) { line.usedAt = usedAt; line.usedBy = event.kind; marked++; }
+  }
+  return marked;
+}
+
+/** The earliest push time of a line not yet used that names a symbol, or undefined. */
+export function oldestUnusedSymbolLine(rec: SessionRecord): number | undefined {
+  let oldest: number | undefined;
+  for (const l of Object.values(rec.pushed ?? {})) {
+    if (l.usedAt || !l.symbols.length) continue;
+    const t = Date.parse(l.at);
+    if (Number.isFinite(t) && (oldest === undefined || t < oldest)) oldest = t;
+  }
+  return oldest;
+}
+
+function readPushed(v: unknown): Record<string, PushedLine> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const out: Record<string, PushedLine> = {};
+  for (const [id, l] of Object.entries(v as Record<string, unknown>)) {
+    if (!PUSHED_ID.test(id) || !l || typeof l !== 'object') continue;
+    const r = l as Record<string, unknown>;
+    if (!(LOOP_MOMENTS as readonly unknown[]).includes(r.moment) || !(PUSHED_KINDS as readonly unknown[]).includes(r.kind)) continue;
+    if (typeof r.at !== 'string' || !Number.isFinite(Date.parse(r.at))) continue;
+    const line: PushedLine = { moment: r.moment as LoopMoment, kind: r.kind as PushedKind, at: r.at, files: refList(r.files), symbols: symbolList(r.symbols), tests: refList(r.tests) };
+    if (!line.files.length && !line.symbols.length && !line.tests.length) continue;
+    if (typeof r.usedAt === 'string' && Number.isFinite(Date.parse(r.usedAt)) && ['read', 'edit', 'command', 'tool'].includes(r.usedBy as string)) {
+      line.usedAt = r.usedAt;
+      line.usedBy = r.usedBy as UseKind;
+    }
+    out[id] = line;
+  }
+  return out;
+}
 
 function readFindings(v: unknown): Record<string, ShownFinding> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
@@ -128,10 +258,12 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
     // Fail-open on an older or foreign shape.
     const keys = Array.isArray(v) ? v : Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
     const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
+    const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
     return {
       keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
       findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
       ...(typeof head === 'string' && /^[0-9a-f]{40,64}$/.test(head) ? { startHead: head } : {}),
+      ...(Object.keys(pushed).length ? { pushed } : {}),
     };
   } catch {
     return { keys: new Set(), findings: {} };
@@ -202,7 +334,18 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       findings[identity] = prior ? { ...f, audiences: [...new Set([...prior.audiences, ...f.audiences])] } : f;
     }
     const kept = Object.entries(findings).slice(-MAX_FINDINGS);
-    await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({ startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept) }));
+    // Pushed lines: the union; a line either hook saw followed is used, at its first use.
+    const pushed: Record<string, PushedLine> = { ...now.pushed };
+    for (const [id, l] of Object.entries(rec.pushed ?? {})) {
+      const prior = pushed[id];
+      const used = [prior, l].filter((x): x is PushedLine => !!x?.usedAt).sort((a, b) => a.usedAt!.localeCompare(b.usedAt!))[0];
+      pushed[id] = used ? { ...l, usedAt: used.usedAt, usedBy: used.usedBy } : l;
+    }
+    const pushedKept = Object.entries(pushed).slice(-MAX_PUSHED);
+    await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
+      startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept),
+      ...(pushedKept.length ? { pushed: Object.fromEntries(pushedKept) } : {}),
+    }));
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {
       // Only the records this module writes are pruned, never another file that sits there.
@@ -210,4 +353,43 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
     }
   } catch { /* dedupe is best-effort: at worst a fact is said twice */ }
+}
+
+/** Pushed and used lines of one moment and kind (change: add-pushed-evidence-yield). */
+export interface EvidenceYield { moment: LoopMoment; kind: PushedKind; pushed: number; used: number }
+
+const YIELD_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Pushed and used lines per moment and kind over the session records of the last 7 days (the
+ * records kept), in moment order. Lines pushed before the window are left out. Read-only.
+ */
+export function readEvidenceYield(root: string, now = Date.now()): EvidenceYield[] {
+  const counts = new Map<string, EvidenceYield>();
+  let names: string[];
+  try { names = readdirSync(deliveredDir(root)).filter(n => /^[0-9a-f]{24}\.json$/.test(n)); } catch { return []; }
+  for (const n of names) {
+    try {
+      // One descriptor for the age check and the read: no check-then-use on the path.
+      const fd = openSync(join(deliveredDir(root), n), 'r');
+      let text: string;
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile() || now - st.mtimeMs > YIELD_WINDOW_MS) continue;
+        text = readFileSync(fd, 'utf8');
+      } finally {
+        closeSync(fd);
+      }
+      for (const l of Object.values(readPushed((JSON.parse(text) as { pushed?: unknown })?.pushed))) {
+        const at = Date.parse(l.at);
+        if (now - at > YIELD_WINDOW_MS || at > now + 60_000) continue;
+        const key = `${l.moment}\0${l.kind}`;
+        const c = counts.get(key) ?? { moment: l.moment, kind: l.kind, pushed: 0, used: 0 };
+        c.pushed++;
+        if (l.usedAt) c.used++;
+        counts.set(key, c);
+      }
+    } catch { /* an unreadable record counts nothing */ }
+  }
+  return [...counts.values()].sort((a, b) => LOOP_MOMENTS.indexOf(a.moment) - LOOP_MOMENTS.indexOf(b.moment) || PUSHED_KINDS.indexOf(a.kind) - PUSHED_KINDS.indexOf(b.kind));
 }

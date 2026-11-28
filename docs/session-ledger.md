@@ -94,6 +94,35 @@ counted. OpenLore cannot read the agent's final message: `open` means the stop r
 see, still listed it. One problem found by two checks (for example a phantom import after an edit and
 `verify_change` at stop) is two findings. A crash before the hook code loads is not counted.
 
+## Evidence yield
+
+The same `hook-delivered/<session>.json` record also keeps each pushed line that names a file, a
+symbol, or a test path (change: `add-pushed-evidence-yield`): its moment, its kind, what it names,
+and when. Never its text. A line is **followed by use** the first time, later in the same session,
+the agent edits a file it names, runs a command whose text holds a test path it names (as a whole
+path), or an OpenLore tool serves a symbol it names.
+
+| Moment | Kinds |
+|--------|-------|
+| `prompt-submitted` | `briefing-function`, `briefing-files` |
+| `before-edit`, `after-tools` | `generated-file` (names the source, not the generated file), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change` |
+| `before-stop` | `phantom-reference`, `check-weakening`, `stop-receipt`, `public-surface`, `service-contract`, `test-runs` |
+| `after-compact` | `handoff-touched`, `handoff-tests` |
+
+`openlore status` prints one line per moment and kind for the last 7 days (pushed, followed, share),
+and a `Cut candidates` line naming each kind pushed 20 times or more and never followed. Nothing is
+turned off for you. `--json` carries the same numbers as `evidenceYield`; with no recorded line it is
+absent.
+
+Limits: "followed by use" is a proxy, not "helped": the agent can act on a line by not editing, and
+can edit a named file for another reason, so the share is an upper bound and a zero is the strong
+signal. Reads are not observed yet (no hook sees them), so a line the agent only reads after is
+counted as not followed. A tool call is matched through the worktree's lease tokens, so a call from
+another session in the same worktree counts too. A line that names nothing (a notice, the slim
+digest, a disclosure) is not recorded, and neither is the `subagent-start` briefing: Claude Code
+does not document that a sub-agent's tool calls carry the parent's `session_id`. Only sessions whose
+hooks send a `session_id` are measured.
+
 ## Lease tokens
 
 `orient` and `recall` return a `leaseToken` (`lt_` and 20 hex characters) naming the functions and

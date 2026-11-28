@@ -42,6 +42,7 @@ import {
   resolveInjectionConfig,
   evaluateRelevanceGate,
   renderInjectionBlock,
+  type BriefingPushed,
   type LeanOrientResult,
   type RelevanceGateEvaluation,
   type WithholdReason,
@@ -64,6 +65,7 @@ export {
   renderInjectionBlock,
 } from './orient-inject-render.js';
 export type {
+  BriefingPushed,
   ResolvedInjectionConfig,
   LeanOrientResult,
   RelevanceGateEvaluation,
@@ -163,10 +165,11 @@ export async function buildInjection(
   directory: string,
   prompt: string,
   onGateEvaluation?: (evaluation: RelevanceGateEvaluation) => void,
+  pushed?: BriefingPushed[],
 ): Promise<string> {
   // A propose prompt keeps its normal task orientation; the proposal instruction is appended.
   const [task, proposal] = await Promise.all([
-    buildTaskInjection(directory, prompt, onGateEvaluation),
+    buildTaskInjection(directory, prompt, onGateEvaluation, pushed),
     buildProposalOnlyInjection(directory, prompt),
   ]);
   if (!proposal) return task;
@@ -177,6 +180,7 @@ async function buildTaskInjection(
   directory: string,
   prompt: string,
   onGateEvaluation?: (evaluation: RelevanceGateEvaluation) => void,
+  pushed?: BriefingPushed[],
 ): Promise<string> {
   let cfg: ReturnType<typeof resolveInjectionConfig>;
   try {
@@ -244,7 +248,7 @@ async function buildTaskInjection(
     const evaluation: RelevanceGateEvaluation = { passes: true, passedCriteria: ['exact-anchor'], failedCriteria: [] };
     onGateEvaluation?.(evaluation);
     recordInjectionVerdict(directory, evaluation);
-    return renderInjectionBlock(result, cfg);
+    return renderInjectionBlock(result, cfg, pushed);
   } catch (error) {
     // A failed lookup is silent: a hook says nothing about OpenLore's own failure, and the agent
     // keeps its turn (change: hook-reliability). The verdict is still recorded for telemetry, and

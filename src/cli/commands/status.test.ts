@@ -10,10 +10,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { collectHookMoments, collectIndexStatus, collectWiringScope, findDigestNotes, findLegacyDigestImport, formatHookHealth, formatLegacyDigestImport, formatUnservedDigestPointer, statusCommand } from './status.js';
+import { collectEvidenceYield, formatEvidenceYield, collectHookMoments, collectIndexStatus, collectWiringScope, findDigestNotes, findLegacyDigestImport, formatHookHealth, formatLegacyDigestImport, formatUnservedDigestPointer, statusCommand } from './status.js';
 import { renderBlock } from '../install/block.js';
 import { renderSlimDigest } from '../../core/analyzer/codebase-digest.js';
 import { _resetVectorIndexCachesForTesting } from '../../core/analyzer/vector-index.js';
+import { markPushed, markUsed, writeSession, type SessionRecord } from '../../core/services/hook-session.js';
 
 const ANALYSIS = join('.openlore', 'analysis');
 
@@ -415,6 +416,96 @@ describe('openlore status — hook health (change: hook-reliability, task 6.2)',
       lines.length = 0;
       await statusCommand.parseAsync(['node', 'openlore']);
       expect(lines.join('\n')).toMatch(/1 error\(s\), 1 overrun\(s\).*last error: before-stop just now: TypeError: x is not a function/);
+    } finally {
+      console.log = log;
+      process.chdir(cwd);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('openlore status — evidence yield (change: add-pushed-evidence-yield)', () => {
+  const fresh = (): SessionRecord => ({ keys: new Set(), findings: {} });
+
+  /** 25 handoff-touched lines, none used; 4 phantom-reference lines, 1 used; 20 briefing-files lines, 1 used. */
+  async function fixture(root: string): Promise<void> {
+    const a = fresh();
+    for (let i = 0; i < 25; i++) markPushed(a, 'after-compact', 'handoff-touched', { files: [`src/t${i}.ts`] });
+    for (let i = 0; i < 4; i++) markPushed(a, 'after-tools', 'phantom-reference', { files: [`src/p${i}.ts`] });
+    markUsed(a, { kind: 'edit', files: ['src/p0.ts'] });
+    await writeSession(root, 's1', a);
+    const b = fresh();
+    for (let i = 0; i < 20; i++) markPushed(b, 'prompt-submitted', 'briefing-files', { files: [`src/b${i}.ts`] });
+    markUsed(b, { kind: 'edit', files: ['src/b3.ts'] });
+    await writeSession(root, 's2', b);
+  }
+
+  it('prints the numbers per moment and kind, and names the ignored kind as a cut candidate', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
+    try {
+      await fixture(root);
+      const y = collectEvidenceYield(root)!;
+      expect(y.kinds).toEqual([
+        { moment: 'prompt-submitted', kind: 'briefing-files', pushed: 20, used: 1, share: 0.05 },
+        { moment: 'after-tools', kind: 'phantom-reference', pushed: 4, used: 1, share: 0.25 },
+        { moment: 'after-compact', kind: 'handoff-touched', pushed: 25, used: 0, share: 0 },
+      ]);
+      // Named: pushed 20+ times with no use. Not named: a used kind, even one pushed 20 times.
+      expect(y.cutCandidates).toEqual([{ moment: 'after-compact', kind: 'handoff-touched', pushed: 25 }]);
+      expect(formatEvidenceYield(y)).toEqual({
+        kinds: [
+          'prompt-submitted briefing-files: 1 of 20 followed by use (5%)',
+          'after-tools phantom-reference: 1 of 4 followed by use (25%)',
+          'after-compact handoff-touched: 0 of 25 followed by use (0%)',
+        ],
+        candidates: 'after-compact handoff-touched (25 pushed): never followed by use — cut or fix',
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a kind pushed fewer than 20 times with no use is not named', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
+    try {
+      const a = fresh();
+      for (let i = 0; i < 19; i++) markPushed(a, 'after-tools', 'edit-loop', { files: [`src/e${i}.ts`] });
+      await writeSession(root, 's1', a);
+      expect(collectEvidenceYield(root)!.cutCandidates).toEqual([]);
+      expect(formatEvidenceYield(collectEvidenceYield(root)!).candidates).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('--json and the text carry the yield; with no records there is no yield line and status exits 0', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
+    const cwd = process.cwd();
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+    const exitCode = process.exitCode;
+    try {
+      process.chdir(root);
+      await statusCommand.parseAsync(['node', 'openlore', '--json']);
+      expect((JSON.parse(lines.join('\n')) as Record<string, unknown>).evidenceYield).toBeUndefined();
+      lines.length = 0;
+      await statusCommand.parseAsync(['node', 'openlore']);
+      expect(lines.join('\n')).not.toMatch(/Evidence yield|Cut candidates/);
+      expect(process.exitCode ?? 0).toBe(exitCode ?? 0);
+
+      await fixture(root);
+      lines.length = 0;
+      await statusCommand.parseAsync(['node', 'openlore', '--json']);
+      const json = JSON.parse(lines.join('\n')) as { evidenceYield: { kinds: unknown[]; cutCandidates: unknown[] } };
+      expect(json.evidenceYield.kinds).toHaveLength(3);
+      expect(json.evidenceYield.cutCandidates).toEqual([{ moment: 'after-compact', kind: 'handoff-touched', pushed: 25 }]);
+      lines.length = 0;
+      await statusCommand.parseAsync(['node', 'openlore']);
+      const text = lines.join('\n');
+      expect(text).toMatch(/Evidence yield\s+last 7 days; used = followed by/);
+      expect(text).toContain('after-tools phantom-reference: 1 of 4 followed by use (25%)');
+      expect(text).toMatch(/Cut candidates\s+after-compact handoff-touched \(25 pushed\): never followed by use — cut or fix/);
     } finally {
       console.log = log;
       process.chdir(cwd);

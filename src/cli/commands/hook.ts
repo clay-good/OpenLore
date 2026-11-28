@@ -34,7 +34,7 @@ import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, findingIdentity, markFixed, markOpen, markShown, readSession, wasShown, writeSession, type FindingProof, type HookMoment } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, type HookMoment };
 
@@ -74,7 +74,11 @@ const SEVERITY_RANK: Record<string, number> = { critical: 0, error: 1, warning: 
 export type HookAction = 'fix' | 'decide' | 'raise';
 // A disclosure (severity `info`: what was not observed) states a limit, not a problem, so it
 // carries no action.
-export interface HookItem { key: string; severity: string; text: string; next?: string; action?: HookAction; code?: string; subject?: string; proof?: FindingProof; id?: string; check?: string; file?: string }
+export interface HookItem {
+  key: string; severity: string; text: string; next?: string; action?: HookAction; code?: string; subject?: string; proof?: FindingProof; id?: string; check?: string; file?: string;
+  /** The line's kind and what it names, for the evidence-yield record (change: add-pushed-evidence-yield). */
+  pushed?: PushedRefs & { kind: PushedKind };
+}
 
 /** A finding item states its evidence: a file, a cited line, or a receipt discriminator. */
 export function hasProof(item: HookItem): boolean {
@@ -314,6 +318,8 @@ async function beforeEdit(root: string, files: string[], edit?: HookPayload['edi
     key: `generated:${f.file}`,
     code: 'generated-file', subject: f.file, proof: { path: f.file, discriminator: f.kind }, check: 'generated', file: f.file,
     severity: 'warning', action: 'fix' as const,
+    // Followed by editing the source it names (editing the generated file again is not following it).
+    ...(f.generatedFrom !== 'unknown' && f.generatedFrom.length ? { pushed: { kind: 'generated-file' as const, files: f.generatedFrom } } : {}),
     text: generatedText(f),
     ...(f.kind !== 'lockfile' ? { next: f.regenerateWith !== 'unknown' ? `regenerate with \`${f.regenerateWith}\`` : 'edit the source and regenerate' } : {}),
   }));
@@ -361,10 +367,11 @@ async function pendingReferences(root: string, file: string, edit: NonNullable<H
     code: `pending:${f.code}`, subject: f.subject,
     proof: { path: f.location?.path ?? path, ...(f.location?.line ? { lineText: lines[f.location.line - 1] ?? '' } : {}) },
   });
+  const pushed = { kind: 'pending-reference' as const, files: [file] };
   return (r?.findings ?? []).slice(0, MAX_PENDING_FACTS).map(f => f.code === 'unresolved-internal-import'
     // The module may be the agent's next write: a pending state, not yet an error.
-    ? { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), action: 'fix' as const, severity: 'warning', text: `Before the write: ${f.message.replace(/, which is not a module in this repository/, ', which does not exist yet')}`, next: 'create that module, or fix the path' }
-    : { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), action: 'fix' as const, severity: f.severity, text: `Before the write: ${f.message}`, ...(f.remediation ? { next: f.remediation } : {}) });
+    ? { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), pushed, action: 'fix' as const, severity: 'warning', text: `Before the write: ${f.message.replace(/, which is not a module in this repository/, ', which does not exist yet')}`, next: 'create that module, or fix the path' }
+    : { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), pushed, action: 'fix' as const, severity: f.severity, text: `Before the write: ${f.message}`, ...(f.remediation ? { next: f.remediation } : {}) });
 }
 
 function generatedText(f: { file: string; kind: string; generatedFrom: string[] | 'unknown'; matched: string }): string {
@@ -386,10 +393,10 @@ async function afterTools(root: string, files: string[], baseline: string | unde
   const live = readLiveLedger(root);
   if ('ledger' in live) {
     for (const c of live.ledger.backgroundChanges) {
-      items.push({ key: `bg:${c.id}@${c.changedAt}`, code: 'background-change', subject: c.id, proof: { path: c.file, discriminator: String(c.changedAt) }, action: 'decide', severity: 'warning', text: `${c.name} (${c.file}) changed since this session read it (another process's edit).` });
+      items.push({ key: `bg:${c.id}@${c.changedAt}`, code: 'background-change', subject: c.id, proof: { path: c.file, discriminator: String(c.changedAt) }, pushed: { kind: 'background-change', files: [c.file], symbols: [{ name: c.name, file: c.file }] }, action: 'decide', severity: 'warning', text: `${c.name} (${c.file}) changed since this session read it (another process's edit).` });
     }
     for (const o of live.ledger.editOscillation) {
-      items.push({ key: `loop:${o.id}#${o.returns}`, code: 'edit-loop', subject: o.id, proof: { path: o.file, discriminator: String(o.returns) }, action: 'decide', severity: 'warning', text: `${o.name} (${o.file}) returned to an earlier version ${o.returns} times this session.` });
+      items.push({ key: `loop:${o.id}#${o.returns}`, code: 'edit-loop', subject: o.id, proof: { path: o.file, discriminator: String(o.returns) }, pushed: { kind: 'edit-loop', files: [o.file], symbols: [{ name: o.name, file: o.file }] }, action: 'decide', severity: 'warning', text: `${o.name} (${o.file}) returned to an earlier version ${o.returns} times this session.` });
     }
   }
   // A peer changed a symbol this worktree's agent declared it reads or was served (changes:
@@ -401,7 +408,7 @@ async function afterTools(root: string, files: string[], baseline: string | unde
       items.push({
         key: `peer:${n.peer.actorId}:${n.repoPath}#${n.symbol}`,
         code: 'peer-change', subject: `${n.peer.actorId}:${n.repoPath}#${n.symbol}`,
-        proof: { path: n.file, discriminator: n.at }, action: 'decide', severity: 'warning',
+        proof: { path: n.file, discriminator: n.at }, pushed: { kind: 'peer-change', files: [n.file], symbols: [{ name: n.symbol, file: n.file }] }, action: 'decide', severity: 'warning',
         // Board fields are peer-written: screened before they reach the agent.
         text: sanitizeForTerminal(`Peer ${t(n.peer.actorId)} (${t(n.peer.branch || 'detached')} in ${t(n.peer.worktree)}) changed ${t(n.symbol)} (${t(n.file)}), which ${n.via === 'served' ? 'was served in this worktree' : 'an agent in this worktree declared reading'} at ${t(n.at).slice(11, 16)} UTC.`),
         next: `re-read ${t(n.symbol)} before relying on it`,
@@ -430,6 +437,7 @@ async function afterTools(root: string, files: string[], baseline: string | unde
     items.push({
       key: `${f.code}:${f.location?.path ?? ''}:${f.subject}`, code: f.code, subject: f.subject, check: 'phantom', file: rel(f.location?.path),
       proof: lineText !== undefined ? { path: f.location!.path, lineText } : { path: f.location?.path, discriminator: f.discriminator },
+      ...(rel(f.location?.path) ? { pushed: { kind: 'phantom-reference' as const, files: [rel(f.location?.path)!] } } : {}),
       action: 'fix', severity: f.severity, text: f.message, ...(f.remediation ? { next: f.remediation } : {}),
     });
   }
@@ -441,7 +449,10 @@ async function afterTools(root: string, files: string[], baseline: string | unde
   const weak = top ? await checkWeakening({ root: top, baseRef: baseline, files: repoFiles }).catch(() => undefined) : undefined;
   if (weak) ran.add('weakening');
   // Check-weakening discriminators are text-based (the added ignore line, the step), not line numbers.
-  for (const f of weak?.findings ?? []) items.push({ key: `${f.code}:${f.subject}:${f.discriminator ?? ''}`, code: f.code, subject: f.subject, proof: { path: f.location?.path, discriminator: f.discriminator }, check: 'weakening', file: rel(f.location?.path), action: 'decide', severity: f.severity, text: f.message });
+  for (const f of weak?.findings ?? []) {
+    const file = rel(f.location?.path);
+    items.push({ key: `${f.code}:${f.subject}:${f.discriminator ?? ''}`, code: f.code, subject: f.subject, proof: { path: f.location?.path, discriminator: f.discriminator }, check: 'weakening', file, ...(file ? { pushed: { kind: 'check-weakening' as const, files: [file] } } : {}), action: 'decide', severity: f.severity, text: f.message });
+  }
   return items;
 }
 
@@ -484,6 +495,7 @@ async function testRunItem(root: string, sessionId: string | undefined): Promise
   if (r.undetermined?.length) parts.push(`${r.undetermined.slice(0, 5).join(', ')} (which symbols is not determined)`);
   // Only names the index knows exactly: a fuzzy name would seed tests for other symbols.
   let testText: string;
+  let testFiles: string[] = [];
   try {
     const { readCachedContext } = await import('../../core/services/mcp-handlers/utils.js');
     const ctx = await readCachedContext(root);
@@ -498,6 +510,8 @@ async function testRunItem(root: string, sessionId: string | undefined): Promise
       if (sel.error || !sel.selectedTests) testText = ` Tests that reach them are not computed (${sel.error ?? 'no result'}).`;
       else {
         const tests = [...new Set(sel.selectedTests.map(t => `${t.file} › ${t.test}`))];
+        // The test files the printed line names: a later command that runs one follows it.
+        testFiles = [...new Set(sel.selectedTests.filter(t => tests.slice(0, 6).includes(`${t.file} › ${t.test}`)).map(t => t.file))];
         testText = tests.length
           ? ` Tests that reach them: ${tests.slice(0, 6).join(', ')}${tests.length > 6 ? ` and ${tests.length - 6} more` : ''}.`
           : ' No indexed test reaches them.';
@@ -511,6 +525,7 @@ async function testRunItem(root: string, sessionId: string | undefined): Promise
   return {
     key: `test-runs:after:${run.at}:${createHash('sha256').update(keyBase).digest('hex').slice(0, 12)}`,
     code: 'test-runs', subject: 'edited-after-run', proof: { discriminator: `${run.at}:${createHash('sha256').update(keyBase).digest('hex')}` }, action: 'fix',
+    ...(testFiles.length ? { pushed: { kind: 'test-runs' as const, tests: testFiles } } : {}),
     severity: 'warning',
     text: sanitizeForTerminal(`Edited after the last test run (${runText}): ${parts.join('; ')}.${testText}${r.interruptedSince ? ` ${r.interruptedSince} later run(s) were interrupted.` : ''} ${shellNote}`),
     next: 'rerun the tests that reach these edits',
@@ -567,6 +582,8 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         key: `public-surface:${b.file}::${b.name}`, code: b.ruleCodes[0] ?? 'export-removed', subject: `${b.file}::${b.name}`,
         check: 'public_surface', file: b.file, severity: 'error', action: 'decide' as const,
         proof: { path: b.file, discriminator: `${b.changeKind}:${b.ruleCodes.join(',')}` },
+        // The consumers the line names (at most three) are where it is followed.
+        pushed: { kind: 'public-surface' as const, files: [b.file, ...[...new Set((b.consumers ?? []).map(c => c.file))].slice(0, 3)], symbols: [{ name: b.name, file: b.file }] },
         text: sanitizeForTerminal(`exported ${b.name} (${b.file}) ${b.changeKind.replace(/-/g, ' ')}: breaks ${b.ruleCodes.join(', ')}; ${consumersText(b.consumers)}`),
         next: 'update the consumers or keep the export compatible',
       }));
@@ -582,6 +599,7 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         key: `service-contract:${f.subject}:${f.discriminator ?? ''}`, code: f.code, subject: f.subject,
         check: 'service_contract', file: f.location?.path, severity: f.severity === 'error' ? 'error' : 'warning', action: 'decide' as const,
         proof: { path: f.location?.path, discriminator: f.discriminator },
+        ...(f.location?.path ? { pushed: { kind: 'service-contract' as const, files: [f.location.path] } } : {}),
         text: sanitizeForTerminal(`${f.subject}: ${f.message}`),
         next: 'update the callers or keep the contract compatible',
       }));
@@ -643,8 +661,10 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     const f = check ? (r.findings ?? []).find(x => x.message === i.subject) : undefined;
     if (check && f) {
       const lineText = check === 'phantom' && f.location?.line ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
+      const file = rel(f.location?.path);
       Object.assign(item, {
-        code: f.code, subject: f.subject, check, file: rel(f.location?.path),
+        code: f.code, subject: f.subject, check, file,
+        ...(file ? { pushed: { kind: check === 'phantom' ? 'phantom-reference' : check === 'weakening' ? 'check-weakening' : 'stop-receipt', files: [file] } } : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
           : f.location?.path || f.discriminator ? { path: f.location?.path, discriminator: f.discriminator } : item.proof,
@@ -702,18 +722,22 @@ async function subagentStart(root: string, payload: HookPayload, timeoutMs: numb
  * `after-compact`: the handoff briefing, so the agent resumes from the computed state of its change
  * rather than the compaction summary alone. Stated after every compaction (not deduplicated).
  */
-async function afterCompact(root: string, timeoutMs: number, report: HookRunReport): Promise<HookRunResult> {
+async function afterCompact(root: string, timeoutMs: number, report: HookRunReport, lines: Array<PushedRefs & { kind: PushedKind }> = []): Promise<HookRunResult> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>(r => { timer = setTimeout(() => r('timeout'), timeoutMs); timer.unref?.(); });
   try {
     const work = withLoggerOptions({ quiet: true }, async () => {
-      const { handleGetHandoffBriefing, renderHandoff } = await import('../../core/services/mcp-handlers/handoff.js');
-      return renderHandoff(await handleGetHandoffBriefing({ directory: root }), { boundaries: 'summary' });
+      const handoff = await import('../../core/services/mcp-handlers/handoff.js');
+      const b = await handoff.handleGetHandoffBriefing({ directory: root });
+      return { text: handoff.renderHandoff(b, { boundaries: 'summary' }), b, handoff };
     });
-    const text = await Promise.race([work, timeout]);
-    if (text === 'timeout') report.outcome = 'overrun';
-    if (text === 'timeout' || !text) return { stdout: '', exitCode: 0 };
-    return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text.slice(0, BUDGET_CHARS['after-compact']).replace(/[\uD800-\uDBFF]$/, '') } }), exitCode: 0 };
+    const done = await Promise.race([work, timeout]);
+    if (done === 'timeout') report.outcome = 'overrun';
+    if (done === 'timeout' || !done.text) return { stdout: '', exitCode: 0 };
+    const text = done.text.slice(0, BUDGET_CHARS['after-compact']).replace(/[\uD800-\uDBFF]$/, '');
+    // The record is best-effort: it never costs the agent its briefing.
+    try { lines.push(...done.handoff.handoffPushed(done.b, text)); } catch { /* not recorded */ }
+    return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }), exitCode: 0 };
   } catch (error) {
     report.outcome = 'error';
     report.reason = errorReason(error);
@@ -739,6 +763,27 @@ function momentDisabled(root: string, moment: HookMoment): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Mark the session's pushed lines whose symbol an OpenLore tool served after the line was pushed
+ * (the session ledger's served set, as its lease tokens record it). Returns how many it marked.
+ */
+async function markServedUse(root: string, session: SessionRecord): Promise<number> {
+  const oldest = oldestUnusedSymbolLine(session);
+  if (oldest === undefined) return 0;
+  try {
+    const { recentServedFunctions } = await import('../../core/services/lease-tokens.js');
+    const served = await recentServedFunctions(root, Math.max(0, Date.now() - oldest));
+    return served.length ? markUsed(session, { kind: 'tool', served }) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Record the printed lines that name something (change: add-pushed-evidence-yield). */
+function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonly HookItem[]): void {
+  for (const i of shown) if (i.pushed) markPushed(session, moment, i.pushed.kind, i.pushed);
 }
 
 export interface HookRunResult { stdout: string; exitCode: 0 }
@@ -803,7 +848,14 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       for (const f of Object.values(session.findings)) if (f.code === 'notice' && f.subject === 'silence-contract') f.state = 'fixed';
       await writeSession(root, payload.sessionId, session);
     }
-    return afterCompact(root, opts.timeoutMs ?? TIMEOUT_MS[moment], report);
+    const lines: Array<PushedRefs & { kind: PushedKind }> = [];
+    const r = await afterCompact(root, opts.timeoutMs ?? TIMEOUT_MS[moment], report, lines);
+    if (r.stdout && payload.sessionId && lines.length) {
+      const session = readSession(root, payload.sessionId);
+      for (const l of lines) markPushed(session, moment, l.kind, l);
+      await writeSession(root, payload.sessionId, session);
+    }
+    return r;
   }
   if (moment === 'before-subagent') {
     // Nothing reads the queue when sub-agent briefings or task injection are off: nothing is stored.
@@ -826,6 +878,11 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     if (payload.sessionId) {
       const { recordShellCommand } = await import('../../core/services/test-run-ledger.js');
       await withLoggerOptions({ quiet: true }, async () => recordShellCommand(root, payload.sessionId!, payload.command!, payload.exit, payload.interrupted === true)).catch(() => undefined);
+      // A command that runs a test a pushed line named follows that line.
+      const session = readSession(root, payload.sessionId);
+      if (session.pushed && markUsed(session, { kind: 'command', text: payload.command }) + await markServedUse(root, session)) {
+        await writeSession(root, payload.sessionId, session);
+      }
     }
     return silent;
   }
@@ -835,6 +892,11 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
   const timeout = new Promise<'timeout'>(r => { timer = setTimeout(() => r('timeout'), opts.timeoutMs ?? TIMEOUT_MS[moment]); timer.unref?.(); });
   try {
     const session = readSession(root, payload.sessionId);
+    // Use first, then this run's own lines: a line is followed only by what comes after it. An
+    // edit follows the lines that name the edited file; a before-edit is only an intent.
+    const used = session.pushed
+      ? (moment === 'after-tools' ? markUsed(session, { kind: 'edit', files }) : 0) + await markServedUse(root, session)
+      : 0;
     // The commit this session started from: recorded by its first hook (git's empty tree on an
     // unborn branch), reused by every later one.
     if (!session.startHead) session.startHead = (await headSha(root)) ?? EMPTY_TREE;
@@ -854,8 +916,13 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       return beforeStop(root, baseline, payload.sessionId);
     });
     const done = await Promise.race([work, timeout]);
-    if (done === 'timeout') { report.outcome = 'overrun'; return silent; }
+    if (done === 'timeout') {
+      report.outcome = 'overrun';
+      if (used) await writeSession(root, payload.sessionId, session);
+      return silent;
+    }
     if ('block' in done && done.block) {
+      if (used) await writeSession(root, payload.sessionId, session);
       return { stdout: JSON.stringify({ decision: 'block', reason: done.block }), exitCode: 0 };
     }
     // Once per session per audience: the before-stop receipt is the user's, every other moment
@@ -876,6 +943,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       session.keys.add(i.key);
       markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, audience);
     }
+    recordPushed(session, moment, shown);
     // A finding first shown in this stop receipt is open too.
     if (moment === 'before-stop') markOpen(session, reported);
     await writeSession(root, payload.sessionId, session);

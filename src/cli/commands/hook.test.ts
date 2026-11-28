@@ -15,6 +15,7 @@ vi.mock('../../core/services/mcp-handlers/verify-change.js', async () => {
 });
 
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
+import { deliveredPath, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
@@ -666,3 +667,86 @@ describe('user-scope wiring stands down where the repository wires the moment (c
   });
 });
 
+
+describe('evidence yield (change: add-pushed-evidence-yield)', () => {
+  const pushedLines = (root: string, session = 's1') => Object.values(readSession(root, session).pushed ?? {});
+
+  it('records each printed line with its kind and references; the output is unchanged', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n" });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    const r = await runHook('after-tools', payload(root, 'src/g.ts'));
+    const c = context(r.stdout)!;
+    expect(c.additionalContext).toMatch(/^\[openlore after-tools\]\n- /);
+    const lines = pushedLines(root);
+    expect(lines).toHaveLength(c.additionalContext.split('\n').length - 1);
+    expect(lines[0]).toMatchObject({ moment: 'after-tools', kind: 'phantom-reference', files: ['src/g.ts'], symbols: [], tests: [] });
+    expect(lines[0].usedAt).toBeUndefined();
+    // No words of the line are stored with it.
+    const raw = JSON.parse(readFileSync(deliveredPath(root, 's1'), 'utf-8')) as { pushed: unknown };
+    expect(c.additionalContext).toContain('missing');
+    expect(JSON.stringify(raw.pushed)).not.toContain('missing');
+  });
+
+  it('a later edit of a named file marks the line used; an edit of another file does not', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n", 'src/h.ts': 'export const h = 1;\n' });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    await runHook('after-tools', payload(root, 'src/g.ts'));
+    write(root, 'src/h.ts', 'export const h = 2;\n');
+    await runHook('after-tools', payload(root, 'src/h.ts'));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    // Another session's edit of the same file is not this session's use.
+    await runHook('after-tools', payload(root, 'src/g.ts', { session_id: 's2' }));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    write(root, 'src/g.ts', "import { f } from './f';\nexport const g = [f];\n");
+    await runHook('after-tools', payload(root, 'src/g.ts'));
+    expect(pushedLines(root)[0]).toMatchObject({ kind: 'phantom-reference', usedBy: 'edit' });
+  });
+
+  it('a shell command that runs a named test marks the line used', async () => {
+    const root = repo();
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    await writeSession(root, 's1', rec);
+    const bash = (command: string) => JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command }, tool_response: { exit_code: 0 } });
+    expect((await runHook('after-tools', bash('npx vitest run src/g.test.ts'))).stdout).toBe('');
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    expect((await runHook('after-tools', bash('npx vitest run src/f.test.ts'))).stdout).toBe('');
+    expect(pushedLines(root)[0].usedBy).toBe('command');
+  });
+
+  it('a symbol an OpenLore tool served after the push marks the line used; one served before does not', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n' });
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'after-tools', 'background-change', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] }, new Date(Date.now() - 60_000));
+    await writeSession(root, 's1', rec);
+    const token = (id: string, createdAt: string) => write(root, `.openlore/session-ledger/tokens/lt_${id}.json`, JSON.stringify({
+      version: 1, createdAt, entries: [{ file: 'src/f.ts', name: 'f', start: 1, end: 2, hash: 'h', head: 'export function f' }],
+    }));
+    const bash = JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { exit_code: 0 } });
+    token('0'.repeat(20), new Date(Date.now() - 120_000).toISOString());
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    token('1'.repeat(20), new Date().toISOString());
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedBy).toBe('tool');
+  });
+
+  it('a before-edit line is followed by an edit of the source it names, not by its own intent', async () => {
+    const root = repo({ 'gen/order.pb.go': GENERATED, 'order.proto': 'syntax = "proto3";\n' });
+    expect((await runHook('before-edit', payload(root, 'gen/order.pb.go'))).stdout).not.toBe('');
+    const [line] = pushedLines(root);
+    expect(line).toMatchObject({ moment: 'before-edit', kind: 'generated-file' });
+    expect(line.files).not.toContain('gen/order.pb.go');
+    await runHook('after-tools', payload(root, 'gen/order.pb.go'));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    await runHook('after-tools', payload(root, line.files[0]));
+    expect(pushedLines(root)[0].usedBy).toBe('edit');
+  });
+
+  it('a timed-out run prints nothing and records no pushed line', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n" });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    expect(await runHook('after-tools', payload(root, 'src/g.ts'), { timeoutMs: 1 })).toEqual({ stdout: '', exitCode: 0 });
+    expect(pushedLines(root)).toEqual([]);
+  });
+});

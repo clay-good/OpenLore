@@ -25,7 +25,7 @@ import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DIR } from '../../constants.js';
 import { DECISIONS_REVIEW_COMMAND, takeAutoAcceptsSinceLastSession } from '../../core/decisions/autopilot.js';
-import { buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest } from './orient-inject.js';
+import { buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest, type BriefingPushed } from './orient-inject.js';
 import { SILENCE_CONTRACT_LINE } from './orient-inject-render.js';
 import {
   oneShotBuildNote,
@@ -35,7 +35,7 @@ import {
   type OneShotBuild,
 } from '../../core/services/one-shot-index-build.js';
 import { readStdin } from '../../utils/stdin.js';
-import { findingIdentity, markFixed, markShown, readSession, wasShown, writeSession } from '../../core/services/hook-session.js';
+import { findingIdentity, markFixed, markPushed, markShown, readSession, wasShown, writeSession } from '../../core/services/hook-session.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
 import { autoInitSuppression, isInsideGitWorkTree, recordDetachedRepair } from '../../core/services/cold-start-bootstrap.js';
 import { seedFromSiblingCheckout, servingSeededIndex } from '../../core/runtime/seed-from-sibling.js';
@@ -76,6 +76,7 @@ export async function injectOutput(
   buildNote?: string,
   silentWithoutIndex = false,
   run?: { outcome: HookOutcome; reason?: string },
+  delivery?: PromptDelivery,
 ): Promise<string> {
   let prompt = taskOpt ?? '';
   let sessionId: string | undefined;
@@ -88,6 +89,7 @@ export async function injectOutput(
       prompt = '';
     }
   }
+  if (delivery) delivery.sessionId = sessionId;
   try {
     // Keep stdout clean: handleOrient → validateDirectory writes a "[ok] …"
     // success line via console.log, which would otherwise pollute the injected
@@ -96,7 +98,7 @@ export async function injectOutput(
     const debug = process.env.OPENLORE_INJECT_DEBUG === '1';
     let withheld: string | undefined;
     // Quiet logger too: a hook writes nothing to stderr either ("[ok] Successfully validated…").
-    const block = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => buildInjection(directory, prompt, evaluation => {
+    const block = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => buildInjection(directory, prompt, (evaluation) => {
       // A failed lookup is silent to the agent and counted for the operator.
       if (evaluation.reason === 'error' && run) { run.outcome = 'error'; if (evaluation.error) run.reason = evaluation.error; }
       withheld = evaluation.passes ? undefined : evaluation.reason;
@@ -107,7 +109,7 @@ export async function injectOutput(
         `passed=${evaluation.passedCriteria.join(',') || 'none'} ` +
         `failed=${evaluation.failedCriteria.join(',') || 'none'}\n`,
       );
-    })));
+    }, delivery?.pushed)));
     // Outside any git work tree (e.g. $HOME) with no index, say nothing: "run openlore
     // analyze" on every prompt there invites an agent to index the whole directory.
     // With a build in flight, "run openlore analyze" is the wrong remedy: say what is happening.
@@ -166,6 +168,22 @@ export async function injectOutput(
     if (run) { run.outcome = 'error'; run.reason = errorReason(error); }
     return '';
   }
+}
+
+/**
+ * What the prompt-submitted moment printed that names code, for the evidence-yield record (change:
+ * add-pushed-evidence-yield). Recorded by the caller only once the text is printed.
+ */
+export interface PromptDelivery { sessionId?: string; pushed: BriefingPushed[] }
+
+/** Record the printed briefing lines in the session record. Best-effort; never throws. */
+export async function recordPromptDelivery(root: string, delivery: PromptDelivery): Promise<void> {
+  if (!delivery.sessionId || !delivery.pushed.length || !existsSync(join(root, OPENLORE_DIR))) return;
+  try {
+    const session = readSession(root, delivery.sessionId);
+    for (const l of delivery.pushed) markPushed(session, 'prompt-submitted', l.kind, l);
+    await writeSession(root, delivery.sessionId, session);
+  } catch { /* the record is best-effort */ }
 }
 
 /** The harness session id in a hook payload, when it carries one. */
@@ -469,11 +487,12 @@ prints a short session-start primer (used by the install SessionStart hook).
     if (opts.inject) {
       if (promptSubmittedOff(root)) return;
       const run: { outcome: HookOutcome; reason?: string } = { outcome: 'ok' };
+      const delivery: PromptDelivery = { pushed: [] };
       const out = await withinLimit(async () => {
         try {
           const build = await bootstrapOneShotIndex(root);
           const building = build?.state === 'started' || build?.state === 'running';
-          return await injectOutput(directory, task, build && oneShotBuildNote(build), !building && !hasAnalysis(root) && !isInsideGitWorkTree(root), run);
+          return await injectOutput(directory, task, build && oneShotBuildNote(build), !building && !hasAnalysis(root) && !isInsideGitWorkTree(root), run, delivery);
         } catch (error) {
           run.outcome = 'error';
           run.reason = errorReason(error);
@@ -481,7 +500,11 @@ prints a short session-start primer (used by the install SessionStart hook).
         }
       }, PROMPT_SUBMITTED_LIMIT_MS);
       if (out === TIMED_OUT) run.outcome = 'overrun';
-      if (out !== TIMED_OUT && out) console.log(out);
+      if (out !== TIMED_OUT && out) {
+        console.log(out);
+        // Only what was printed is recorded (change: add-pushed-evidence-yield).
+        await recordPromptDelivery(directory, delivery);
+      }
       // Hook health (change: hook-reliability, task 6.1): whole-process time, after the output.
       await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, ...(run.reason ? { reason: run.reason } : {}) });
       // Past the limit: stop the work still running.
