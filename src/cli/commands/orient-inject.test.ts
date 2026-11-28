@@ -207,6 +207,27 @@ describe('renderInjectionBlock', () => {
     suggestedTools: ['orient', 'get_subgraph'],
   };
 
+  it('reports the printed lines that name functions or files, and none the budget left out (change: add-pushed-evidence-yield)', () => {
+    const pushed: Parameters<typeof renderInjectionBlock>[2] = [];
+    const block = renderInjectionBlock(richResult, cfg({ tokenBudget: 4000 }), pushed);
+    expect(pushed).toEqual([
+      { kind: 'briefing-function', files: ['src/api/run.ts'], symbols: [{ name: 'openloreRun', file: 'src/api/run.ts' }] },
+      { kind: 'briefing-function', files: ['src/api/limit.ts'], symbols: [{ name: 'applyLimit', file: 'src/api/limit.ts' }] },
+      { kind: 'briefing-files', files: ['src/api/run.ts', 'src/api/limit.ts'] },
+    ]);
+    expect(block).toContain('openloreRun — src/api/run.ts');
+    // A budget that keeps only the first function line reports only that line.
+    let budget = MIN_INJECTION_TOKEN_BUDGET;
+    let tight: NonNullable<Parameters<typeof renderInjectionBlock>[2]> = [];
+    let text = '';
+    for (; budget < 4000 && tight.length !== 1; budget++) { tight = []; text = renderInjectionBlock(richResult, cfg({ tokenBudget: budget }), tight); }
+    expect(tight).toHaveLength(1);
+    expect(text).toContain('openloreRun — src/api/run.ts');
+    expect(text).not.toContain('applyLimit — src/api/limit.ts');
+    // The output is the same with or without the record.
+    expect(renderInjectionBlock(richResult, cfg({ tokenBudget: budget - 1 }))).toBe(text);
+  });
+
   it('is OpenLore-attributed, opens with an ignorable framing, and echoes the task', () => {
     const block = renderInjectionBlock(richResult, cfg());
     expect(block.startsWith('[OpenLore]')).toBe(true);

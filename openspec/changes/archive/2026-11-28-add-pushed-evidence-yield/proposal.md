@@ -1,6 +1,7 @@
 # Measure whether pushed evidence is used
 
-> Priority: P1 · Not built
+> Priority: P1 · Built (as built: `tasks.md` and the spec delta; the kinds are the closed list in
+> `src/core/services/hook-session.ts`, and reads count once a moment observes them)
 > Reaches the agent through: no change to what the agent sees; the owner reads `openlore status`
 > Why it helps the agent: kinds of evidence the agent never uses get cut or fixed, so what stays in its context is worth reading.
 

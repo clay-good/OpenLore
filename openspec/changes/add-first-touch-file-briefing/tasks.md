@@ -33,3 +33,6 @@
 - [ ] 3.1 Run the built CLI in this repository: read 10 files from a real task and record which
       briefings were printed and whether each line was correct by hand. Done when the PR body
       holds the table and no line was wrong.
+- [ ] 3.2 After one week of daily use in this repository, paste the `openlore status` evidence
+      yield lines into this change's PR, and cut or fix each kind it names as a candidate (moved
+      from `add-pushed-evidence-yield` task 4.1).

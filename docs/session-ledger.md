@@ -94,6 +94,48 @@ counted. OpenLore cannot read the agent's final message: `open` means the stop r
 see, still listed it. One problem found by two checks (for example a phantom import after an edit and
 `verify_change` at stop) is two findings. A crash before the hook code loads is not counted.
 
+## Evidence yield
+
+The same `hook-delivered/<session>.json` record also keeps each pushed line that names a file, a
+symbol, or a test path (change: `add-pushed-evidence-yield`): its moment, its kind, what it names,
+and when. Never its text. A line is **followed by use** the first time, later in the same session,
+the agent edits a file it names, runs a shell command whose text names a test path it names (as a
+whole path: after the repository's absolute path, or bare or after `./` from the directory the
+command runs in: its working directory, moved by leading `cd <dir> &&` steps; a command that changes
+directory any other way, such as a later or quoted `cd`, `pushd`, `-C`, `--prefix`, or `--filter`,
+counts only the absolute path), or `orient` or `recall` in this worktree serves a symbol it names (their lease
+tokens record what they served; other tools record nothing). A before-edit line that names the file being edited is not
+followed by that same edit, only by a later one.
+
+| Moment | Kinds |
+|--------|-------|
+| `prompt-submitted` | `briefing-function`, `briefing-files` |
+| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change` |
+| `before-stop` | `phantom-reference`, `check-weakening`, `test-evidence`, `public-surface`, `service-contract`, `test-runs` (the test files it names) |
+| `after-compact` | `handoff-touched`, `handoff-tests` (only a test named by its file path) |
+
+`openlore status` prints one line per moment and kind for the last 7 days (pushed, followed, share),
+and a `Cut candidates` line naming each kind pushed 20 times or more and never followed. Nothing is
+turned off for you. `--json` carries the same numbers as `evidenceYield`; with no recorded line it is
+absent.
+
+Limits: "followed by use" is a proxy, not "helped": the agent can act on a line by not editing, and
+can edit a named file for another reason, so the share is an upper bound and a zero is the strong
+signal. Reads are not observed yet (no hook sees them), so a line the agent only reads after is
+counted as not followed. A serve is matched through the worktree's lease tokens, so an `orient` or
+`recall` from another session in the same worktree (or `openlore orient` in a terminal there)
+counts too. A shell
+command that only names a test path (`git add src/f.test.ts`) counts like one that runs it. The
+`before-stop` receipt is shown to you, not to the agent, so its lines measure what was done after
+you saw it. Only the kinds above are recorded: the prompt briefing's call-neighbour, team-memory,
+and spec-domain lines, the stop receipt's other items (`structural_diff`, `blast_radius`, and the
+rest), and the handoff's open-change and in-scope lines are not. A line that names nothing (a notice, the slim
+digest, a disclosure) is not recorded either, and neither is the `subagent-start` briefing: Claude Code
+does not document that a sub-agent's tool calls carry the parent's `session_id`. Only sessions whose
+hooks send a `session_id` are measured. A record git tracks came with the repository and is not
+counted; a record copied in some other way (an archive) cannot be told from your own, so read the
+yield of a repository you did not create with care.
+
 ## Lease tokens
 
 `orient` and `recall` return a `leaseToken` (`lt_` and 20 hex characters) naming the functions and

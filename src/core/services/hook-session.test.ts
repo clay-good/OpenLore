@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import {
-  HOOK_MOMENTS, LOOP_MOMENTS, deliveredPath, findingIdentity, markShown, readSession, wasShown, writeSession,
+  HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
+  armWait, awaitsEdit, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -175,5 +177,238 @@ describe('shown findings in the session record', () => {
     writeFileSync(deliveredPath(root, 's'), JSON.stringify({ keys: [], findings: { nothex: {}, [id]: { code: 1 }, ['b'.repeat(64)]: { code: 'c', subject: 's', audiences: ['agent', 'bot'] } } }));
     expect(Object.keys(readSession(root, 's').findings)).toEqual(['b'.repeat(64)]);
     expect(readSession(root, 's').findings['b'.repeat(64)].audiences).toEqual(['agent']);
+  });
+});
+
+describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
+  const at = (iso: string) => new Date(iso);
+  const line = (r: SessionRecord) => Object.values(r.pushed ?? {})[0];
+
+  it('stores a pushed line with its moment, kind, and references, never its text', async () => {
+    const root = fresh();
+    const r = rec([]);
+    expect(markPushed(r, 'prompt-submitted', 'briefing-function', { files: ['./src/api/routes.ts'], symbols: [{ name: 'route', file: 'src/api/routes.ts' }] })).toBeDefined();
+    await writeSession(root, 's1', r);
+    const raw = readFileSync(deliveredPath(root, 's1'), 'utf-8');
+    const stored = Object.values((JSON.parse(raw) as { pushed: Record<string, Record<string, unknown>> }).pushed)[0];
+    expect(Object.keys(stored).sort()).toEqual(['at', 'files', 'kind', 'moment', 'symbols', 'tests']);
+    expect(stored).toMatchObject({ moment: 'prompt-submitted', kind: 'briefing-function', files: ['src/api/routes.ts'], symbols: [{ name: 'route', file: 'src/api/routes.ts' }], tests: [] });
+    expect(line(readSession(root, 's1'))).toMatchObject({ kind: 'briefing-function', files: ['src/api/routes.ts'] });
+  });
+
+  it('records nothing for a line that names nothing, and the kind list is closed', () => {
+    const r = rec([]);
+    expect(markPushed(r, 'after-tools', 'edit-loop', { files: [], symbols: [], tests: [] })).toBeUndefined();
+    expect(r.pushed).toBeUndefined();
+    // @ts-expect-error an unknown kind is rejected by the type
+    markPushed(r, 'after-tools', 'made-up-kind', { files: ['a.ts'] });
+    expect(PUSHED_KINDS).not.toContain('made-up-kind');
+  });
+
+  it('a later read or edit of a named file marks the line used; another file does not', () => {
+    const r = rec([]);
+    markPushed(r, 'prompt-submitted', 'briefing-files', { files: ['src/api/routes.ts'] }, at('2026-11-28T10:00:00Z'));
+    expect(markUsed(r, { kind: 'read', files: ['src/api/other.ts'] })).toBe(0);
+    expect(line(r).usedAt).toBeUndefined();
+    expect(markUsed(r, { kind: 'read', files: ['src/api/routes.ts'] }, at('2026-11-28T10:01:00Z'))).toBe(1);
+    expect(line(r)).toMatchObject({ usedAt: '2026-11-28T10:01:00.000Z', usedBy: 'read' });
+    // Counted once, at its first use.
+    expect(markUsed(r, { kind: 'edit', files: ['src/api/routes.ts'] })).toBe(0);
+    expect(line(r).usedBy).toBe('read');
+  });
+
+  it('a command marks the line used only when it holds a named test path as a whole path', () => {
+    const r = rec([]);
+    markPushed(r, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    expect(markUsed(r, { kind: 'command', text: 'npx vitest run src/f.test.tsx' })).toBe(0);
+    expect(markUsed(r, { kind: 'command', text: 'npx vitest run lib/src/f.test.ts.bak' })).toBe(0);
+    expect(markUsed(r, { kind: 'command', text: 'echo src/f.ts' })).toBe(0);
+    expect(markUsed(r, { kind: 'command', text: 'npx vitest run "./src/f.test.ts" -t a' })).toBe(1);
+    expect(line(r).usedBy).toBe('command');
+    expect(commandNamesPath('vitest run mysrc/f.test.ts', 'src/f.test.ts')).toBe(false);
+    // Another directory's file of the same relative path is not the named test (round 1).
+    expect(commandNamesPath('cat vendor/src/f.test.ts', 'src/f.test.ts')).toBe(false);
+    expect(commandNamesPath('vitest run /elsewhere/src/f.test.ts', 'src/f.test.ts', '/repo')).toBe(false);
+    // The repository's own absolute path, `./`, and Windows separators name it.
+    expect(commandNamesPath('vitest run /repo/src/f.test.ts', 'src/f.test.ts', '/repo')).toBe(true);
+    expect(commandNamesPath('vitest run /repo/src/f.test.ts', 'src/f.test.ts', '/repo/')).toBe(true);
+    expect(commandNamesPath('vitest run ./src/f.test.ts:12', 'src/f.test.ts')).toBe(true);
+    expect(commandNamesPath('vitest run src\\f.test.ts', 'src/f.test.ts')).toBe(true);
+    expect(commandNamesPath('vitest run C:\\repo\\src\\f.test.ts', 'src/f.test.ts', 'C:\\repo')).toBe(true);
+    expect(commandNamesPath('vitest run c:\\repo\\src\\f.test.ts', 'src/f.test.ts', 'C:\\repo')).toBe(true);
+    // Only the first 64 KB of a command is read for test paths.
+    const r2 = rec([]);
+    markPushed(r2, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    expect(markUsed(r2, { kind: 'command', text: `${'x'.repeat(70_000)} src/f.test.ts` })).toBe(0);
+  });
+
+  it('an OpenLore tool call marks the line used only for a named symbol served after the push', () => {
+    const r = rec([]);
+    markPushed(r, 'after-tools', 'background-change', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] }, at('2026-11-28T10:00:00Z'));
+    expect(markUsed(r, { kind: 'tool', served: [{ name: 'f', file: 'src/f.ts', servedAt: '2026-11-28T09:59:00Z' }] })).toBe(0);
+    expect(markUsed(r, { kind: 'tool', served: [{ name: 'g', file: 'src/f.ts', servedAt: '2026-11-28T10:05:00Z' }] })).toBe(0);
+    expect(markUsed(r, { kind: 'tool', served: [{ name: 'f', file: 'src/f.ts', servedAt: '2026-11-28T10:05:00Z' }] })).toBe(1);
+    expect(line(r)).toMatchObject({ usedAt: '2026-11-28T10:05:00.000Z', usedBy: 'tool' });
+  });
+
+  it('a line pushed before an edit is not followed by that edit, only by a later one (rounds 1, 2)', async () => {
+    const r = rec([]);
+    armWait(markPushed(r, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
+    // The landed edit clears the wait and is counted as a change, not a use.
+    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    expect(line(r).usedAt).toBeUndefined();
+    expect(awaitsEdit(line(r))).toBe(false);
+    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    expect(line(r).usedBy).toBe('edit');
+    // A denied call never lands: the next call's before-edit releases the wait...
+    const d = rec([]);
+    armWait(markPushed(d, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
+    expect(releaseAwaitedEdits(d, ['src/other.ts'])).toBe(0);
+    expect(awaitsEdit(line(d))).toBe(true);
+    expect(releaseAwaitedEdits(d, ['src/main.ts'])).toBe(1);
+    // ...unless that call states the same line again: then it waits for this call's edit too.
+    expect(rearmWaits(d, 'pending-reference', ['src/main.ts'])).toBe(1);
+    expect(markUsed(d, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    expect(line(d).usedAt).toBeUndefined();
+    expect(rearmWaits(d, 'generated-file', ['src/main.ts'])).toBe(0);
+    // The wait survives the record.
+    const root = fresh();
+    const w = rec([]);
+    armWait(markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
+    await writeSession(root, 's1', w);
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(true);
+  });
+
+  it('a merge keeps the later of two wait changes (round 2)', async () => {
+    const root = fresh();
+    const w = rec([]);
+    armWait(markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!, new Date(Date.now() - 10_000));
+    await writeSession(root, 's1', w);
+    const stale = readSession(root, 's1');
+    const fresh1 = readSession(root, 's1');
+    markUsed(fresh1, { kind: 'edit', files: ['src/main.ts'] }); // clears the wait
+    await writeSession(root, 's1', fresh1);
+    await writeSession(root, 's1', stale); // a parallel hook that read before the clear
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(false);
+    // And a later re-arm wins over the earlier clear.
+    const again = readSession(root, 's1');
+    rearmWaits(again, 'pending-reference', ['src/main.ts'], new Date(Date.now() + 1000));
+    await writeSession(root, 's1', again);
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(true);
+  });
+
+  it('a command event stays bounded at the record\'s caps (round 4)', () => {
+    const r = rec([]);
+    for (let i = 0; i < 2000; i++) markPushed(r, 'before-stop', 'test-runs', { tests: Array.from({ length: 20 }, (_, k) => 'x'.repeat(k + 1)) });
+    const start = Date.now();
+    markUsed(r, { kind: 'command', text: 'x'.repeat(64 * 1024), root: '/r', cwd: '/r' });
+    expect(Date.now() - start).toBeLessThan(1500);
+  });
+
+  it('a bare test path is read from the command\'s working directory (round 2)', () => {
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(false);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'pkg/a/src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run ./src/f.test.ts', 'pkg/a/src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run /r/src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/elsewhere')).toBe(false);
+    // A command that changes directory first reads a bare path from elsewhere (round 4).
+    expect(commandNamesPath('cd packages/web && npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('cd /x && npx vitest run ./src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('pushd web; vitest src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('npm --prefix web test -- src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('git -C web log src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('cd web && npx vitest run /r/src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
+    // A word that only contains "cd" does not.
+    expect(commandNamesPath('abcd src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
+  });
+
+  it('a leading cd moves the directory a bare path is read from; other directory changes refuse it (round 5)', () => {
+    const N = (cmd: string, path: string, cwd = '/r') => commandNamesPath(cmd, path, '/r', cwd);
+    // The agent's usual form: cd to the root, then run.
+    expect(N('cd /r && npx vitest run src/a.test.ts', 'src/a.test.ts')).toBe(true);
+    expect(N('cd "/r" ; npx vitest run ./src/a.test.ts', 'src/a.test.ts', '/elsewhere')).toBe(true);
+    // cd into a package: its own bare path is re-based.
+    expect(N('cd packages/web && npx vitest run src/index.test.ts', 'packages/web/src/index.test.ts')).toBe(true);
+    expect(N('cd packages/web && npx vitest run src/index.test.ts', 'src/index.test.ts')).toBe(false);
+    // From a subfolder cwd, a cd to a sibling package runs that package's test (the round-5 false use).
+    expect(N('cd ../web && npx vitest run src/index.test.ts', 'packages/api/src/index.test.ts', '/r/packages/api')).toBe(false);
+    expect(N('cd ../web && npx vitest run src/index.test.ts', 'packages/web/src/index.test.ts', '/r/packages/api')).toBe(true);
+    // A cd above the root, or to a place it cannot read (a variable), counts nothing bare.
+    expect(N('cd .. && vitest run src/a.test.ts', 'src/a.test.ts')).toBe(false);
+    expect(N('cd $DIR && vitest run src/a.test.ts', 'src/a.test.ts')).toBe(false);
+    // Directory changes elsewhere in the command refuse bare matches.
+    for (const cmd of [
+      'bash -c "cd pkg && vitest run src/a.test.ts"', "sh -c 'cd pkg && vitest run src/a.test.ts'",
+      'make -Cpkg test src/a.test.ts', 'pnpm --filter pkg exec vitest run src/a.test.ts', 'pnpm -F pkg exec vitest run src/a.test.ts',
+      'popd; vitest run src/a.test.ts', 'yarn workspace pkg vitest run src/a.test.ts', 'npm -w pkg test -- src/a.test.ts',
+      'vitest run x; cd pkg && vitest run src/a.test.ts',
+    ]) expect(N(cmd, 'src/a.test.ts')).toBe(false);
+    // Flags that do not change directory do not refuse it.
+    expect(N('npx playwright test src/a.test.ts --project=chromium', 'src/a.test.ts')).toBe(true);
+    expect(N('npx vitest run src/a.test.ts --project unit', 'src/a.test.ts')).toBe(true);
+  });
+
+  it('a parallel hook\'s use survives the merge', async () => {
+    const root = fresh();
+    const r = rec([]);
+    markPushed(r, 'after-tools', 'phantom-reference', { files: ['src/g.ts'] });
+    await writeSession(root, 's1', r);
+    const a = readSession(root, 's1');
+    const b = readSession(root, 's1');
+    markUsed(a, { kind: 'edit', files: ['src/g.ts'] });
+    await writeSession(root, 's1', a);
+    await writeSession(root, 's1', b); // b read the record before a's use
+    expect(line(readSession(root, 's1')).usedBy).toBe('edit');
+  });
+
+  it('drops a malformed or foreign pushed entry', () => {
+    const root = fresh();
+    mkdirSync(dirname(deliveredPath(root, 's')), { recursive: true });
+    const ok = { moment: 'after-tools', kind: 'edit-loop', at: '2026-11-28T10:00:00Z', files: ['a.ts'], symbols: [], tests: [] };
+    writeFileSync(deliveredPath(root, 's'), JSON.stringify({ keys: [], findings: {}, pushed: {
+      '0123456789abcdef': ok, 'not-an-id': ok, 'aaaaaaaaaaaaaaaa': { ...ok, kind: 'made-up' }, 'bbbbbbbbbbbbbbbb': { ...ok, moment: 'nope' },
+      'cccccccccccccccc': { ...ok, files: [] }, 'dddddddddddddddd': { ...ok, usedAt: 'x', usedBy: 'edit' },
+    } }));
+    const p = readSession(root, 's').pushed!;
+    expect(Object.keys(p).sort()).toEqual(['0123456789abcdef', 'dddddddddddddddd']);
+    expect(p.dddddddddddddddd.usedAt).toBeUndefined();
+  });
+
+  it('counts pushed and used lines per moment and kind over the last 7 days', async () => {
+    const root = fresh();
+    const now = Date.now();
+    const r1 = rec([]);
+    markPushed(r1, 'after-tools', 'phantom-reference', { files: ['a.ts'] }, new Date(now - 3600_000));
+    markPushed(r1, 'after-tools', 'phantom-reference', { files: ['b.ts'] }, new Date(now - 3600_000));
+    markPushed(r1, 'after-tools', 'phantom-reference', { files: ['c.ts'] }, new Date(now - 8 * 24 * 3600_000)); // before the window
+    markUsed(r1, { kind: 'edit', files: ['a.ts'] });
+    await writeSession(root, 's1', r1);
+    const r2 = rec([]);
+    markPushed(r2, 'prompt-submitted', 'briefing-files', { files: ['a.ts'] }, new Date(now - 60_000));
+    await writeSession(root, 's2', r2);
+    expect(readEvidenceYield(root, now)).toEqual([
+      { moment: 'prompt-submitted', kind: 'briefing-files', pushed: 1, used: 0 },
+      { moment: 'after-tools', kind: 'phantom-reference', pushed: 2, used: 1 },
+    ]);
+    expect(readEvidenceYield(fresh(), now)).toEqual([]);
+  });
+
+  it('status skips a FIFO, an oversized record, and a symlinked record folder (round 2)', async () => {
+    const root = fresh();
+    const r1 = rec([]);
+    markPushed(r1, 'after-tools', 'edit-loop', { files: ['a.ts'] });
+    await writeSession(root, 's1', r1);
+    const dir = dirname(deliveredPath(root, 's1'));
+    if (process.platform !== 'win32') execFileSync('mkfifo', [join(dir, 'a'.repeat(24) + '.json')]);
+    // An oversized record holding a real line is skipped whole.
+    const big = { pushed: { '0123456789abcdef': { moment: 'after-tools', kind: 'edit-loop', at: new Date().toISOString(), files: ['z.ts'], symbols: [], tests: [] } } };
+    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify(big) + ' '.repeat(33 * 1024 * 1024));
+    // Returns (a FIFO would block a plain open) and counts the one real record.
+    expect(readEvidenceYield(root)).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 1, used: 0 }]);
+    const linked = fresh();
+    mkdirSync(join(linked, '.openlore'));
+    symlinkSync(join(root, '.openlore', 'session-ledger'), join(linked, '.openlore', 'session-ledger'));
+    expect(readEvidenceYield(linked)).toEqual([]);
   });
 });

@@ -451,6 +451,9 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   fixed, decided, open, or not assessed (`hookHealth` and `hookOutcomes` in `--json`; the rules are in
   [session ledger](session-ledger.md#hook-runs-and-finding-outcomes)). With no run recorded, the line is absent. A run that never reached the hook (the CLI
   failed to load) is not counted.
+  An `Evidence yield` line follows: per moment and kind, how many pushed lines the agent followed
+  by use, and each kind pushed 20 times or more and never followed (`evidenceYield` in `--json`; see
+  [evidence yield](session-ledger.md#evidence-yield)).
 - **Silent on failure.** A check that throws or does not load, a passed time limit, a missing,
   corrupt, or read-only `.openlore/`, a missing or unusable index, and an unreadable payload all end
   the same way: exit 0, nothing printed. The prompt-submitted moment (`openlore orient --inject`,

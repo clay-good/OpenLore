@@ -15,6 +15,7 @@ vi.mock('../../core/services/mcp-handlers/verify-change.js', async () => {
 });
 
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
+import { deliveredPath, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
@@ -148,6 +149,10 @@ describe('after-tools', () => {
     }));
     const c = context((await runHook('after-tools', payload(root))).stdout)!;
     expect(c.additionalContext).toContain('f (src/f.ts) changed since this session read it');
+    // Recorded for evidence yield with the file and the symbol it names (round 3).
+    expect(Object.values(readSession(root, 's1').pushed ?? {})).toMatchObject([
+      { moment: 'after-tools', kind: 'background-change', files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] },
+    ]);
   });
 
   it('prints nothing when nothing is new, and nothing on a timeout', async () => {
@@ -187,6 +192,8 @@ describe('before-stop', () => {
     expect(out.systemMessage).toContain('price changed; its tests only reach it through other functions');
     expect(out.systemMessage).toContain('src/shop.ts');
     expect(out.systemMessage).toContain('Write an assertion on the output of price');
+    // Recorded for evidence yield as a test-evidence line naming the changed file (round 3).
+    expect(Object.values(readSession(root, 's1').pushed ?? {})).toMatchObject([{ moment: 'before-stop', kind: 'test-evidence', files: ['src/shop.ts'] }]);
   });
 
   it('blocks only when the policy makes a finding blocking, and never twice in a row', async () => {
@@ -666,3 +673,192 @@ describe('user-scope wiring stands down where the repository wires the moment (c
   });
 });
 
+
+describe('evidence yield (change: add-pushed-evidence-yield)', () => {
+  const pushedLines = (root: string, session = 's1') => Object.values(readSession(root, session).pushed ?? {});
+
+  it('records each printed line with its kind and references; the output is unchanged', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n" });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    const r = await runHook('after-tools', payload(root, 'src/g.ts'));
+    const c = context(r.stdout)!;
+    expect(c.additionalContext).toMatch(/^\[openlore after-tools\]\n- /);
+    const lines = pushedLines(root);
+    expect(lines).toHaveLength(c.additionalContext.split('\n').length - 1);
+    expect(lines[0]).toMatchObject({ moment: 'after-tools', kind: 'phantom-reference', files: ['src/g.ts'], symbols: [], tests: [] });
+    expect(lines[0].usedAt).toBeUndefined();
+    // No words of the line are stored with it.
+    const raw = JSON.parse(readFileSync(deliveredPath(root, 's1'), 'utf-8')) as { pushed: unknown };
+    expect(c.additionalContext).toContain('missing');
+    expect(JSON.stringify(raw.pushed)).not.toContain('missing');
+  });
+
+  it('a later edit of a named file marks the line used; an edit of another file does not', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n", 'src/h.ts': 'export const h = 1;\n' });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    await runHook('after-tools', payload(root, 'src/g.ts'));
+    write(root, 'src/h.ts', 'export const h = 2;\n');
+    await runHook('after-tools', payload(root, 'src/h.ts'));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    // Another session's edit of the same file is not this session's use.
+    await runHook('after-tools', payload(root, 'src/g.ts', { session_id: 's2' }));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    write(root, 'src/g.ts', "import { f } from './f';\nexport const g = [f];\n");
+    await runHook('after-tools', payload(root, 'src/g.ts'));
+    expect(pushedLines(root)[0]).toMatchObject({ kind: 'phantom-reference', usedBy: 'edit' });
+  });
+
+  it('a shell command that runs a named test marks the line used', async () => {
+    const root = repo();
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    await writeSession(root, 's1', rec);
+    const bash = (command: string) => JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command }, tool_response: { exit_code: 0 } });
+    expect((await runHook('after-tools', bash('npx vitest run src/g.test.ts'))).stdout).toBe('');
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    expect((await runHook('after-tools', bash('npx vitest run src/f.test.ts'))).stdout).toBe('');
+    expect(pushedLines(root)[0].usedBy).toBe('command');
+  });
+
+  it.runIf(process.platform === 'darwin')('a command that spells the root through its link target still names the test (round 3)', async () => {
+    const root = repo(); // realpath: /private/var/...
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    await writeSession(root, 's1', rec);
+    const linked = root.replace(/^\/private\/var\//, '/var/');
+    expect(linked).not.toBe(root);
+    const bash = JSON.stringify({ session_id: 's1', cwd: linked, tool_name: 'Bash', tool_input: { command: `npx vitest run ${root}/src/f.test.ts` }, tool_response: { exit_code: 0 } });
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedBy).toBe('command');
+  });
+
+  it('a symbol an OpenLore tool served after the push marks the line used; one served before does not', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n' });
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'after-tools', 'background-change', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] }, new Date(Date.now() - 60_000));
+    await writeSession(root, 's1', rec);
+    const token = (id: string, createdAt: string) => write(root, `.openlore/session-ledger/tokens/lt_${id}.json`, JSON.stringify({
+      version: 1, createdAt, entries: [{ file: 'src/f.ts', name: 'f', start: 1, end: 2, hash: 'h', head: 'export function f' }],
+    }));
+    const bash = JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { exit_code: 0 } });
+    token('0'.repeat(20), new Date(Date.now() - 120_000).toISOString());
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    token('1'.repeat(20), new Date().toISOString());
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedBy).toBe('tool');
+  });
+
+  it('a before-edit line is followed by an edit of the source it names, not by its own intent', async () => {
+    const root = repo({ 'gen/order.pb.go': GENERATED, 'order.proto': 'syntax = "proto3";\n' });
+    expect((await runHook('before-edit', payload(root, 'gen/order.pb.go'))).stdout).not.toBe('');
+    const [line] = pushedLines(root);
+    expect(line).toMatchObject({ moment: 'before-edit', kind: 'generated-file' });
+    expect(line.files).not.toContain('gen/order.pb.go');
+    await runHook('after-tools', payload(root, 'gen/order.pb.go'));
+    expect(pushedLines(root)[0].usedAt).toBeUndefined();
+    await runHook('after-tools', payload(root, line.files[0]));
+    expect(pushedLines(root)[0].usedBy).toBe('edit');
+  });
+
+  it('the edit a before-edit line warned about does not follow it; a later edit does (round 1)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const edit = { old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" };
+    const call = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), ...edit } });
+    expect(context((await runHook('before-edit', call)).stdout)?.additionalContext).toContain('formatDate');
+    expect(pushedLines(root)[0]).toMatchObject({ moment: 'before-edit', kind: 'pending-reference', files: ['src/main.ts'] });
+    // The warned edit lands.
+    write(root, 'src/main.ts', MAIN.replace('{ parseDate }', '{ parseDate, formatDate }'));
+    await runHook('after-tools', call);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedAt).toBeUndefined();
+    // The agent comes back and fixes the import.
+    write(root, 'src/main.ts', MAIN);
+    await runHook('after-tools', payload(root, 'src/main.ts'));
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
+  });
+
+  it('a failed or denied warned edit, retried as is, does not follow the line (round 2)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const edit = { old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" };
+    const call = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), ...edit } });
+    expect((await runHook('before-edit', call)).stdout).not.toBe('');
+    // The call fails (no after-tools); the agent retries the same edit: the line is not stated again.
+    expect((await runHook('before-edit', call)).stdout).toBe('');
+    write(root, 'src/main.ts', MAIN.replace('{ parseDate }', '{ parseDate, formatDate }'));
+    await runHook('after-tools', call);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedAt).toBeUndefined();
+    // A different edit call of the file after that is a later edit.
+    const fix = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: '{ parseDate, formatDate }', new_string: '{ parseDate }' } });
+    await runHook('before-edit', fix);
+    write(root, 'src/main.ts', MAIN);
+    await runHook('after-tools', fix);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
+  });
+
+  it('a denied warned edit, then a different edit of the file, follows the line (round 3)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const warned = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" } });
+    expect((await runHook('before-edit', warned)).stdout).not.toBe('');
+    // Denied: no after-tools. The agent makes another edit instead, which the line does not concern.
+    const other = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: "'2026-01-01'", new_string: "'2026-01-02'" } });
+    expect((await runHook('before-edit', other)).stdout).toBe('');
+    write(root, 'src/main.ts', MAIN.replace("'2026-01-01'", "'2026-01-02'"));
+    await runHook('after-tools', other);
+    expect(pushedLines(root)[0]).toMatchObject({ moment: 'before-edit', usedBy: 'edit' });
+  });
+
+  it('an edit hook marks a line used by a symbol orient served after the push (round 3)', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/h.ts': 'export const h = 1;\n' });
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'prompt-submitted', 'briefing-function', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] }, new Date(Date.now() - 60_000));
+    await writeSession(root, 's1', rec);
+    write(root, `.openlore/session-ledger/tokens/lt_${'2'.repeat(20)}.json`, JSON.stringify({
+      version: 1, createdAt: new Date().toISOString(), entries: [{ file: 'src/f.ts', name: 'f', start: 1, end: 2, hash: 'h', head: 'export function f' }],
+    }));
+    write(root, 'src/h.ts', 'export const h = 2;\n');
+    await runHook('after-tools', payload(root, 'src/h.ts'));
+    expect(pushedLines(root)[0].usedBy).toBe('tool');
+  });
+
+  it('a lockfile line and a header source not in the repository record nothing (round 1)', async () => {
+    const root = repo({ 'package.json': '{"name":"x"}\n', 'package-lock.json': '{"lockfileVersion":3}\n', 'gen/order.pb.go': GENERATED });
+    expect(context((await runHook('before-edit', payload(root, 'package-lock.json'))).stdout)?.additionalContext).toContain('lockfile');
+    // The header names order.proto, which is not at that path: the text is still printed.
+    expect(context((await runHook('before-edit', payload(root, 'gen/order.pb.go'))).stdout)?.additionalContext).toContain('order.proto');
+    expect(pushedLines(root)).toEqual([]);
+  });
+
+  it('a timed-out run prints nothing and records no pushed line', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n" });
+    write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
+    expect(await runHook('after-tools', payload(root, 'src/g.ts'), { timeoutMs: 1 })).toEqual({ stdout: '', exitCode: 0 });
+    expect(pushedLines(root)).toEqual([]);
+  });
+});
+
+describe('handoffPushed (change: add-pushed-evidence-yield, round 1)', () => {
+  it('records only whole printed entries, and a test only when its path is printed', async () => {
+    const { handoffPushed, renderHandoff } = await import('../../core/services/mcp-handlers/handoff.js');
+    const b = {
+      inFlight: true,
+      touched: [{ symbol: 'getx', file: 'a.ts' }, { symbol: 'x', file: 'a.ts' }],
+      testsToRun: [{ test: 'adds two numbers', file: 'src/a.test.ts' }, { test: 'adds', file: 'src/b.test.ts' }, { test: '*', file: 'src/c.test.ts' }],
+    };
+    const full = renderHandoff(b);
+    expect(handoffPushed(b, full)).toEqual([
+      { kind: 'handoff-touched', files: ['a.ts', 'a.ts'], symbols: [{ name: 'getx', file: 'a.ts' }, { name: 'x', file: 'a.ts' }] },
+      { kind: 'handoff-tests', tests: ['src/c.test.ts'] },
+    ]);
+    // Cut after the first touched entry: `x (a.ts)` is inside `getx (a.ts)` but was not printed.
+    const cut = full.slice(0, full.indexOf('getx (a.ts)') + 'getx (a.ts)'.length);
+    expect(handoffPushed(b, cut)).toEqual([]);
+    const cutAfter = full.slice(0, full.indexOf('getx (a.ts); ') + 'getx (a.ts); '.length);
+    expect(handoffPushed(b, cutAfter)).toEqual([{ kind: 'handoff-touched', files: ['a.ts'], symbols: [{ name: 'getx', file: 'a.ts' }] }]);
+  });
+});

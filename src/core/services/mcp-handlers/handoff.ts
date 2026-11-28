@@ -33,6 +33,7 @@ import { gitPathArgs } from '../../../utils/git-args.js';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { emittedText } from '../generated-file-guard.js';
 import { confinedOpenspecRel } from '../../../utils/openspec-dir.js';
+import type { PushedKind, PushedRefs } from '../hook-session.js';
 
 export interface HandoffInput {
   directory: string;
@@ -333,6 +334,44 @@ function capPaths(f: { staged: string[]; unstaged: string[]; untracked: string[]
   return out;
 }
 
+/** One touched symbol as the briefing prints it. */
+export function touchedText(t: TouchedSymbol): string {
+  return `${t.symbol}${t.declaration ? ` [${t.declaration === 'contract' ? 'declared operation' : 'infrastructure resource'}]` : ''}${t.file ? ` (${t.file})` : ''}${t.editedThisSession ? ' [edited earlier this session]' : ''}${t.callers ? ` — ${t.callers} caller(s)` : ''}`;
+}
+
+/** One test to run as the briefing prints it: its name, or its file when the whole file runs. */
+export function testText(t: { test: string; file: string }): string {
+  return t.test === '*' ? t.file : t.test;
+}
+
+/**
+ * The handoff lines the printed (budget-cut) text shows, with what each names: the touched symbols
+ * and their files, and the tests to run (change: add-pushed-evidence-yield).
+ */
+export function handoffPushed(b: Record<string, unknown>, printed: string): Array<PushedRefs & { kind: PushedKind }> {
+  const out: Array<PushedRefs & { kind: PushedKind }> = [];
+  if (b.inFlight !== true) return out;
+  const list = <T>(key: string) => (Array.isArray(b[key]) ? b[key] as T[] : []);
+  // The entries a printed line shows whole: split on its separator; a cut entry matches none.
+  const items = (head: string, sep: string) => {
+    const i = printed.indexOf(`\n${head}`);
+    if (i < 0) return new Set<string>();
+    const line = printed.slice(i + 1 + head.length).split('\n', 1)[0];
+    const whole = line.endsWith('.') ? line.slice(0, -1) : line;
+    const parts = whole.split(sep);
+    // Without the closing period, the last entry may be cut.
+    return new Set(line.endsWith('.') ? parts : parts.slice(0, -1));
+  };
+  const touchedShown = items('Touched: ', '; ');
+  const touched = list<TouchedSymbol>('touched').filter(t => t.file && touchedShown.has(touchedText(t)));
+  if (touched.length) out.push({ kind: 'handoff-touched', files: touched.map(t => t.file), symbols: touched.map(t => ({ name: t.symbol, file: t.file })) });
+  // Only a test the line names by its path (a whole file to run): a name alone is not a path.
+  const testsShown = items('Tests to run: ', ', ');
+  const tests = list<{ test: string; file: string }>('testsToRun').filter(t => t.file && t.test === '*' && testsShown.has(testText(t)));
+  if (tests.length) out.push({ kind: 'handoff-tests', tests: tests.map(t => t.file) });
+  return out;
+}
+
 /** A plain-text rendering for a hook or a terminal. */
 /**
  * Render the briefing as text. `boundaries: 'summary'` (the after-compact hook) replaces the
@@ -346,12 +385,12 @@ export function renderHandoff(b: Record<string, unknown>, opts: { boundaries?: '
   const lines: string[] = ['[openlore handoff] In-flight work in this repository:'];
   const list = <T>(key: string) => (Array.isArray(b[key]) ? b[key] as T[] : []);
   const touched = list<TouchedSymbol>('touched');
-  if (touched.length) lines.push(`Touched: ${touched.map(t => `${t.symbol}${t.declaration ? ` [${t.declaration === 'contract' ? 'declared operation' : 'infrastructure resource'}]` : ''}${t.file ? ` (${t.file})` : ''}${t.editedThisSession ? ' [edited earlier this session]' : ''}${t.callers ? ` — ${t.callers} caller(s)` : ''}`).join('; ')}.`);
+  if (touched.length) lines.push(`Touched: ${touched.map(touchedText).join('; ')}.`);
   for (const c of list<OpenChange>('openChanges')) {
     lines.push(`Open change ${c.change} names ${c.mentions.join(', ')}${c.uncheckedTasks.length ? `; unchecked: ${c.uncheckedTasks.map(t => `"${t}"`).join('; ')}` : ''}.`);
   }
   const tests = list<{ test: string; file: string }>('testsToRun');
-  if (tests.length) lines.push(`Tests to run: ${tests.map(t => (t.test === '*' ? t.file : t.test)).join(', ')}.`);
+  if (tests.length) lines.push(`Tests to run: ${tests.map(testText).join(', ')}.`);
   const facts = list<InScopeFact>('inScope');
   if (facts.length) lines.push(`In scope: ${facts.map(f => `${f.kind} ${f.id}${f.freshness === 'drifted' ? ' (drifted)' : ''}: ${f.text}`).join(' | ')}.`);
   const specs = list<{ domain: string | null; message: string }>('driftedSpecs');

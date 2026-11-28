@@ -74,7 +74,8 @@ const CHECK_MODULES: Record<string, string[]> = {
   '../../core/services/test-run-ledger.js': ['recordEditIntent', 'recordEdits', 'recordShellCommand', 'editsAfterLastRun'],
   '../../core/services/peer-notices.js': ['peerChangeNotices'],
   '../../core/services/mcp-handlers/verify-change.js': ['handleVerifyChange'],
-  '../../core/services/mcp-handlers/handoff.js': ['handleGetHandoffBriefing', 'renderHandoff'],
+  '../../core/services/mcp-handlers/handoff.js': ['handleGetHandoffBriefing', 'renderHandoff', 'handoffPushed'],
+  '../../core/services/lease-tokens.js': ['recentServedFunctions'],
   '../../core/services/subagent-briefing.js': ['queueSubagentTask', 'takeSubagentTask', 'subagentBriefing'],
   '../../core/drift/git-diff.js': ['classifyFile', 'getRepoPrefix'],
   '../../utils/git-exec.js': ['execFileGit'],
@@ -156,6 +157,19 @@ describe('a check that throws is silent', () => {
     }
     const runHook = await loadRunHook();
     await expect(runHook(moment, payload(moment, repo()))).resolves.toEqual(SILENT);
+  });
+
+  it('after-tools: the lease-token reader throws while a pushed symbol line waits for use (round 2)', async () => {
+    const root = repo();
+    const { markPushed, readSession, writeSession } = await import('../../core/services/hook-session.js');
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'prompt-submitted', 'briefing-function', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] });
+    await writeSession(root, 's1', rec);
+    let called = 0;
+    vi.doMock('../../core/services/lease-tokens.js', () => ({ recentServedFunctions: async () => { called++; throw new Error('tokens broke'); } }));
+    const runHook = await loadRunHook();
+    await expect(runHook('after-tools', SHELL(root))).resolves.toEqual(SILENT);
+    expect(called).toBe(1);
   });
 
   it('after-tools for a shell command: the run ledger does not load', async () => {

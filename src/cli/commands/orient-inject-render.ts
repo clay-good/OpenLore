@@ -19,6 +19,7 @@ import { frameServedContent, type ServedContentProvenance } from '../../core/ser
 import { tokenize } from '../../core/analyzer/bm25-tokenizer.js';
 import type { ContextInjectionConfig } from '../../types/index.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import type { PushedKind, PushedRefs } from '../../core/services/hook-session.js';
 
 /** Injection settings with every documented default applied. */
 export interface ResolvedInjectionConfig {
@@ -479,6 +480,9 @@ function take<T>(arr: T[] | undefined, n: number): T[] {
   return (arr ?? []).slice(0, n);
 }
 
+/** A briefing line that names a file or symbol, for the evidence-yield record (change: add-pushed-evidence-yield). */
+export type BriefingPushed = PushedRefs & { kind: PushedKind };
+
 /**
  * Render the full injection block from a lean orient result, hard-capped to the
  * token budget. The header, framing, and task line are mandatory (a small fixed
@@ -491,8 +495,11 @@ function take<T>(arr: T[] | undefined, n: number): T[] {
  * declares its name/file fields as required strings, a partial/forward-incompat
  * result must never leak a literal `undefined`, `[object Object]`, or a stray
  * leading comma into the agent's context.
+ *
+ * When `pushed` is given, each printed line that names a function or files is
+ * appended to it with what it names; a line the budget left out is not.
  */
-export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInjectionConfig): string {
+export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInjectionConfig, pushed?: BriefingPushed[]): string {
   const task = (typeof result.task === 'string' ? result.task : '').replace(/\s+/g, ' ').trim().slice(0, 200);
   const sourceProvenance = result.servedContentProvenance?.relevantFunctions
     ?? result.relevantFunctions?.find(f => f.provenance)?.provenance
@@ -570,6 +577,7 @@ export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInje
   }
 
   const optional: string[] = [];
+  const named = new Map<string, BriefingPushed>();
   const clean = (xs: Array<string | undefined> | undefined, n: number): string[] =>
     (xs ?? []).filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, n);
 
@@ -577,11 +585,19 @@ export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInje
     .filter(f => typeof f?.name === 'string' && typeof f.filePath === 'string');
   if (fns.length > 0) {
     optional.push(`Relevant functions [${sourceProvenance}]:`);
-    for (const f of fns) optional.push(`  • ${f.name} — ${f.filePath}`);
+    for (const f of fns) {
+      const line = `  • ${f.name} — ${f.filePath}`;
+      optional.push(line);
+      named.set(line, { kind: 'briefing-function', files: [f.filePath!], symbols: [{ name: f.name!, file: f.filePath! }] });
+    }
   }
 
   const files = clean(result.relevantFiles, 8);
-  if (files.length > 0) optional.push(`Relevant files [${sourceProvenance}]: ${files.join(', ')}`);
+  if (files.length > 0) {
+    const line = `Relevant files [${sourceProvenance}]: ${files.join(', ')}`;
+    optional.push(line);
+    named.set(line, { kind: 'briefing-files', files });
+  }
 
   // Parse-health boundary — a disclosed lower-bound warning for the surfaced files, so the Pi
   // surface never lets a degraded parse read as genuine absence (change:
@@ -663,6 +679,8 @@ export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInje
     const candidate = frameServedContent(candidateLines.join('\n'), candidateProvenances, 'task-scoped orientation');
     if (estimateTokens(candidate) > cfg.tokenBudget) break;
     lines.push(line);
+    const refs = named.get(line);
+    if (refs && pushed) pushed.push(refs);
   }
   const finalProvenances = lines.some(l => l.startsWith('Spec domains ['))
     ? [...baseProvenances, specProvenance]
