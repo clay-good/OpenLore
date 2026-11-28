@@ -312,6 +312,15 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(commandNamesPath('npx vitest run /r/src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
     expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
     expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/elsewhere')).toBe(false);
+    // A command that changes directory first reads a bare path from elsewhere (round 4).
+    expect(commandNamesPath('cd packages/web && npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('cd /x && npx vitest run ./src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('pushd web; vitest src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('npm --prefix web test -- src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('git -C web log src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(false);
+    expect(commandNamesPath('cd web && npx vitest run /r/src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
+    // A word that only contains "cd" does not.
+    expect(commandNamesPath('abcd src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
   });
 
   it('a parallel hook\'s use survives the merge', async () => {

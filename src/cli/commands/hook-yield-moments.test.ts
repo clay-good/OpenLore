@@ -30,7 +30,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const MOCKED = [
-  '../../core/services/mcp-handlers/handoff.js', '../../core/services/mcp-handlers/verify-change.js',
+  '../../core/services/mcp-handlers/handoff.js', '../../core/services/mcp-handlers/verify-change.js', '../../core/services/mcp-handlers/service-contract.js',
   '../../core/services/mcp-handlers/public-surface.js', '../../core/services/mcp-handlers/test-impact.js',
   '../../core/services/mcp-handlers/utils.js', '../../core/services/test-run-ledger.js', '../../core/drift/git-diff.js',
 ];
@@ -62,12 +62,16 @@ describe('after-compact', () => {
 });
 
 describe('before-stop', () => {
-  function mockStop(prefix: string, surface: { file: string; consumers: string[] }): void {
+  function mockStop(prefix: string, surface: { file: string; consumers: string[] }, contract?: { changed: string; location: string }): void {
     vi.doMock('../../core/services/mcp-handlers/verify-change.js', () => ({ handleVerifyChange: async () => ({ items: [], findings: [] }) }));
     vi.doMock('../../core/drift/git-diff.js', async (orig) => ({
       ...(await orig<typeof import('../../core/drift/git-diff.js')>()),
       getRepoPrefix: async () => prefix,
-      getChangedFiles: async () => ({ files: [{ path: surface.file }] }),
+      getChangedFiles: async () => ({ files: [{ path: surface.file }, ...(contract ? [{ path: contract.changed }] : [])] }),
+    }));
+    // The real handler's shape: the location is root-relative (it reads `join(root, file)`).
+    vi.doMock('../../core/services/mcp-handlers/service-contract.js', () => ({
+      handleCertifyServiceContract: async () => ({ findings: contract ? [{ code: 'contract-breaking', severity: 'error', subject: 'GET /items', discriminator: 'removed', message: 'operation GET /items removed', location: { path: contract.location } }] : [] }),
     }));
     vi.doMock('../../core/services/mcp-handlers/public-surface.js', () => ({
       handleCertifyPublicSurface: async () => ({ breaking: [{ class: 'breaking', name: 'f', file: surface.file, changeKind: 'removed', ruleCodes: ['export-removed'], consumers: surface.consumers.map(file => ({ file })) }] }),
@@ -99,12 +103,16 @@ describe('before-stop', () => {
     ]));
   });
 
-  it('in a monorepo root, records root-relative paths and drops a consumer outside the root (round 3)', async () => {
-    mockStop('packages/app/', { file: 'packages/app/src/f.ts', consumers: ['packages/app/src/g.ts', 'other/x.ts'] });
+  it('in a monorepo root, records root-relative paths for each certificate (rounds 3, 4)', async () => {
+    // public-surface names its file by repository path; its consumers and the service-contract
+    // location are root-relative already.
+    mockStop('packages/app/', { file: 'packages/app/src/f.ts', consumers: ['src/g.ts'] }, { changed: 'packages/app/openapi.yaml', location: 'openapi.yaml' });
     const root = repo();
     const { runHook } = await import('./hook.js');
-    await runHook('before-stop', payload(root));
-    const surface = (await pushed(root)).find(l => l.kind === 'public-surface');
-    expect(surface).toMatchObject({ files: ['src/f.ts', 'src/g.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] });
+    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { systemMessage: string };
+    expect(out.systemMessage).toContain('operation GET /items removed');
+    const lines = await pushed(root);
+    expect(lines.find(l => l.kind === 'public-surface')).toMatchObject({ files: ['src/f.ts', 'src/g.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] });
+    expect(lines.find(l => l.kind === 'service-contract')).toMatchObject({ moment: 'before-stop', files: ['openapi.yaml'] });
   });
 });

@@ -581,8 +581,9 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
   const { getChangedFiles } = await import('../../core/drift/git-diff.js');
   const changed = (await getChangedFiles({ rootPath: root, baseRef, includeUnstaged: true })).files.map(f => f.path);
   const slices: Array<Promise<HookItem[]>> = [];
-  // The certificates name repository paths; the record holds root-relative ones (a monorepo root
-  // below the repository top). A path outside the root names nothing the hooks can see.
+  // The public-surface certificate names its file by repository path; the record holds
+  // root-relative ones (a monorepo root below the repository top). Its consumers and the
+  // service-contract locations are root-relative already.
   const prefix = await repoPrefix(root).catch(() => '');
   const inRoot = (p?: string): string[] => (p && p.startsWith(prefix) && p.length > prefix.length ? [p.slice(prefix.length)] : []);
   if (changed.some(f => PUBLIC_SURFACE_FILE.test(f))) {
@@ -596,7 +597,7 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         check: 'public_surface', file: b.file, severity: 'error', action: 'decide' as const,
         proof: { path: b.file, discriminator: `${b.changeKind}:${b.ruleCodes.join(',')}` },
         // The consumers the line names (at most three) are where it is followed.
-        pushed: { kind: 'public-surface' as const, files: [b.file, ...[...new Set((b.consumers ?? []).map(c => c.file))].slice(0, 3)].flatMap(inRoot), symbols: inRoot(b.file).map(file => ({ name: b.name, file })) },
+        pushed: { kind: 'public-surface' as const, files: [...inRoot(b.file), ...[...new Set((b.consumers ?? []).map(c => c.file))].slice(0, 3)], symbols: inRoot(b.file).map(file => ({ name: b.name, file })) },
         text: sanitizeForTerminal(`exported ${b.name} (${b.file}) ${b.changeKind.replace(/-/g, ' ')}: breaks ${b.ruleCodes.join(', ')}; ${consumersText(b.consumers)}`),
         next: 'update the consumers or keep the export compatible',
       }));
@@ -612,7 +613,7 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         key: `service-contract:${f.subject}:${f.discriminator ?? ''}`, code: f.code, subject: f.subject,
         check: 'service_contract', file: f.location?.path, severity: f.severity === 'error' ? 'error' : 'warning', action: 'decide' as const,
         proof: { path: f.location?.path, discriminator: f.discriminator },
-        ...(inRoot(f.location?.path).length ? { pushed: { kind: 'service-contract' as const, files: inRoot(f.location?.path) } } : {}),
+        ...(f.location?.path ? { pushed: { kind: 'service-contract' as const, files: [f.location.path] } } : {}),
         text: sanitizeForTerminal(`${f.subject}: ${f.message}`),
         next: 'update the callers or keep the contract compatible',
       }));

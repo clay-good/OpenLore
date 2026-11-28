@@ -228,6 +228,9 @@ export function commandNamesPath(text: string, path: string, root?: string, cwd?
 
 /** Command text read for test paths: test commands are short; a long heredoc is cut here. */
 const MAX_COMMAND_CHARS = 64 * 1024;
+/** A command that runs from another directory than the one the hook was given. */
+const CHANGES_DIRECTORY = /(?:^|[\s;&|(`])(?:cd|pushd|chdir)(?:\s|$)|\s(?:-C|--prefix|--root|--dir|--cwd|--cd|--chdir|--project|--workspace)(?:[\s=]|$)/;
+
 /** Time one command event may spend looking for test paths. */
 const COMMAND_SCAN_MS = 200;
 /** Occurrences of one path read in a command: a real command names a test a few times at most. */
@@ -239,7 +242,9 @@ function namesPath(t: string, path: string, root?: string, cwd?: string): boolea
   const bound = (s: string, i: number) => i <= 0 || !/[\w./~@-]/.test(s[i - 1]);
   const whole = (s: string, p: string, i: number) => !/[\w./-]/.test(s[i + p.length] ?? '');
   // A bare or `./` path is read from the command's working directory: the root, or a folder in it.
-  let bare: string | undefined = path;
+  // A command that changes directory first (`cd`, `pushd`, `-C`, `--prefix`) reads it from
+  // elsewhere: only the absolute path counts then.
+  let bare: string | undefined = CHANGES_DIRECTORY.test(t) ? undefined : path;
   if (root && cwd && slash(cwd) !== slash(root)) {
     const r = slash(root);
     const c = slash(cwd);
