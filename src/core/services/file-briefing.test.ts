@@ -21,7 +21,7 @@ async function fixture(): Promise<string> {
   await buildBriefingFixture(root);
   return root;
 }
-afterAll(() => { for (const d of dirs) removeFixture(d); });
+afterAll(() => { for (const d of dirs) removeFixture(d); }, 120_000);
 
 /** The briefing of an indexed repository (undefined only when the index cannot be read). */
 async function renderFileBriefing(...a: Parameters<typeof render>): Promise<FileBriefingLine[]> {

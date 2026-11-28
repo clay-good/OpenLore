@@ -140,7 +140,6 @@ export async function buildBriefingFixture(dir: string): Promise<void> {
  * with an open handle (EPERM). Deletion is not under test, so it is retried, then left to the OS.
  */
 export function removeFixture(dir: string): void {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); return; } catch { /* handle still open */ }
-  }
+  // Bounded: a suite removes many fixtures, and a hook has a time limit.
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* handle still open: the OS clears the temp folder */ }
 }
