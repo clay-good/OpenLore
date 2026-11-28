@@ -6,7 +6,7 @@
  * already been told, and the commit it started from.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, unlinkSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
@@ -33,8 +33,16 @@ const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+)$/
  * real directory, never a symlink. An absent component is plain: the atomic writer creates it.
  */
 function recordDirIsPlain(root: string): boolean {
+  return plainDirs(root, [OPENLORE_DIR, 'session-ledger', 'hook-delivered']);
+}
+
+/**
+ * True when each directory `parts` names under `root` (in order) is absent or a real directory,
+ * never a symlink: a repository can commit one, and a write through it lands outside the repository.
+ */
+export function plainDirs(root: string, parts: readonly string[]): boolean {
   let dir = root;
-  for (const part of [OPENLORE_DIR, 'session-ledger', 'hook-delivered']) {
+  for (const part of parts) {
     dir = join(dir, part);
     try {
       const st = lstatSync(dir);
@@ -129,10 +137,41 @@ export function markBriefed(rec: SessionRecord, file: string): void {
   if (!rec.briefed.includes(file)) rec.briefed.push(file);
 }
 
+/**
+ * A small regular file's text, or undefined: a symlink (the last component), a FIFO, a device, or a
+ * file over `maxBytes` is not read. Hooks run on every read, in repositories that may be hostile:
+ * a committed `config.json -> /dev/zero` must not hang one.
+ */
+export function readSmallRegularFile(path: string, maxBytes: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return undefined;
+    const buf = Buffer.alloc(st.size);
+    let read = 0;
+    while (read < st.size) {
+      const n = readSync(fd, buf, read, st.size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.subarray(0, read).toString('utf-8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+/** Largest `.openlore/config.json` the off switch reads. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
 /** Whether `hooks.<moment>` is turned off in `.openlore/config.json` (an unreadable config is "on"). */
 export function momentDisabled(root: string, moment: string): boolean {
   try {
-    const cfg = JSON.parse(readFileSync(join(root, OPENLORE_DIR, 'config.json'), 'utf-8')) as { hooks?: Record<string, unknown> };
+    const text = readSmallRegularFile(join(root, OPENLORE_DIR, 'config.json'), MAX_CONFIG_BYTES);
+    if (text === undefined) return false;
+    const cfg = JSON.parse(text) as { hooks?: Record<string, unknown> };
     return cfg?.hooks?.[moment] === false;
   } catch {
     return false;

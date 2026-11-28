@@ -456,3 +456,17 @@ describe('a read follows only lines pushed before it began (change: add-first-to
     expect(wasBriefed(back, long) && wasBriefed(back, 'src\\odd.ts')).toBe(true);
   });
 });
+
+describe.skipIf(process.platform === 'win32')('the off switch never hangs on a hostile config (review round 2)', () => {
+  it('a config.json that is a symlink to a device is not read: the moment is on, at once', async () => {
+    const { symlinkSync, mkdirSync: mk } = await import('node:fs');
+    const { momentDisabled, readSmallRegularFile } = await import('./hook-session.js');
+    const root = fresh();
+    mk(join(root, '.openlore'), { recursive: true });
+    symlinkSync('/dev/zero', join(root, '.openlore', 'config.json'));
+    const t = Date.now();
+    expect(momentDisabled(root, 'after-read')).toBe(false);
+    expect(readSmallRegularFile(join(root, '.openlore', 'config.json'), 1024)).toBeUndefined();
+    expect(Date.now() - t).toBeLessThan(1_000);
+  });
+});

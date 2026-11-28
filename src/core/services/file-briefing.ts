@@ -21,12 +21,12 @@
  * Read-only, local, no LLM.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
 import type { CallEdge, EdgeConfidence, FunctionNode } from '../analyzer/call-graph-types.js';
 import { isTestFile } from '../analyzer/test-file.js';
-import type { PushedKind, PushedRefs } from './hook-session.js';
+import { readSmallRegularFile, type PushedKind, type PushedRefs } from './hook-session.js';
 import type { EdgeStore } from './edge-store.js';
 
 export type FileBriefingMoment = 'after-read' | 'before-edit';
@@ -96,11 +96,28 @@ function fitted(candidates: readonly string[]): string {
   return candidates.find(c => c.length <= MAX_LINE_CHARS) ?? candidates[candidates.length - 1];
 }
 
-/** A short, screened quote of repository text (a decision title, a memory's content). */
+/**
+ * A short, screened quote of repository text (a decision title, a memory's content), as a JSON
+ * string: a quote mark inside it is escaped, so it cannot close the quote and write the line's own
+ * words.
+ */
 function quote(text: string, emittedText: (t: string) => string, max = 70): string {
   const clean = emittedText(text.slice(0, 600)).replace(/\s+/g, ' ').trim();
-  return `"${clean.length > max ? `${clean.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : clean}"`;
+  return JSON.stringify(clean.length > max ? `${clean.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : clean);
 }
+
+/**
+ * A repository-controlled name (a path, a symbol, a package directory) printed as it is only when it
+ * is one short token of printable ASCII that the screen leaves unchanged. A name with spaces or other
+ * text could carry prose into the line as if it were OpenLore's own fact: such a name is not printed
+ * (it is still counted).
+ */
+const SAFE_NAME = /^[\x21-\x7e]{1,200}$/;
+function safeName(name: string, emittedText: (t: string) => string): string | undefined {
+  return SAFE_NAME.test(name) && emittedText(name) === name ? name : undefined;
+}
+/** A route path is printed only when it is a URL path: `/`, then URL characters, no spaces. */
+const URL_PATH = /^\/[\x21-\x7e]{0,199}$/;
 
 /** The sha256 of a regular file's bytes (the index's file hash), or undefined when it cannot be read. */
 function currentHash(abs: string): string | undefined {
@@ -143,9 +160,9 @@ const MAX_GENERATION_BYTES = 1024 * 1024;
  */
 function fullBuildAt(root: string): number | undefined {
   try {
-    const path = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'generation.json');
-    if (statSync(path).size > MAX_GENERATION_BYTES) return undefined;
-    const at = Date.parse((JSON.parse(readFileSync(path, 'utf-8')) as { publishedAt?: unknown }).publishedAt as string);
+    const text = readSmallRegularFile(join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'generation.json'), MAX_GENERATION_BYTES);
+    if (text === undefined) return undefined;
+    const at = Date.parse((JSON.parse(text) as { publishedAt?: unknown }).publishedAt as string);
     return Number.isFinite(at) ? at : undefined;
   } catch {
     return undefined;
@@ -254,7 +271,8 @@ function callersFromOtherFiles(store: { getCallersForIds(ids: string[]): CallEdg
     const node = own.get(e.calleeId);
     if (!node) continue;
     const from = fileOf(e.callerId);
-    if (!from || from === file || isTestFile(from)) continue;
+    // A caller path that is not repository-relative came from a supplied index, not this repository.
+    if (!from || from === file || isTestFile(from) || posix.isAbsolute(from) || /^[A-Za-z]:/.test(from) || from.split('/').includes('..')) continue;
     const entry = by.get(node.id) ?? { node, callers: new Map() };
     entry.callers.set(e.callerId, from);
     by.set(node.id, entry);
@@ -271,14 +289,18 @@ function rankedFiles(callers: ReadonlyMap<string, string>): string[] {
 
 function callersLine(file: string, symbols: readonly SymbolCallers[], emittedText: (t: string) => string): FileBriefingLine | undefined {
   if (!symbols.length) return undefined;
+  // Only symbols and files whose names can be printed as they are (see `safeName`).
+  const named = symbols.filter(s => safeName(symbolName(s.node), emittedText));
+  if (!named.length) return undefined;
+  const printable = (s: SymbolCallers) => rankedFiles(s.callers).filter(f => safeName(f, emittedText));
   const build = (k: number, f: number) => {
-    const shown = symbols.slice(0, k);
+    const shown = named.slice(0, k);
     const parts = shown.map(s => {
       const files = rankedFiles(s.callers);
-      const listed = files.slice(0, f);
+      const listed = printable(s).slice(0, f);
       const more = files.length - listed.length;
-      const list = listed.length ? ` (${listed.map(emittedText).join(', ')}${more ? `, ${more} more` : ''})` : '';
-      return `${emittedText(symbolName(s.node))}: ${plural(s.callers.size, 'calling function')} in ${plural(files.length, 'file')}${list}`;
+      const list = listed.length ? ` (${listed.join(', ')}${more ? `, ${more} more` : ''})` : '';
+      return `${symbolName(s.node)}: ${plural(s.callers.size, 'calling function')} in ${plural(files.length, 'file')}${list}`;
     });
     const rest = symbols.length - shown.length;
     return {
@@ -287,14 +309,14 @@ function callersLine(file: string, symbols: readonly SymbolCallers[], emittedTex
     };
   };
   const tries = [];
-  for (let k = Math.min(MAX_SYMBOLS, symbols.length); k >= 1; k--) for (let f = MAX_CALLER_FILES; f >= 0; f--) tries.push(build(k, f));
+  for (let k = Math.min(MAX_SYMBOLS, named.length); k >= 1; k--) for (let f = MAX_CALLER_FILES; f >= 0; f--) tries.push(build(k, f));
   const text = fitted(tries.map(t => t.text));
   const pick = tries.find(t => t.text === text)!;
-  const named = pick.shown.flatMap(s => rankedFiles(s.callers).slice(0, pick.f));
+  const listedFiles = pick.shown.flatMap(s => printable(s).slice(0, pick.f));
   return {
     kind: 'callers',
     text,
-    pushed: { kind: 'first-touch-callers', files: [...new Set(named)], symbols: pick.shown.map(s => ({ name: s.node.name, file })) },
+    pushed: { kind: 'first-touch-callers', files: [...new Set(listedFiles)], symbols: pick.shown.map(s => ({ name: s.node.name, file })) },
   };
 }
 
@@ -348,10 +370,13 @@ async function governanceLines(root: string, file: string, emittedText: (t: stri
         if (checked(anchors)) fresh.push({ kind: 'decision', id: d.id, text: d.title, anchors });
         else withheld++;
       }
+      const claimMemo = new Map<string, Promise<import('./mcp-handlers/memory-claims.js').ClaimCheck>>();
       for (const m of memories) {
         if (!here(m.anchors)) continue;
-        const claimsHold = !m.claims?.length || (await checkClaims(root, m.claims)).every(c => c.verdict === 'evidence-holds');
-        if (checked(m.anchors) && claimsHold && !staleRefsInText(m.content, retirement).length) fresh.push({ kind: 'memory', id: m.id, text: m.content, anchors: m.anchors });
+        // The cheap checks first: a claim is checked only for a memory that could be served.
+        const servable = checked(m.anchors) && !staleRefsInText(m.content, retirement).length
+          && (!m.claims?.length || (await checkClaims(root, m.claims, claimMemo)).every(c => c.verdict === 'evidence-holds'));
+        if (servable) fresh.push({ kind: 'memory', id: m.id, text: m.content, anchors: m.anchors });
         else withheld++;
       }
       // Two records on one symbol are flagged by recall, never served as if they agreed.
@@ -364,7 +389,7 @@ async function governanceLines(root: string, file: string, emittedText: (t: stri
     if (fresh.length) {
       const build = (k: number, q: number) => {
         const more = fresh.length - k;
-        const items = fresh.slice(0, k).map(f => `${f.kind} ${emittedText(f.id)}${q ? ` ${quote(f.text, emittedText, q)}` : ''}`);
+        const items = fresh.slice(0, k).map(f => `${f.kind} ${safeName(f.id, emittedText) ?? '(id not shown)'}${q ? ` ${quote(f.text, emittedText, q)}` : ''}`);
         return `Anchored to this file: ${items.join('; ')}${more > 0 ? `; ${more} more` : ''}. Proof: their anchors, checked fresh against the current text.`;
       };
       const tries: string[] = [];
@@ -411,13 +436,17 @@ function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string
   if (!routes.length) return undefined;
   const nodes = store.getNodesForFile(routes[0].file).filter(n => !n.isExternal);
   const simple = (r: Route) => r.handler.split('.').pop() ?? '';
-  const parts = routes.slice(0, MAX_ROUTES).map(r => {
-    const op = `${r.method.toUpperCase()} ${emittedText(r.path)}`;
+  // A route whose path is not a URL path (free text a router accepts) is not printed: it is counted.
+  const printable = routes.filter(r => URL_PATH.test(r.path) && emittedText(r.path) === r.path && /^[A-Za-z]{1,10}$/.test(r.method));
+  const hidden = routes.length - printable.length;
+  if (!printable.length) return undefined;
+  const parts = printable.slice(0, MAX_ROUTES).map(r => {
+    const op = `${r.method.toUpperCase()} ${r.path}`;
     const name = simple(r);
     const handlers = name ? nodes.filter(n => n.name === name) : [];
     // The http_endpoint edges point at the handler node; an inline or ambiguous handler has none to count.
     if (handlers.length !== 1) return `${op} (its handler is not one indexed function in this file: HTTP callers not assessed)`;
-    const h = emittedText(handlers[0].name);
+    const h = safeName(handlers[0].name, emittedText) ?? 'its handler';
     const shared = inventory.filter(x => simple(x) === name).length;
     if (shared > 1) return `${op} (${h}, which serves ${shared} routes: HTTP callers not assessed per route)`;
     const sites = store.getCallers(handlers[0].id).filter(e => e.confidence === 'http_endpoint');
@@ -426,7 +455,7 @@ function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string
     return `${op} (${h}: ${plural(sites.length, 'indexed HTTP call site')} in ${plural(files.size, 'file')} ${sites.length === 1 ? 'reaches' : 'reach'} it)`;
   });
   const build = (k: number) => {
-    const more = routes.length - k;
+    const more = printable.length - k + hidden;
     return `Serves ${parts.slice(0, k).join('; ')}${more > 0 ? `; ${plural(more, 'more route')}` : ''}. Proof: the route inventory and HTTP call edges; calls outside named functions or this repository are not counted.`;
   };
   return { kind: 'routes', text: fitted(parts.map((_, i) => build(parts.length - i))) };
@@ -436,13 +465,16 @@ function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string
 function packageOf(root: string, file: string, cache: Map<string, string | null>): string | null {
   const chain: string[] = [];
   let found: string | null = null;
+  // Only a repository-relative path is walked (an absolute or `..` path from a supplied index is not
+  // this repository's), and the walk ends at the top whatever the path.
+  if (posix.isAbsolute(file) || /^[A-Za-z]:/.test(file) || file.split('/').includes('..')) return null;
   for (let d = posix.dirname(file); ; d = posix.dirname(d)) {
-    const key = d === '.' ? '' : d;
+    const key = d === '.' || d === '/' ? '' : d;
     const known = cache.get(key);
     if (known !== undefined) { found = known; break; }
     chain.push(key);
     if (existsSync(join(root, key, 'package.json'))) { found = key; break; }
-    if (key === '') break;
+    if (key === '' || posix.dirname(d) === d) break;
   }
   for (const k of chain) cache.set(k, found);
   return found;
@@ -453,7 +485,7 @@ function packagesLine(root: string, file: string, symbols: readonly SymbolCaller
   const cache = new Map<string, string | null>();
   const own = packageOf(root, file, cache);
   if (own === null) return undefined;
-  const used = symbols.map(s => {
+  const used = symbols.filter(s => safeName(symbolName(s.node), emittedText)).map(s => {
     const files = new Set<string>();
     const pkgs = new Set<string>();
     for (const f of s.callers.values()) {
@@ -469,8 +501,9 @@ function packagesLine(root: string, file: string, symbols: readonly SymbolCaller
     const shown = used.slice(0, k);
     const parts = shown.map(u => {
       const pkgs = [...u.pkgs].sort(cmp);
-      const list = n ? ` (${pkgs.slice(0, n).map(p => emittedText(p || '.')).join(', ')}${pkgs.length > n ? `, ${pkgs.length - n} more` : ''})` : '';
-      return `${emittedText(symbolName(u.s.node))}: ${plural(u.files.size, 'file')} in ${plural(pkgs.length, 'package')}${list}`;
+      const names = pkgs.map(p => safeName(p || '.', emittedText)).filter((p): p is string => !!p).slice(0, n);
+      const list = names.length ? ` (${names.join(', ')}${pkgs.length > names.length ? `, ${pkgs.length - names.length} more` : ''})` : '';
+      return `${symbolName(u.s.node)}: ${plural(u.files.size, 'file')} in ${plural(pkgs.length, 'package')}${list}`;
     });
     const rest = used.length - shown.length;
     return { shown, text: `Used from other packages: ${parts.join('; ')}${rest ? `; ${plural(rest, 'more symbol')}` : ''}. ${CALL_PROOF} A package is the nearest package.json.` };
@@ -524,10 +557,10 @@ async function testsLine(root: string, file: string, builtAt: number, emittedTex
   const gap = [...gaps][0];
   if (asserting.size) {
     const files = [...asserting].sort(cmp);
-    const listed = files.slice(0, MAX_TEST_FILES);
+    const listed = files.filter(f => safeName(f, emittedText)).slice(0, MAX_TEST_FILES);
     return {
       kind: 'tests',
-      text: `Tests that assert on its symbols: ${listed.map(emittedText).join(', ')}${files.length > listed.length ? `, ${files.length - listed.length} more` : ''}${gap ? ` (more may exist: ${gap})` : ''}. Proof: asserts-on test evidence.`,
+      text: `Tests that assert on its symbols: ${listed.length ? listed.join(', ') : `${plural(files.length, 'file')} (names not shown)`}${listed.length && files.length > listed.length ? `, ${files.length - listed.length} more` : ''}${gap ? ` (more may exist: ${gap})` : ''}. Proof: asserts-on test evidence.`,
       pushed: { kind: 'first-touch-tests', tests: listed },
     };
   }
