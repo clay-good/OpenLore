@@ -10,8 +10,9 @@
  * Windows, where the design records latency and does not assert it.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -31,6 +32,8 @@ const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYS
 /** The confirmed whole-process p95 targets (design section 2, measured 2026-11-14). */
 const TARGET_MS = {
   'prompt-submitted': 1_000,
+  // Change add-first-touch-file-briefing: the first read of a file in a session (its briefing).
+  'after-read (first touch)': 1_200,
   'before-edit': 800,
   'after-tools (edit)': 1_500,
   'after-tools (shell)': 600,
@@ -61,6 +64,8 @@ function run(moment: Moment, session: string): Promise<unknown> {
   switch (moment) {
     case 'prompt-submitted':
       return withLoggerOptions({ quiet: true }, () => buildInjection(root, 'change how f0_3 computes its base value and update its callers'));
+    case 'after-read (first touch)':
+      return runHook('after-read', JSON.stringify({ ...base, tool_name: 'Read', tool_input: { file_path: join(root, fixtureFile(2)) }, tool_response: {} }));
     case 'before-edit':
       return runHook('before-edit', JSON.stringify({ ...base, tool_name: 'Edit', tool_input: { file_path: file, old_string: 'export function f0_0', new_string: 'export function f0_0x' } }));
     case 'after-tools (edit)':
@@ -81,6 +86,9 @@ describe.skipIf(process.platform === 'win32')('hook latency on the fixed fixture
   it('the fixture index is built and used (the budgets time real work)', async () => {
     const block = await run('prompt-submitted', 'latency-probe') as string;
     expect(block).toContain('f0_3');
+    // The first-touch budget times a briefing that is printed, not an empty one.
+    const read = await run('after-read (first touch)', 'latency-probe-read') as { stdout: string };
+    expect(read.stdout).toContain('Callers in other files: f2_0');
   }, 60_000);
 
   for (const moment of Object.keys(TARGET_MS) as Moment[]) {
@@ -95,4 +103,32 @@ describe.skipIf(process.platform === 'win32')('hook latency on the fixed fixture
       expect(p95(times), `${moment} p95 ${p95(times).toFixed(0)} ms, budget ${budget.toFixed(0)} ms`).toBeLessThanOrEqual(budget);
     }, 120_000);
   }
+});
+
+/**
+ * A repeat read, as the harness runs it: the built fast entry (`dist/cli/hook-read.js`) as a whole
+ * process, which settles before the CLI loads (change: add-first-touch-file-briefing, task 2.1).
+ * Target: p95 ≤ 150 ms, times the multiplier.
+ */
+const REPEAT_TOUCH_MS = 150;
+const BUILT_ENTRY = fileURLToPath(new URL('../../../dist/cli/hook-read.js', import.meta.url));
+
+describe.skipIf(process.platform === 'win32')('after-read repeat touch, whole process (p95)', () => {
+  it('stays within its budget and prints nothing', async () => {
+    expect(existsSync(BUILT_ENTRY), 'run `npm run build` first: this budget times the built entry').toBe(true);
+    const sid = 'latency-repeat';
+    const input = JSON.stringify({ session_id: sid, cwd: root, tool_name: 'Read', tool_input: { file_path: join(root, fixtureFile(2)) }, tool_response: {} });
+    const first = await runHook('after-read', input);
+    expect(first.stdout).toContain('Callers in other files'); // briefed once: every run below is a repeat
+    const times: number[] = [];
+    for (let k = 0; k < WARMUP + RUNS; k++) {
+      const t = performance.now();
+      const r = spawnSync(process.execPath, [BUILT_ENTRY, 'hook', 'after-read'], { cwd: root, input, encoding: 'utf8' });
+      const ms = performance.now() - t;
+      expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
+      if (k >= WARMUP) times.push(ms);
+    }
+    const budget = REPEAT_TOUCH_MS * MULTIPLIER;
+    expect(p95(times), `repeat touch p95 ${p95(times).toFixed(0)} ms, budget ${budget.toFixed(0)} ms`).toBeLessThanOrEqual(budget);
+  }, 120_000);
 });

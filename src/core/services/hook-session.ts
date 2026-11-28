@@ -12,7 +12,7 @@ import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 
 /** The moments `openlore hook <moment>` serves. */
-export const HOOK_MOMENTS = ['before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
+export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
 export type HookMoment = typeof HOOK_MOMENTS[number];
 
 /** Every agent-loop moment: the prompt-submitted moment (`openlore orient --inject`) and the hook moments. */
@@ -99,7 +99,37 @@ export function findingIdentity(code: string, subject: string, proof: FindingPro
  * Per harness session: the facts already delivered (`keys`, still written so an older CLI reads
  * the record), the findings shown with their identity, and the commit the session started from.
  */
-export interface SessionRecord { keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string; pushed?: Record<string, PushedLine> }
+export interface SessionRecord {
+  keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string; pushed?: Record<string, PushedLine>;
+  /** When the session's first hook wrote this record (change: add-first-touch-file-briefing). */
+  startedAt?: string;
+  /** Root-relative files given their first-touch briefing this session, oldest first. */
+  briefed?: string[];
+}
+
+/** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
+const MAX_BRIEFED = 2000;
+
+/** Whether `file` (root-relative) had its first-touch briefing in this session. */
+export function wasBriefed(rec: SessionRecord, file: string): boolean {
+  return rec.briefed?.includes(file) === true;
+}
+
+/** Record that `file` had its first-touch briefing (shown or empty). */
+export function markBriefed(rec: SessionRecord, file: string): void {
+  rec.briefed ??= [];
+  if (!rec.briefed.includes(file)) rec.briefed.push(file);
+}
+
+/** Whether `hooks.<moment>` is turned off in `.openlore/config.json` (an unreadable config is "on"). */
+export function momentDisabled(root: string, moment: string): boolean {
+  try {
+    const cfg = JSON.parse(readFileSync(join(root, OPENLORE_DIR, 'config.json'), 'utf-8')) as { hooks?: Record<string, unknown> };
+    return cfg?.hooks?.[moment] === false;
+  } catch {
+    return false;
+  }
+}
 
 const MAX_FINDINGS = 2000;
 
@@ -117,6 +147,8 @@ export const PUSHED_KINDS = [
   'test-evidence', 'public-surface', 'service-contract', 'test-runs',
   // The handoff briefing (after-compact).
   'handoff-touched', 'handoff-tests',
+  // The first-touch briefing (after-read, before-edit): caller files, and asserting test files.
+  'first-touch-callers', 'first-touch-tests',
 ] as const;
 export type PushedKind = typeof PUSHED_KINDS[number];
 
@@ -169,8 +201,8 @@ const MAX_REF_CHARS = 512;
 const PUSHED_ID = /^[0-9a-f]{16}$/;
 
 const refPath = (p: string) => p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-const refList = (xs: unknown): string[] => (Array.isArray(xs) ? xs : [])
-  .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_REF_CHARS).map(refPath).slice(0, MAX_REFS);
+const refList = (xs: unknown, max = MAX_REFS): string[] => (Array.isArray(xs) ? xs : [])
+  .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_REF_CHARS).map(refPath).slice(0, max);
 const symbolList = (xs: unknown): Array<{ name: string; file: string }> => (Array.isArray(xs) ? xs : [])
   .filter((x): x is { name: string; file: string } => !!x && typeof x === 'object'
     && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { file?: unknown }).file === 'string'
@@ -381,11 +413,15 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
     const keys = Array.isArray(v) ? v : Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
     const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
     const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
+    const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
+    const briefed = Array.isArray(v) ? [] : refList((v as { briefed?: unknown }).briefed, Number.POSITIVE_INFINITY).slice(-MAX_BRIEFED);
     return {
       keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
       findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
       ...(typeof head === 'string' && /^[0-9a-f]{40,64}$/.test(head) ? { startHead: head } : {}),
       ...(Object.keys(pushed).length ? { pushed } : {}),
+      ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
+      ...(briefed.length ? { briefed } : {}),
     };
   } catch {
     return { keys: new Set(), findings: {} };
@@ -468,9 +504,13 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       pushed[id] = merged;
     }
     const pushedKept = Object.entries(pushed).slice(-MAX_PUSHED);
+    // Briefed files: the union, in first-briefed order (the older record's first).
+    const briefed = [...new Set([...(now.briefed ?? []), ...(rec.briefed ?? [])])].slice(-MAX_BRIEFED);
     await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
       startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept),
       ...(pushedKept.length ? { pushed: Object.fromEntries(pushedKept) } : {}),
+      startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
+      ...(briefed.length ? { briefed } : {}),
     }));
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {

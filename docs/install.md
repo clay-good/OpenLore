@@ -362,14 +362,15 @@ management turn, an empty prompt) prints nothing, apart from the once-per-sessio
 
 ## Agent-loop hooks
 
-In a repository install, `openlore install` also wires six moments of the agent loop into
+In a repository install, `openlore install` also wires seven moments of the agent loop into
 `.claude/settings.json`, so the agent gets OpenLore's receipts without calling a tool. Each runs
 `openlore hook <moment>`, reads the hook payload, and prints at most one short receipt as the
 event's `additionalContext` — or nothing, when there is nothing new.
 
 | Moment | Claude Code event | What the agent is told |
 |--------|-------------------|------------------------|
-| `before-edit` | `PreToolUse` on `Edit\|Write\|MultiEdit\|NotebookEdit` | the target is a generated file (its source and regenerate command), vendored code, or a lockfile; an import or symbol the pending `Write`/`Edit`/`MultiEdit` text would add that does not resolve ([phantom references](phantom-references.md), graded in memory before the write) |
+| `after-read` | `PostToolUse` on `Read` (repository install only) | the first time in a session the agent reads a file: at most six lines from the index, each with its proof — the symbols with the most callers in other files (resolved call edges only), the accepted decisions and memories anchored to it whose anchors are fresh (drifted or orphaned ones are only counted), its HTTP routes with their indexed in-repo callers, and its symbols used from other packages. A file that changed since the index was built gets a line saying so and only the decision and memory lines. A symbol an OpenLore tool already served this session is left out. A repeat read prints nothing and does not load the CLI: a small entry beside it reads only the session record |
+| `before-edit` | `PreToolUse` on `Edit\|Write\|MultiEdit\|NotebookEdit` | for a file not read or edited before in the session, the same first-touch briefing as `after-read`, plus the test files that assert on its symbols (or that none does); the target is a generated file (its source and regenerate command), vendored code, or a lockfile; an import or symbol the pending `Write`/`Edit`/`MultiEdit` text would add that does not resolve ([phantom references](phantom-references.md), graded in memory before the write) |
 | `after-tools` | `PostToolUse`, same tools and `Bash`; `PostToolUseFailure` on `Bash` (a failing command) | a shell command is counted, and a test run is recorded (below); an edit is recorded for the [session ledger](session-ledger.md), which can then name background changes; new ledger facts; for the edited file: [check weakening](check-weakening.md), [phantom references](phantom-references.md), and [generated files](generated-files.md); a live peer on the [board](mcp-tools.md) that changed a symbol this worktree declared reading (`declare_footprint` `readSet`) or that `orient`/`recall` served here in the last 30 minutes |
 | `before-stop` | `Stop` | the `verify_change` receipt for the session's diff, the certificates below, and the symbols edited after the last test run with the tests that reach them, shown to **you** (a `systemMessage`): context for the agent at `Stop` would make it keep working |
 | `after-compact` | `SessionStart` (matcher `compact`) | the [handoff briefing](mcp-tools.md) of the in-flight change, so the agent resumes from computed state, not only the compaction summary (stated after every compaction) |
@@ -482,6 +483,8 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   secrets redacted before a command is stored. Other shell commands are only counted, and print
   nothing.
 - **Turning one off:** `"hooks": { "before-edit": false }` in `.openlore/config.json`.
+  `"hooks": { "after-read": false }` turns the first-touch briefing off at both moments.
+  Only the `Read` tool is a read: a `cat` in a shell or a `Grep` is not.
   `openlore status` lists the wired moments and marks the ones turned off.
 - A `Write` payload over 8 MB is not read; the hook prints nothing for it.
 - Uninstall removes only these groups (each carries `_openloreHook: <moment>`); your own hooks, and

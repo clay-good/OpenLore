@@ -55,6 +55,7 @@ function repo(): string {
 function payload(moment: Moment, root: string, editTarget = 'gen/order.pb.go'): string {
   const base = { session_id: 's1', cwd: root };
   switch (moment) {
+    case 'after-read': return JSON.stringify({ ...base, tool_name: 'Read', tool_input: { file_path: join(root, 'src/f.ts') }, tool_response: {} });
     case 'before-edit': return JSON.stringify({ ...base, tool_name: 'Edit', tool_input: { file_path: join(root, editTarget), old_string: 'package gen', new_string: 'package gen2' } });
     case 'after-tools': return JSON.stringify({ ...base, tool_name: 'Edit', tool_input: { file_path: join(root, 'src/f.test.ts') }, tool_response: {} });
     case 'before-stop': return JSON.stringify({ ...base, stop_hook_active: false });
@@ -76,6 +77,7 @@ const CHECK_MODULES: Record<string, string[]> = {
   '../../core/services/mcp-handlers/verify-change.js': ['handleVerifyChange'],
   '../../core/services/mcp-handlers/handoff.js': ['handleGetHandoffBriefing', 'renderHandoff', 'handoffPushed'],
   '../../core/services/lease-tokens.js': ['recentServedFunctions'],
+  '../../core/services/file-briefing.js': ['renderFileBriefing'],
   '../../core/services/subagent-briefing.js': ['queueSubagentTask', 'takeSubagentTask', 'subagentBriefing'],
   '../../core/drift/git-diff.js': ['classifyFile', 'getRepoPrefix'],
   '../../utils/git-exec.js': ['execFileGit'],
@@ -91,6 +93,11 @@ function mockHandoffWithABriefing(): void {
   vi.doMock('../../core/services/mcp-handlers/handoff.js', () => ({
     handleGetHandoffBriefing: async () => ({}),
     renderHandoff: () => '[openlore handoff] one change in flight',
+  }));
+}
+function mockFileBriefing(): void {
+  vi.doMock('../../core/services/file-briefing.js', () => ({
+    renderFileBriefing: async () => [{ kind: 'callers', text: 'Callers in other files: f: 1 calling function in 1 file (src/g.ts).' }],
   }));
 }
 function mockSubagentBriefing(): void {
@@ -113,15 +120,16 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-const MOMENTS: Moment[] = ['before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'];
+const MOMENTS: Moment[] = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'];
 /** The moments that print a receipt for the payloads above when their checks work. */
-const SPEAKING: Moment[] = ['before-edit', 'after-tools', 'before-stop', 'after-compact', 'subagent-start'];
+const SPEAKING: Moment[] = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'subagent-start'];
 
 describe('control: the payloads make each moment speak when its checks work', () => {
   it.each(SPEAKING)('%s prints a receipt', async (moment) => {
     mockVerifyChangeWithAFinding();
     mockHandoffWithABriefing();
     mockSubagentBriefing();
+    mockFileBriefing();
     const runHook = await loadRunHook();
     const r = await runHook(moment, payload(moment, repo()));
     expect(r.exitCode).toBe(0);
@@ -192,6 +200,9 @@ describe('a time limit of 1 ms is silent', () => {
       takeSubagentTask: async () => 'rename f',
       subagentBriefing: () => new Promise(r => setTimeout(() => r('[openlore subagent] late'), 200)),
     }));
+    vi.doMock('../../core/services/file-briefing.js', () => ({
+      renderFileBriefing: () => new Promise(r => setTimeout(() => r([{ kind: 'callers', text: 'late' }]), 200)),
+    }));
     const runHook = await loadRunHook();
     await expect(runHook(moment, payload(moment, repo()), { timeoutMs: 1 })).resolves.toEqual(SILENT);
   });
@@ -205,6 +216,7 @@ describe('a check that fails after the time limit', () => {
     vi.doMock('../../core/services/subagent-briefing.js', () => ({ queueSubagentTask: late, takeSubagentTask: async () => 'p', subagentBriefing: late }));
     vi.doMock('../../core/services/generated-file-guard.js', () => ({ classifyGeneratedFiles: late, emittedText: (t: string) => t }));
     vi.doMock('../../core/services/session-ledger.js', () => ({ recordAgentEdit: () => undefined, readLiveLedger: () => ({}) }));
+    vi.doMock('../../core/services/file-briefing.js', () => ({ renderFileBriefing: late }));
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => { unhandled.push(e); };
     process.on('unhandledRejection', onUnhandled);

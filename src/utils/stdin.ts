@@ -61,3 +61,20 @@ export function readStdin(
     // proceed with whatever arrived (typically '') and detach.
   });
 }
+
+/**
+ * Stdin a fast entry already read before it handed off to the CLI (change:
+ * add-first-touch-file-briefing): the CLI's hook reads it from here, since the stream is spent.
+ */
+let preRead: string | undefined;
+
+export function setPreReadStdin(raw: string): void {
+  preRead = raw;
+}
+
+/** The stdin a fast entry read, once; undefined when none did. */
+export function takePreReadStdin(): string | undefined {
+  const raw = preRead;
+  preRead = undefined;
+  return raw;
+}

@@ -538,9 +538,15 @@ describe('openlore install (end-to-end)', () => {
       hooks: [{ type: 'command', command: expectedHook(['hook', 'before-subagent']), timeout: 10 }],
     }]);
     expect(settings.hooks.SubagentStart).toEqual([{ matcher: '', _openlore: true, _openloreHook: 'subagent-start', hooks: [{ type: 'command', command: expectedHook(['hook', 'subagent-start']), timeout: 30 }] }]);
-    expect(settings.hooks.PostToolUse).toHaveLength(2);
+    expect(settings.hooks.PostToolUse).toHaveLength(3);
     expect(settings.hooks.PostToolUse[0]).toEqual(checkEdit);
-    expect(settings.hooks.PostToolUse[1]._openloreHook).toBe('after-tools');
+    // The first touch of a file (change: add-first-touch-file-briefing): the Read tool, through
+    // the fast entry beside the CLI.
+    expect(settings.hooks.PostToolUse[1]).toEqual({
+      matcher: 'Read', _openlore: true, _openloreHook: 'after-read',
+      hooks: [{ type: 'command', command: formatGuardedHookCommand(resolveOpenloreCommand(['hook', 'after-read'], process.platform, {}, 'hook-read.js'), process.platform), timeout: 10 }],
+    });
+    expect(settings.hooks.PostToolUse[2]._openloreHook).toBe('after-tools');
     expect(settings.hooks.Stop[0]).toMatchObject({ _openloreHook: 'before-stop', hooks: [{ command: expectedHook(['hook', 'before-stop']), timeout: 90 }] });
 
     await runInstall({ cwd: dir, agent: 'claude-code', uninstall: true });

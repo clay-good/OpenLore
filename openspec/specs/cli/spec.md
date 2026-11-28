@@ -4259,3 +4259,15 @@ The injection relevance gate must use the same identifier-aware tokenization as 
 Clean ancestor bundle imports must apply Git changes through the same closure, rebinding, budget, and stale-region behavior as live watcher updates while keeping validation and diverged rebuild behavior unchanged.
 
 **Consequences:** McpWatcher exposes a repository-scoped delta method that import invokes against validated staging; the shared boundary remains the watcher mutation lane and no second incremental algorithm is introduced.
+
+### Settle repeat reads in a fast entry beside the CLI
+
+**Status:** Auto-accepted (unreviewed)
+**Date:** 2026-11-28
+**ID:** 44f89618
+
+
+
+The after-read hook fires on every Read; the CLI cold start is about 0.3 s, so a repeat read of a briefed file must not pay it. dist/cli/hook-read.js loads only Node built-ins and the session record, settles a repeat read (marks use, records the run) and hands a first touch to the CLI with the stdin it read. A second entry name is accepted by isOpenloreCliEntryPath so the guard, doctor and uninstall treat it as OpenLore's own.
+
+**Consequences:** `openlore install` wires the `after-read` hook to `dist/cli/hook-read.js`, not `dist/cli/index.js`. A repeat read costs one Node start; the `npx` fallback has no fast entry.

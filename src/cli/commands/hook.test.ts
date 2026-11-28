@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
@@ -14,8 +14,16 @@ vi.mock('../../core/services/mcp-handlers/verify-change.js', async () => {
   };
 });
 
+// Counts the first-touch briefings computed: a repeat touch must compute none.
+const briefing = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('../../core/services/file-briefing.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../core/services/file-briefing.js')>();
+  return { ...real, renderFileBriefing: async (...a: Parameters<typeof real.renderFileBriefing>) => { briefing.calls++; return real.renderFileBriefing(...a); } };
+});
+
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
 import { deliveredPath, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
+import { buildBriefingFixture } from '../../core/services/file-briefing-fixture.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
@@ -860,5 +868,112 @@ describe('handoffPushed (change: add-pushed-evidence-yield, round 1)', () => {
     expect(handoffPushed(b, cut)).toEqual([]);
     const cutAfter = full.slice(0, full.indexOf('getx (a.ts); ') + 'getx (a.ts); '.length);
     expect(handoffPushed(b, cutAfter)).toEqual([{ kind: 'handoff-touched', files: ['a.ts'], symbols: [{ name: 'getx', file: 'a.ts' }] }]);
+  });
+});
+
+describe('after-read: the first-touch briefing (change: add-first-touch-file-briefing)', () => {
+  let root = '';
+  let n = 0;
+  const session = () => `fresh-${++n}`;
+  const read = (file: string, sid: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ session_id: sid, cwd: root, tool_name: 'Read', tool_input: { file_path: join(root, file) }, tool_response: {}, ...extra });
+  const edit = (file: string, sid: string) =>
+    JSON.stringify({ session_id: sid, cwd: root, tool_name: 'Edit', tool_input: { file_path: join(root, file), old_string: 'return 1;', new_string: 'return 2;' } });
+
+  beforeAll(async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'olhookread-')));
+    await buildBriefingFixture(root);
+  }, 120_000);
+  afterAll(() => { if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+
+  it('the first read prints the briefing as additionalContext; the second prints nothing and computes nothing', async () => {
+    const sid = session();
+    const before = briefing.calls;
+    const first = context((await runHook('after-read', read('src/config.ts', sid))).stdout);
+    expect(first?.hookEventName).toBe('PostToolUse');
+    expect(first?.additionalContext).toBe([
+      '[openlore after-read]',
+      '- Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; calls outside named functions are not counted.',
+    ].join('\n'));
+    expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
+    expect(briefing.calls - before).toBe(1);
+    let report: { shown: number } | undefined;
+    await runHook('after-read', read('src/config.ts', session()), { onRun: r => { report = r; } });
+    expect(report?.shown).toBe(0); // briefing lines are not findings shown
+    expect(readSession(root, sid).briefed).toEqual(['src/config.ts']);
+    // Another session is briefed again.
+    expect(context((await runHook('after-read', read('src/config.ts', session()))).stdout)?.additionalContext).toContain('parseConfig: 4');
+  });
+
+  it('a file with nothing to say prints nothing, and is not computed twice', async () => {
+    const sid = session();
+    const before = briefing.calls;
+    expect((await runHook('after-read', read('src/lonely.ts', sid))).stdout).toBe('');
+    expect((await runHook('after-read', read('src/lonely.ts', sid))).stdout).toBe('');
+    expect(briefing.calls - before).toBe(1);
+  });
+
+  it('a timeout prints nothing, is reported as an overrun, and the file is not tried again', async () => {
+    const sid = session();
+    let report: { outcome: string } | undefined;
+    expect((await runHook('after-read', read('src/config.ts', sid), { timeoutMs: 1, onRun: r => { report = r; } })).stdout).toBe('');
+    expect(report?.outcome).toBe('overrun');
+    expect(readSession(root, sid).briefed).toEqual(['src/config.ts']);
+    expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
+  });
+
+  it('says nothing without a session id, for another tool, or outside the repository', async () => {
+    expect((await runHook('after-read', JSON.stringify({ cwd: root, tool_name: 'Read', tool_input: { file_path: join(root, 'src/config.ts') } }))).stdout).toBe('');
+    expect((await runHook('after-read', read('src/config.ts', session(), { tool_name: 'Grep' }))).stdout).toBe('');
+    expect((await runHook('after-read', JSON.stringify({ session_id: session(), cwd: root, tool_name: 'Read', tool_input: { file_path: '/etc/hosts' } }))).stdout).toBe('');
+  });
+
+  it('`hooks.after-read: false` turns the briefing off at both moments', async () => {
+    const cfg = join(root, '.openlore', 'config.json');
+    const original = readFileSync(cfg, 'utf8');
+    try {
+      writeFileSync(cfg, JSON.stringify({ ...JSON.parse(original), hooks: { 'after-read': false } }));
+      expect((await runHook('after-read', read('src/config.ts', session()))).stdout).toBe('');
+      expect(context((await runHook('before-edit', edit('src/config.ts', session()))).stdout)?.additionalContext ?? '').not.toContain('Callers in other files');
+    } finally {
+      writeFileSync(cfg, original);
+    }
+  });
+
+  it('before-edit briefs a file not read this session, with its tests line; a later read of it is silent', async () => {
+    const sid = session();
+    const ctx = context((await runHook('before-edit', edit('src/config.ts', sid))).stdout);
+    expect(ctx?.additionalContext).toContain('- Callers in other files: parseConfig: 4 calling functions');
+    expect(ctx?.additionalContext).toContain('- Tests that assert on its symbols: src/config.test.ts. Proof: asserts-on test evidence.');
+    // Facts, not findings: no finding id, and the run reports no finding shown.
+    expect(ctx?.additionalContext).not.toMatch(/\[f:[0-9a-f]{8}\]/);
+    expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
+    // A file already read is not briefed again at its edit.
+    const sid2 = session();
+    await runHook('after-read', read('src/lonely.ts', sid2));
+    expect((await runHook('before-edit', edit('src/lonely.ts', sid2))).stdout).toBe('');
+  });
+
+  // Task 2.5.
+  it('a read of a file a pushed line names marks it used; a read of another file does not', async () => {
+    const sid = session();
+    await runHook('after-read', read('src/config.ts', sid));
+    const line = () => Object.values(readSession(root, sid).pushed ?? {}).find(l => l.kind === 'first-touch-callers')!;
+    expect(line()).toMatchObject({ moment: 'after-read', files: ['src/a.ts', 'src/b.ts'] });
+    expect(line().usedAt).toBeUndefined();
+    await runHook('after-read', read('src/lonely.ts', sid));
+    expect(line().usedAt).toBeUndefined();
+    await runHook('after-read', read('src/b.ts', sid));
+    expect(line()).toMatchObject({ usedBy: 'read' });
+  });
+
+  it('a repeat read still marks the lines pushed since the first read', async () => {
+    const sid = session();
+    await runHook('after-read', read('src/b.ts', sid)); // briefed first
+    const rec = readSession(root, sid);
+    markPushed(rec, 'before-stop', 'test-runs', { files: ['src/b.ts'] });
+    await writeSession(root, sid, rec);
+    await runHook('after-read', read('src/b.ts', sid)); // a repeat
+    expect(Object.values(readSession(root, sid).pushed ?? {}).find(l => l.kind === 'test-runs')?.usedBy).toBe('read');
   });
 });

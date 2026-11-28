@@ -290,6 +290,13 @@ interface ManagedHook {
   matcher?: string;
   /** Hook timeout, in seconds. */
   timeout?: number;
+  /**
+   * Run through this sibling of the CLI entry instead of `index.js`: a fast entry that settles the
+   * common case before it loads the CLI (change: add-first-touch-file-briefing).
+   */
+  entry?: 'hook-read.js';
+  /** Wired by a repository install only, never at user scope (it fires on every read). */
+  repoOnly?: true;
 }
 
 const EDIT_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit';
@@ -298,6 +305,8 @@ const EDIT_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit';
 export const MANAGED_HOOKS: ReadonlyArray<ManagedHook> = [
   { key: 'SessionStart', args: ['orient', '--json'] },
   { key: 'UserPromptSubmit', args: ['orient', '--inject'] },
+  // The first touch of a file: briefed once per session; a repeat read exits in the fast entry.
+  { key: 'PostToolUse', args: ['hook', 'after-read'], moment: 'after-read', matcher: 'Read', timeout: 10, entry: 'hook-read.js', repoOnly: true },
   { key: 'PreToolUse', args: ['hook', 'before-edit'], moment: 'before-edit', matcher: EDIT_TOOLS, timeout: 15 },
   // Shell calls too: a test run is recorded so the stop receipt can name edits made after it.
   { key: 'PostToolUse', args: ['hook', 'after-tools'], moment: 'after-tools', matcher: `${EDIT_TOOLS}|Bash`, timeout: 30 },
@@ -323,11 +332,11 @@ function managedHooks(
   runtime: ApplyContext['platformCommandRuntime'],
   scope: 'repo' | 'user' = 'repo',
 ): ReadonlyArray<{ def: ManagedHook; command: string }> {
-  return MANAGED_HOOKS.map(def => {
+  return MANAGED_HOOKS.filter(def => !(scope === 'user' && def.repoOnly)).map(def => {
     // The user-scope form stands down where a repository wires the same hook itself.
     const args = scope === 'user' ? [...def.args, '--scope', 'user'] : def.args;
     // Guarded: a hook whose runtime is gone exits 0 silently (change: hook-reliability, task 8.1).
-    const command = formatGuardedHookCommand(resolveOpenloreCommand(args, platform, runtime), platform);
+    const command = formatGuardedHookCommand(resolveOpenloreCommand(args, platform, runtime, def.entry), platform);
     return { def, command: scope === 'user' && def.moment ? USER_SCOPE_PROJECT_GUARD + command : command };
   });
 }
@@ -344,8 +353,8 @@ function hookCommandHazard(
   runtime: ApplyContext['platformCommandRuntime'],
 ): string | null {
   if (platform !== 'win32') return null;
-  for (const { args } of MANAGED_HOOKS) {
-    const hazard = windowsCommandHazard(resolveOpenloreCommand(args, platform, runtime));
+  for (const { args, entry } of MANAGED_HOOKS) {
+    const hazard = windowsCommandHazard(resolveOpenloreCommand(args, platform, runtime, entry));
     if (hazard) return `the hook command path (${hazard.part}) contains ${hazard.reason}`;
   }
   return null;

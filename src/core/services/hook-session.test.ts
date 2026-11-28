@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import {
   HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
-  armWait, awaitsEdit, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession,
+  armWait, awaitsEdit, markBriefed, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasBriefed, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -23,14 +23,36 @@ describe('hook session record', () => {
   it('round-trips the delivered keys and the start commit', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a', 'b'], HEAD));
-    expect(readSession(root, 's1')).toEqual(rec(['a', 'b'], HEAD));
+    const { startedAt, ...read } = readSession(root, 's1');
+    expect(read).toEqual(rec(['a', 'b'], HEAD));
+    // The first write stamps when the session's record started (change: add-first-touch-file-briefing).
+    expect(Number.isFinite(Date.parse(startedAt!))).toBe(true);
+  });
+
+  it('keeps the briefed files and the first start time across writes (change: add-first-touch-file-briefing)', async () => {
+    const root = fresh();
+    const a = rec(['a']);
+    markBriefed(a, 'src/a.ts');
+    a.startedAt = '2026-11-28T10:00:00.000Z';
+    await writeSession(root, 's1', a);
+    const b = rec(['b']);
+    markBriefed(b, 'src/b.ts');
+    markBriefed(b, 'src/a.ts');
+    b.startedAt = '2026-11-28T11:00:00.000Z';
+    await writeSession(root, 's1', b);
+    const r = readSession(root, 's1');
+    expect(r.briefed).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(r.startedAt).toBe('2026-11-28T10:00:00.000Z');
+    expect(wasBriefed(r, 'src/a.ts') && wasBriefed(r, 'src/b.ts') && !wasBriefed(r, 'src/c.ts')).toBe(true);
   });
 
   it('merges with what a parallel hook of the same session wrote, and keeps the first start commit', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a'], HEAD));
     await writeSession(root, 's1', rec(['b'], 'b'.repeat(40)));
-    expect(readSession(root, 's1')).toEqual(rec(['a', 'b'], HEAD));
+    const read = readSession(root, 's1');
+    delete read.startedAt;
+    expect(read).toEqual(rec(['a', 'b'], HEAD));
   });
 
   it('never writes or prunes through a symlinked record directory (a repository can commit one)', async () => {
