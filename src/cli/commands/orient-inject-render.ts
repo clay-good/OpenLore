@@ -480,6 +480,9 @@ function take<T>(arr: T[] | undefined, n: number): T[] {
   return (arr ?? []).slice(0, n);
 }
 
+/** A briefing line that names a file or symbol, for the evidence-yield record (change: add-pushed-evidence-yield). */
+export type BriefingPushed = PushedRefs & { kind: PushedKind };
+
 /**
  * Render the full injection block from a lean orient result, hard-capped to the
  * token budget. The header, framing, and task line are mandatory (a small fixed
@@ -492,12 +495,8 @@ function take<T>(arr: T[] | undefined, n: number): T[] {
  * declares its name/file fields as required strings, a partial/forward-incompat
  * result must never leak a literal `undefined`, `[object Object]`, or a stray
  * leading comma into the agent's context.
- */
-/** A briefing line that names a file or symbol, for the evidence-yield record (change: add-pushed-evidence-yield). */
-export type BriefingPushed = PushedRefs & { kind: PushedKind };
-
-/**
- * Render the block. When `pushed` is given, each printed line that names a function or files is
+ *
+ * When `pushed` is given, each printed line that names a function or files is
  * appended to it with what it names; a line the budget left out is not.
  */
 export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInjectionConfig, pushed?: BriefingPushed[]): string {

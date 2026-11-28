@@ -186,6 +186,18 @@ export async function recordPromptDelivery(root: string, delivery: PromptDeliver
   } catch { /* the record is best-effort */ }
 }
 
+/**
+ * Print the prompt-submitted moment's output, then record what it printed. A passed limit or an
+ * empty output prints nothing and records nothing (change: add-pushed-evidence-yield).
+ */
+export async function printPromptOutput(
+  directory: string, out: string | typeof TIMED_OUT, delivery: PromptDelivery, print: (text: string) => void = text => console.log(text),
+): Promise<void> {
+  if (out === TIMED_OUT || !out) return;
+  print(out);
+  await recordPromptDelivery(directory, delivery);
+}
+
 /** The harness session id in a hook payload, when it carries one. */
 function sessionIdOf(raw: string): string | undefined {
   try {
@@ -500,11 +512,7 @@ prints a short session-start primer (used by the install SessionStart hook).
         }
       }, PROMPT_SUBMITTED_LIMIT_MS);
       if (out === TIMED_OUT) run.outcome = 'overrun';
-      if (out !== TIMED_OUT && out) {
-        console.log(out);
-        // Only what was printed is recorded (change: add-pushed-evidence-yield).
-        await recordPromptDelivery(directory, delivery);
-      }
+      await printPromptOutput(directory, out, delivery);
       // Hook health (change: hook-reliability, task 6.1): whole-process time, after the output.
       await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, ...(run.reason ? { reason: run.reason } : {}) });
       // Past the limit: stop the work still running.

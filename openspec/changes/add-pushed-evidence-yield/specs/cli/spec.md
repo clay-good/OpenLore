@@ -4,10 +4,11 @@
 
 ### Requirement: PushedEvidenceYieldIsMeasuredLocally
 
-Each line a hook moment prints (to the agent, or at before-stop to the user) that names a file, a
-symbol, or a test path SHALL be recorded in the per-session record, once printed, with its moment,
-its kind from a closed list, and what it names, never its text. A line that names nothing SHALL NOT
-be recorded. The records SHALL NOT be sent anywhere.
+Each printed line of a kind in the closed list (`PUSHED_KINDS`; the prompt briefing's function and
+file lines, the edit facts, the stop receipt's findings, the handoff's touched and test lines)
+that names a file, a symbol, or a test path SHALL be recorded in the per-session record, once
+printed, with its moment, its kind, and what it names, never its text. A line that names nothing
+SHALL NOT be recorded. The records SHALL NOT be sent anywhere.
 
 #### Scenario: No text is stored
 
@@ -24,8 +25,8 @@ be recorded. The records SHALL NOT be sent anywhere.
 
 A line SHALL be marked used the first time, later in the same session, the agent edits (or, where
 a moment observes reads, reads) a named file, runs a shell command whose text names a named test
-path as a whole path, or an OpenLore tool in the same worktree serves a named symbol after the line
-was pushed. The edit a before-edit line was pushed before SHALL NOT mark it used.
+path as a whole path, or `orient` or `recall` in the same worktree serves a named symbol after the
+line was pushed. The edit a before-edit line was pushed before SHALL NOT mark it used.
 
 #### Scenario: A followed line counts as used
 

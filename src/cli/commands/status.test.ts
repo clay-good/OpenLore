@@ -476,7 +476,7 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
     ]);
   });
 
-  it('a kind pushed fewer than 20 times with no use is not named', async () => {
+  it('a kind pushed fewer than 20 times with no use is not named; exactly 20 is', async () => {
     const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
     try {
       const a = fresh();
@@ -484,6 +484,9 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
       await writeSession(root, 's1', a);
       expect(collectEvidenceYield(root)!.cutCandidates).toEqual([]);
       expect(formatEvidenceYield(collectEvidenceYield(root)!).candidates).toBeUndefined();
+      markPushed(a, 'after-tools', 'edit-loop', { files: ['src/e19.ts'] });
+      await writeSession(root, 's1', a);
+      expect(collectEvidenceYield(root)!.cutCandidates).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 20 }]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -514,7 +517,7 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
       lines.length = 0;
       await statusCommand.parseAsync(['node', 'openlore']);
       const text = lines.join('\n');
-      expect(text).toMatch(/Evidence yield\s+last 7 days; used = later in the session, an edit of a file it names/);
+      expect(text).toMatch(/Evidence yield\s+last 7 days; used = later in the session, an edit of a file it names.*`orient`\/`recall` in this worktree/);
       expect(text).toContain('after-tools phantom-reference: 1 of 4 followed by use (25%)');
       expect(text).toMatch(/Cut candidates\s+after-compact handoff-touched \(25 pushed\): never followed by use — cut or fix/);
     } finally {

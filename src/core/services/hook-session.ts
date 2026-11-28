@@ -109,12 +109,12 @@ const MAX_FINDINGS = 2000;
  * show that it was followed.
  */
 export const PUSHED_KINDS = [
-  // The task briefing (prompt-submitted, subagent-start).
+  // The prompt briefing (prompt-submitted).
   'briefing-function', 'briefing-files',
   // Edit facts (before-edit, after-tools).
   'generated-file', 'pending-reference', 'phantom-reference', 'check-weakening', 'background-change', 'edit-loop', 'peer-change',
   // The stop receipt (before-stop).
-  'stop-receipt', 'public-surface', 'service-contract', 'test-runs',
+  'test-evidence', 'public-surface', 'service-contract', 'test-runs',
   // The handoff briefing (after-compact).
   'handoff-touched', 'handoff-tests',
 ] as const;

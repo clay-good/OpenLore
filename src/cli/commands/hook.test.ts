@@ -149,6 +149,10 @@ describe('after-tools', () => {
     }));
     const c = context((await runHook('after-tools', payload(root))).stdout)!;
     expect(c.additionalContext).toContain('f (src/f.ts) changed since this session read it');
+    // Recorded for evidence yield with the file and the symbol it names (round 3).
+    expect(Object.values(readSession(root, 's1').pushed ?? {})).toMatchObject([
+      { moment: 'after-tools', kind: 'background-change', files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] },
+    ]);
   });
 
   it('prints nothing when nothing is new, and nothing on a timeout', async () => {
@@ -188,6 +192,8 @@ describe('before-stop', () => {
     expect(out.systemMessage).toContain('price changed; its tests only reach it through other functions');
     expect(out.systemMessage).toContain('src/shop.ts');
     expect(out.systemMessage).toContain('Write an assertion on the output of price');
+    // Recorded for evidence yield as a test-evidence line naming the changed file (round 3).
+    expect(Object.values(readSession(root, 's1').pushed ?? {})).toMatchObject([{ moment: 'before-stop', kind: 'test-evidence', files: ['src/shop.ts'] }]);
   });
 
   it('blocks only when the policy makes a finding blocking, and never twice in a row', async () => {
@@ -714,6 +720,18 @@ describe('evidence yield (change: add-pushed-evidence-yield)', () => {
     expect(pushedLines(root)[0].usedBy).toBe('command');
   });
 
+  it.runIf(process.platform === 'darwin')('a command that spells the root through its link target still names the test (round 3)', async () => {
+    const root = repo(); // realpath: /private/var/...
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    await writeSession(root, 's1', rec);
+    const linked = root.replace(/^\/private\/var\//, '/var/');
+    expect(linked).not.toBe(root);
+    const bash = JSON.stringify({ session_id: 's1', cwd: linked, tool_name: 'Bash', tool_input: { command: `npx vitest run ${root}/src/f.test.ts` }, tool_response: { exit_code: 0 } });
+    await runHook('after-tools', bash);
+    expect(pushedLines(root)[0].usedBy).toBe('command');
+  });
+
   it('a symbol an OpenLore tool served after the push marks the line used; one served before does not', async () => {
     const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n' });
     const rec = readSession(root, 's1');
@@ -779,6 +797,33 @@ describe('evidence yield (change: add-pushed-evidence-yield)', () => {
     write(root, 'src/main.ts', MAIN);
     await runHook('after-tools', fix);
     expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
+  });
+
+  it('a denied warned edit, then a different edit of the file, follows the line (round 3)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const warned = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" } });
+    expect((await runHook('before-edit', warned)).stdout).not.toBe('');
+    // Denied: no after-tools. The agent makes another edit instead, which the line does not concern.
+    const other = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: "'2026-01-01'", new_string: "'2026-01-02'" } });
+    expect((await runHook('before-edit', other)).stdout).toBe('');
+    write(root, 'src/main.ts', MAIN.replace("'2026-01-01'", "'2026-01-02'"));
+    await runHook('after-tools', other);
+    expect(pushedLines(root)[0]).toMatchObject({ moment: 'before-edit', usedBy: 'edit' });
+  });
+
+  it('an edit hook marks a line used by a symbol orient served after the push (round 3)', async () => {
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/h.ts': 'export const h = 1;\n' });
+    const rec = readSession(root, 's1');
+    markPushed(rec, 'prompt-submitted', 'briefing-function', { files: ['src/f.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] }, new Date(Date.now() - 60_000));
+    await writeSession(root, 's1', rec);
+    write(root, `.openlore/session-ledger/tokens/lt_${'2'.repeat(20)}.json`, JSON.stringify({
+      version: 1, createdAt: new Date().toISOString(), entries: [{ file: 'src/f.ts', name: 'f', start: 1, end: 2, hash: 'h', head: 'export function f' }],
+    }));
+    write(root, 'src/h.ts', 'export const h = 2;\n');
+    await runHook('after-tools', payload(root, 'src/h.ts'));
+    expect(pushedLines(root)[0].usedBy).toBe('tool');
   });
 
   it('a lockfile line and a header source not in the repository record nothing (round 1)', async () => {

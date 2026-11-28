@@ -358,7 +358,9 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     await writeSession(root, 's1', r1);
     const dir = dirname(deliveredPath(root, 's1'));
     if (process.platform !== 'win32') execFileSync('mkfifo', [join(dir, 'a'.repeat(24) + '.json')]);
-    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify({ pushed: {} }) + ' '.repeat(17 * 1024 * 1024));
+    // An oversized record holding a real line is skipped whole.
+    const big = { pushed: { '0123456789abcdef': { moment: 'after-tools', kind: 'edit-loop', at: new Date().toISOString(), files: ['z.ts'], symbols: [], tests: [] } } };
+    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify(big) + ' '.repeat(17 * 1024 * 1024));
     // Returns (a FIFO would block a plain open) and counts the one real record.
     expect(readEvidenceYield(root)).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 1, used: 0 }]);
     const linked = fresh();

@@ -581,6 +581,10 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
   const { getChangedFiles } = await import('../../core/drift/git-diff.js');
   const changed = (await getChangedFiles({ rootPath: root, baseRef, includeUnstaged: true })).files.map(f => f.path);
   const slices: Array<Promise<HookItem[]>> = [];
+  // The certificates name repository paths; the record holds root-relative ones (a monorepo root
+  // below the repository top). A path outside the root names nothing the hooks can see.
+  const prefix = await repoPrefix(root).catch(() => '');
+  const inRoot = (p?: string): string[] => (p && p.startsWith(prefix) && p.length > prefix.length ? [p.slice(prefix.length)] : []);
   if (changed.some(f => PUBLIC_SURFACE_FILE.test(f))) {
     slices.push(certificateSlice(async () => {
       const { handleCertifyPublicSurface } = await import('../../core/services/mcp-handlers/public-surface.js');
@@ -592,7 +596,7 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         check: 'public_surface', file: b.file, severity: 'error', action: 'decide' as const,
         proof: { path: b.file, discriminator: `${b.changeKind}:${b.ruleCodes.join(',')}` },
         // The consumers the line names (at most three) are where it is followed.
-        pushed: { kind: 'public-surface' as const, files: [b.file, ...[...new Set((b.consumers ?? []).map(c => c.file))].slice(0, 3)], symbols: [{ name: b.name, file: b.file }] },
+        pushed: { kind: 'public-surface' as const, files: [b.file, ...[...new Set((b.consumers ?? []).map(c => c.file))].slice(0, 3)].flatMap(inRoot), symbols: inRoot(b.file).map(file => ({ name: b.name, file })) },
         text: sanitizeForTerminal(`exported ${b.name} (${b.file}) ${b.changeKind.replace(/-/g, ' ')}: breaks ${b.ruleCodes.join(', ')}; ${consumersText(b.consumers)}`),
         next: 'update the consumers or keep the export compatible',
       }));
@@ -608,7 +612,7 @@ async function certificateItems(root: string, baseRef: string): Promise<HookItem
         key: `service-contract:${f.subject}:${f.discriminator ?? ''}`, code: f.code, subject: f.subject,
         check: 'service_contract', file: f.location?.path, severity: f.severity === 'error' ? 'error' : 'warning', action: 'decide' as const,
         proof: { path: f.location?.path, discriminator: f.discriminator },
-        ...(f.location?.path ? { pushed: { kind: 'service-contract' as const, files: [f.location.path] } } : {}),
+        ...(inRoot(f.location?.path).length ? { pushed: { kind: 'service-contract' as const, files: inRoot(f.location?.path) } } : {}),
         text: sanitizeForTerminal(`${f.subject}: ${f.message}`),
         next: 'update the callers or keep the contract compatible',
       }));
@@ -673,7 +677,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
       const file = rel(f.location?.path);
       Object.assign(item, {
         code: f.code, subject: f.subject, check, file,
-        ...(file ? { pushed: { kind: check === 'phantom' ? 'phantom-reference' : check === 'weakening' ? 'check-weakening' : 'stop-receipt', files: [file] } } : {}),
+        ...(file ? { pushed: { kind: check === 'phantom' ? 'phantom-reference' : check === 'weakening' ? 'check-weakening' : 'test-evidence', files: [file] } } : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
           : f.location?.path || f.discriminator ? { path: f.location?.path, discriminator: f.discriminator } : item.proof,
@@ -905,7 +909,10 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       // moment's limit: a shell call is never held up past it.
       const session = readSession(root, payload.sessionId);
       if (session.pushed) {
+        // The command may spell the root through a link (`/tmp` for `/private/tmp`): both forms count.
+        const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
         const changed = markUsed(session, { kind: 'command', text: payload.command, root, cwd: start })
+          + (real(root) !== root || real(start) !== start ? markUsed(session, { kind: 'command', text: payload.command, root: real(root), cwd: real(start) }) : 0)
           + await withinMs(markServedUse(root, session), opts.timeoutMs ?? TIMEOUT_MS[moment], 0);
         if (changed) await writeSession(root, payload.sessionId, session);
       }
