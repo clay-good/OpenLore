@@ -20,8 +20,9 @@
       tool call. Call it from `after-tools`, `after-read` (when it ships), and the ledger's served
       hook. Test: `src/core/services/hook-session.test.ts`. Done when a later read of a named file
       marks the line used, and a read of another file does not.
-      Built: the served set is read from the worktree's lease tokens at each hook run; `after-read`
-      has not shipped, so no moment sends a read yet.
+      Built: `markUsed` takes a read event; the served set is read from the worktree's lease tokens
+      at each hook run. Not built: the call from `after-read`, which has not shipped; listed in
+      ROADMAP "Not doing" and moved to `add-first-touch-file-briefing` task 2.5.
 
 ## 3. Report
 

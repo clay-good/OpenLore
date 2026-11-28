@@ -27,6 +27,11 @@
       and a user-scope install does not add it.
 - [ ] 2.4 `hooks.after-read: false` turns the moment off; `openlore status` lists it in
       `hookMoments`. Test: `src/cli/commands/status.test.ts`.
+- [ ] 2.5 In `after-read`, call `markUsed(session, { kind: 'read', files })`
+      (`src/core/services/hook-session.ts`) before the moment prints its own lines, and add "a read of
+      a file it names" to `USED_MEANS` (`src/cli/commands/status.ts`) and the evidence-yield docs
+      (moved from `add-pushed-evidence-yield` task 2.1). Test: `src/cli/commands/hook.test.ts`. Done
+      when a read of a file a pushed line names marks it used, and a read of another file does not.
 
 ## 3. Proof from use
 

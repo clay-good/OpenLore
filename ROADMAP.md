@@ -120,6 +120,7 @@ path's `tasks.md`.
 | `spec-framework-neutrality` task: Kiro adapter | The owner named OpenSpec, Spec Kit and BMAD; add Kiro when a user asks | `63001d670` |
 | `add-effect-purity-inference` | A new analysis engine (effects, shared state across `await`); too large and too imprecise to meet the trust bar (ADR-0038) | `e6d63d915` |
 | `add-pushed-evidence-yield` task: record `subagent-start` lines | Claude Code does not document that a sub-agent's tool calls carry the parent's `session_id`, so their use cannot be matched exactly | `75261e58f` |
+| `add-pushed-evidence-yield` task 2.1 part: call `markUsed` with a read from `after-read` | No moment observes reads until `after-read` ships; `markUsed` already takes a read event; moved to `add-first-touch-file-briefing` task 2.5 | `75261e58f` |
 | `add-pushed-evidence-yield` task 4.1: a week of yield, cut or fix the named kinds | Needs a week of daily use after this ships; moved to `add-first-touch-file-briefing` task 3.2 | `75261e58f` |
 | `add-resource-lifecycle-conclusions` | Path-sensitive bug finding that linters already cover; hard to make exact | `e6d63d915` |
 | `add-assumption-anchored-resolutions` | Mixes agent-written assumptions into deterministic answers, which weakens the trust bar | `e6d63d915` |
