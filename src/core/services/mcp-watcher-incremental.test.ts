@@ -668,3 +668,72 @@ describe('McpWatcher — early cutoff refuses what the digest cannot vouch for',
     });
   }
 });
+
+// ── Early cutoff: the short path keeps every relation (change: add-incremental-early-cutoff) ────
+//
+// Found by review: rebuilding a cut-off file's own records from a build of that file ALONE lost
+// context the full path has (its callers): a parent class another file imports, a Java/Go import
+// whose target is also a caller. The short path now moves positions only. These cases cut off and
+// must still equal `analyze --force`.
+describe('McpWatcher — early cutoff moves positions and keeps every relation', () => {
+  const cases: Array<{ name: string; files: Record<string, string>; edit: [string, (s: string) => string] }> = [
+    {
+      name: 'TS: a parent class resolved through another file\'s import, two classes of that name',
+      files: {
+        'src/d1/base.ts': 'export class Base {\n  greet(): string { return "1"; }\n}\n',
+        'src/d2/base.ts': 'export class Base {\n  greet(): string { return "2"; }\n}\n',
+        'src/c/derived.ts': "import { Base } from '../d1/base.js';\nimport { hi } from '../use.js';\nexport class Derived extends Base {\n  greet(): string { return hi(this); }\n}\n",
+        'src/use.ts': "import type { Base } from './d1/base.js';\nexport function hi(b: Base): string { return b.greet(); }\n",
+      },
+      edit: ['src/use.ts', s => '// a comment at the top\n\n' + s],
+    },
+    {
+      name: 'Java: an import whose target is also a caller, with a second class of that name',
+      files: {
+        'src/com/ex/Util.java': 'package com.ex;\n\npublic class Util {\n  public static int add(int a) { return App.run(a); }\n}\n',
+        'src/com/other/Util.java': 'package com.other;\n\npublic class Util {\n  public static int add(int a) { return a; }\n}\n',
+        'src/com/ex/App.java': 'package com.ex;\n\nimport com.ex.Util;\n\npublic class App {\n  public static int run(int a) { return a; }\n  public static int go(int a) {\n    return Util.add(a);\n  }\n}\n',
+      },
+      edit: ['src/com/ex/App.java', s => s.replace('  public static int go(int a) {', '  // go adds one\n  public static int go(int a) {')],
+    },
+    {
+      name: 'Go: a call into a package whose file calls back, with a second function of that name',
+      files: {
+        'go.mod': 'module example.com/m\n\ngo 1.21\n',
+        'app/app.go': 'package app\n\nimport "example.com/m/lib"\n\nfunc Run() int { return 1 }\n\nfunc Go() int {\n\treturn lib.Add(1)\n}\n',
+        'lib/lib.go': 'package lib\n\nimport "example.com/m/app"\n\nfunc Add(n int) int { return n + app.Run() }\n',
+        'other/other.go': 'package other\n\nfunc Add(n int) int { return n }\n',
+      },
+      edit: ['app/app.go', s => s.replace('\treturn lib.Add(1)', '\t// one more\n\n\treturn lib.Add(1)')],
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name}: cuts off and equals analyze --force`, async () => {
+      const repo = await mkdtemp(join(tmpdir(), 'ol-cutoff-keep-'));
+      const oracle = await mkdtemp(join(tmpdir(), 'ol-cutoff-keep-oracle-'));
+      try {
+        for (const [rel, content] of Object.entries(c.files)) {
+          await mkdir(join(repo, rel, '..'), { recursive: true });
+          await writeFile(join(repo, rel), content, 'utf-8');
+        }
+        const out = join(repo, '.openlore', 'analysis');
+        await analyzeInto(repo, out, true);
+        const [rel, edit] = c.edit;
+        await writeFile(join(repo, rel), edit(c.files[rel]), 'utf-8');
+        const watcher = new McpWatcher({ rootPath: repo, embed: false });
+        await watcher.applyRepositoryDelta([rel], []);
+        expect(watcher.cutoffFileCount).toBe(1);
+
+        await analyzeInto(repo, oracle, true);
+        const actual = await dumpGraph(out);
+        const expected = await dumpGraph(oracle);
+        expect((actual.edges as unknown[]).length).toBeGreaterThan(0);
+        expect(actual).toEqual(expected);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+        await rm(oracle, { recursive: true, force: true });
+      }
+    });
+  }
+});

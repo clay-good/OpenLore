@@ -8,7 +8,7 @@ import { CONTRACT_EDGE_KINDS } from '../analyzer/contract/project.js';
 import { PROJECTED_LANGUAGE_SQL } from '../analyzer/projected-language.js';
 import { MAX_DEPRECATION_HINT } from '../analyzer/call-graph-extract.js';
 import { recordPerfWork } from '../analyzer/perf-counters.js';
-import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
+import { FACT_DIGEST_VERSION, positionFree } from '../analyzer/fact-digest.js';
 import type { FunctionCfg } from '../analyzer/cfg.js';
 import type { DecisionNode, DecisionAffectsEdge } from '../decisions/project.js';
 import type { FileProvenance } from '../provenance/git-provenance.js';
@@ -1495,27 +1495,52 @@ export class EdgeStore {
     });
   }
 
+  /** {@link EdgeStore.structureFingerprintAt} over this handle. */
+  getStructureFingerprint(): string {
+    return structureFingerprintOf(this.db);
+  }
+
   /**
-   * One hash over the extracted structure of every indexed file (change: add-incremental-early-
-   * cutoff): for each `file_hashes` row, its valid fact digest, or its content hash when it has
-   * none. Equal values at two moments mean no indexed file's extracted facts changed between them,
-   * except where a file with no digest kept its exact bytes. Null on a store without the table.
+   * The structure fingerprint of the store at `dbPath`, read through a READ-ONLY connection so a
+   * freshness check can never migrate, journal-switch, or quarantine the store. Null when there is
+   * no store, its schema is not this version, or the read fails.
+   *
+   * The fingerprint (change: add-incremental-early-cutoff) is one hash over the graph as served,
+   * with positions left out: every node (without its byte span), every edge (without its line),
+   * every class, every inheritance edge, the stale region, and every control-flow overlay
+   * (without its line numbers). Equal at two moments means the
+   * index's extracted structure is the same, whatever produced it — a cut-off update, a full-path
+   * update, or a re-analyze — with no reader whose coverage must be trusted.
    */
-  getStructureFingerprint(): string | null {
-    if (!this.hasFactDigests()) return null;
-    const rows = this.db.prepare(`
-      SELECT h.file_path AS path, h.content_hash AS contentHash, d.digest AS digest
-      FROM file_hashes h
-      LEFT JOIN file_fact_digests d
-        ON d.file_path = h.file_path AND d.content_hash = h.content_hash AND d.digest_version = ?
-      ORDER BY h.file_path
-    `).all(FACT_DIGEST_VERSION) as Array<{ path: string; contentHash: string; digest: string | null }>;
-    const h = createHash('sha256');
-    for (const r of rows) {
-      const token = r.digest ? `d:${r.digest}` : `h:${r.contentHash}`;
-      h.update(`${r.path.length}:${r.path}${token.length}:${token}`);
+  static structureFingerprintAt(dbPath: string): string | null {
+    if (!existsSync(dbPath)) return null;
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+      if (row?.version !== SCHEMA_VERSION) return null;
+      return structureFingerprintOf(db);
+    } catch {
+      return null;
+    } finally {
+      db?.close();
     }
-    return h.digest('hex');
+  }
+
+  /** {@link EdgeStore.getFileHashes} through a read-only connection; null when unreadable. */
+  static fileHashesAt(dbPath: string, paths: readonly string[]): Map<string, string> | null {
+    if (!existsSync(dbPath)) return null;
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+      if (row?.version !== SCHEMA_VERSION) return null;
+      return fileHashesOf(db, paths);
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
   }
 
   /**
@@ -1556,17 +1581,70 @@ export class EdgeStore {
     return inheritance !== undefined;
   }
 
+  /**
+   * Move this file's own records to new positions without touching what they say (change:
+   * add-incremental-early-cutoff). The early cutoff calls it when the file's facts are unchanged,
+   * so every relation stays exactly as the last build that had the whole context resolved it;
+   * only the spans and lines change:
+   *
+   *  - each node's byte span, from `spans` (every stored node of the file must be in it);
+   *  - the `line` of each edge whose caller is in this file. Lines are paired per (caller, callee
+   *    name) in source order: a comment or layout edit moves call sites but never reorders them.
+   *    `lines` holds the new distinct lines per `${callerId}\0${calleeName}`, from a fresh parse.
+   *
+   * Returns false, writing nothing, when the two do not line up exactly (a node or call site in
+   * one and not the other): the caller then takes the full path. Run inside a transaction.
+   */
+  moveOwnPositions(
+    filePath: string,
+    spans: ReadonlyMap<string, { startIndex: number; endIndex: number }>,
+    lines: ReadonlyMap<string, readonly number[]>,
+  ): boolean {
+    const nodeIds = (this.db.prepare('SELECT id FROM nodes WHERE file_path = ? AND is_external = 0')
+      .all(filePath) as Array<{ id: string }>).map(r => r.id);
+    if (nodeIds.length !== spans.size || nodeIds.some(id => !spans.has(id))) return false;
+
+    const rows = this.db.prepare(
+      'SELECT rowid AS rid, caller_id, callee_name, line FROM edges WHERE caller_file = ?',
+    ).all(filePath) as Array<{ rid: number; caller_id: string; callee_name: string; line: number | null }>;
+    const oldLines = new Map<string, number[]>();
+    for (const r of rows) {
+      if (r.line === null) continue;
+      const key = `${r.caller_id}\0${r.callee_name}`;
+      const list = oldLines.get(key) ?? [];
+      if (!list.includes(r.line)) list.push(r.line);
+      oldLines.set(key, list);
+    }
+    if (oldLines.size !== lines.size) return false;
+    const remap = new Map<string, Map<number, number>>();
+    for (const [key, before] of oldLines) {
+      const after = lines.get(key);
+      if (!after || after.length !== before.length) return false;
+      before.sort((a, b) => a - b);
+      const sortedAfter = [...after].sort((a, b) => a - b);
+      remap.set(key, new Map(before.map((line, i) => [line, sortedAfter[i]])));
+    }
+
+    const setSpan = this.db.prepare('UPDATE nodes SET start_index = ?, end_index = ? WHERE id = ?');
+    for (const id of nodeIds) {
+      const span = spans.get(id)!;
+      setSpan.run(span.startIndex, span.endIndex, id);
+    }
+    // Two passes through negative lines, so no intermediate row collides with another's old line
+    // under the edge identity index.
+    const setLine = this.db.prepare('UPDATE edges SET line = ? WHERE rowid = ?');
+    const moved = rows.filter(r => r.line !== null).map(r => ({
+      rid: r.rid,
+      line: remap.get(`${r.caller_id}\0${r.callee_name}`)!.get(r.line!)!,
+    }));
+    for (const m of moved) setLine.run(-1 - m.rid, m.rid);
+    for (const m of moved) setLine.run(m.line, m.rid);
+    return true;
+  }
+
   /** The indexed content hash of each of `paths` (absent when not indexed), in one statement per chunk. */
   getFileHashes(paths: readonly string[]): Map<string, string> {
-    const out = new Map<string, string>();
-    for (const chunk of chunkForSqlIn(paths)) {
-      if (chunk.length === 0) continue;
-      const rows = this.db.prepare(
-        `SELECT file_path, content_hash FROM file_hashes WHERE file_path IN (${chunk.map(() => '?').join(',')})`,
-      ).all(...chunk) as Array<{ file_path: string; content_hash: string }>;
-      for (const r of rows) out.set(r.file_path, r.content_hash);
-    }
-    return out;
+    return fileHashesOf(this.db, paths);
   }
 
   // ── Pass-1 fact memo (optimize-hash-keyed-analyze) ────────────────────────────
@@ -2137,6 +2215,44 @@ function rawToDecisionNode(r: RawDecision): DecisionNode {
  */
 const DECLARATION_EDGE_KIND_SQL = [...CONTRACT_EDGE_KINDS, 'deploys_symbol'].map(k => `'${k}'`).join(', ');
 /** An edge whose caller or callee is a projected declaration: not produced by a subset rebuild. */
+/** Indexed content hashes of `paths`, one statement per chunk. */
+function fileHashesOf(db: DatabaseSync, paths: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const chunk of chunkForSqlIn(paths)) {
+    if (chunk.length === 0) continue;
+    const rows = db.prepare(
+      `SELECT file_path, content_hash FROM file_hashes WHERE file_path IN (${chunk.map(() => '?').join(',')})`,
+    ).all(...chunk) as Array<{ file_path: string; content_hash: string }>;
+    for (const r of rows) out.set(r.file_path, r.content_hash);
+  }
+  return out;
+}
+
+/** See {@link EdgeStore.structureFingerprintAt}. Rows are streamed, never held. */
+function structureFingerprintOf(db: DatabaseSync): string {
+  const h = createHash('sha256');
+  const feed = (table: string, sql: string): void => {
+    h.update(`\u0000${table}\u0000`);
+    for (const row of db.prepare(sql).iterate()) h.update(`${JSON.stringify(Object.values(row as object))}\n`);
+  };
+  feed('nodes', `SELECT id, name, file_path, class_name, is_async, language, fan_in, fan_out, docstring, signature,
+    is_external, external_kind, is_hub, is_entry_point, stable_id, call_arity, deprecation FROM nodes ORDER BY id`);
+  feed('edges', `SELECT caller_id, caller_file, callee_id, callee_file, callee_name, confidence, kind, call_type,
+    synthesized_by, arg_count, arg_count_lower_bound FROM edges
+    ORDER BY caller_id, callee_id, callee_name, COALESCE(confidence, ''), COALESCE(kind, ''), COALESCE(call_type, ''),
+      COALESCE(synthesized_by, ''), COALESCE(arg_count, -1), COALESCE(arg_count_lower_bound, 0), COALESCE(line, -1)`);
+  feed('classes', 'SELECT * FROM classes ORDER BY id');
+  feed('inheritance', 'SELECT parent_id, child_id, kind FROM inheritance_edges ORDER BY parent_id, child_id, kind');
+  feed('stale', 'SELECT file_path FROM stale_files ORDER BY file_path');
+  // The control-flow overlay is extracted structure too; its blocks carry line numbers, which go.
+  h.update('\u0000cfg\u0000');
+  for (const row of db.prepare('SELECT function_id, cfg FROM cfg_overlay ORDER BY function_id').iterate()) {
+    const { function_id, cfg } = row as { function_id: string; cfg: string };
+    h.update(`${function_id}\u0000${JSON.stringify(positionFree(JSON.parse(cfg)))}\n`);
+  }
+  return h.digest('hex');
+}
+
 /**
  * Synthesized edges that `hasCrossFileRelations` treats as plain calls: CHA virtual dispatch,
  * derived from the caller's text plus the callee's digested facts, at the caller's line.

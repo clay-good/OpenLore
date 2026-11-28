@@ -1117,31 +1117,76 @@ describe('EdgeStore', () => {
         expect(r.hasFactDigests()).toBe(false);
         expect(r.getFactDigest('a.ts')).toBeNull();
         expect(() => r.setFactDigest('a.ts', 'h1', D1, 'stamp-1')).not.toThrow();
-        expect(r.getStructureFingerprint()).toBeNull();
       } finally {
         r.close();
       }
     });
 
-    it('the structure fingerprint moves with a digest, and with the bytes of a file that has none', () => {
-      const base = fx.getStructureFingerprint();
-      expect(base).toMatch(/^[0-9a-f]{64}$/);
-      // Same digest for new bytes (a comment edit): unchanged.
-      fx.setFileHash('a.ts', 'h1-comment');
-      fx.setFactDigest('a.ts', 'h1-comment', D1, 'stamp-1');
-      expect(fx.getStructureFingerprint()).toBe(base);
-      // A different digest: changed.
-      fx.setFactDigest('a.ts', 'h1-comment', 'c'.repeat(64), 'stamp-1');
-      expect(fx.getStructureFingerprint()).not.toBe(base);
-      fx.setFactDigest('a.ts', 'h1-comment', D1, 'stamp-1');
-      expect(fx.getStructureFingerprint()).toBe(base);
-      // A file with no digest counts by its bytes.
-      fx.setFileHash('readme.md', 'h3-edited');
-      expect(fx.getStructureFingerprint()).not.toBe(base);
-      fx.setFileHash('readme.md', 'h3');
-      // A deleted digest row counts as a change.
-      fx.deleteFactDigest('b.ts');
-      expect(fx.getStructureFingerprint()).not.toBe(base);
+    it('the structure fingerprint ignores positions and moves with any relation, node fact, or stale mark', () => {
+      const p = join(dir, 'fp.db');
+      const st = EdgeStore.openForAnalyze(p);
+      const fn = (name: string, start: number): FunctionNode => ({
+        id: `src/a.ts::${name}`, name, filePath: 'src/a.ts', isAsync: false, language: 'TypeScript',
+        startIndex: start, endIndex: start + 10, fanIn: 0, fanOut: 0, signature: `function ${name}()`,
+      });
+      try {
+        st.insertNodes([fn('f', 0), fn('g', 20)]);
+        st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 1, confidence: 'same_file' }]);
+        const fp = (): string | null => EdgeStore.structureFingerprintAt(p);
+        const base = fp();
+        expect(base).toMatch(/^[0-9a-f]{64}$/);
+        expect(st.getStructureFingerprint()).toBe(base);
+        // A cut-off edit's footprint: spans and lines move, nothing else.
+        expect(st.moveOwnPositions('src/a.ts',
+          new Map([['src/a.ts::f', { startIndex: 40, endIndex: 50 }], ['src/a.ts::g', { startIndex: 60, endIndex: 70 }]]),
+          new Map([['src/a.ts::f\0g', [5]]]))).toBe(true);
+        expect(fp()).toBe(base);
+        // A relation changes: the fingerprint moves.
+        st.insertEdges([{ callerId: 'src/a.ts::g', calleeId: 'src/a.ts::f', calleeName: 'f', line: 7, confidence: 'same_file' }]);
+        expect(fp()).not.toBe(base);
+        st.deleteOutgoingEdgesForFile('src/a.ts');
+        st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 5, confidence: 'same_file' }]);
+        expect(fp()).toBe(base);
+        // A node fact changes: it moves.
+        st.deleteNodesForFile('src/a.ts');
+        st.insertNodes([{ ...fn('f', 40), signature: 'function f(x)' }, fn('g', 60)]);
+        expect(fp()).not.toBe(base);
+        st.deleteNodesForFile('src/a.ts');
+        st.insertNodes([fn('f', 40), fn('g', 60)]);
+        st.recomputeStructuralMetrics();
+        const restored = fp();
+        // A stale mark moves it.
+        st.markFilesStale(['src/a.ts'], Date.now());
+        expect(fp()).not.toBe(restored);
+      } finally {
+        st.close();
+      }
+      // Not a store: null, never a throw.
+      expect(EdgeStore.structureFingerprintAt(join(dir, 'absent.db'))).toBeNull();
+    });
+
+    it('moveOwnPositions refuses, writing nothing, when the call sites do not line up', () => {
+      const p = join(dir, 'mv.db');
+      const st = EdgeStore.openForAnalyze(p);
+      try {
+        st.insertNodes([{ id: 'src/a.ts::f', name: 'f', filePath: 'src/a.ts', isAsync: false, language: 'TypeScript', startIndex: 0, endIndex: 9, fanIn: 0, fanOut: 0 }]);
+        st.insertEdges([
+          { callerId: 'src/a.ts::f', calleeId: 'external::x', calleeName: 'x', line: 2, confidence: 'external' },
+          { callerId: 'src/a.ts::f', calleeId: 'external::x', calleeName: 'x', line: 4, confidence: 'external' },
+        ]);
+        const before = EdgeStore.structureFingerprintAt(p);
+        const spans = new Map([['src/a.ts::f', { startIndex: 5, endIndex: 14 }]]);
+        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [3]]]))).toBe(false);
+        expect(st.moveOwnPositions('src/a.ts', new Map(), new Map([['src/a.ts::f\0x', [3, 5]]]))).toBe(false);
+        expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(0);
+        // Lines that line up move in source order.
+        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [5, 3]]]))).toBe(true);
+        expect(st.getEdgesForFile('src/a.ts').outgoing.map(e => e.line).sort()).toEqual([3, 5]);
+        expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(5);
+        expect(EdgeStore.structureFingerprintAt(p)).toBe(before);
+      } finally {
+        st.close();
+      }
     });
   });
 });

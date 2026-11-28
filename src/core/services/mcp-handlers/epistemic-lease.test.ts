@@ -1275,7 +1275,7 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     tick(t);
     expect(t.freshnessState).toBe('fresh');
 
-    await writeFile(join(repo, 'src', 'user.ts'), USER.replace('add(1, 1)', 'add(1, 2) + add(2, 2)'));
+    await writeFile(join(repo, 'src', 'user.ts'), USER + 'export function three(): number { return add(1, 2); }\n');
     await reindex('src/user.ts');
     commit('structural');
     tick(t);
@@ -1354,6 +1354,60 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     await new McpWatcher({ rootPath: repo, embed: false }).applyRepositoryDelta([], ['src/user.ts']);
     commit('delete');
     tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('HEAD back at the orient commit ends the claim', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    const base = git('rev-parse', 'HEAD');
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(true);
+    git('reset', '-q', '--hard', base);
+    await reindex('src/math.ts');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(injectFreshness('', t)).not.toContain('extracted structure unchanged');
+  });
+
+  it('a route edge that vanished while every digest stayed equal is caught: the fingerprint is the graph', async () => {
+    // The route reader looks 10 lines below a decorator; blank lines inside it drop the route,
+    // and with it a client's HTTP edge, while the route file's fact digest stays the same.
+    const { writeFile } = await import('node:fs/promises');
+    const SERVER = 'from fastapi import FastAPI\napp = FastAPI()\n\n@app.get(\n    "/users",\n)\ndef list_users():\n    return []\n';
+    await writeFile(join(repo, 'server.py'), SERVER);
+    await writeFile(join(repo, 'client.py'), 'import requests\n\ndef fetch_users():\n    return requests.get("http://h/users")\n');
+    commit('http pair');
+    const { runAnalysis } = await import('../../../cli/commands/analyze.js');
+    await runAnalysis(repo, join(repo, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: true });
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'server.py'), SERVER.replace('    "/users",\n', '    "/users",\n' + '\n'.repeat(10)));
+    await runAnalysis(repo, join(repo, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: false });
+    commit('blank lines');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('an install in a subdirectory refuses a commit that changed files outside it', async () => {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const sub = join(repo, 'pkg');
+    await mkdir(join(sub, 'src'), { recursive: true });
+    await writeFile(join(sub, 'src', 'p.ts'), 'export function p(): number { return 1; }\n');
+    commit('pkg');
+    const { runAnalysis } = await import('../../../cli/commands/analyze.js');
+    await runAnalysis(sub, join(sub, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: true });
+    const t = createTracker(sub);
+    expect(t.structureAtOrient).toMatch(/^[0-9a-f]{64}$/);
+    await writeFile(join(repo, 'src', 'math.ts'), '// outside pkg\n' + MATH);
+    commit('outside');
+    now += 31_000;
+    updateTracker(t, 'search_code', sub);
+    expect(t.repoMovedSinceOrient).toBe(true);
     expect(t.repoMovedStructureUnchanged).toBe(false);
     expect(t.freshnessState).toBe('degraded');
   });

@@ -53,10 +53,10 @@ cutoff for that file and runs the unchanged full path.
 
 | Path | Caller files parsed | Files marked stale | Elapsed |
 |---|---:|---:|---:|
-| With cutoff | 0 | 0 | 1,380 ms |
-| Without cutoff | 40 | 19 | 3,530 ms |
+| With cutoff | 0 | 0 | 1,363 ms |
+| Without cutoff | 40 | 19 | 3,497 ms |
 
-After the cut-off update, the stored edges, control-flow rows, inheritance edges, stale region, and
-every shared node row equal `openlore analyze --force` on the same tree. Both paths differ from
-it in the same two places, which predate this change: 42 external placeholder nodes that only
-test files call, and 1 external class, which a full build keeps and any watcher update drops.
+After the cut-off update, every graph table (nodes, edges, classes, inheritance edges,
+control-flow rows, stale region) equals `openlore analyze --force` on the same tree. After the full
+path it does not: besides the 19 stale files, it drops 42 external placeholder nodes that only test
+files call and changes 1 external class, as every full-path watcher update does.

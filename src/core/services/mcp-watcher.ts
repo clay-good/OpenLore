@@ -150,6 +150,7 @@ import {
 } from '../analyzer/incremental-closure.js';
 import { EdgeStore } from './edge-store.js';
 import { computeExtractorStamp } from '../analyzer/pass1-fact-cache.js';
+import { computeFactDigest } from '../analyzer/fact-digest.js';
 import { refreshAttestationCounts } from '../analyzer/index-attestation.js';
 import { primeContextCache, type CachedContext } from './mcp-handlers/utils.js';
 import {
@@ -1375,7 +1376,8 @@ export class McpWatcher {
    *    (`EdgeStore.hasCrossFileRelations`): those readers are not covered, and an override edge
    *    stores the overriding method's line in the other file's record;
    *  - a caller it owns in this batch is also a caller of another member: that member's rebuild
-   *    deleted the caller's edges into it, trusting this file's closure to rebuild them.
+   *    deleted the caller's edges into it, trusting this file's closure to rebuild them;
+   *  - it is in the stale region: its own edges need the full path to converge.
    */
   private async cutoffEligible(
     store: EdgeStore,
@@ -1389,6 +1391,8 @@ export class McpWatcher {
     // windows; ask those readers. A route the OLD content had that another file's client matched
     // is an `http_endpoint` edge, which `hasCrossFileRelations` below refuses.
     if ((await routeDefinitionsOf(f.rel, f.content)).length > 0) return false;
+    // A stale file's own edges are behind its callees: only the full path converges them.
+    if (store.isFileStale(f.rel)) return false;
     const owned = (directCallersByFile.get(f.rel) ?? []).filter(c => directCallerOwner.get(c) === itemIndex);
     if (owned.some(c => listedCallers.some((callers, j) => j !== itemIndex && callers.has(c)))) return false;
     return !store.hasCrossFileRelations(f.rel);
@@ -1580,12 +1584,14 @@ export class McpWatcher {
           // (spans, lines, control-flow rows, content hash) and stop — no caller is parsed, no
           // rebinding consumer is searched for, nothing is marked stale. Only an eligible file is
           // tried (`cutoffEligible`); any doubt falls through to the full path below, which is
-          // unchanged. Every build of this file fills `digests`, so the digest the next edit
-          // compares with costs no extra parse.
+          // unchanged. Every build of this file fills `digests`, so storing the digest the next
+          // edit compares with costs the full path no extra parse.
           const digests = new Map<string, string | undefined>();
           const storedDigest = store.getFactDigest(f.rel);
           if (storedDigest !== null && !opts.forceFiles?.has(f.rel)
-              && await this.cutoffEligible(store, f, itemIndex, directCallersByFile, directCallerOwner, listedCallers)) {
+              && await this.cutoffEligible(store, f, itemIndex, directCallersByFile, directCallerOwner, listedCallers)
+              // One extraction decides first, so a structural edit pays a parse, not a subset build.
+              && await computeFactDigest({ path: f.rel, content: f.content, language: detectLanguage(f.rel) }) === storedDigest) {
             const own = await buildGraphSubset(f.rel, f.content, [], this.rootPath, resolutionNodes, resolutionClasses, { factDigests: digests });
             const newDigest = digests.get(f.rel);
             // Belt and braces: callers' stored edges point at this file's ids, so the ids must be
@@ -1600,52 +1606,59 @@ export class McpWatcher {
             if (newDigest !== undefined && newDigest === storedDigest && own.skipped.length === 0
                 && sameIds(ownNodes, oldNodes) && sameIds(own.classes, store.getClassesForFile(f.rel))) {
               const ownEdges = own.edges.filter(e => e.callerId.slice(0, e.callerId.indexOf('::')) === f.rel);
-              this.appliedClosureFiles?.add(f.rel);
+              // Positions only. Every stored relation stays as the last build with the whole context
+              // resolved it: this build of the file alone cannot resolve some of them as well (a
+              // Java import whose target is a caller, a parent class another file imports), and
+              // with the facts unchanged there is nothing to re-resolve.
+              const spans = new Map(ownNodes.map(n => [n.id, { startIndex: n.startIndex, endIndex: n.endIndex }]));
+              const lines = new Map<string, number[]>();
+              for (const e of ownEdges) {
+                if (e.line === undefined) continue;
+                const key = `${e.callerId}\0${e.calleeName}`;
+                const list = lines.get(key) ?? [];
+                if (!list.includes(e.line)) list.push(e.line);
+                lines.set(key, list);
+              }
+              let moved = false;
               store.transaction(() => {
-                // Outgoing edges only: the incoming ones belong to callers, whose records stand.
-                store.deleteOutgoingEdgesForFile(f.rel);
-                store.deleteNodesForFile(f.rel);
-                store.deleteClassesForFile(f.rel);
+                moved = store.moveOwnPositions(f.rel, spans, lines);
+                if (!moved) return;
+                // Control-flow rows are intra-procedural: the file alone is their whole context.
                 store.deleteCfgForFile(f.rel);
-                store.insertNodes(own.nodes);
-                store.insertEdges(ownEdges);
                 store.insertCfgs(own.cfgs);
-                store.insertClasses(own.classes);
-                store.replaceInheritanceEdges(own.inheritanceEdges);
-                store.deleteOrphanExternalNodes();
-                store.refreshExternalClasses();
-                store.recomputeStructuralMetrics();
                 store.setFileHash(f.rel, newHash);
                 store.setFactDigest(f.rel, newHash, newDigest, computeExtractorStamp());
-                // This file's own edges were just rebuilt, so it leaves the stale region; no other
-                // file's membership changes.
-                store.clearFilesStale([f.rel]);
               });
-              const retainedNodes = resolutionNodes.filter(node => node.filePath !== f.rel);
-              resolutionNodes.splice(0, resolutionNodes.length, ...retainedNodes, ...own.nodes);
-              const retainedClasses = resolutionClasses.filter(cls => cls.filePath !== f.rel);
-              resolutionClasses.splice(0, resolutionClasses.length, ...retainedClasses, ...own.classes);
-              pendingVerdicts.push({
-                file: f.rel,
-                contentHash: newHash,
-                oldNodes,
-                newNodes: own.nodes,
-                oldIncoming,
-                recomputedCallerFiles: new Set(),
-                staleFiles: [],
-                preTests,
-                basisSnapshots: new Map([...preTestHashes, ...own.analyzedFileHashes]),
-              });
-              changedFiles.push(f);
-              for (const n of own.nodes) changedNodes.push(n);
-              this.cutoffFileCount++;
-              if (this.debug) {
-                process.stderr.write(
-                  `[mcp-watcher] graph: ${sanitizeForTerminal(f.rel)} (+${own.nodes.length} nodes, +${ownEdges.length} edges, ` +
-                  'extracted facts unchanged — no caller re-resolved)\n',
-                );
+              if (!moved) {
+                if (this.debug) process.stderr.write(`[mcp-watcher] cutoff: ${sanitizeForTerminal(f.rel)} positions did not line up — full path\n`);
+              } else {
+                this.appliedClosureFiles?.add(f.rel);
+                const retainedNodes = resolutionNodes.filter(node => node.filePath !== f.rel);
+                resolutionNodes.splice(0, resolutionNodes.length, ...retainedNodes, ...own.nodes);
+                const retainedClasses = resolutionClasses.filter(cls => cls.filePath !== f.rel);
+                resolutionClasses.splice(0, resolutionClasses.length, ...retainedClasses, ...own.classes);
+                pendingVerdicts.push({
+                  file: f.rel,
+                  contentHash: newHash,
+                  oldNodes,
+                  newNodes: own.nodes,
+                  oldIncoming,
+                  recomputedCallerFiles: new Set(),
+                  staleFiles: [],
+                  preTests,
+                  basisSnapshots: new Map([...preTestHashes, ...own.analyzedFileHashes]),
+                });
+                changedFiles.push(f);
+                for (const n of own.nodes) changedNodes.push(n);
+                this.cutoffFileCount++;
+                if (this.debug) {
+                  process.stderr.write(
+                    `[mcp-watcher] graph: ${sanitizeForTerminal(f.rel)} (+${own.nodes.length} nodes, +${ownEdges.length} edges, ` +
+                    'extracted facts unchanged — no caller re-resolved)\n',
+                  );
+                }
+                continue;
               }
-              continue;
             }
           }
           // Re-parse BEFORE mutating DB — graph stays readable (old state) during

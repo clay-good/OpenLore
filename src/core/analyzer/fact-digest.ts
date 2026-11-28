@@ -90,6 +90,11 @@ function isMarkupFile(path: string, language: string): boolean {
     || (SCRIPT_CONTAINER_FORMATS as readonly string[]).includes(language);
 }
 
+/** `value` with every position key removed at every depth, keys sorted. */
+export function positionFree(value: unknown): unknown {
+  return canonical(value, 1);
+}
+
 /** Why a file's extraction carries no digest, or `undefined` when it can carry one. */
 function undigestable(input: { path: string; language: string; extract: FileExtractResult | undefined }): string | undefined {
   const { extract } = input;

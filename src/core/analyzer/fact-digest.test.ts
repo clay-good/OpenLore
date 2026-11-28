@@ -7,7 +7,13 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { computeFactDigest, FACT_DIGEST_VERSION } from './fact-digest.js';
-import { FACT_SKELETON_WHITESPACE_BOUNDS } from './symbol-content-hash.js';
+import Parser from 'tree-sitter';
+import TS from 'tree-sitter-typescript';
+import Python from 'tree-sitter-python';
+import Go from 'tree-sitter-go';
+import {
+  FACT_SKELETON_WHITESPACE_BOUNDS, computeFactSkeleton, computeFactSkeletonWith, nodeCursor, type HashTreeNode,
+} from './symbol-content-hash.js';
 
 /** A digest that must exist: an "equal" assertion over two `undefined`s would prove nothing. */
 const digest = async (content: string, language = 'TypeScript', path = 'src/a.ts'): Promise<string | undefined> => {
@@ -228,5 +234,38 @@ describe('fact skeleton whitespace bounds cover the cross-file readers', () => {
     };
     walk(root);
     expect(found).toEqual([]);
+  });
+});
+
+describe('fact skeleton — the cursor walk and the node walk agree', () => {
+  // The production walk uses tree-sitter's cursor; the node adapter is the plain reading of the
+  // algorithm. Equal hashes on real files mean the cursor visits what the algorithm describes.
+  const parse = (language: unknown, content: string): HashTreeNode => {
+    const parser = new Parser();
+    parser.setLanguage(language as Parser.Language);
+    return parser.parse(content).rootNode as unknown as HashTreeNode;
+  };
+  const both = (root: HashTreeNode, content: string): [string, string] =>
+    [computeFactSkeleton(root, content), computeFactSkeletonWith(nodeCursor(root), content)];
+
+  it('on this repository\'s own analyzer sources', () => {
+    const tsLang = (TS as unknown as { typescript: unknown }).typescript;
+    const dir = join(__dirname);
+    const files = readdirSync(dir).filter(f => f.endsWith('.ts')).slice(0, 40);
+    expect(files.length).toBeGreaterThan(20);
+    for (const f of files) {
+      const content = readFileSync(join(dir, f), 'utf8');
+      const [cursorHash, nodeHash] = both(parse(tsLang, content), content);
+      expect(cursorHash, f).toBe(nodeHash);
+    }
+  });
+
+  it('on Python and Go, where layout is syntax', () => {
+    const py = 'import os\n\n# c\ndef f(x):\n    if x:\n        g()  # t\n    s = """a\n  b"""\n    return x\n';
+    const go = 'package main\n\n// c\nfunc main() {\n\t// d\n\tx := `a\n  b`\n\t_ = x\n}\n';
+    for (const [lang, content] of [[Python, py], [Go, go]] as const) {
+      const [cursorHash, nodeHash] = both(parse(lang, content), content);
+      expect(cursorHash).toBe(nodeHash);
+    }
   });
 });

@@ -479,7 +479,70 @@ const LINE_BREAK = /[\n\r]/;
  * never enter the stream. Iterative, never recursive.
  */
 export function computeFactSkeleton(root: HashTreeNode, content: string): string {
+  const walkable = root as HashTreeNode & { walk?: () => SkeletonCursor };
+  // tree-sitter's cursor visits the same children in the same order without allocating a node
+  // object for each — the walk's dominant cost. The node adapter serves the minimal tree shape.
+  const cursor = typeof walkable.walk === 'function' ? walkable.walk() : nodeCursor(root);
+  try {
+    return skeletonOf(cursor, content);
+  } finally {
+    // A WASM grammar's cursor holds memory outside the JS heap until it is deleted.
+    (cursor as { delete?: () => void }).delete?.();
+  }
+}
+
+/** The cursor moves the skeleton walk needs (a subset of tree-sitter's `TreeCursor`). */
+interface SkeletonCursor {
+  readonly nodeType: string;
+  readonly startIndex: number;
+  readonly endIndex: number;
+  gotoFirstChild(): boolean;
+  gotoNextSibling(): boolean;
+  gotoParent(): boolean;
+}
+
+/** A {@link SkeletonCursor} over {@link HashTreeNode}s. Exported for the equivalence test. */
+export function nodeCursor(root: HashTreeNode): SkeletonCursor {
+  const path: Array<{ node: HashTreeNode; siblings: HashTreeNode[]; index: number }> = [{ node: root, siblings: [root], index: 0 }];
+  const top = () => path[path.length - 1];
+  return {
+    get nodeType() { return top().node.type; },
+    get startIndex() { return top().node.startIndex; },
+    get endIndex() { return top().node.endIndex; },
+    gotoFirstChild() {
+      const kids = childrenOf(top().node);
+      if (kids.length === 0) return false;
+      path.push({ node: kids[0], siblings: kids, index: 0 });
+      return true;
+    },
+    gotoNextSibling() {
+      const t = top();
+      if (path.length === 1 || t.index + 1 >= t.siblings.length) return false;
+      t.index++;
+      t.node = t.siblings[t.index];
+      return true;
+    },
+    gotoParent() {
+      if (path.length === 1) return false;
+      path.pop();
+      return true;
+    },
+  };
+}
+
+/** Test hook: the skeleton over an explicit cursor (the node adapter, to compare with `walk()`). */
+export function computeFactSkeletonWith(cursor: SkeletonCursor, content: string): string {
+  return skeletonOf(cursor, content);
+}
+
+function skeletonOf(cursor: SkeletonCursor, content: string): string {
   const h = createHash('sha256');
+  // Batched: one hash update per few thousand tokens instead of one per token.
+  let parts: string[] = [];
+  const out = (token: string): void => {
+    parts.push(token);
+    if (parts.length >= 4096) { h.update(parts.join('')); parts = []; }
+  };
   const stack: SkeletonFrame[] = [];
   /** Nothing has been emitted yet: whitespace and dropped comments before the first token vanish. */
   let atStart = true;
@@ -490,62 +553,61 @@ export function computeFactSkeleton(root: HashTreeNode, content: string): string
     f.pendingGap = '';
     f.gapBreaks = false;
     if (f.stringLike) {
-      if (raw.length > 0) h.update(frame('G', raw));
+      if (raw.length > 0) out(frame('G', raw));
       return;
     }
-    if (/\S/.test(raw)) { h.update(frame('G', raw)); return; }
+    if (/\S/.test(raw)) { out(frame('G', raw)); return; }
     if (atStart) return;
-    if (!breaks) { if (raw.length > 0) h.update(frame('W', raw)); return; }
-    h.update(frame('N', f.container ? '' : String(whitespaceClass(raw.length))));
+    if (!breaks) { if (raw.length > 0) out(frame('W', raw)); return; }
+    out(frame('N', f.container ? '' : String(whitespaceClass(raw.length))));
   };
 
-  /** A comment child of `f` that the skeleton leaves out. */
-  const dropsComment = (f: SkeletonFrame, n: HashTreeNode): boolean => {
-    if (!f.container || f.stringLike || !n.type.toLowerCase().includes('comment')) return false;
-    return isDroppedComment(n.type, () => content.slice(n.startIndex, n.endIndex))
-      && lineIsolated(content, n.startIndex, n.endIndex);
-  };
+  const isComment = (type: string): boolean => type.toLowerCase().includes('comment');
 
-  const enter = (n: HashTreeNode): void => {
-    if (n.type.toLowerCase().includes('comment')) {
-      // A kept comment is one token, children and all (Rust doc comments have children).
-      h.update(frame('C', n.type, content.slice(n.startIndex, n.endIndex)));
-      atStart = false;
-      return;
-    }
-    const kids = childrenOf(n);
-    if (kids.length === 0) {
-      h.update(frame('L', n.type, content.slice(n.startIndex, n.endIndex)));
-      atStart = false;
-      return;
-    }
-    h.update(frame('(', n.type));
-    stack.push({
-      node: n, kids, next: 0, prevEnd: n.startIndex, pendingGap: '', gapBreaks: false,
-      stringLike: STRING_LIKE.test(n.type), container: STATEMENT_CONTAINER.has(n.type),
-    });
-  };
-
-  enter(root);
-  while (stack.length > 0) {
-    const f = stack[stack.length - 1];
-    if (f.next < f.kids.length) {
-      const child = f.kids[f.next++];
-      if (dropsComment(f, child)) {
+  /**
+   * Handle the node under the cursor as a child of `parent` (or as the root). Returns true when
+   * the cursor descended into it (its frame is pushed and the cursor is on its first child).
+   */
+  const visit = (parent: SkeletonFrame | undefined): boolean => {
+    const type = cursor.nodeType;
+    const start = cursor.startIndex;
+    const end = cursor.endIndex;
+    if (parent) {
+      if (parent.container && !parent.stringLike && isComment(type)
+          && isDroppedComment(type, () => content.slice(start, end)) && lineIsolated(content, start, end)) {
         // Neither the comment's text nor a gap of its own: the whitespace on both sides of it is
         // one gap, which a line break always crosses (that is what `lineIsolated` checked).
-        if (child.startIndex > f.prevEnd) f.pendingGap += content.slice(f.prevEnd, child.startIndex);
-        f.prevEnd = Math.max(f.prevEnd, child.endIndex);
-        f.gapBreaks = true;
-        continue;
+        if (start > parent.prevEnd) parent.pendingGap += content.slice(parent.prevEnd, start);
+        parent.prevEnd = Math.max(parent.prevEnd, end);
+        parent.gapBreaks = true;
+        return false;
       }
-      flushGap(f, child.startIndex);
-      f.prevEnd = Math.max(f.prevEnd, child.endIndex);
-      enter(child);
-      continue;
+      flushGap(parent, start);
+      parent.prevEnd = Math.max(parent.prevEnd, end);
     }
+    if (isComment(type)) {
+      // A kept comment is one token, children and all (Rust doc comments have children).
+      out(frame('C', type, content.slice(start, end)));
+      atStart = false;
+      return false;
+    }
+    if (!cursor.gotoFirstChild()) {
+      out(frame('L', type, content.slice(start, end)));
+      atStart = false;
+      return false;
+    }
+    out(frame('(', type));
+    stack.push({
+      node: { type, startIndex: start, endIndex: end }, kids: [], next: 0, prevEnd: start, pendingGap: '',
+      gapBreaks: false, stringLike: STRING_LIKE.test(type), container: STATEMENT_CONTAINER.has(type),
+    });
+    return true;
+  };
+
+  /** Close the frame on top of the stack (its children are done). */
+  const close = (): void => {
+    const f = stack.pop()!;
     const tail = f.pendingGap + (f.node.endIndex > f.prevEnd ? content.slice(f.prevEnd, f.node.endIndex) : '');
-    stack.pop();
     if (f.stringLike || /\S/.test(tail)) {
       flushGap(f, f.node.endIndex);
     } else {
@@ -556,10 +618,28 @@ export function computeFactSkeleton(root: HashTreeNode, content: string): string
         parent.gapBreaks ||= f.gapBreaks;
       }
     }
-    h.update(frame(')', f.node.type));
+    out(frame(')', f.node.type));
+  };
+
+  const rootEnd = cursor.endIndex;
+  if (visit(undefined)) {
+    // The cursor is on the first child of the frame on top of the stack.
+    for (;;) {
+      if (visit(stack[stack.length - 1])) continue;
+      // Done with this node: move to its next sibling, closing finished frames on the way up.
+      let advanced = false;
+      while (stack.length > 0) {
+        if (cursor.gotoNextSibling()) { advanced = true; break; }
+        close();
+        if (stack.length === 0) break;
+        cursor.gotoParent();
+      }
+      if (!advanced) break;
+    }
   }
   // Text after the root (outside every node) is content too, unless it is only whitespace.
-  const after = content.slice(root.endIndex);
-  if (/\S/.test(after)) h.update(frame('G', after));
+  const after = content.slice(rootEnd);
+  if (/\S/.test(after)) out(frame('G', after));
+  h.update(parts.join(''));
   return h.digest('hex');
 }

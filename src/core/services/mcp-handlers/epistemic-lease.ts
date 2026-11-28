@@ -474,17 +474,23 @@ function analysisDbPath(directory: string): string {
   return join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
 }
 
-/** The index's structure fingerprint ({@link EdgeStore.getStructureFingerprint}), or null. */
+/** The index's structure fingerprint ({@link EdgeStore.structureFingerprintAt}), or null. */
 function readStructureFingerprint(directory: string): string | null {
-  const dbPath = analysisDbPath(directory);
-  if (!existsSync(dbPath)) return null;
+  return EdgeStore.structureFingerprintAt(analysisDbPath(directory));
+}
+
+/** Run git with `argv` in `directory`, returning NUL-separated paths, or null on any failure. */
+function gitPaths(directory: string, argv: string[]): string[] | null {
   try {
-    const store = EdgeStore.open(dbPath);
-    try {
-      return store.notReady ? null : store.getStructureFingerprint();
-    } finally {
-      store.close();
-    }
+    const r = spawnGitSync('git', argv, {
+      cwd: directory,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+    return r.stdout.split('\0').filter(path => path.length > 0);
   } catch {
     return null;
   }
@@ -492,84 +498,50 @@ function readStructureFingerprint(directory: string): string | null {
 
 /**
  * True only when it is proven that HEAD's movement from `baseHead` to `head` left the index's
- * extracted structure as it was at orient (change: add-incremental-early-cutoff): every file the
- * commits changed is indexed, matches HEAD in the working tree, is indexed at exactly those
- * bytes, and the structure fingerprint still equals the orient baseline. Anything unproven — no
- * baseline, a git failure, a changed file that is unindexed, unreadable, deleted, edited since
- * the commit, or not yet re-indexed — answers false, which keeps today's behavior. Hashes are
- * read before the fingerprint, so an index update between the two reads can only make the answer
- * false, never true.
+ * extracted structure as it was at orient (change: add-incremental-early-cutoff):
+ *
+ *  - every file the commits changed lies under the indexed directory and is indexed;
+ *  - each matches HEAD in the working tree (no uncommitted or staged edit, no reset that left the
+ *    tree ahead of HEAD) and is indexed at exactly those bytes;
+ *  - the index's structure fingerprint — its whole graph, positions left out — still equals the
+ *    orient baseline.
+ *
+ * Anything unproven — no baseline, a git failure, a changed file outside the index, unreadable,
+ * deleted, edited since the commit, or not yet re-indexed — answers false, which keeps today's
+ * behavior. Hashes are read before the fingerprint, so an index update between the two reads can
+ * only make the answer false, never true. Every store read is read-only.
  */
 function structureUnchangedSince(directory: string, baseHead: string, head: string, baseline: string | null): boolean {
   if (!baseline) return false;
   const dbPath = analysisDbPath(directory);
-  if (!existsSync(dbPath)) return false;
-  let changed: string[];
-  try {
-    const diff = spawnGitSync('git', gitPathArgs('diff', '--name-only', '--relative', '--no-renames', '-z', baseHead, head), {
-      cwd: directory,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (diff.status !== 0 || typeof diff.stdout !== 'string') return false;
-    changed = diff.stdout.split('\0').filter(path => path.length > 0);
-  } catch {
-    return false;
-  }
-  if (changed.length === 0) {
-    // HEAD moved with no file change under this directory: only the fingerprint can differ.
-    return fingerprintEquals(dbPath, baseline);
-  }
-  try {
-    const store = EdgeStore.open(dbPath);
-    let indexed: Map<string, string>;
+  // Paths relative to the repository root, so a change OUTSIDE an index rooted in a subdirectory
+  // is seen (and refused) rather than filtered away.
+  const prefixOut = gitPaths(directory, gitPathArgs('rev-parse', '--show-prefix'));
+  if (prefixOut === null) return false;
+  const prefix = (prefixOut[0] ?? '').trim();
+  const changedFromRoot = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '-z', baseHead, head));
+  if (changedFromRoot === null) return false;
+  if (changedFromRoot.some(path => !path.startsWith(prefix))) return false;
+  const changed = changedFromRoot.map(path => path.slice(prefix.length));
+  if (changed.length > 0) {
+    const indexed = EdgeStore.fileHashesAt(dbPath, changed);
+    // The index is asked first: one unindexed path ends the proof before any file is read.
+    if (!indexed || changed.some(path => !indexed.has(path))) return false;
+    const dirty = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '-z', 'HEAD'));
+    if (dirty === null) return false;
+    const dirtySet = new Set(dirty);
+    if (changedFromRoot.some(path => dirtySet.has(path))) return false;
     try {
-      if (store.notReady) return false;
-      // The index is asked first: one unindexed path ends the proof before any file is read.
-      indexed = store.getFileHashes(changed);
-    } finally {
-      store.close();
+      for (const path of changed) {
+        const abs = join(directory, path);
+        if (!existsSync(abs)) return false;
+        if (createHash('sha256').update(readFileSync(abs)).digest('hex') !== indexed.get(path)) return false;
+      }
+    } catch {
+      return false;
     }
-    if (changed.some(path => !indexed.has(path))) return false;
-    // Each changed file must hold exactly the bytes HEAD has — no uncommitted or staged edit, no
-    // reset that left the tree ahead of HEAD — with git's own filters applied …
-    const dirty = spawnGitSync('git', gitPathArgs('diff', '--name-only', '--relative', '--no-renames', '-z', 'HEAD'), {
-      cwd: directory,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (dirty.status !== 0 || typeof dirty.stdout !== 'string') return false;
-    const dirtyPaths = new Set(dirty.stdout.split('\0').filter(path => path.length > 0));
-    if (changed.some(path => dirtyPaths.has(path))) return false;
-    // … and the index must hold exactly those bytes.
-    for (const path of changed) {
-      const abs = join(directory, path);
-      if (!existsSync(abs)) return false;
-      if (createHash('sha256').update(readFileSync(abs)).digest('hex') !== indexed.get(path)) return false;
-    }
-  } catch {
-    return false;
   }
-  // Read after the hashes, so an index update between the two reads can only make this false.
-  return fingerprintEquals(dbPath, baseline);
-}
-
-/** The index's structure fingerprint equals `baseline` right now. */
-function fingerprintEquals(dbPath: string, baseline: string): boolean {
-  try {
-    const store = EdgeStore.open(dbPath);
-    try {
-      return !store.notReady && store.getStructureFingerprint() === baseline;
-    } finally {
-      store.close();
-    }
-  } catch {
-    return false;
-  }
+  return EdgeStore.structureFingerprintAt(dbPath) === baseline;
 }
 
 export function getSourceRoots(directory: string): string[] {
@@ -896,7 +868,10 @@ export function updateTracker(
     // outlive its proof by more than one check interval.
     const holding = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged && !!currentHash;
     if (firstMove || holding) {
-      const unchanged = structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient);
+      // HEAD back at the orient commit: "new commits since then" is no longer true, so the claim
+      // that rests on it ends (the move itself stays flagged, as before this change).
+      const unchanged = moved
+        && structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient);
       tracker.structureCheckedHead = currentHash;
       tracker.repoMovedSinceOrient = true;
       tracker.repoMovedStructureUnchanged = unchanged;
