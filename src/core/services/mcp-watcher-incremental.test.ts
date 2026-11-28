@@ -862,6 +862,39 @@ describe('McpWatcher — a digest never vouches for records rebuilt from other b
     }
   });
 
+  for (const [variant, step1] of [
+    ['a rename', async (repo: string) => {
+      await writeFile(join(repo, 'pkg/a.py'), 'def foo_a():\n    return 1\n', 'utf-8');
+      await new McpWatcher({ rootPath: repo, embed: false }).applyRepositoryDelta(['pkg/a.py'], []);
+    }],
+    ['a watch-lane deletion', async (repo: string) => {
+      await rm(join(repo, 'pkg/a.py'));
+      const w = new McpWatcher({ rootPath: repo, embed: false });
+      await (w as unknown as { flushBatchWithBusyRetry(b: string[], d: string[], o: { syncFlush?: boolean }): Promise<void> })
+        .flushBatchWithBusyRetry([], [join(repo, 'pkg/a.py')], { syncFlush: true });
+    }],
+  ] as const) {
+    it(`a bare call that ${variant} made unique is bound on the caller's next comment edit`, async () => {
+      // Two definitions make `foo()` in c.py ambiguous: no edge. Removing one makes it unique, but
+      // no closure finds c.py (it had no edge). Its next edit must re-resolve, not cut off.
+      const { repo, out } = await plant({
+        'pkg/a.py': 'def foo():\n    return 1\n',
+        'pkg/d.py': 'def foo():\n    return 2\n',
+        'pkg/c.py': 'def c():\n    return foo()\n',
+      });
+      try {
+        await step1(repo);
+        await writeFile(join(repo, 'pkg/c.py'), '# a comment\ndef c():\n    return foo()\n', 'utf-8');
+        const watcher = new McpWatcher({ rootPath: repo, embed: false });
+        await watcher.applyRepositoryDelta(['pkg/c.py'], []);
+        await expectOracle(repo, out, ['hashes']);
+        expect(watcher.cutoffFileCount).toBe(0);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('a route file never cuts off, even with no client yet (the route readers decide, not an edge)', async () => {
     const ROUTE = "export async function GET(req: Request): Promise<Response> { return new Response('[]'); }\n";
     const { repo } = await plant({ 'app/api/users/route.ts': ROUTE, 'src/other.ts': 'export function o(): number { return 1; }\n' });

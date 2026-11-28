@@ -1616,7 +1616,9 @@ export class McpWatcher {
               // with the facts unchanged there is nothing to re-resolve.
               const spans = new Map(ownNodes.map(n => [n.id, { startIndex: n.startIndex, endIndex: n.endIndex }]));
               const lines = new Map<string, number[]>();
+              const boundKeys = new Set<string>();
               for (const e of ownEdges) {
+                if (!e.calleeId.startsWith('external::')) boundKeys.add(`${e.callerId}\0${e.calleeName}`);
                 if (e.line === undefined) continue;
                 const key = `${e.callerId}\0${e.calleeName}`;
                 const list = lines.get(key) ?? [];
@@ -1625,7 +1627,7 @@ export class McpWatcher {
               }
               let moved = false;
               store.transaction(() => {
-                moved = store.moveOwnPositions(f.rel, spans, lines);
+                moved = store.moveOwnPositions(f.rel, spans, lines, boundKeys);
                 if (!moved) return;
                 // Control-flow rows are intra-procedural: the file alone is their whole context.
                 store.deleteCfgForFile(f.rel);

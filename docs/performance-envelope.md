@@ -64,9 +64,9 @@ for a one-line comment added at the top of each of the two largest files:
 
 | Edited file | Path | Caller files parsed | Files marked stale | Elapsed |
 |---|---|---:|---:|---:|
-| `src/core/services/edge-store.ts` | With cutoff | 0 | 0 | 4,095 ms |
-| | Without cutoff | 40 | 231 | 7,205 ms |
-| `src/core/analyzer/call-graph.ts` | With cutoff | 0 | 0 | 6,446 ms |
-| | Without cutoff | 40 | 213 | 13,470 ms |
+| `src/core/services/edge-store.ts` | With cutoff | 0 | 0 | 4,038 ms |
+| | Without cutoff | 40 | 231 | 6,965 ms |
+| `src/core/analyzer/call-graph.ts` | With cutoff | 0 | 0 | 5,792 ms |
+| | Without cutoff | 40 | 213 | 11,662 ms |
 
 After each cut-off update, all six graph tables equal `openlore analyze --force` on the edited tree.

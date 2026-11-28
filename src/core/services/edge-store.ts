@@ -1604,21 +1604,32 @@ export class EdgeStore {
    *    stored relations are the ones that stand.
    *
    * Returns false, writing nothing, when they do not line up exactly (a stored node or a stored
-   * call-site key missing from the fresh parse, or a different number of sites for one key): the
-   * caller then takes the full path. Run inside a transaction.
+   * call-site key missing from the fresh parse, a different number of sites for one key, or a site
+   * the fresh parse binds in-repo that the store does not): the caller then takes the full path.
+   * Run inside a transaction.
    */
   moveOwnPositions(
     filePath: string,
     spans: ReadonlyMap<string, { startIndex: number; endIndex: number }>,
     lines: ReadonlyMap<string, readonly number[]>,
+    /** Fresh keys with an edge to an in-repo symbol; see below. */
+    boundKeys: ReadonlySet<string> = new Set(),
   ): boolean {
     const nodeIds = (this.db.prepare('SELECT id FROM nodes WHERE file_path = ? AND is_external = 0')
       .all(filePath) as Array<{ id: string }>).map(r => r.id);
     if (nodeIds.length !== spans.size || nodeIds.some(id => !spans.has(id))) return false;
 
     const rows = this.db.prepare(
-      'SELECT rowid AS rid, caller_id, callee_name, line FROM edges WHERE caller_file = ?',
-    ).all(filePath) as Array<{ rid: number; caller_id: string; callee_name: string; line: number | null }>;
+      'SELECT rowid AS rid, caller_id, callee_id, callee_name, line FROM edges WHERE caller_file = ?',
+    ).all(filePath) as Array<{ rid: number; caller_id: string; callee_id: string; callee_name: string; line: number | null }>;
+    // A call site the fresh parse binds to an in-repo symbol must be bound in the store too.
+    // Otherwise resolution has changed since this file was last resolved — a removed or renamed
+    // definition made an ambiguous bare call unique, which no closure finds because the call had
+    // no edge — and only the full path re-resolves it.
+    const storedBound = new Set(rows
+      .filter(r => !r.callee_id.startsWith('external::'))
+      .map(r => `${r.caller_id}\0${r.callee_name}`));
+    for (const key of boundKeys) if (!storedBound.has(key)) return false;
     const oldLines = new Map<string, number[]>();
     for (const r of rows) {
       if (r.line === null) continue;
