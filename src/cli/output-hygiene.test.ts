@@ -563,7 +563,7 @@ const ALLOWED_RAW_INTERPOLATIONS: Record<string, readonly string[]> = {
     "isBulk ? `coalesced ${n} changes` : `updated ${n} file${n === 1 ? '' : 's'}`",
     'newEdges.length',
     'newNodes.length',
-    'own.nodes.length',
+    'storedNodes.length',
     'ownEdges.length',
     'reason',
     'recomputed.length',

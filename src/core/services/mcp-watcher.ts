@@ -1556,6 +1556,9 @@ export class McpWatcher {
         const directCallerOwner = new Map<string, number>();
         // Every caller file each member lists, before ownership is decided (early cutoff below).
         const listedCallers: Array<Set<string>> = [];
+        // Batch members another member left to re-resolve themselves ("a later batch member
+        // rebuilds itself"): such a member must take the full path, never the early cutoff.
+        const deferredToSelf = new Set<string>();
         for (const [index, item] of work.entries()) {
           listedCallers[index] = new Set(store.getCallerFiles(item.f.rel).filter(caller => caller !== item.f.rel));
           const callers = store.getCallerFiles(item.f.rel)
@@ -1564,6 +1567,7 @@ export class McpWatcher {
             // earlier member has already used old nodes, so repair it here.
             .filter(caller => {
               const callerIndex = batchMemberIndex.get(caller);
+              if (callerIndex !== undefined && callerIndex > index) deferredToSelf.add(caller);
               return callerIndex === undefined || callerIndex < index;
             });
           directCallersByFile.set(item.f.rel, callers);
@@ -1588,7 +1592,7 @@ export class McpWatcher {
           // edit compares with costs the full path no extra parse.
           const digests = new Map<string, string | undefined>();
           const storedDigest = store.getFactDigest(f.rel);
-          if (storedDigest !== null && !opts.forceFiles?.has(f.rel)
+          if (storedDigest !== null && !opts.forceFiles?.has(f.rel) && !deferredToSelf.has(f.rel)
               && await this.cutoffEligible(store, f, itemIndex, directCallersByFile, directCallerOwner, listedCallers)
               // One extraction decides first, so a structural edit pays a parse, not a subset build.
               && await computeFactDigest({ path: f.rel, content: f.content, language: detectLanguage(f.rel) }) === storedDigest) {
@@ -1633,27 +1637,36 @@ export class McpWatcher {
                 if (this.debug) process.stderr.write(`[mcp-watcher] cutoff: ${sanitizeForTerminal(f.rel)} positions did not line up — full path\n`);
               } else {
                 this.appliedClosureFiles?.add(f.rel);
+                // The stored nodes, now at their new spans: their fan-in and fan-out count every
+                // caller, where the build of this file alone counts only callers inside it.
+                const storedNodes = store.getNodesForFile(f.rel);
                 const retainedNodes = resolutionNodes.filter(node => node.filePath !== f.rel);
-                resolutionNodes.splice(0, resolutionNodes.length, ...retainedNodes, ...own.nodes);
+                resolutionNodes.splice(0, resolutionNodes.length, ...retainedNodes, ...storedNodes);
                 const retainedClasses = resolutionClasses.filter(cls => cls.filePath !== f.rel);
-                resolutionClasses.splice(0, resolutionClasses.length, ...retainedClasses, ...own.classes);
+                resolutionClasses.splice(0, resolutionClasses.length, ...retainedClasses, ...store.getClassesForFile(f.rel));
                 pendingVerdicts.push({
                   file: f.rel,
                   contentHash: newHash,
                   oldNodes,
-                  newNodes: own.nodes,
+                  newNodes: storedNodes,
                   oldIncoming,
                   recomputedCallerFiles: new Set(),
                   staleFiles: [],
                   preTests,
-                  basisSnapshots: new Map([...preTestHashes, ...own.analyzedFileHashes]),
+                  // The verdict's basis names every caller file; the full path has their hashes
+                  // from re-parsing them, so read them here.
+                  basisSnapshots: new Map([
+                    ...preTestHashes,
+                    ...(await this.snapshotVerdictFiles(store.getCallerFiles(f.rel).filter(c => c !== f.rel)) ?? []),
+                    ...own.analyzedFileHashes,
+                  ]),
                 });
                 changedFiles.push(f);
-                for (const n of own.nodes) changedNodes.push(n);
+                for (const n of storedNodes) changedNodes.push(n);
                 this.cutoffFileCount++;
                 if (this.debug) {
                   process.stderr.write(
-                    `[mcp-watcher] graph: ${sanitizeForTerminal(f.rel)} (+${own.nodes.length} nodes, +${ownEdges.length} edges, ` +
+                    `[mcp-watcher] graph: ${sanitizeForTerminal(f.rel)} (+${storedNodes.length} nodes, +${ownEdges.length} edges, ` +
                     'extracted facts unchanged — no caller re-resolved)\n',
                   );
                 }
@@ -1709,6 +1722,7 @@ export class McpWatcher {
               // `external` consumers were unresolved — they always rebind to the new symbol.
               for (const cf of store.getExternalConsumerFiles(name)) {
                 const memberIndex = batchMemberIndex.get(cf);
+                if (memberIndex !== undefined && memberIndex > itemIndex) deferredToSelf.add(cf);
                 if (cf !== f.rel && cf !== 'external' &&
                     (memberIndex === undefined || memberIndex < itemIndex) && !directCallerSet.has(cf)) extra.add(cf);
               }
@@ -1722,6 +1736,7 @@ export class McpWatcher {
               // silently holding a stale unique edge). `!==` guards the same-node no-op.
               for (const { file: cf, calleeId } of store.getNameOnlyConsumers(name)) {
                 const memberIndex = batchMemberIndex.get(cf);
+                if (memberIndex !== undefined && memberIndex > itemIndex && addedId !== calleeId) deferredToSelf.add(cf);
                 if (cf !== f.rel && cf !== 'external' &&
                     (memberIndex === undefined || memberIndex < itemIndex) &&
                     !directCallerSet.has(cf) && addedId !== calleeId) extra.add(cf);

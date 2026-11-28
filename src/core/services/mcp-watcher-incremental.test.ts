@@ -623,6 +623,17 @@ describe('McpWatcher — early cutoff refuses what the digest cannot vouch for',
       edits: { 'src/derived.ts': s => '// moved down\n\n\n' + s.replace(/^( +)/gm, m => m + m) },
     },
     {
+      name: 'one batch: an earlier member adds a symbol a later comment-only member calls (deferred to it)',
+      files: {
+        'src/a.ts': 'export function base(): number { return 1; }\n',
+        'src/b.ts': 'export function useIt(): number { return newFn(); }\n',
+      },
+      edits: {
+        'src/a.ts': s => s + 'export function newFn(): number { return 2; }\n',
+        'src/b.ts': s => '// a comment\n\n' + s,
+      },
+    },
+    {
       name: 'one batch: a signature edit and a comment edit to two files sharing a caller',
       files: {
         'src/core/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
@@ -736,4 +747,52 @@ describe('McpWatcher — early cutoff moves positions and keeps every relation',
       }
     });
   }
+});
+
+// ── Early cutoff: the rest of the pipeline sees the stored file (change: add-incremental-early-cutoff)
+describe('McpWatcher — after a cutoff, verdicts and vectors match the full path', () => {
+  const A = 'export function target(): number { return 1; }\n';
+  const B = "import { target } from './a.js';\nexport function one(): number { return target(); }\nexport function two(): number { return target() + target(); }\n";
+
+  async function run(forceFullPath: boolean): Promise<{ cutoffs: number; verdictFiles: string[]; fanIn: number | undefined }> {
+    const repo = await mkdtemp(join(tmpdir(), 'ol-cutoff-pipe-'));
+    try {
+      await mkdir(join(repo, 'src'), { recursive: true });
+      await writeFile(join(repo, 'src/a.ts'), A, 'utf-8');
+      await writeFile(join(repo, 'src/b.ts'), B, 'utf-8');
+      const out = join(repo, '.openlore', 'analysis');
+      await analyzeInto(repo, out, true);
+      await writeFile(join(repo, 'src/a.ts'), '// a comment\n\n' + A, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: true });
+      const internals = watcher as unknown as {
+        updateVectors(context: unknown, files: unknown[], nodes: Array<{ id: string; fanIn: number }>): Promise<void>;
+        handleBatch(paths: string[], opts: Record<string, unknown>): Promise<void>;
+      };
+      const vectors = vi.spyOn(internals, 'updateVectors').mockResolvedValue(undefined);
+      await internals.handleBatch([join(repo, 'src/a.ts')], {
+        syncFlush: true, recordSpecChanges: false, ...(forceFullPath ? { forceFiles: new Set(['src/a.ts']) } : {}),
+      });
+      const { readEditVerdictStore } = await import('./edit-verdict.js');
+      const verdicts = await readEditVerdictStore(out);
+      const nodes = vectors.mock.calls[0]?.[2] ?? [];
+      return {
+        cutoffs: watcher.cutoffFileCount,
+        verdictFiles: (verdicts?.entries ?? []).map(e => (e as { file: string }).file).sort(),
+        fanIn: nodes.find(n => n.id === 'src/a.ts::target')?.fanIn,
+      };
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  }
+
+  it('the cut-off file keeps its edit verdict and its real fan-in, as on the full path', async () => {
+    const cut = await run(false);
+    const full = await run(true);
+    expect(cut.cutoffs).toBe(1);
+    expect(full.cutoffs).toBe(0);
+    expect(full.verdictFiles).toEqual(['src/a.ts']);
+    expect(cut.verdictFiles).toEqual(full.verdictFiles);
+    expect(full.fanIn).toBe(2); // one() and two(): the callers outside the file
+    expect(cut.fanIn).toBe(full.fanIn);
+  });
 });
