@@ -136,6 +136,31 @@ export function contentHashesRequested(): boolean {
   return requested.getStore() === true;
 }
 
+/** Where one extraction's fact skeleton lands; `walks` counts the roots it saw. */
+interface SkeletonSink { skeleton?: string; walks: number }
+
+const skeletonSink = new AsyncLocalStorage<SkeletonSink>();
+
+/**
+ * Run `fn` (one file's extraction) and return the {@link computeFactSkeleton} of the tree it
+ * parsed (change: add-incremental-early-cutoff). The skeleton is `undefined` unless exactly one tree
+ * was walked: a script container extracts several lanes, and no single walk describes it. Scoped
+ * like {@link withContentHashes}, so a concurrent build in the same process never walks.
+ */
+export async function withFactSkeleton<T>(fn: () => Promise<T>): Promise<{ value: T; skeleton: string | undefined }> {
+  const sink: SkeletonSink = { walks: 0 };
+  const value = await skeletonSink.run(sink, fn);
+  return { value, skeleton: sink.walks === 1 ? sink.skeleton : undefined };
+}
+
+/** Called by every extractor with its parsed root. A no-op outside {@link withFactSkeleton}. */
+export function recordFactSkeleton(root: HashTreeNode, content: string): void {
+  const sink = skeletonSink.getStore();
+  if (!sink) return;
+  sink.walks++;
+  sink.skeleton = computeFactSkeleton(root, content);
+}
+
 function hash16(h: Hash): string {
   return h.digest('hex').slice(0, 16);
 }
@@ -378,4 +403,163 @@ export function computeFileContentHashes(
     residualNames: [...residualNames].sort(),
     ...(residualUnavailable ? { residualUnavailable } : { residual: hash16(residual) }),
   };
+}
+
+/**
+ * Parents whose children are statements or declarations — a program, a block, a class body. A
+ * comment is dropped from the fact skeleton only when it is a child of one of these, so a comment
+ * inside an expression (between call arguments, inside a decorator) always stays in the skeleton:
+ * a reader that takes "the first argument" or the text of an argument list would see it. A grammar
+ * whose container type is missing here only keeps more comments, which never hides a change.
+ */
+const STATEMENT_CONTAINER = new Set([
+  'program', 'module', 'source_file', 'source', 'translation_unit', 'compilation_unit', 'chunk',
+  'statements', 'block', 'statement_block', 'compound_statement', 'declaration_list',
+  'field_declaration_list', 'class_body', 'enum_body', 'interface_body', 'protocol_body',
+  'enum_class_body', 'function_body', 'body_statement', 'do_block', 'template_body', 'do_group',
+  'statement_list', 'enum_body_declarations',
+]);
+
+/**
+ * Bounded whitespace quantifiers that the analyzer's cross-file readers use (`\s{1,80}`,
+ * `\s{0,200}`). A line break inside an expression is recorded with the length class of its
+ * whitespace, cut at these bounds, so a reader whose match depends on that length sees the same
+ * class on both sides. `fact-digest.test.ts` fails when a reader adds a bound not listed here.
+ */
+export const FACT_SKELETON_WHITESPACE_BOUNDS: readonly number[] = [80, 200];
+
+function whitespaceClass(length: number): number {
+  let cls = 0;
+  for (const bound of FACT_SKELETON_WHITESPACE_BOUNDS) if (length > bound) cls++;
+  return cls;
+}
+
+interface SkeletonFrame {
+  node: HashTreeNode;
+  kids: HashTreeNode[];
+  next: number;
+  /** End of the last child handled (kept or dropped): where the rest of the current gap starts. */
+  prevEnd: number;
+  /** Whitespace of the current gap that lies before a dropped comment. */
+  pendingGap: string;
+  /** The current gap spans a dropped comment or a line break carried up from a child's tail. */
+  gapBreaks: boolean;
+  stringLike: boolean;
+  container: boolean;
+}
+
+/** A comment alone at the start or end of its line, so dropping it moves no token onto another line. */
+function lineIsolated(content: string, start: number, end: number): boolean {
+  let i = start - 1;
+  while (i >= 0 && (content[i] === ' ' || content[i] === '\t')) i--;
+  if (i < 0 || content[i] === '\n' || content[i] === '\r') return true;
+  let j = end;
+  while (j < content.length && (content[j] === ' ' || content[j] === '\t')) j++;
+  return j >= content.length || content[j] === '\n' || content[j] === '\r';
+}
+
+const LINE_BREAK = /[\n\r]/;
+
+/**
+ * The fact skeleton of one parsed file (change: add-incremental-early-cutoff): a sha256 over the
+ * tree as every reader of the file can see it, leaving out only what no reader depends on.
+ *
+ * In the stream: every node's type with open and close markers (so a Python statement moved out of
+ * a block changes it), every leaf's text verbatim, every comment that is not a dropped one, the
+ * text a node owns but no child covers, the exact whitespace between two tokens on one line, and a
+ * marker for every line break between two tokens (inside an expression, with the length class of
+ * its whitespace — {@link FACT_SKELETON_WHITESPACE_BOUNDS}).
+ *
+ * Left out: the AMOUNT of whitespace at a line break between two statements (re-indent, blank
+ * lines, trailing spaces), the whitespace and dropped comments before the first token and after
+ * the last, and the text of a dropped comment: a child of a statement container
+ * ({@link STATEMENT_CONTAINER}), alone at the start or end of its line, and not a directive
+ * ({@link DIRECTIVE_COMMENT}). So two revisions with equal skeletons have the same tokens on the
+ * same lines in the same tree, and differ only in those comments and in indentation. Positions
+ * never enter the stream. Iterative, never recursive.
+ */
+export function computeFactSkeleton(root: HashTreeNode, content: string): string {
+  const h = createHash('sha256');
+  const stack: SkeletonFrame[] = [];
+  /** Nothing has been emitted yet: whitespace and dropped comments before the first token vanish. */
+  let atStart = true;
+
+  const flushGap = (f: SkeletonFrame, to: number): void => {
+    const raw = f.pendingGap + (to > f.prevEnd ? content.slice(f.prevEnd, to) : '');
+    const breaks = f.gapBreaks || LINE_BREAK.test(raw);
+    f.pendingGap = '';
+    f.gapBreaks = false;
+    if (f.stringLike) {
+      if (raw.length > 0) h.update(frame('G', raw));
+      return;
+    }
+    if (/\S/.test(raw)) { h.update(frame('G', raw)); return; }
+    if (atStart) return;
+    if (!breaks) { if (raw.length > 0) h.update(frame('W', raw)); return; }
+    h.update(frame('N', f.container ? '' : String(whitespaceClass(raw.length))));
+  };
+
+  /** A comment child of `f` that the skeleton leaves out. */
+  const dropsComment = (f: SkeletonFrame, n: HashTreeNode): boolean => {
+    if (!f.container || f.stringLike || !n.type.toLowerCase().includes('comment')) return false;
+    return isDroppedComment(n.type, () => content.slice(n.startIndex, n.endIndex))
+      && lineIsolated(content, n.startIndex, n.endIndex);
+  };
+
+  const enter = (n: HashTreeNode): void => {
+    if (n.type.toLowerCase().includes('comment')) {
+      // A kept comment is one token, children and all (Rust doc comments have children).
+      h.update(frame('C', n.type, content.slice(n.startIndex, n.endIndex)));
+      atStart = false;
+      return;
+    }
+    const kids = childrenOf(n);
+    if (kids.length === 0) {
+      h.update(frame('L', n.type, content.slice(n.startIndex, n.endIndex)));
+      atStart = false;
+      return;
+    }
+    h.update(frame('(', n.type));
+    stack.push({
+      node: n, kids, next: 0, prevEnd: n.startIndex, pendingGap: '', gapBreaks: false,
+      stringLike: STRING_LIKE.test(n.type), container: STATEMENT_CONTAINER.has(n.type),
+    });
+  };
+
+  enter(root);
+  while (stack.length > 0) {
+    const f = stack[stack.length - 1];
+    if (f.next < f.kids.length) {
+      const child = f.kids[f.next++];
+      if (dropsComment(f, child)) {
+        // Neither the comment's text nor a gap of its own: the whitespace on both sides of it is
+        // one gap, which a line break always crosses (that is what `lineIsolated` checked).
+        if (child.startIndex > f.prevEnd) f.pendingGap += content.slice(f.prevEnd, child.startIndex);
+        f.prevEnd = Math.max(f.prevEnd, child.endIndex);
+        f.gapBreaks = true;
+        continue;
+      }
+      flushGap(f, child.startIndex);
+      f.prevEnd = Math.max(f.prevEnd, child.endIndex);
+      enter(child);
+      continue;
+    }
+    const tail = f.pendingGap + (f.node.endIndex > f.prevEnd ? content.slice(f.prevEnd, f.node.endIndex) : '');
+    stack.pop();
+    if (f.stringLike || /\S/.test(tail)) {
+      flushGap(f, f.node.endIndex);
+    } else {
+      // Whitespace at the very end of a node belongs to the parent's gap before its next child.
+      const parent = stack[stack.length - 1];
+      if (parent) {
+        parent.pendingGap += tail;
+        parent.gapBreaks ||= f.gapBreaks;
+      }
+    }
+    h.update(frame(')', f.node.type));
+  }
+  // Text after the root (outside every node) is content too, unless it is only whitespace.
+  const after = content.slice(root.endIndex);
+  if (/\S/.test(after)) h.update(frame('G', after));
+  return h.digest('hex');
 }

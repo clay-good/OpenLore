@@ -41,3 +41,22 @@ manifest; it does not treat machine-specific wall-clock observations as portable
 Repositories larger or more complex than this fixture remain supported on a **best-effort**
 performance basis. The certified objectives above do not apply until a larger tier has a complete
 cold, warm, edit, add, delete, rename, and peak-memory matrix plus a passing equivalence suite.
+
+## Early cutoff on a comment-only commit
+
+The watcher stops at a changed file whose fact digest is unchanged (change:
+`add-incremental-early-cutoff`). Measured on 2026-11-28 on darwin 27.2.0, Apple M4, 10 logical
+CPUs, Node.js 26.12.1, with this repository at the parent of commit `f0264a58` (233 tracked
+`src/**/*.ts` files, indexed by `openlore analyze --no-embed`), applying that commit's comment-only
+edit of `src/core/services/edge-store.ts`. Both rows use the same build; the second bypasses the
+cutoff for that file and runs the unchanged full path.
+
+| Path | Caller files parsed | Files marked stale | Elapsed |
+|---|---:|---:|---:|
+| With cutoff | 0 | 0 | 1,225 ms |
+| Without cutoff | 40 | 19 | 3,158 ms |
+
+After the cut-off update, the stored edges, control-flow rows, inheritance edges, stale region, and
+every shared node row equal `openlore analyze --force` on the same tree. Both paths differ from
+it in the same two places, which predate this change: 42 external placeholder nodes that only
+test files call, and 1 external class, which a full build keeps and any watcher update drops.

@@ -307,3 +307,58 @@ describe('analyze cost scales with the diff', () => {
     expect(await definedIn('src/core/math.ts')).toEqual(['add', 'scale']);
   });
 });
+
+// ── Fact digests on the analyze path (change: add-incremental-early-cutoff) ─────────────────────
+describe('analyze stores fact digests with the function the watcher uses', () => {
+  const MATH = 'src/core/math.ts';
+
+  function storedDigest(rel: string): string | null {
+    const store = EdgeStore.open(EdgeStore.dbPath(out));
+    try {
+      return store.getFactDigest(rel);
+    } finally {
+      store.close();
+    }
+  }
+
+  async function watcherDigest(rel: string, language: string): Promise<string | undefined> {
+    const { computeFactDigest } = await import('./fact-digest.js');
+    return computeFactDigest({ path: rel, content: await readFile(join(dir, rel), 'utf-8'), language });
+  }
+
+  it('every graphed file gets the digest the watcher computes for the same bytes, at no extra parse', async () => {
+    __resetAnalyzerWorkCountersForTests(true);
+    await analyze({ force: true });
+    // The skeleton rides the extraction's own tree: still one parse per graphed file.
+    expect(__getAnalyzerWorkCountersForTests().parses).toBe(memoRows().length);
+    for (const [rel, language] of [[MATH, 'TypeScript'], ['src/app.ts', 'TypeScript'], ['src/helper.py', 'Python']] as const) {
+      const stored = storedDigest(rel);
+      expect(stored, rel).toMatch(/^[0-9a-f]{64}$/);
+      expect(stored, rel).toBe(await watcherDigest(rel, language));
+    }
+    // A file with no extractor holds no digest.
+    expect(storedDigest('README.md')).toBeNull();
+  });
+
+  it('a memo-served file keeps its digest; a comment edit keeps the value; a signature edit changes it', async () => {
+    await analyze({ force: true });
+    const base = storedDigest(MATH);
+    const app = storedDigest('src/app.ts');
+    expect(base).toMatch(/^[0-9a-f]{64}$/);
+
+    // Re-analyze with ONE file changed by a comment: the other files come from the memo and must
+    // keep their digests; the edited one is re-extracted and its digest is the same value.
+    const original = await readFile(join(dir, MATH), 'utf-8');
+    await writeFile(join(dir, MATH), '// a comment\n' + original);
+    await analyze();
+    expect(storedDigest('src/app.ts')).toBe(app);
+    expect(storedDigest(MATH)).toBe(base);
+
+    await writeFile(join(dir, MATH), original.replace('scale(n: number)', 'scale(n: number, k = 2)'));
+    await analyze();
+    const changed = storedDigest(MATH);
+    expect(changed).toMatch(/^[0-9a-f]{64}$/);
+    expect(changed).not.toBe(base);
+    expect(changed).toBe(await watcherDigest(MATH, 'TypeScript'));
+  });
+});

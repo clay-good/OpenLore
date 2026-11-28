@@ -149,6 +149,8 @@ import {
   spendClosureBudget,
 } from '../analyzer/incremental-closure.js';
 import { EdgeStore } from './edge-store.js';
+import { computeFactDigest } from '../analyzer/fact-digest.js';
+import { computeExtractorStamp } from '../analyzer/pass1-fact-cache.js';
 import { refreshAttestationCounts } from '../analyzer/index-attestation.js';
 import { primeContextCache, type CachedContext } from './mcp-handlers/utils.js';
 import {
@@ -534,6 +536,11 @@ export class McpWatcher {
   private eventRetries = new Map<string, number>();  // abs path → consecutive failed flush attempts
   private flushStallTimer?: ReturnType<typeof setTimeout>; // discloses a flush that neither ends nor fails
   private appliedClosureFiles?: Set<string>;         // populated only by explicit repository-delta callers
+  /**
+   * Files whose update stopped at the fact digest since this watcher started (change:
+   * add-incremental-early-cutoff). Observability for tests and the measurement script only.
+   */
+  cutoffFileCount = 0;
 
   // ── Embedding lane (Step 4 — decoupled, lower priority) ─────────────────────
   private embed: boolean;
@@ -1358,6 +1365,16 @@ export class McpWatcher {
   }
 
   /**
+   * The fact digest of a changed file's content (change: add-incremental-early-cutoff), from the
+   * same function `openlore analyze` stores digests with. `undefined` when the file carries none.
+   */
+  private async factDigestFor(rel: string, content: string): Promise<string | undefined> {
+    const language = detectLanguage(rel);
+    if (language === 'unknown') return undefined;
+    return computeFactDigest({ path: rel, content, language });
+  }
+
+  /**
    * Process a coalesced batch of changed files as ONE pipeline pass:
    *   • per-file incremental edge update (content-hash skip), all under one open
    *     EdgeStore;
@@ -1533,6 +1550,76 @@ export class McpWatcher {
           // result to find names this edit ADDS (which may now bind prior
           // `external::` call sites in non-caller files).
           const oldNames = new Set(store.getNodesForFile(f.rel).map((n) => n.name));
+
+          // ── Early cutoff (change: add-incremental-early-cutoff) ───────────────────────────
+          // When this file's fact digest equals the one stored for its indexed content, nothing any
+          // other file's records were built from has changed: rewrite this file's own records
+          // (spans, lines, control-flow rows, content hash) and stop — no caller is parsed, no
+          // rebinding consumer is searched for, nothing is marked stale. Any doubt falls through to
+          // the full path below, which is unchanged.
+          const newDigest = await this.factDigestFor(f.rel, f.content);
+          if (!opts.forceFiles?.has(f.rel) && newDigest !== undefined && store.getFactDigest(f.rel) === newDigest) {
+            const own = await buildGraphSubset(f.rel, f.content, [], this.rootPath, resolutionNodes, resolutionClasses);
+            // Belt and braces: callers' stored edges point at this file's ids, so the ids must be
+            // exactly the stored ones. The digest already covers them; a mismatch is a bug, and
+            // the full path is the safe answer to it.
+            const ownNodes = own.nodes.filter(n => n.filePath === f.rel);
+            const sameIds = (a: readonly { id: string }[], b: readonly { id: string }[]): boolean => {
+              const x = a.map(n => n.id).sort();
+              const y = b.map(n => n.id).sort();
+              return x.length === y.length && x.every((id, i) => id === y[i]);
+            };
+            if (own.skipped.length === 0 && sameIds(ownNodes, oldNodes)
+                && sameIds(own.classes, store.getClassesForFile(f.rel))) {
+              const ownEdges = own.edges.filter(e => e.callerId.slice(0, e.callerId.indexOf('::')) === f.rel);
+              this.appliedClosureFiles?.add(f.rel);
+              store.transaction(() => {
+                // Outgoing edges only: the incoming ones belong to callers, whose records stand.
+                store.deleteOutgoingEdgesForFile(f.rel);
+                store.deleteNodesForFile(f.rel);
+                store.deleteClassesForFile(f.rel);
+                store.deleteCfgForFile(f.rel);
+                store.insertNodes(own.nodes);
+                store.insertEdges(ownEdges);
+                store.insertCfgs(own.cfgs);
+                store.insertClasses(own.classes);
+                store.replaceInheritanceEdges(own.inheritanceEdges);
+                store.deleteOrphanExternalNodes();
+                store.refreshExternalClasses();
+                store.recomputeStructuralMetrics();
+                store.setFileHash(f.rel, newHash);
+                store.setFactDigest(f.rel, newHash, newDigest, computeExtractorStamp());
+                // This file's own edges were just rebuilt, so it leaves the stale region; no other
+                // file's membership changes.
+                store.clearFilesStale([f.rel]);
+              });
+              const retainedNodes = resolutionNodes.filter(node => node.filePath !== f.rel);
+              resolutionNodes.splice(0, resolutionNodes.length, ...retainedNodes, ...own.nodes);
+              const retainedClasses = resolutionClasses.filter(cls => cls.filePath !== f.rel);
+              resolutionClasses.splice(0, resolutionClasses.length, ...retainedClasses, ...own.classes);
+              pendingVerdicts.push({
+                file: f.rel,
+                contentHash: newHash,
+                oldNodes,
+                newNodes: own.nodes,
+                oldIncoming,
+                recomputedCallerFiles: new Set(),
+                staleFiles: [],
+                preTests,
+                basisSnapshots: new Map([...preTestHashes, ...own.analyzedFileHashes]),
+              });
+              changedFiles.push(f);
+              for (const n of own.nodes) changedNodes.push(n);
+              this.cutoffFileCount++;
+              if (this.debug) {
+                process.stderr.write(
+                  `[mcp-watcher] graph: ${sanitizeForTerminal(f.rel)} (+${own.nodes.length} nodes, +${ownEdges.length} edges, ` +
+                  'extracted facts unchanged — no caller re-resolved)\n',
+                );
+              }
+              continue;
+            }
+          }
           // Re-parse BEFORE mutating DB — graph stays readable (old state) during
           // parse. Seed resolution with all known nodes so re-parsed callers'
           // cross-file calls don't degrade to `external::`.
@@ -1656,6 +1743,8 @@ export class McpWatcher {
             store.refreshExternalClasses();
             store.recomputeStructuralMetrics();
             store.setFileHash(f.rel, newHash);
+            // The digest of the content just indexed, so the next edit of this file can cut off.
+            store.setFactDigest(f.rel, newHash, newDigest, computeExtractorStamp());
             // Self-heal: every file we actually recomputed has converged, so it
             // leaves the explicit stale region. Soundness fallback: files we could
             // not afford to recompute (over budget) OR could not read (skipped) are
@@ -2840,6 +2929,9 @@ export class McpWatcher {
             store.deleteNodesForFile(rel);
             store.deleteCfgForFile(rel);
             store.deleteClassesForFile(rel);
+            // A gone file's facts are gone: its digest must not keep describing them
+            // (change: add-incremental-early-cutoff).
+            store.deleteFactDigest(rel);
           }
           const survivingClassIds = new Set(store.getAllClasses().map(cls => cls.id));
           store.replaceInheritanceEdges(store.getAllInheritanceEdges().filter(edge =>

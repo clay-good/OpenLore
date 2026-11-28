@@ -519,6 +519,12 @@ export type FileExtractResult = {
    * only for an extraction run inside `withContentHashes`; never produced by analyze, never cached.
    */
   contentHashes?: FileContentHashes;
+  /**
+   * The fact skeleton of the file's parse tree (change: add-incremental-early-cutoff), present only
+   * for a file the caller flagged with `factSkeleton`. Input to the fact digest; the build strips it
+   * before the facts are memoized or merged, so it never reaches the graph or the Pass-1 memo.
+   */
+  factSkeleton?: string;
   /** Plain-data receipt that survives the worker-thread structured-clone boundary. */
   grammarUnavailable?: Omit<GrammarUnavailableBoundary, 'fileCount'>;
   /** Multiple unavailable parser lanes, used by mixed-language script containers. */

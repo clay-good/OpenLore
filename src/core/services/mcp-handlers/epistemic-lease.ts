@@ -15,7 +15,11 @@
  *   - Git divergence from the orient baseline (the repo moved — very often the agent's OWN
  *     commits) → a factual "repo moved since orient" flag surfaced in the note. It nudges
  *     fresh→degraded but NEVER forces stale: committing well-understood work is the most-
- *     informed action in a session, not a reason to expire the agent's model.
+ *     informed action in a session, not a reason to expire the agent's model. When it is
+ *     proven that the movement changed no extracted fact (every file the commits changed is
+ *     indexed at its current bytes and the index's structure fingerprint equals the orient
+ *     baseline — change: add-incremental-early-cutoff), the state is kept and the note says
+ *     "repo moved; extracted structure unchanged".
  *
  * Severity within stale ("depth") is driven by accumulated cognitive load, NOT the wall
  * clock (depth 1: load≥60, depth 2: load≥85, depth 3: load≥110), so idle-but-oriented
@@ -25,14 +29,19 @@
  * imperative it must obey. Injecting authoritative commands ("STOP", "do NOT…") into tool
  * output is structurally a prompt-injection pattern and contradicts OpenLore's facts-not-
  * coercion north star (decision 8e95746d, lineage c6d1ad07).
- *   - fresh    → no injection (zero overhead)
+ *   - fresh    → no injection (zero overhead), except the one-line note that HEAD moved with
+ *                extracted structure unchanged
  *   - degraded → one-line factual note appended (low friction)
  *   - stale    → one-line factual note prepended (visible before the result)
  */
 
 import { spawnGitSync } from '../../../utils/git-exec.js';
+import { gitPathArgs } from '../../../utils/git-args.js';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { EdgeStore } from '../edge-store.js';
 import {
   OPENLORE_DIR,
   OPENLORE_ANALYSIS_SUBDIR,
@@ -100,6 +109,21 @@ export interface EpistemicTracker {
    *  signal surfaced in the freshness note. It does NOT by itself force a stale state:
    *  the agent's own commits are the most-informed action, not a reason to expire its model. */
   repoMovedSinceOrient: boolean;
+  /**
+   * The index's structure fingerprint at the last orient (change: add-incremental-early-cutoff),
+   * or null when the index carries no fact digests. The baseline that tells "HEAD moved" apart
+   * from "HEAD moved and changed extracted structure".
+   */
+  structureAtOrient: string | null;
+  /**
+   * HEAD moved since orient, and at the last check every file the new commits changed was indexed
+   * at its current content with the index's extracted structure equal to the baseline. While true,
+   * the movement does not lower the freshness state and the note says so. Rechecked when HEAD moves
+   * again; once false it stays false until the next orient.
+   */
+  repoMovedStructureUnchanged: boolean;
+  /** HEAD at the last structure check, so a further commit triggers another one. */
+  structureCheckedHead: string;
   /** V3.2: last computed cross-module density [0,1] — stored so callers can read after updateTracker(). */
   density: number;
   // Panic fields — behavioral destabilization tracking (separate from freshness)
@@ -445,6 +469,75 @@ function getGitHash(directory: string): string {
 // than tracking arbitrary filesystem dirs as if they were analyzed modules.
 // ============================================================================
 
+/** The analysis store, or null when there is none yet. */
+function analysisDbPath(directory: string): string {
+  return join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
+}
+
+/** The index's structure fingerprint ({@link EdgeStore.getStructureFingerprint}), or null. */
+function readStructureFingerprint(directory: string): string | null {
+  const dbPath = analysisDbPath(directory);
+  if (!existsSync(dbPath)) return null;
+  try {
+    const store = EdgeStore.open(dbPath);
+    try {
+      return store.notReady ? null : store.getStructureFingerprint();
+    } finally {
+      store.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when it is proven that HEAD's movement from `baseHead` to `head` left the index's
+ * extracted structure as it was at orient (change: add-incremental-early-cutoff): every file the
+ * commits changed is indexed at exactly its current bytes, and the structure fingerprint still
+ * equals the orient baseline. Anything unproven — no baseline, a git failure, a changed file that
+ * is unindexed, unreadable, deleted, or not yet re-indexed — answers false, which keeps today's
+ * behavior. Hashes are read before the fingerprint, so an index update between the two reads
+ * can only make the answer false, never true.
+ */
+function structureUnchangedSince(directory: string, baseHead: string, head: string, baseline: string | null): boolean {
+  if (!baseline) return false;
+  const dbPath = analysisDbPath(directory);
+  if (!existsSync(dbPath)) return false;
+  let changed: string[];
+  try {
+    const diff = spawnGitSync('git', gitPathArgs('diff', '--name-only', '--relative', '--no-renames', '-z', baseHead, head), {
+      cwd: directory,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (diff.status !== 0 || typeof diff.stdout !== 'string') return false;
+    changed = diff.stdout.split('\0').filter(path => path.length > 0);
+  } catch {
+    return false;
+  }
+  try {
+    const current = new Map<string, string>();
+    for (const path of changed) {
+      const abs = join(directory, path);
+      if (!existsSync(abs)) return false;
+      current.set(path, createHash('sha256').update(readFileSync(abs)).digest('hex'));
+    }
+    const store = EdgeStore.open(dbPath);
+    try {
+      if (store.notReady) return false;
+      const indexed = store.getFileHashes(changed);
+      for (const [path, hash] of current) if (indexed.get(path) !== hash) return false;
+      return store.getStructureFingerprint() === baseline;
+    } finally {
+      store.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function getSourceRoots(directory: string): string[] {
   try {
     const dbPath = join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
@@ -554,6 +647,9 @@ export function createTracker(directory: string): EpistemicTracker {
     lastSwitchAt: 0,
     oscillation: 0,
     repoMovedSinceOrient: false,
+    structureAtOrient: readStructureFingerprint(directory),
+    repoMovedStructureUnchanged: false,
+    structureCheckedHead: '',
     density: 0,
     panicScore: 0,
     panicLevel: 0,
@@ -643,6 +739,9 @@ function resetTracker(tracker: EpistemicTracker, directory: string): void {
   tracker.lastSwitchAt = 0;
   tracker.oscillation = 0;
   tracker.repoMovedSinceOrient = false;
+  tracker.structureAtOrient = readStructureFingerprint(directory);
+  tracker.repoMovedStructureUnchanged = false;
+  tracker.structureCheckedHead = '';
   // sourceRoots not reset — project layout doesn't change during a session
 }
 
@@ -756,12 +855,23 @@ export function updateTracker(
     tracker.lastGitCheckAt = now;
     const currentHash = getGitHash(directory);
     if (currentHash && tracker.graphVersionAtOrient && currentHash !== tracker.graphVersionAtOrient) {
-      if (!tracker.repoMovedSinceOrient) {
+      const firstMove = !tracker.repoMovedSinceOrient;
+      // A movement that changed no extracted fact keeps the state (change: add-incremental-early-
+      // cutoff). Checked on the first move and again on each further move while it holds.
+      const recheck = firstMove || (tracker.repoMovedStructureUnchanged && currentHash !== tracker.structureCheckedHead);
+      if (recheck) {
+        const unchanged = structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient);
+        tracker.structureCheckedHead = currentHash;
         tracker.repoMovedSinceOrient = true;
-        if (tracker.freshnessState === 'fresh') {
+        tracker.repoMovedStructureUnchanged = unchanged;
+        if (!unchanged && tracker.freshnessState === 'fresh') {
           tracker.freshnessState = 'degraded';
         }
-        emit(directory, 'epistemic-lease', { event: 'repo_moved', trigger: 'git', state: tracker.freshnessState, ...telCtx });
+        if (firstMove || !unchanged) {
+          emit(directory, 'epistemic-lease', {
+            event: 'repo_moved', trigger: 'git', state: tracker.freshnessState, structure_unchanged: unchanged, ...telCtx,
+          });
+        }
       }
     }
   }
@@ -794,12 +904,19 @@ export function updateTracker(
 //   Stale:    prepended (visible before the result).
 // ============================================================================
 
-/** Factual clause appended when the repo has new commits since the last orient(). */
-function repoMovedClause(repoMoved: boolean): string {
-  return repoMoved
-    ? ' The repo has new commits since then, so the cached structure may not match HEAD.'
-    : '';
+/**
+ * Factual clause appended when the repo has new commits since the last orient(). When those
+ * commits were proven to change no extracted fact, it says so instead.
+ */
+function repoMovedClause(repoMoved: boolean, structureUnchanged = false): string {
+  if (!repoMoved) return '';
+  return structureUnchanged
+    ? ` The repo has new commits since then (${STRUCTURE_UNCHANGED_NOTE}): the index holds every file they changed, with the same extracted structure as at orient(); line numbers may have moved.`
+    : ' The repo has new commits since then, so the cached structure may not match HEAD.';
 }
+
+/** The words the note uses for a movement that changed no extracted fact. */
+export const STRUCTURE_UNCHANGED_NOTE = 'repo moved; extracted structure unchanged';
 
 /**
  * Neutral, factual freshness note — information the agent can act on, NOT an imperative it
@@ -808,7 +925,7 @@ function repoMovedClause(repoMoved: boolean): string {
  * it contradicts OpenLore's facts-not-coercion north star (decision 8e95746d, lineage
  * c6d1ad07). Severity (`depth`) reflects accumulated cognitive load, not elapsed minutes.
  */
-function staleBlock(ageMin: number, load: number, depth: StaleDepth, repoMoved: boolean): string {
+function staleBlock(ageMin: number, load: number, depth: StaleDepth, repoMoved: boolean, structureUnchanged: boolean): string {
   const detail =
     depth >= 3
       ? ' A lot of analysis has accumulated since then, so re-orienting is likely worthwhile.'
@@ -817,17 +934,17 @@ function staleBlock(ageMin: number, load: number, depth: StaleDepth, repoMoved: 
       : '';
   return (
     `\n[openlore freshness] ${ageMin} min and ${load} cognitive-load points since the last ` +
-    `orient().${repoMovedClause(repoMoved)}${detail} Structural facts cached earlier may be out ` +
+    `orient().${repoMovedClause(repoMoved, structureUnchanged)}${detail} Structural facts cached earlier may be out ` +
     `of date — consider re-running orient(), or get_minimal_context / get_subgraph for a specific ` +
     `area, before relying on cross-module assumptions. Informational signal; you decide whether ` +
     `to act on it.\n`
   );
 }
 
-function degradedSignal(ageMin: number, modules: number, repoMoved: boolean): string {
+function degradedSignal(ageMin: number, modules: number, repoMoved: boolean, structureUnchanged: boolean): string {
   return (
     `\n[openlore freshness] ${ageMin} min and ${modules} modules since the last orient().` +
-    `${repoMovedClause(repoMoved)} Cached cross-module structure may be drifting — consider ` +
+    `${repoMovedClause(repoMoved, structureUnchanged)} Cached cross-module structure may be drifting — consider ` +
     `re-running orient() if you're relying on it. Informational signal.\n`
   );
 }
@@ -843,20 +960,28 @@ function degradedSignal(ageMin: number, modules: number, repoMoved: boolean): st
 export function getFreshnessSignal(
   tracker: EpistemicTracker,
 ): { text: string; prepend: boolean } | null {
-  if (tracker.freshnessState === 'fresh') return null;
-
   const ageMin = Math.floor((_clock() - tracker.lastOrientAt.getTime()) / 60_000);
+  const unchanged = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged;
+
+  if (tracker.freshnessState === 'fresh') {
+    // Fresh, yet HEAD moved: the movement changed no extracted fact, and the note still says it moved.
+    if (!unchanged) return null;
+    return {
+      text: `\n[openlore freshness] ${ageMin} min since the last orient().${repoMovedClause(true, true)} Informational signal.\n`,
+      prepend: false,
+    };
+  }
 
   if (tracker.freshnessState === 'stale') {
     // staleDepth is always ≥1 when freshnessState === 'stale' — invariant enforced by transitionToStale.
     return {
-      text: staleBlock(ageMin, tracker.cognitiveLoad, tracker.staleDepth as StaleDepth, tracker.repoMovedSinceOrient),
+      text: staleBlock(ageMin, tracker.cognitiveLoad, tracker.staleDepth as StaleDepth, tracker.repoMovedSinceOrient, unchanged),
       prepend: true,
     };
   }
 
   return {
-    text: degradedSignal(ageMin, tracker.modulesVisited.size, tracker.repoMovedSinceOrient),
+    text: degradedSignal(ageMin, tracker.modulesVisited.size, tracker.repoMovedSinceOrient, unchanged),
     prepend: false,
   };
 }

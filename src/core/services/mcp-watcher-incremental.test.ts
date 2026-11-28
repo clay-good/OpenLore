@@ -385,3 +385,189 @@ describe('McpWatcher — Spec 13.1 freshness', () => {
     expect(vectorUpdate.mock.calls[0][1]).toHaveLength(3);
   });
 });
+
+// ── Early cutoff (change: add-incremental-early-cutoff) ─────────────────────────────────────────
+//
+// Seeded by the REAL `openlore analyze` path, so the stored digests are the CLI's, and compared
+// with a second real `analyze --force` over the edited tree, so "equal to a full rebuild" is
+// checked against the actual oracle rather than a hand-written expectation.
+
+const MATH_TS = [
+  '/** Small arithmetic used across the fixture. */',
+  'export function add(a: number, b: number): number {',
+  '  if (a > b) { return a + b; }',
+  '  return b + a;',
+  '}',
+  '',
+  'export function scale(n: number): number {',
+  '  return add(n, n);',
+  '}',
+  '',
+].join('\n');
+
+const CUTOFF_FIXTURE: Record<string, string> = {
+  'src/core/math.ts': MATH_TS,
+  'src/core/report.ts': "import { scale } from './math.js';\nexport class Report {\n  render(n: number): number { return scale(n) + 1; }\n}\n",
+  'src/other.ts': "import { add } from './core/math.js';\nexport function twice(n: number): number { return add(n, 2); }\n",
+  'src/app.ts': "import { Report } from './core/report.js';\nexport function main(): number { return new Report().render(2); }\n",
+};
+
+/** The edits the convergence check runs: two that must cut off, two that must not. */
+const CUTOFF_EDITS: Array<{ kind: string; edit: (s: string) => string; cutsOff: boolean }> = [
+  {
+    kind: 'comment-only',
+    edit: s => '// Header comment block\n// added at the top of the file.\n\n' +
+      s.replace('  return b + a;', '  // the larger operand goes last\n  return b + a; // commutes'),
+    cutsOff: true,
+  },
+  {
+    kind: 'format-only',
+    edit: s => s.replace(/^( +)/gm, m => m + m).replace('export function scale', '\n\nexport function scale'),
+    cutsOff: true,
+  },
+  { kind: 'signature', edit: s => s.replace('scale(n: number)', 'scale(n: number, k = 1)'), cutsOff: false },
+  { kind: 'body', edit: s => s.replace('  return b + a;', '  return scale(b) + a;'), cutsOff: false },
+];
+
+async function plantCutoffFixture(dir: string): Promise<void> {
+  for (const [rel, content] of Object.entries(CUTOFF_FIXTURE)) {
+    await mkdir(join(dir, rel, '..'), { recursive: true });
+    await writeFile(join(dir, rel), content, 'utf-8');
+  }
+}
+
+async function analyzeInto(dir: string, out: string, force: boolean): Promise<void> {
+  const { runAnalysis } = await import('../../cli/commands/analyze.js');
+  await runAnalysis(dir, out, { maxFiles: 200, include: [], exclude: [], reExtract: force });
+}
+
+/**
+ * Every row of every graph table, in a fixed order. Nothing is projected away: an equality here is
+ * equality of the stored graph, line numbers and metrics included.
+ */
+async function dumpGraph(out: string): Promise<Record<string, unknown[]>> {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(out, 'call-graph.db'), { readOnly: true });
+  try {
+    const all = (sql: string): unknown[] => db.prepare(sql).all().map(row => ({ ...(row as object) }));
+    return {
+      nodes: all('SELECT * FROM nodes ORDER BY id'),
+      edges: all('SELECT * FROM edges ORDER BY caller_id, callee_id, callee_name, line, kind, confidence'),
+      classes: all('SELECT * FROM classes ORDER BY id'),
+      inheritance: all('SELECT * FROM inheritance_edges ORDER BY parent_id, child_id, kind'),
+      cfg: all('SELECT * FROM cfg_overlay ORDER BY function_id'),
+      stale: all('SELECT file_path FROM stale_files ORDER BY file_path'),
+      hashes: all('SELECT file_path, content_hash FROM file_hashes ORDER BY file_path'),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+describe('McpWatcher — early cutoff at the fact digest', () => {
+  let out: string;
+  beforeEach(async () => {
+    out = join(root, '.openlore', 'analysis');
+    await plantCutoffFixture(root);
+    await analyzeInto(root, out, true);
+  });
+
+  it('analyze stores a digest for every source file, from the same function the watcher uses', async () => {
+    const { EdgeStore } = await import('./edge-store.js');
+    const { computeFactDigest } = await import('../analyzer/fact-digest.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(out));
+    try {
+      for (const [rel, content] of Object.entries(CUTOFF_FIXTURE)) {
+        const stored = store.getFactDigest(rel);
+        expect(stored, rel).toMatch(/^[0-9a-f]{64}$/);
+        expect(stored).toBe(await computeFactDigest({ path: rel, content, language: 'TypeScript' }));
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it('a comment-only edit re-indexes only the edited file and marks no file stale, even with every caller gone from disk', async () => {
+    // A caller the watcher tried to parse would be unreadable and marked stale. Removing them from
+    // disk (but not from the index) proves the cutoff path never reads one.
+    await rm(join(root, 'src', 'core', 'report.ts'));
+    await rm(join(root, 'src', 'other.ts'));
+    const before = await dumpGraph(out);
+    await writeFile(join(root, 'src/core/math.ts'), CUTOFF_EDITS[0].edit(MATH_TS), 'utf-8');
+
+    const watcher = new McpWatcher({ rootPath: root, embed: false });
+    const result = await watcher.applyRepositoryDelta(['src/core/math.ts'], []);
+
+    expect(watcher.cutoffFileCount).toBe(1);
+    expect(result.closureFiles).toEqual(['src/core/math.ts']);
+    expect(result.staleFiles).toEqual([]);
+    const after = await dumpGraph(out);
+    // The callers' edges into math.ts are untouched rows.
+    const intoMath = (g: Record<string, unknown[]>) => (g.edges as Array<{ callee_file: string; caller_file: string }>)
+      .filter(e => e.callee_file === 'src/core/math.ts' && e.caller_file !== 'src/core/math.ts');
+    expect(intoMath(after)).toEqual(intoMath(before));
+    expect(intoMath(after).length).toBeGreaterThan(0);
+  });
+
+  it('a signature edit still takes the full path: callers are re-resolved, and a missing caller is marked stale', async () => {
+    await rm(join(root, 'src', 'other.ts'));
+    await writeFile(join(root, 'src/core/math.ts'), CUTOFF_EDITS[2].edit(MATH_TS), 'utf-8');
+
+    const watcher = new McpWatcher({ rootPath: root, embed: false });
+    const result = await watcher.applyRepositoryDelta(['src/core/math.ts'], []);
+
+    expect(watcher.cutoffFileCount).toBe(0);
+    expect(result.closureFiles).toContain('src/core/report.ts');
+    expect(result.staleFiles).toEqual(['src/other.ts']);
+  });
+
+  it('after a comment block is inserted at the top, every symbol\'s stored line range matches the current source', async () => {
+    const edited = '/*\n * A long header\n * comment block.\n */\n\n\n' + MATH_TS;
+    await writeFile(join(root, 'src/core/math.ts'), edited, 'utf-8');
+    const watcher = new McpWatcher({ rootPath: root, embed: false });
+    await watcher.applyRepositoryDelta(['src/core/math.ts'], []);
+    expect(watcher.cutoffFileCount).toBe(1);
+
+    const { EdgeStore } = await import('./edge-store.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(out));
+    try {
+      // The store keeps byte ranges; a symbol's line range is read from them against the source.
+      const lines = edited.split('\n');
+      const lineAt = (offset: number): number => edited.slice(0, offset).split('\n').length;
+      const nodes = store.getNodesForFile('src/core/math.ts');
+      expect(nodes.map(n => n.name).sort()).toEqual(['add', 'scale']);
+      for (const n of nodes) {
+        const start = lineAt(n.startIndex);
+        const end = lineAt(n.endIndex);
+        // Each symbol moved down by the six inserted lines: its declaration is on its start line,
+        // its closing brace on its end line, and the range covers exactly its text.
+        expect(start, n.name).toBe(MATH_TS.split('\n').findIndex(l => l.includes(`function ${n.name}(`)) + 1 + 6);
+        expect(lines[start - 1], n.name).toContain(`function ${n.name}(`);
+        expect(lines[end - 1].trim(), n.name).toBe('}');
+        expect(edited.slice(n.startIndex, n.endIndex)).toMatch(new RegExp(`^function ${n.name}\\([^]*\\}$`));
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  for (const { kind, edit, cutsOff } of CUTOFF_EDITS) {
+    it(`converges with analyze --force after a ${kind} edit (cutoff: ${cutsOff})`, async () => {
+      await writeFile(join(root, 'src/core/math.ts'), edit(MATH_TS), 'utf-8');
+      const watcher = new McpWatcher({ rootPath: root, embed: false });
+      await watcher.applyRepositoryDelta(['src/core/math.ts'], []);
+      expect(watcher.cutoffFileCount).toBe(cutsOff ? 1 : 0);
+
+      const oracle = await mkdtemp(join(tmpdir(), 'ol-cutoff-oracle-'));
+      try {
+        await analyzeInto(root, oracle, true);
+        const actual = await dumpGraph(out);
+        const expected = await dumpGraph(oracle);
+        expect((actual.nodes as unknown[]).length).toBeGreaterThan(0);
+        expect(actual).toEqual(expected);
+      } finally {
+        await rm(oracle, { recursive: true, force: true });
+      }
+    });
+  }
+});

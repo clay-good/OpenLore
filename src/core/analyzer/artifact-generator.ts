@@ -454,6 +454,8 @@ export class AnalysisArtifactGenerator {
   private _pass1Memo?: Pass1MemoWrite;
   /** SHA-256 of the bytes each analyzed file was read as; written beside the graph. */
   private _fileHashes?: Map<string, string>;
+  /** Fresh fact digests from this build's Pass 1, and the paths it analyzed (add-incremental-early-cutoff). */
+  private _factDigests?: { fresh: Map<string, string | undefined>; analyzedPaths: string[] };
   /** Off-heap overlay hand-off for this build; drained into `cfg_overlay` after `clearAll()`. */
   private _cfgSpill: CfgSpill | undefined;
   /** Files reused vs. re-extracted on the last build — surfaced by the analyze summary. */
@@ -718,7 +720,7 @@ export class AnalysisArtifactGenerator {
           const dbPath = join(this.options.outputDir, ARTIFACT_CALL_GRAPH_DB);
           await writeEdgesToSQLite(
             artifacts.llmContext.callGraph, dbPath, this.options.rootDir, artifacts.llmContext.cfgs,
-            this._pass1Memo, this._cfgSpill, this._fileHashes,
+            this._pass1Memo, this._cfgSpill, this._fileHashes, this._factDigests,
           );
         }
       } catch {
@@ -729,6 +731,7 @@ export class AnalysisArtifactGenerator {
         // carry-forward, the dependency-graph write, the fingerprint — has any use for them.
         this._pass1Memo = undefined;
         this._fileHashes = undefined;
+        this._factDigests = undefined;
         // The spill has either been drained into the table or abandoned; either way the file is
         // temporary and must not outlive the build.
         await this._cfgSpill?.dispose();
@@ -1775,6 +1778,9 @@ export class AnalysisArtifactGenerator {
     // else. Writes are buffered and persisted by generateAndSave through the same handle that
     // rebuilds the graph.
     const memo = await this.openPass1Memo();
+    // Fact digests of the files Pass 1 extracts (change: add-incremental-early-cutoff); files the
+    // memo serves keep the digest stored for their unchanged content (see `writeEdgesToSQLite`).
+    const factDigests = new Map<string, string | undefined>();
     let callGraphResult: import('./call-graph.js').CallGraphResult;
     try {
       // Hand the overlay off to disk as it is produced (issue #304). It is pure write-through —
@@ -1793,6 +1799,7 @@ export class AnalysisArtifactGenerator {
       this._cfgSpill = await CfgSpill.open(this.options.outputDir);
       const builder = new CallGraphBuilder({
         ...(memo ? { pass1Cache: memo.cache } : {}),
+        factDigests,
         ...(this._cfgSpill ? { cfgSpill: this._cfgSpill } : {}),
         ...(contractFiles.length ? { contractFiles: withoutClientSchemas(contractFiles) } : {}),
         ...(skippedContractFiles.length ? { contractFilesSkipped: skippedContractFiles } : {}),
@@ -1817,6 +1824,7 @@ export class AnalysisArtifactGenerator {
       memo?.close();
     }
     this._fileHashes = fileHashes;
+    this._factDigests = { fresh: factDigests, analyzedPaths: callGraphFiles.map(f => f.path) };
     this._pass1Memo = memo
       ? { ...memo.cache.take(), analyzedPaths: callGraphFiles.map(f => f.path) }
       : undefined;
@@ -2051,6 +2059,7 @@ export async function writeEdgesToSQLite(
   pass1Memo?: Pass1MemoWrite,
   cfgSpill?: CfgSpill,
   fileHashes?: ReadonlyMap<string, string>,
+  factDigests?: { fresh: ReadonlyMap<string, string | undefined>; analyzedPaths: readonly string[] },
 ): Promise<void> {
   const { EdgeStore } = await import('../services/edge-store.js');
   // Analyze/write path: this is the one site allowed to drop-and-rebuild on a
@@ -2075,6 +2084,29 @@ export async function writeEdgesToSQLite(
       ? callGraph.inheritanceEdges.map(e => ({ ...e, parentId: norm(e.parentId), childId: norm(e.childId) }))
       : callGraph.inheritanceEdges;
 
+    // Fact digests (change: add-incremental-early-cutoff): one row per analyzed file with a recorded
+    // hash. A file Pass 1 extracted takes its fresh digest; a file the memo served keeps the row
+    // stored for its unchanged content, written by this same extractor. Anything else gets the
+    // "no digest" row, which costs that file one full-path edit and never a wrong cutoff.
+    let digestRows: Array<{ filePath: string; contentHash: string; digest: string | undefined }> | undefined;
+    let digestStamp = '';
+    if (factDigests && fileHashes) {
+      const { computeExtractorStamp } = await import('./pass1-fact-cache.js');
+      digestStamp = computeExtractorStamp();
+      const previous = store.getFactDigestRows(digestStamp);
+      digestRows = [];
+      for (const path of factDigests.analyzedPaths) {
+        const contentHash = fileHashes.get(path);
+        if (contentHash === undefined) continue;
+        const filePath = norm(path);
+        const reused = previous.get(filePath);
+        const digest = factDigests.fresh.has(path)
+          ? factDigests.fresh.get(path)
+          : reused?.contentHash === contentHash ? reused.digest : undefined;
+        digestRows.push({ filePath, contentHash, digest });
+      }
+    }
+
     const hubIds   = new Set(callGraph.hubFunctions.map(n => norm(n.id)));
     const entryIds = new Set(callGraph.entryPoints.map(n => norm(n.id)));
 
@@ -2096,6 +2128,7 @@ export async function writeEdgesToSQLite(
       store.clearAll();
       // In the same transaction as the graph, so the hashes always describe the bytes it was built from.
       if (fileHashes) store.setFileHashes([...fileHashes].map(([path, hash]) => [norm(path), hash]));
+      if (digestRows) store.replaceFactDigests(digestRows, digestStamp);
       store.insertNodes(prodNodes, hubIds, entryIds);
       store.insertEdges(prodEdges);
       store.insertInheritanceEdges(inheritanceEdges);

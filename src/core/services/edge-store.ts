@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -7,6 +8,7 @@ import { CONTRACT_EDGE_KINDS } from '../analyzer/contract/project.js';
 import { PROJECTED_LANGUAGE_SQL } from '../analyzer/projected-language.js';
 import { MAX_DEPRECATION_HINT } from '../analyzer/call-graph-extract.js';
 import { recordPerfWork } from '../analyzer/perf-counters.js';
+import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
 import type { FunctionCfg } from '../analyzer/cfg.js';
 import type { DecisionNode, DecisionAffectsEdge } from '../decisions/project.js';
 import type { FileProvenance } from '../provenance/git-provenance.js';
@@ -325,6 +327,7 @@ export class EdgeStore {
         DROP TABLE IF EXISTS classes;
         DROP TABLE IF EXISTS file_hashes;
         DROP TABLE IF EXISTS pass1_facts;
+        DROP TABLE IF EXISTS file_fact_digests;
         DROP TABLE IF EXISTS decisions;
         DROP TABLE IF EXISTS decision_edges;
         DROP TABLE IF EXISTS provenance;
@@ -543,6 +546,22 @@ export class EdgeStore {
     // store simply has no table to read; the memo treats that as a miss (see
     // `BufferedPass1FactCache.lookup`) and the next analyze creates it.
     if (mode === 'analyze') {
+      // Per-file fact digests (change: add-incremental-early-cutoff), next to `file_hashes`. A row
+      // is served only when its version is the current FACT_DIGEST_VERSION AND its content hash is
+      // the one `file_hashes` holds for the file, so a row some writer left behind for older bytes
+      // reads as absent. `digest = ''` records "this content carries no digest" so analyze does not
+      // re-extract it to find out again. The extractor stamp is inside every digest already; the
+      // column lets analyze reuse only rows its own extractor wrote. Analyze-path DDL for the same
+      // reason as the memo below.
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS file_fact_digests (
+          file_path       TEXT PRIMARY KEY,
+          content_hash    TEXT NOT NULL,
+          digest_version  INTEGER NOT NULL,
+          extractor_stamp TEXT NOT NULL,
+          digest          TEXT NOT NULL
+        );
+      `);
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS pass1_facts (
           file_path       TEXT PRIMARY KEY,
@@ -1404,6 +1423,112 @@ export class EdgeStore {
   deletePass1FactsForFile(filePath: string): void {
     if (!this.hasPass1Facts()) return;
     this.db.prepare('DELETE FROM pass1_facts WHERE file_path = ?').run(filePath);
+  }
+
+  // ── Fact digests (add-incremental-early-cutoff) ───────────────────────────────
+
+  /** Does this store carry the fact-digest table? False for a store built before it existed. */
+  hasFactDigests(): boolean {
+    return this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_fact_digests' LIMIT 1")
+      .get() !== undefined;
+  }
+
+  /**
+   * The stored fact digest of this file's indexed content, or null. Null unless the row is of the
+   * current {@link FACT_DIGEST_VERSION} AND was written for the content hash `file_hashes` holds,
+   * so a digest of another version, or of bytes the graph was not built from, is never compared.
+   */
+  getFactDigest(filePath: string): string | null {
+    if (!this.hasFactDigests()) return null;
+    const row = this.db.prepare(`
+      SELECT d.digest AS digest FROM file_fact_digests d
+      JOIN file_hashes h ON h.file_path = d.file_path AND h.content_hash = d.content_hash
+      WHERE d.file_path = ? AND d.digest_version = ?
+    `).get(filePath, FACT_DIGEST_VERSION) as { digest: string } | undefined;
+    return row && row.digest !== '' ? row.digest : null;
+  }
+
+  /**
+   * Record the digest of `contentHash` for this file; `undefined` records that the content carries
+   * none. A no-op on a store without the table (built before it existed; the next analyze adds it).
+   */
+  setFactDigest(filePath: string, contentHash: string, digest: string | undefined, extractorStamp: string): void {
+    if (!this.hasFactDigests()) return;
+    this.db.prepare(
+      'INSERT OR REPLACE INTO file_fact_digests (file_path, content_hash, digest_version, extractor_stamp, digest) VALUES (?, ?, ?, ?, ?)',
+    ).run(filePath, contentHash, FACT_DIGEST_VERSION, extractorStamp, digest ?? '');
+  }
+
+  deleteFactDigest(filePath: string): void {
+    if (!this.hasFactDigests()) return;
+    this.db.prepare('DELETE FROM file_fact_digests WHERE file_path = ?').run(filePath);
+  }
+
+  /**
+   * Every row of the current version written by `extractorStamp`, for analyze to reuse when a
+   * file's content is unchanged. Rows of another version or extractor are not returned (and the
+   * next {@link replaceFactDigests} removes them).
+   */
+  getFactDigestRows(extractorStamp: string): Map<string, { contentHash: string; digest: string | undefined }> {
+    const out = new Map<string, { contentHash: string; digest: string | undefined }>();
+    if (!this.hasFactDigests()) return out;
+    const rows = this.db.prepare(
+      'SELECT file_path, content_hash, digest FROM file_fact_digests WHERE digest_version = ? AND extractor_stamp = ?',
+    ).all(FACT_DIGEST_VERSION, extractorStamp) as Array<{ file_path: string; content_hash: string; digest: string }>;
+    for (const r of rows) out.set(r.file_path, { contentHash: r.content_hash, digest: r.digest === '' ? undefined : r.digest });
+    return out;
+  }
+
+  /** Replace every row with `rows` (one analyze's complete set). */
+  replaceFactDigests(
+    rows: Iterable<{ filePath: string; contentHash: string; digest: string | undefined }>,
+    extractorStamp: string,
+  ): void {
+    if (!this.hasFactDigests()) return;
+    const insert = this.db.prepare(
+      'INSERT OR REPLACE INTO file_fact_digests (file_path, content_hash, digest_version, extractor_stamp, digest) VALUES (?, ?, ?, ?, ?)',
+    );
+    runTransaction(this.db, () => {
+      this.db.exec('DELETE FROM file_fact_digests');
+      for (const r of rows) insert.run(r.filePath, r.contentHash, FACT_DIGEST_VERSION, extractorStamp, r.digest ?? '');
+    });
+  }
+
+  /**
+   * One hash over the extracted structure of every indexed file (change: add-incremental-early-
+   * cutoff): for each `file_hashes` row, its valid fact digest, or its content hash when it has
+   * none. Equal values at two moments mean no indexed file's extracted facts changed between them,
+   * except where a file with no digest kept its exact bytes. Null on a store without the table.
+   */
+  getStructureFingerprint(): string | null {
+    if (!this.hasFactDigests()) return null;
+    const rows = this.db.prepare(`
+      SELECT h.file_path AS path, h.content_hash AS contentHash, d.digest AS digest
+      FROM file_hashes h
+      LEFT JOIN file_fact_digests d
+        ON d.file_path = h.file_path AND d.content_hash = h.content_hash AND d.digest_version = ?
+      ORDER BY h.file_path
+    `).all(FACT_DIGEST_VERSION) as Array<{ path: string; contentHash: string; digest: string | null }>;
+    const h = createHash('sha256');
+    for (const r of rows) {
+      const token = r.digest ? `d:${r.digest}` : `h:${r.contentHash}`;
+      h.update(`${r.path.length}:${r.path}${token.length}:${token}`);
+    }
+    return h.digest('hex');
+  }
+
+  /** The indexed content hash of each of `paths` (absent when not indexed), in one statement per chunk. */
+  getFileHashes(paths: readonly string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const chunk of chunkForSqlIn(paths)) {
+      if (chunk.length === 0) continue;
+      const rows = this.db.prepare(
+        `SELECT file_path, content_hash FROM file_hashes WHERE file_path IN (${chunk.map(() => '?').join(',')})`,
+      ).all(...chunk) as Array<{ file_path: string; content_hash: string }>;
+      for (const r of rows) out.set(r.file_path, r.content_hash);
+    }
+    return out;
   }
 
   // ── Pass-1 fact memo (optimize-hash-keyed-analyze) ────────────────────────────

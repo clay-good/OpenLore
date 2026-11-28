@@ -1148,3 +1148,151 @@ describe('panic — decay accrues by wall-clock regardless of call cadence', () 
     expect(t.panicScore).toBe(50);
   });
 });
+
+// ============================================================================
+// A movement that changed no extracted fact (change: add-incremental-early-cutoff)
+//
+// Real git, the real `openlore analyze` path, and the real watcher: the lease's claim is only as
+// good as the index it reads, so the index here is the one the product builds.
+// ============================================================================
+
+describe('updateTracker — HEAD moved with extracted structure unchanged', () => {
+  let repo: string;
+  let now: number;
+  let realSpawnSync: typeof spawnSync;
+
+  const MATH = 'export function add(a: number, b: number): number {\n  return a + b;\n}\n';
+  const USER = "import { add } from './math.js';\nexport function two(): number { return add(1, 1); }\n";
+
+  const git = (...args: string[]): string => {
+    const r = realSpawnSync('git', args, { cwd: repo, encoding: 'utf-8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return String(r.stdout).trim();
+  };
+  const commit = (message: string): void => {
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message);
+  };
+  const reindex = async (rel: string): Promise<void> => {
+    const { McpWatcher } = await import('../mcp-watcher.js');
+    await new McpWatcher({ rootPath: repo, embed: false }).applyRepositoryDelta([rel], []);
+  };
+  /** One tool call after the git-check interval, so the check runs. */
+  const tick = (t: EpistemicTracker): void => {
+    now += 31_000;
+    updateTracker(t, 'search_code', repo);
+  };
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    realSpawnSync = actual.spawnSync;
+    mockSpawnSync.mockImplementation(actual.spawnSync as never);
+    now = 1_000_000_000_000;
+    _setEngineClock(() => now);
+    const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    repo = await mkdtemp(join(tmpdir(), 'ol-lease-cutoff-'));
+    await mkdir(join(repo, 'src'), { recursive: true });
+    await writeFile(join(repo, 'src', 'math.ts'), MATH);
+    await writeFile(join(repo, 'src', 'user.ts'), USER);
+    await writeFile(join(repo, '.gitignore'), '.openlore/\n');
+    git('init', '-q');
+    commit('base');
+    const { runAnalysis } = await import('../../../cli/commands/analyze.js');
+    await runAnalysis(repo, join(repo, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: true });
+  });
+
+  afterEach(async () => {
+    _setEngineClock(null);
+    mockSpawnSync.mockReset();
+    mockSpawnSync.mockImplementation((() => ({ stdout: 'deadbeef1234\n', status: 0 })) as never);
+    const { rm } = await import('node:fs/promises');
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('a comment-only commit leaves fresh as fresh, flags the move, and says the structure is unchanged', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    expect(t.structureAtOrient).toMatch(/^[0-9a-f]{64}$/);
+    await writeFile(join(repo, 'src', 'math.ts'), '// A note above add.\n' + MATH.replace('  return a + b;', '  // sum\n  return a + b;'));
+    await reindex('src/math.ts');
+    commit('comment only');
+
+    tick(t);
+    expect(t.repoMovedSinceOrient).toBe(true);
+    expect(t.repoMovedStructureUnchanged).toBe(true);
+    expect(t.freshnessState).toBe('fresh');
+    const note = injectFreshness('', t);
+    expect(note).toContain('repo moved; extracted structure unchanged');
+    expect(note).toContain('new commits since then');
+  });
+
+  it('a structural commit moves fresh to degraded as before', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    commit('signature change');
+
+    tick(t);
+    expect(t.repoMovedSinceOrient).toBe(true);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+    const note = injectFreshness('', t);
+    expect(note).toContain('may not match HEAD');
+    expect(note).not.toContain('extracted structure unchanged');
+  });
+
+  it('a comment-only commit the index has not absorbed yet degrades: unproven is not unchanged', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// not yet re-indexed\n' + MATH);
+    commit('comment, watcher behind');
+
+    tick(t);
+    expect(t.repoMovedSinceOrient).toBe(true);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a commit that touches a file the index does not hold degrades', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'README.md'), '# docs\n');
+    commit('docs');
+
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a structural commit after a comment-only one is caught on the next check', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    tick(t);
+    expect(t.freshnessState).toBe('fresh');
+
+    await writeFile(join(repo, 'src', 'user.ts'), USER.replace('add(1, 1)', 'add(1, 2) + add(2, 2)'));
+    await reindex('src/user.ts');
+    commit('structural');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('orient takes a new baseline and clears the flag', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    commit('signature change');
+    const before = t.structureAtOrient;
+    updateTracker(t, 'orient', repo);
+    expect(t.structureAtOrient).not.toBe(before);
+    expect(t.repoMovedSinceOrient).toBe(false);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+  });
+});

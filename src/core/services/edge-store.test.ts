@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { EdgeStore, SCHEMA_VERSION } from './edge-store.js';
+import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
 import type { CallEdge, FunctionNode, ClassNode } from '../analyzer/call-graph.js';
 
 async function makeTmpDir(): Promise<string> {
@@ -1054,6 +1055,93 @@ describe('EdgeStore', () => {
       expect(() => store.checkpoint()).not.toThrow();
       // still usable afterward
       expect(store.countEdges()).toBe(2);
+    });
+  });
+
+  describe('fact digests (add-incremental-early-cutoff)', () => {
+    const D1 = 'a'.repeat(64);
+    const D2 = 'b'.repeat(64);
+    let fx: EdgeStore;
+    beforeEach(() => {
+      fx = EdgeStore.openForAnalyze(join(dir, 'digests.db'));
+      fx.setFileHashes([['a.ts', 'h1'], ['b.ts', 'h2'], ['readme.md', 'h3']]);
+      fx.replaceFactDigests([
+        { filePath: 'a.ts', contentHash: 'h1', digest: D1 },
+        { filePath: 'b.ts', contentHash: 'h2', digest: D2 },
+      ], 'stamp-1');
+    });
+    afterEach(() => fx.close());
+
+    it('returns the stored digest of the indexed content', () => {
+      expect(fx.getFactDigest('a.ts')).toBe(D1);
+      expect(fx.getFactDigest('b.ts')).toBe(D2);
+      expect(fx.getFactDigest('readme.md')).toBeNull();
+    });
+
+    it('a version mismatch returns no stored digest for any file', () => {
+      const raw = new DatabaseSync(join(dir, 'digests.db'));
+      try {
+        raw.prepare('UPDATE file_fact_digests SET digest_version = ?').run(FACT_DIGEST_VERSION + 1);
+      } finally {
+        raw.close();
+      }
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigest('b.ts')).toBeNull();
+      expect(fx.getFactDigestRows('stamp-1').size).toBe(0);
+    });
+
+    it('a digest written for other bytes than the indexed ones is never served', () => {
+      fx.setFileHash('a.ts', 'h1-new');
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigest('b.ts')).toBe(D2);
+    });
+
+    it('a "no digest" row reads as no digest', () => {
+      fx.setFactDigest('a.ts', 'h1', undefined, 'stamp-1');
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigestRows('stamp-1').get('a.ts')).toEqual({ contentHash: 'h1', digest: undefined });
+    });
+
+    it('analyze reuses only rows its own extractor stamp wrote', () => {
+      expect([...fx.getFactDigestRows('stamp-1').keys()].sort()).toEqual(['a.ts', 'b.ts']);
+      expect(fx.getFactDigestRows('stamp-2').size).toBe(0);
+    });
+
+    it('a read-mode store from before the table existed answers null and ignores writes', () => {
+      const legacy = join(dir, 'legacy.db');
+      const w = EdgeStore.open(legacy);
+      w.setFileHash('a.ts', 'h1');
+      w.close();
+      const r = EdgeStore.open(legacy);
+      try {
+        expect(r.hasFactDigests()).toBe(false);
+        expect(r.getFactDigest('a.ts')).toBeNull();
+        expect(() => r.setFactDigest('a.ts', 'h1', D1, 'stamp-1')).not.toThrow();
+        expect(r.getStructureFingerprint()).toBeNull();
+      } finally {
+        r.close();
+      }
+    });
+
+    it('the structure fingerprint moves with a digest, and with the bytes of a file that has none', () => {
+      const base = fx.getStructureFingerprint();
+      expect(base).toMatch(/^[0-9a-f]{64}$/);
+      // Same digest for new bytes (a comment edit): unchanged.
+      fx.setFileHash('a.ts', 'h1-comment');
+      fx.setFactDigest('a.ts', 'h1-comment', D1, 'stamp-1');
+      expect(fx.getStructureFingerprint()).toBe(base);
+      // A different digest: changed.
+      fx.setFactDigest('a.ts', 'h1-comment', 'c'.repeat(64), 'stamp-1');
+      expect(fx.getStructureFingerprint()).not.toBe(base);
+      fx.setFactDigest('a.ts', 'h1-comment', D1, 'stamp-1');
+      expect(fx.getStructureFingerprint()).toBe(base);
+      // A file with no digest counts by its bytes.
+      fx.setFileHash('readme.md', 'h3-edited');
+      expect(fx.getStructureFingerprint()).not.toBe(base);
+      fx.setFileHash('readme.md', 'h3');
+      // A deleted digest row counts as a change.
+      fx.deleteFactDigest('b.ts');
+      expect(fx.getStructureFingerprint()).not.toBe(base);
     });
   });
 });
