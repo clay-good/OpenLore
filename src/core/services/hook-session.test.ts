@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
-  readEvidenceYield, readSession, wasShown, writeSession,
+  readEvidenceYield, readSession, releaseAwaitedEdits, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -186,7 +186,7 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
   it('stores a pushed line with its moment, kind, and references, never its text', async () => {
     const root = fresh();
     const r = rec([]);
-    expect(markPushed(r, 'prompt-submitted', 'briefing-function', { files: ['./src/api/routes.ts'], symbols: [{ name: 'route', file: 'src/api/routes.ts' }] })).toBe(true);
+    expect(markPushed(r, 'prompt-submitted', 'briefing-function', { files: ['./src/api/routes.ts'], symbols: [{ name: 'route', file: 'src/api/routes.ts' }] })).toBeDefined();
     await writeSession(root, 's1', r);
     const raw = readFileSync(deliveredPath(root, 's1'), 'utf-8');
     const stored = Object.values((JSON.parse(raw) as { pushed: Record<string, Record<string, unknown>> }).pushed)[0];
@@ -197,7 +197,7 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
 
   it('records nothing for a line that names nothing, and the kind list is closed', () => {
     const r = rec([]);
-    expect(markPushed(r, 'after-tools', 'edit-loop', { files: [], symbols: [], tests: [] })).toBe(false);
+    expect(markPushed(r, 'after-tools', 'edit-loop', { files: [], symbols: [], tests: [] })).toBeUndefined();
     expect(r.pushed).toBeUndefined();
     // @ts-expect-error an unknown kind is rejected by the type
     markPushed(r, 'after-tools', 'made-up-kind', { files: ['a.ts'] });
@@ -224,8 +224,16 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(markUsed(r, { kind: 'command', text: 'echo src/f.ts' })).toBe(0);
     expect(markUsed(r, { kind: 'command', text: 'npx vitest run "./src/f.test.ts" -t a' })).toBe(1);
     expect(line(r).usedBy).toBe('command');
-    expect(commandNamesPath('vitest run /repo/src/f.test.ts', 'src/f.test.ts')).toBe(true);
     expect(commandNamesPath('vitest run mysrc/f.test.ts', 'src/f.test.ts')).toBe(false);
+    // Another directory's file of the same relative path is not the named test (round 1).
+    expect(commandNamesPath('cat vendor/src/f.test.ts', 'src/f.test.ts')).toBe(false);
+    expect(commandNamesPath('vitest run /elsewhere/src/f.test.ts', 'src/f.test.ts', '/repo')).toBe(false);
+    // The repository's own absolute path, `./`, and Windows separators name it.
+    expect(commandNamesPath('vitest run /repo/src/f.test.ts', 'src/f.test.ts', '/repo')).toBe(true);
+    expect(commandNamesPath('vitest run /repo/src/f.test.ts', 'src/f.test.ts', '/repo/')).toBe(true);
+    expect(commandNamesPath('vitest run ./src/f.test.ts:12', 'src/f.test.ts')).toBe(true);
+    expect(commandNamesPath('vitest run src\\f.test.ts', 'src/f.test.ts')).toBe(true);
+    expect(commandNamesPath('vitest run C:\\repo\\src\\f.test.ts', 'src/f.test.ts', 'C:\\repo')).toBe(true);
   });
 
   it('an OpenLore tool call marks the line used only for a named symbol served after the push', () => {
@@ -235,6 +243,27 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(markUsed(r, { kind: 'tool', served: [{ name: 'g', file: 'src/f.ts', servedAt: '2026-11-28T10:05:00Z' }] })).toBe(0);
     expect(markUsed(r, { kind: 'tool', served: [{ name: 'f', file: 'src/f.ts', servedAt: '2026-11-28T10:05:00Z' }] })).toBe(1);
     expect(line(r)).toMatchObject({ usedAt: '2026-11-28T10:05:00.000Z', usedBy: 'tool' });
+  });
+
+  it('a line pushed before an edit is not followed by that edit, only by a later one (round 1)', async () => {
+    const r = rec([]);
+    markPushed(r, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
+    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(0);
+    expect(line(r).usedAt).toBeUndefined();
+    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    // A denied call never lands: the next call's before-edit releases the wait.
+    const d = rec([]);
+    markPushed(d, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
+    releaseAwaitedEdits(d, ['src/other.ts']);
+    expect(line(d).awaitsEdit).toBe(true);
+    releaseAwaitedEdits(d, ['src/main.ts']);
+    expect(markUsed(d, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    // The wait survives the record.
+    const root = fresh();
+    const w = rec([]);
+    markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
+    await writeSession(root, 's1', w);
+    expect(line(readSession(root, 's1')).awaitsEdit).toBe(true);
   });
 
   it('a parallel hook\'s use survives the merge', async () => {

@@ -503,7 +503,7 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
       lines.length = 0;
       await statusCommand.parseAsync(['node', 'openlore']);
       const text = lines.join('\n');
-      expect(text).toMatch(/Evidence yield\s+last 7 days; used = followed by/);
+      expect(text).toMatch(/Evidence yield\s+last 7 days; used = later in the session, an edit of a file it names/);
       expect(text).toContain('after-tools phantom-reference: 1 of 4 followed by use (25%)');
       expect(text).toMatch(/Cut candidates\s+after-compact handoff-touched \(25 pushed\): never followed by use — cut or fix/);
     } finally {

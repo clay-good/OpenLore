@@ -131,12 +131,17 @@ export interface PushedLine {
   moment: LoopMoment; kind: PushedKind; at: string;
   files: string[]; symbols: Array<{ name: string; file: string }>; tests: string[];
   usedAt?: string; usedBy?: UseKind;
+  /**
+   * Pushed before an edit of a file it names (the before-edit moment): that edit was decided before
+   * the line was shown, so it does not follow the line. The next edit of the file is not that one.
+   */
+  awaitsEdit?: true;
 }
 
 /** A later event of the same session that can follow a line. */
 export type UseEvent =
   | { kind: 'read' | 'edit'; files: readonly string[] }
-  | { kind: 'command'; text: string }
+  | { kind: 'command'; text: string; root?: string }
   | { kind: 'tool'; served: ReadonlyArray<{ name: string; file: string; servedAt: string }> };
 
 const MAX_PUSHED = 2000;
@@ -158,22 +163,38 @@ const symbolList = (xs: unknown): Array<{ name: string; file: string }> => (Arra
  * Record that a line of `kind` was printed at `moment`, with what it names (never its text). A line
  * that names nothing is not recorded. Returns whether it was.
  */
-export function markPushed(rec: SessionRecord, moment: LoopMoment, kind: PushedKind, refs: PushedRefs, at = new Date()): boolean {
+export function markPushed(rec: SessionRecord, moment: LoopMoment, kind: PushedKind, refs: PushedRefs, at = new Date()): PushedLine | undefined {
   const files = [...new Set(refList(refs.files))];
   const symbols = symbolList(refs.symbols);
   const tests = [...new Set(refList(refs.tests))];
-  if (!files.length && !symbols.length && !tests.length) return false;
+  if (!files.length && !symbols.length && !tests.length) return undefined;
   rec.pushed ??= {};
-  rec.pushed[randomBytes(8).toString('hex')] = { moment, kind, at: at.toISOString(), files, symbols, tests };
-  return true;
+  const line: PushedLine = { moment, kind, at: at.toISOString(), files, symbols, tests };
+  rec.pushed[randomBytes(8).toString('hex')] = line;
+  return line;
 }
 
-/** Whether `text` holds `path` as a whole path: not inside a longer name on either side. */
-export function commandNamesPath(text: string, path: string): boolean {
-  for (let i = text.indexOf(path); i >= 0; i = text.indexOf(path, i + 1)) {
-    const before = i > 0 ? text[i - 1] : '';
-    const after = text[i + path.length] ?? '';
-    if (!/[\w.-]/.test(before) && !/[\w./-]/.test(after)) return true;
+/**
+ * A new edit tool call on `files` started: a before-edit line still waiting for its own edit of one
+ * of them never saw that edit land (the call was denied), so the next edit is a later one.
+ */
+export function releaseAwaitedEdits(rec: SessionRecord, files: readonly string[]): void {
+  for (const l of Object.values(rec.pushed ?? {})) if (l.awaitsEdit && l.files.some(f => files.includes(f))) delete l.awaitsEdit;
+}
+
+/**
+ * Whether `text` holds the root-relative `path` as a whole path: bare, after `./`, or after the
+ * root's own absolute path, and not inside a longer name on either side. `\\` reads as `/`.
+ */
+export function commandNamesPath(text: string, path: string, root?: string): boolean {
+  const t = text.replace(/\\/g, '/');
+  const bound = (i: number) => i <= 0 || !/[\w./~@-]/.test(t[i - 1]);
+  const top = root ? `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/` : undefined;
+  for (let i = t.indexOf(path); i >= 0; i = t.indexOf(path, i + 1)) {
+    if (/[\w./-]/.test(t[i + path.length] ?? '')) continue;
+    if (bound(i)) return true;
+    if (i >= 2 && t.startsWith('./', i - 2) && bound(i - 2)) return true;
+    if (top && i >= top.length && t.startsWith(top, i - top.length) && bound(i - top.length)) return true;
   }
   return false;
 }
@@ -189,9 +210,12 @@ export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): 
     if (line.usedAt) continue;
     let usedAt: string | undefined;
     if (event.kind === 'read' || event.kind === 'edit') {
-      if (line.files.some(f => event.files.includes(f))) usedAt = at.toISOString();
+      if (!line.files.some(f => event.files.includes(f))) continue;
+      // The edit the line was pushed before landed: it does not follow the line.
+      if (event.kind === 'edit' && line.awaitsEdit) { delete line.awaitsEdit; continue; }
+      usedAt = at.toISOString();
     } else if (event.kind === 'command') {
-      if (line.tests.some(t => commandNamesPath(event.text, t))) usedAt = at.toISOString();
+      if (line.tests.some(t => commandNamesPath(event.text, t, event.root))) usedAt = at.toISOString();
     } else if (event.kind === 'tool') {
       const pushedAt = Date.parse(line.at);
       const served = event.served;
@@ -224,6 +248,7 @@ function readPushed(v: unknown): Record<string, PushedLine> {
     if (typeof r.at !== 'string' || !Number.isFinite(Date.parse(r.at))) continue;
     const line: PushedLine = { moment: r.moment as LoopMoment, kind: r.kind as PushedKind, at: r.at, files: refList(r.files), symbols: symbolList(r.symbols), tests: refList(r.tests) };
     if (!line.files.length && !line.symbols.length && !line.tests.length) continue;
+    if (r.awaitsEdit === true) line.awaitsEdit = true;
     if (typeof r.usedAt === 'string' && Number.isFinite(Date.parse(r.usedAt)) && ['read', 'edit', 'command', 'tool'].includes(r.usedBy as string)) {
       line.usedAt = r.usedAt;
       line.usedBy = r.usedBy as UseKind;

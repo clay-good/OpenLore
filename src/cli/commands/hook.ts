@@ -27,14 +27,14 @@
 import { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { sanitizeForTerminal, screenJsonText } from '../../utils/misc.js';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readStdin } from '../../utils/stdin.js';
 import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, releaseAwaitedEdits, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, type HookMoment };
 
@@ -318,8 +318,9 @@ async function beforeEdit(root: string, files: string[], edit?: HookPayload['edi
     key: `generated:${f.file}`,
     code: 'generated-file', subject: f.file, proof: { path: f.file, discriminator: f.kind }, check: 'generated', file: f.file,
     severity: 'warning', action: 'fix' as const,
-    // Followed by editing the source it names (editing the generated file again is not following it).
-    ...(f.generatedFrom !== 'unknown' && f.generatedFrom.length ? { pushed: { kind: 'generated-file' as const, files: f.generatedFrom } } : {}),
+    // Followed by editing the source it names (editing the generated file again is not following
+    // it): only a source the text prints that is a file at that path. A lockfile line names none.
+    ...((src => (src.length ? { pushed: { kind: 'generated-file' as const, files: src } } : {}))(namedSources(root, f))),
     text: generatedText(f),
     ...(f.kind !== 'lockfile' ? { next: f.regenerateWith !== 'unknown' ? `regenerate with \`${f.regenerateWith}\`` : 'edit the source and regenerate' } : {}),
   }));
@@ -372,6 +373,14 @@ async function pendingReferences(root: string, file: string, edit: NonNullable<H
     // The module may be the agent's next write: a pending state, not yet an error.
     ? { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), pushed, action: 'fix' as const, severity: 'warning', text: `Before the write: ${f.message.replace(/, which is not a module in this repository/, ', which does not exist yet')}`, next: 'create that module, or fix the path' }
     : { key: `pending:${f.code}:${f.location?.path ?? ''}:${f.subject}`, ...ident(f), pushed, action: 'fix' as const, severity: f.severity, text: `Before the write: ${f.message}`, ...(f.remediation ? { next: f.remediation } : {}) });
+}
+
+/** The sources a generated-file line prints that are files at that root-relative path. */
+function namedSources(root: string, f: { kind: string; generatedFrom: string[] | 'unknown'; sourceNotFound?: string[] }): string[] {
+  if (f.kind === 'lockfile' || f.generatedFrom === 'unknown') return [];
+  return f.generatedFrom.filter(s => !f.sourceNotFound?.includes(s) && !isAbsolute(s) && (() => {
+    try { return statSync(join(root, s)).isFile(); } catch { return false; }
+  })());
 }
 
 function generatedText(f: { file: string; kind: string; generatedFrom: string[] | 'unknown'; matched: string }): string {
@@ -781,9 +790,16 @@ async function markServedUse(root: string, session: SessionRecord): Promise<numb
   }
 }
 
-/** Record the printed lines that name something (change: add-pushed-evidence-yield). */
-function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonly HookItem[]): void {
-  for (const i of shown) if (i.pushed) markPushed(session, moment, i.pushed.kind, i.pushed);
+/**
+ * Record the printed lines that name something (change: add-pushed-evidence-yield). A before-edit
+ * line that names a file of the pending edit waits for that edit: it does not follow the line.
+ */
+function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonly HookItem[], files: readonly string[]): void {
+  for (const i of shown) {
+    if (!i.pushed) continue;
+    const line = markPushed(session, moment, i.pushed.kind, i.pushed);
+    if (line && moment === 'before-edit' && line.files.some(f => files.includes(f))) line.awaitsEdit = true;
+  }
 }
 
 export interface HookRunResult { stdout: string; exitCode: 0 }
@@ -880,7 +896,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       await withLoggerOptions({ quiet: true }, async () => recordShellCommand(root, payload.sessionId!, payload.command!, payload.exit, payload.interrupted === true)).catch(() => undefined);
       // A command that runs a test a pushed line named follows that line.
       const session = readSession(root, payload.sessionId);
-      if (session.pushed && markUsed(session, { kind: 'command', text: payload.command }) + await markServedUse(root, session)) {
+      if (session.pushed && markUsed(session, { kind: 'command', text: payload.command, root }) + await markServedUse(root, session)) {
         await writeSession(root, payload.sessionId, session);
       }
     }
@@ -894,6 +910,8 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const session = readSession(root, payload.sessionId);
     // Use first, then this run's own lines: a line is followed only by what comes after it. An
     // edit follows the lines that name the edited file; a before-edit is only an intent.
+    // A before-edit starts a new edit call: an earlier call that never landed releases its lines.
+    if (moment === 'before-edit' && session.pushed) releaseAwaitedEdits(session, files);
     const used = session.pushed
       ? (moment === 'after-tools' ? markUsed(session, { kind: 'edit', files }) : 0) + await markServedUse(root, session)
       : 0;
@@ -943,7 +961,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       session.keys.add(i.key);
       markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, audience);
     }
-    recordPushed(session, moment, shown);
+    recordPushed(session, moment, shown, files);
     // A finding first shown in this stop receipt is open too.
     if (moment === 'before-stop') markOpen(session, reported);
     await writeSession(root, payload.sessionId, session);

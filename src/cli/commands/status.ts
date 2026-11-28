@@ -411,7 +411,7 @@ export interface EvidenceYieldStatus {
 /** A kind pushed this often with no use is named as a candidate to cut or fix. */
 export const CUT_CANDIDATE_PUSHES = 20;
 
-const USED_MEANS = 'followed by an edit of a file it names, a command that runs a test it names, or an OpenLore tool call on a symbol it names';
+const USED_MEANS = 'later in the session, an edit of a file it names, a shell command naming a test path it names, or an OpenLore tool in this worktree (any session) serving a symbol it names';
 
 /** The yield report, or undefined when no pushed line was recorded. */
 export function collectEvidenceYield(rootPath: string, now = Date.now()): EvidenceYieldStatus | undefined {

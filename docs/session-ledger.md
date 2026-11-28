@@ -99,15 +99,17 @@ see, still listed it. One problem found by two checks (for example a phantom imp
 The same `hook-delivered/<session>.json` record also keeps each pushed line that names a file, a
 symbol, or a test path (change: `add-pushed-evidence-yield`): its moment, its kind, what it names,
 and when. Never its text. A line is **followed by use** the first time, later in the same session,
-the agent edits a file it names, runs a command whose text holds a test path it names (as a whole
-path), or an OpenLore tool serves a symbol it names.
+the agent edits a file it names, runs a shell command whose text names a test path it names (as a
+whole path: bare, after `./`, or after the repository's absolute path), or an OpenLore tool in this
+worktree serves a symbol it names. A before-edit line that names the file being edited is not
+followed by that same edit, only by a later one.
 
 | Moment | Kinds |
 |--------|-------|
 | `prompt-submitted` | `briefing-function`, `briefing-files` |
-| `before-edit`, `after-tools` | `generated-file` (names the source, not the generated file), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change` |
+| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change` |
 | `before-stop` | `phantom-reference`, `check-weakening`, `stop-receipt`, `public-surface`, `service-contract`, `test-runs` |
-| `after-compact` | `handoff-touched`, `handoff-tests` |
+| `after-compact` | `handoff-touched`, `handoff-tests` (only a test named by its file path) |
 
 `openlore status` prints one line per moment and kind for the last 7 days (pushed, followed, share),
 and a `Cut candidates` line naming each kind pushed 20 times or more and never followed. Nothing is
@@ -118,7 +120,10 @@ Limits: "followed by use" is a proxy, not "helped": the agent can act on a line 
 can edit a named file for another reason, so the share is an upper bound and a zero is the strong
 signal. Reads are not observed yet (no hook sees them), so a line the agent only reads after is
 counted as not followed. A tool call is matched through the worktree's lease tokens, so a call from
-another session in the same worktree counts too. A line that names nothing (a notice, the slim
+another session in the same worktree (or `openlore orient` in a terminal there) counts too. A shell
+command that only names a test path (`git add src/f.test.ts`) counts like one that runs it. The
+`before-stop` receipt is shown to you, not to the agent, so its lines measure what was done after
+you saw it. A line that names nothing (a notice, the slim
 digest, a disclosure) is not recorded, and neither is the `subagent-start` briefing: Claude Code
 does not document that a sub-agent's tool calls carry the parent's `session_id`. Only sessions whose
 hooks send a `session_id` are measured.

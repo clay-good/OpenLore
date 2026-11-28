@@ -359,12 +359,22 @@ export function handoffPushed(b: Record<string, unknown>, printed: string): Arra
   const out: Array<PushedRefs & { kind: PushedKind }> = [];
   if (b.inFlight !== true) return out;
   const list = <T>(key: string) => (Array.isArray(b[key]) ? b[key] as T[] : []);
-  const at = (head: string) => { const i = printed.indexOf(`\n${head}`); return i < 0 ? '' : printed.slice(i + 1).split('\n', 1)[0]; };
-  const touchedLine = at('Touched: ');
-  const touched = list<{ symbol: string; file: string }>('touched').filter(t => t.file && touchedLine.includes(touchedText(t as TouchedSymbol)));
+  // The entries a printed line shows whole: split on its separator; a cut entry matches none.
+  const items = (head: string, sep: string) => {
+    const i = printed.indexOf(`\n${head}`);
+    if (i < 0) return new Set<string>();
+    const line = printed.slice(i + 1 + head.length).split('\n', 1)[0];
+    const whole = line.endsWith('.') ? line.slice(0, -1) : line;
+    const parts = whole.split(sep);
+    // Without the closing period, the last entry may be cut.
+    return new Set(line.endsWith('.') ? parts : parts.slice(0, -1));
+  };
+  const touchedShown = items('Touched: ', '; ');
+  const touched = list<TouchedSymbol>('touched').filter(t => t.file && touchedShown.has(touchedText(t)));
   if (touched.length) out.push({ kind: 'handoff-touched', files: touched.map(t => t.file), symbols: touched.map(t => ({ name: t.symbol, file: t.file })) });
-  const testsLine = at('Tests to run: ');
-  const tests = list<{ test: string; file: string }>('testsToRun').filter(t => t.file && testsLine.includes(testText(t)));
+  // Only a test the line names by its path (a whole file to run): a name alone is not a path.
+  const testsShown = items('Tests to run: ', ', ');
+  const tests = list<{ test: string; file: string }>('testsToRun').filter(t => t.file && t.test === '*' && testsShown.has(testText(t)));
   if (tests.length) out.push({ kind: 'handoff-tests', tests: tests.map(t => t.file) });
   return out;
 }

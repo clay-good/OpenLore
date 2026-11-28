@@ -743,10 +743,57 @@ describe('evidence yield (change: add-pushed-evidence-yield)', () => {
     expect(pushedLines(root)[0].usedBy).toBe('edit');
   });
 
+  it('the edit a before-edit line warned about does not follow it; a later edit does (round 1)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const edit = { old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" };
+    const call = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), ...edit } });
+    expect(context((await runHook('before-edit', call)).stdout)?.additionalContext).toContain('formatDate');
+    expect(pushedLines(root)[0]).toMatchObject({ moment: 'before-edit', kind: 'pending-reference', files: ['src/main.ts'] });
+    // The warned edit lands.
+    write(root, 'src/main.ts', MAIN.replace('{ parseDate }', '{ parseDate, formatDate }'));
+    await runHook('after-tools', call);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedAt).toBeUndefined();
+    // The agent comes back and fixes the import.
+    write(root, 'src/main.ts', MAIN);
+    await runHook('after-tools', payload(root, 'src/main.ts'));
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
+  });
+
+  it('a lockfile line and a header source not in the repository record nothing (round 1)', async () => {
+    const root = repo({ 'package.json': '{"name":"x"}\n', 'package-lock.json': '{"lockfileVersion":3}\n', 'gen/order.pb.go': GENERATED });
+    expect(context((await runHook('before-edit', payload(root, 'package-lock.json'))).stdout)?.additionalContext).toContain('lockfile');
+    // The header names order.proto, which is not at that path: the text is still printed.
+    expect(context((await runHook('before-edit', payload(root, 'gen/order.pb.go'))).stdout)?.additionalContext).toContain('order.proto');
+    expect(pushedLines(root)).toEqual([]);
+  });
+
   it('a timed-out run prints nothing and records no pushed line', async () => {
     const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/g.ts': "import { f } from './f';\nexport const g = f;\n" });
     write(root, 'src/g.ts', "import { f, missing } from './f';\nexport const g = [f, missing];\n");
     expect(await runHook('after-tools', payload(root, 'src/g.ts'), { timeoutMs: 1 })).toEqual({ stdout: '', exitCode: 0 });
     expect(pushedLines(root)).toEqual([]);
+  });
+});
+
+describe('handoffPushed (change: add-pushed-evidence-yield, round 1)', () => {
+  it('records only whole printed entries, and a test only when its path is printed', async () => {
+    const { handoffPushed, renderHandoff } = await import('../../core/services/mcp-handlers/handoff.js');
+    const b = {
+      inFlight: true,
+      touched: [{ symbol: 'getx', file: 'a.ts' }, { symbol: 'x', file: 'a.ts' }],
+      testsToRun: [{ test: 'adds two numbers', file: 'src/a.test.ts' }, { test: 'adds', file: 'src/b.test.ts' }, { test: '*', file: 'src/c.test.ts' }],
+    };
+    const full = renderHandoff(b);
+    expect(handoffPushed(b, full)).toEqual([
+      { kind: 'handoff-touched', files: ['a.ts', 'a.ts'], symbols: [{ name: 'getx', file: 'a.ts' }, { name: 'x', file: 'a.ts' }] },
+      { kind: 'handoff-tests', tests: ['src/c.test.ts'] },
+    ]);
+    // Cut after the first touched entry: `x (a.ts)` is inside `getx (a.ts)` but was not printed.
+    const cut = full.slice(0, full.indexOf('getx (a.ts)') + 'getx (a.ts)'.length);
+    expect(handoffPushed(b, cut)).toEqual([]);
+    const cutAfter = full.slice(0, full.indexOf('getx (a.ts); ') + 'getx (a.ts); '.length);
+    expect(handoffPushed(b, cutAfter)).toEqual([{ kind: 'handoff-touched', files: ['a.ts'], symbols: [{ name: 'getx', file: 'a.ts' }] }]);
   });
 });
