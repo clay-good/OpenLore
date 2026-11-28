@@ -11,8 +11,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { appendFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -127,6 +127,19 @@ describe.skipIf(process.platform === 'win32')('after-read repeat touch, whole pr
       const ms = performance.now() - t;
       expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
       if (k >= WARMUP) times.push(ms);
+    }
+    // The time budget is scaled for slow CI hosts; this check is not: a repeat read must never
+    // resolve the CLI entry (a resolve hook records every module the run loads).
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'olrepeatprobe-')));
+    try {
+      const marker = join(dir, 'loaded');
+      const probe = join(dir, 'probe.mjs');
+      writeFileSync(probe, `import { registerHooks } from 'node:module';\nimport { appendFileSync } from 'node:fs';\nregisterHooks({ resolve(s, c, next) { const r = next(s, c); if (/\\/cli\\/index\\.js$/.test(r.url)) appendFileSync(${JSON.stringify(marker)}, r.url); return r; } });\n`);
+      const probed = spawnSync(process.execPath, ['--import', pathToFileURL(probe).href, BUILT_ENTRY, 'hook', 'after-read'], { cwd: root, input, encoding: 'utf8' });
+      expect([probed.status, probed.stdout]).toEqual([0, '']);
+      expect(existsSync(marker), 'a repeat read loaded the CLI').toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
     const budget = REPEAT_TOUCH_MS * MULTIPLIER;
     expect(p95(times), `repeat touch p95 ${p95(times).toFixed(0)} ms, budget ${budget.toFixed(0)} ms`).toBeLessThanOrEqual(budget);

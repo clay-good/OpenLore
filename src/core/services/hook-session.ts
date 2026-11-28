@@ -110,6 +110,14 @@ export interface SessionRecord {
 /** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
 const MAX_BRIEFED = 2000;
 
+/** Longest briefed path kept: longer than any real repository path, short enough to bound a record. */
+const MAX_BRIEFED_CHARS = 4096;
+
+/** A record's briefed list, as written (no path rewriting: `wasBriefed` compares exact paths). */
+function briefedList(v: unknown): string[] {
+  return (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_BRIEFED_CHARS).slice(-MAX_BRIEFED);
+}
+
 /** Whether `file` (root-relative) had its first-touch briefing in this session. */
 export function wasBriefed(rec: SessionRecord, file: string): boolean {
   return rec.briefed?.includes(file) === true;
@@ -191,7 +199,8 @@ const waitTime = (w: PushedLine['wait']) => (w ? Math.max(Date.parse(w.armedAt),
 
 /** A later event of the same session that can follow a line. */
 export type UseEvent =
-  | { kind: 'read' | 'edit'; files: readonly string[] }
+  // `before` (a read): only lines pushed before this time; a parallel read's new briefing was not seen.
+  | { kind: 'read' | 'edit'; files: readonly string[]; before?: number }
   | { kind: 'command'; text: string; root?: string; cwd?: string }
   | { kind: 'tool'; served: ReadonlyArray<{ name: string; file: string; servedAt: string }> };
 
@@ -336,6 +345,7 @@ export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): 
     let usedAt: string | undefined;
     if (event.kind === 'read' || event.kind === 'edit') {
       if (!line.files.some(f => event.files.includes(f))) continue;
+      if (event.before !== undefined && !(Date.parse(line.at) < event.before)) continue;
       // The edit the line was pushed before landed: it does not follow the line.
       if (event.kind === 'edit' && awaitsEdit(line)) { clearWait(line, at); marked++; continue; }
       usedAt = at.toISOString();
@@ -414,7 +424,7 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
     const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
     const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
     const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
-    const briefed = Array.isArray(v) ? [] : refList((v as { briefed?: unknown }).briefed, Number.POSITIVE_INFINITY).slice(-MAX_BRIEFED);
+    const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
     return {
       keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
       findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
@@ -480,6 +490,15 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // Writing and pruning through it would create and DELETE files outside the repository, so a
   // symlinked component means no record at all (dedupe is best-effort).
   if (!recordDirIsPlain(root)) return;
+  // The harness runs hooks in parallel (a batch of reads): the read-merge-write is serialized per
+  // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
+  // the wait it writes anyway (best-effort dedupe, as before).
+  let release: (() => Promise<void>) | undefined;
+  try {
+    const { acquireLockAt, isLockHeld } = await import('../runtime/advisory-lock.js');
+    const lock = await acquireLockAt(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`, { maxWaitMs: RECORD_LOCK_WAIT_MS, bestEffortAfterMaxWait: true });
+    if (!isLockHeld(lock)) release = lock.release;
+  } catch { /* unlocked */ }
   try {
     const now = readSession(root, sessionId);
     const keys = [...new Set([...now.keys, ...rec.keys])].slice(-MAX_DELIVERED);
@@ -518,8 +537,13 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       if (!RECORD_NAME.test(n)) continue;
       try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
     }
-  } catch { /* dedupe is best-effort: at worst a fact is said twice */ }
+  } catch { /* dedupe is best-effort: at worst a fact is said twice */ } finally {
+    await release?.().catch(() => undefined);
+  }
 }
+
+/** How long a hook waits for a sibling's write of the same session record. */
+const RECORD_LOCK_WAIT_MS = 1_000;
 
 /** Pushed and used lines of one moment and kind (change: add-pushed-evidence-yield). */
 export interface EvidenceYield { moment: LoopMoment; kind: PushedKind; pushed: number; used: number }

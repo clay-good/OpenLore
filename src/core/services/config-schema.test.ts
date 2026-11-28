@@ -500,3 +500,15 @@ describe('bounded numeric ranges (a clone may not size the operator\'s work)', (
   });
 });
 
+
+describe('hooks keys (change: add-first-touch-file-briefing)', () => {
+  it('every loop moment is a known `hooks` key, so turning one off raises no unknown-key warning', async () => {
+    const { LOOP_MOMENTS } = await import('./hook-session.js');
+    const { validateOpenLoreConfig } = await import('./config-schema.js');
+    const base = getDefaultConfig('nodejs', 'openspec') as unknown as Record<string, unknown>;
+    for (const moment of LOOP_MOMENTS) {
+      const findings = validateOpenLoreConfig({ ...base, hooks: { [moment]: false } });
+      expect(findings.filter(f => f.key?.startsWith('hooks')), moment).toEqual([]);
+    }
+  });
+});

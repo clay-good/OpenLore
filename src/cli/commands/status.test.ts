@@ -366,14 +366,14 @@ describe('openlore status — loop hook moments (change: hook-reliability)', () 
   });
 
   it('lists after-read, wired by install, and `hooks.after-read: false` marks it off (change: add-first-touch-file-briefing)', async () => {
-    const { runInstall } = await import('../install/index.js');
+    const { claudeCodeAdapter } = await import('../install/adapters/claude-code.js');
     await writeFile(join(root, 'CLAUDE.md'), '# project\n');
-    const home = await mkdtemp(join(tmpdir(), 'openlore-status-home-'));
-    try {
-      expect(await runInstall({ cwd: root, agent: 'claude-code', analyze: false, home })).toBe(0);
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
+    // An install from a built CLI (from source there is no fast entry, and no read hook is wired).
+    await claudeCodeAdapter.apply({
+      root, scope: 'repo', platform: 'darwin',
+      platformCommandRuntime: { nodeExecutable: '/usr/local/bin/node', openloreCliEntry: '/opt/x/node_modules/openlore/dist/cli/index.js', cwd: root },
+      instructionTemplate: '# test\n', dryRun: false, force: false,
+    });
     expect(collectHookMoments(root).find(m => m.moment === 'after-read')).toEqual({ moment: 'after-read', wired: true, enabled: true });
     await config({ hooks: { 'after-read': false } });
     expect(collectHookMoments(root).find(m => m.moment === 'after-read')).toEqual({ moment: 'after-read', wired: true, enabled: false });

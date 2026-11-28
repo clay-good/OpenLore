@@ -1,6 +1,6 @@
 # A short briefing the first time the agent reads or edits a file
 
-> Priority: P1 · Not built
+> Priority: P1 · Built (Claude Code; line 5 not built, see tasks.md)
 > Reaches the agent through: a new hook moment `after-read` (Claude Code `PostToolUse`, tool `Read`; ADR-0038), and the existing `before-edit` moment
 > Why it helps the agent: it learns who depends on a file, which decisions govern it, and which tests check it at the moment it opens the file, without asking.
 

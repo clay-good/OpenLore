@@ -21,7 +21,7 @@
  * Read-only, local, no LLM.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
 import type { CallEdge, EdgeConfidence, FunctionNode } from '../analyzer/call-graph-types.js';
@@ -32,7 +32,7 @@ import type { EdgeStore } from './edge-store.js';
 export type FileBriefingMoment = 'after-read' | 'before-edit';
 
 /** The line kinds of the closed list, in the order they are printed. */
-export const FILE_BRIEFING_KINDS = ['stale', 'callers', 'governance', 'governance-withheld', 'routes', 'packages', 'tests'] as const;
+export const FILE_BRIEFING_KINDS = ['stale', 'callers', 'governance', 'governance-withheld', 'routes', 'packages', 'tests', 'not-assessed'] as const;
 export type FileBriefingKind = typeof FILE_BRIEFING_KINDS[number];
 
 export interface FileBriefingLine {
@@ -43,8 +43,12 @@ export interface FileBriefingLine {
 }
 
 export interface FileBriefingOptions {
-  /** Functions already served this session (name and root-relative file): their facts are left out. */
-  served?: ReadonlyArray<{ name: string; file: string }>;
+  /**
+   * Functions already served this session (name, root-relative file, and the served span when
+   * known): their facts are left out. A served span names one symbol; without one, a name names a
+   * symbol only when it is unique in its file.
+   */
+  served?: ReadonlyArray<{ name: string; file: string; start?: number; end?: number }>;
 }
 
 /** Most lines one briefing prints. */
@@ -120,50 +124,103 @@ function currentHash(abs: string): string | undefined {
   }
 }
 
+/** Why the index does not describe the file's current text. */
+type StaleState = 'changed' | 'region' | 'unreadable';
+
+const STALE_TEXT: Record<StaleState, (file: string) => string> = {
+  changed: f => `${f} changed since the index was built, so its callers, contracts and tests are not shown; run \`openlore analyze\` to index it.`,
+  region: f => `${f} is in the index's stale region (a change elsewhere was not recomputed), so its callers, contracts and tests are not shown.`,
+  unreadable: f => `${f} could not be read, so its callers, contracts and tests are not assessed.`,
+};
+
+/** Bytes of `generation.json` read: it lists a few dozen artifacts. */
+const MAX_GENERATION_BYTES = 1024 * 1024;
+
 /**
- * The briefing lines for `file` (root-relative, forward slashes) at `moment`, or none. Never
- * throws: a source that cannot be read gives no line.
+ * When the last full index build published, or undefined. Only a full build writes
+ * `generation.json`; the watcher keeps the edge store current but never rewrites the route
+ * inventory or the call graph in `llm-context.json`, which the routes and tests lines read.
  */
-export async function renderFileBriefing(root: string, file: string, moment: FileBriefingMoment, opts: FileBriefingOptions = {}): Promise<FileBriefingLine[]> {
+function fullBuildAt(root: string): number | undefined {
+  try {
+    const path = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'generation.json');
+    if (statSync(path).size > MAX_GENERATION_BYTES) return undefined;
+    const at = Date.parse((JSON.parse(readFileSync(path, 'utf-8')) as { publishedAt?: unknown }).publishedAt as string);
+    return Number.isFinite(at) ? at : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `rel` was last written no later than `at` (a full build then read it as it is now). */
+function unchangedSince(root: string, rel: string, at: number | undefined): boolean {
+  if (at === undefined) return false;
+  try { return statSync(join(root, rel)).mtimeMs <= at; } catch { return false; }
+}
+
+/** The file's nodes minus the ones already served (see {@link FileBriefingOptions.served}). */
+function unserved(nodes: readonly FunctionNode[], file: string, served: NonNullable<FileBriefingOptions['served']>): FunctionNode[] {
+  const mine = served.filter(s => s.file === file);
+  if (!mine.length) return [...nodes];
+  const named = (name: string) => nodes.filter(n => n.name === name).length;
+  return nodes.filter(n => !mine.some(s => s.name === n.name && (s.start !== undefined && s.end !== undefined
+    ? s.start === n.startIndex && s.end === n.endIndex
+    : named(n.name) === 1)));
+}
+
+/**
+ * The briefing lines for `file` (root-relative, forward slashes) at `moment`: none when there is
+ * nothing to say or the file is not in the index, and undefined when the index cannot be read (no
+ * index, a store that is not ready, an error), so the caller can try again later. Never throws.
+ */
+export async function renderFileBriefing(root: string, file: string, moment: FileBriefingMoment, opts: FileBriefingOptions = {}): Promise<FileBriefingLine[] | undefined> {
   const dir = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
   const { EdgeStore: Store } = await import('./edge-store.js');
-  if (!Store.exists(dir)) return [];
+  if (!Store.exists(dir)) return undefined;
   let store: EdgeStore;
-  try { store = Store.open(Store.dbPath(dir)); } catch { return []; }
+  try { store = Store.open(Store.dbPath(dir)); } catch { return undefined; }
   try {
-    if (store.notReady) return [];
+    if (store.notReady) return undefined;
     // A file the index did not read is not briefed at all.
     const indexed = store.getFileHash(file);
     if (!indexed) return [];
-    const stale = currentHash(join(root, file)) !== indexed || store.isFileStale(file);
+    const current = currentHash(join(root, file));
+    const state: StaleState | undefined = current === undefined ? 'unreadable' : current !== indexed ? 'changed' : store.isFileStale(file) ? 'region' : undefined;
     const { emittedText } = await import('./generated-file-guard.js');
     const lines: FileBriefingLine[] = [];
-    if (stale) {
-      lines.push({ kind: 'stale', text: `${emittedText(file)} changed since the index was built, so its callers, contracts and tests are not shown; run \`openlore analyze\` to index it.` });
-    }
-    const served = new Set((opts.served ?? []).map(s => `${s.file}\0${s.name}`));
-    const nodes = stale ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest && !served.has(`${file}\0${n.name}`));
-    const callers = stale ? undefined : callersFromOtherFiles(store, file, nodes);
+    if (state) lines.push({ kind: 'stale', text: STALE_TEXT[state](emittedText(file)) });
+    const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest);
+    const callers = state ? undefined : callersFromOtherFiles(store, file, unserved(own, file, opts.served ?? []));
     if (callers) {
       const line = callersLine(file, callers, emittedText);
       if (line) lines.push(line);
     }
     lines.push(...(await governanceLines(root, file, emittedText)));
-    if (!stale) {
-      const route = await routesLine(root, file, store, emittedText);
-      if (route) lines.push(route);
+    if (!state) {
+      const built = fullBuildAt(root);
+      const covered = unchangedSince(root, file, built);
+      const routes = await fileRoutes(root, file);
+      const wantTests = moment === 'before-edit' && !isTestFile(file) && own.length > 0;
+      if (routes.length && covered) {
+        const line = routesLine(routes, store, emittedText, await allRoutes(root));
+        if (line) lines.push(line);
+      }
       if (callers) {
         const pkg = packagesLine(root, file, callers, emittedText);
         if (pkg) lines.push(pkg);
       }
-      if (moment === 'before-edit') {
-        const tests = await testsLine(root, file, emittedText);
+      if (wantTests && covered) {
+        const tests = await testsLine(root, file, built!, emittedText);
         if (tests) lines.push(tests);
+      }
+      const notAssessed = [routes.length && !covered ? 'routes' : '', wantTests && !covered ? 'tests' : ''].filter(Boolean);
+      if (notAssessed.length) {
+        lines.push({ kind: 'not-assessed', text: `Its ${notAssessed.join(' and ')} are not assessed: it changed after the last full index build (\`openlore analyze\`).` });
       }
     }
     return lines.slice(0, MAX_BRIEFING_LINES).map(l => ({ ...l, text: capLine(l.text) }));
   } catch {
-    return [];
+    return undefined;
   } finally {
     try { store.close(); } catch { /* closed */ }
   }
@@ -176,10 +233,10 @@ interface SymbolCallers { node: FunctionNode; callers: Map<string, string> /* ca
  * The symbols of `file` called from functions in other non-test files over an exact edge, or
  * undefined when the file's incoming edges are past the read cap (not assessed, never "none").
  */
-function callersFromOtherFiles(store: { getEdgesForFile(f: string): { incoming: CallEdge[] }; getNode(id: string): FunctionNode | null }, file: string, nodes: readonly FunctionNode[]): SymbolCallers[] | undefined {
+function callersFromOtherFiles(store: { getCallersForIds(ids: string[]): CallEdge[]; getNode(id: string): FunctionNode | null }, file: string, nodes: readonly FunctionNode[]): SymbolCallers[] | undefined {
   const own = new Map(nodes.map(n => [n.id, n]));
   if (!own.size) return [];
-  const incoming = store.getEdgesForFile(file).incoming;
+  const incoming = store.getCallersForIds([...own.keys()]);
   if (incoming.length > MAX_INCOMING_EDGES) return undefined;
   const callerFile = new Map<string, string | null>();
   const fileOf = (id: string): string | null => {
@@ -241,42 +298,65 @@ function callersLine(file: string, symbols: readonly SymbolCallers[], emittedTex
   };
 }
 
-/** Accepted decisions and memories anchored to the file: fresh ones named, the rest counted. */
+/**
+ * Accepted decisions and memories anchored to the file: the ones `recall` would serve as
+ * authoritative are named, the rest counted. Withheld: an anchor that drifted or is orphaned, an
+ * anchor with no recorded hash (existence is all it proves), a memory whose stored claims do not
+ * hold, a memory citing a superseded decision, and records that contradict each other on a symbol.
+ */
 async function governanceLines(root: string, file: string, emittedText: (t: string) => string): Promise<FileBriefingLine[]> {
   try {
-    const [{ loadMemoryStore }, { loadDecisionStore }, { AnchorContext }, { memoryFreshness, decisionAnchors }, { isWellFormedMemory }, { supersededDecisionIds }] = await Promise.all([
+    const [{ loadMemoryStore }, { loadDecisionStore }, { AnchorContext }, { memoryFreshness, decisionAnchors, findUnreconciled }, { isWellFormedMemory }, { supersededDecisionIds }, { buildRetirementGraph, staleRefsInText }, { checkClaims }] = await Promise.all([
       import('../decisions/memory-store.js'),
       import('../decisions/store.js'),
       import('../decisions/anchor-adapter.js'),
       import('../decisions/anchor.js'),
       import('./mcp-handlers/memory-triggers.js'),
       import('./mcp-handlers/reversals.js'),
+      import('./mcp-handlers/stale-decision-reference.js'),
+      import('./mcp-handlers/memory-claims.js'),
     ]);
     // Read-only: a briefing never moves a damaged store aside.
     const [mem, dec] = await Promise.all([loadMemoryStore(root, { readOnly: true }), loadDecisionStore(root, { readOnly: true })]);
-    const touches = (anchors: ReadonlyArray<{ filePath: string }>) => anchors.some(a => a.filePath === file);
     const superseded = supersededDecisionIds(dec.decisions);
-    const decisions = dec.decisions
-      .filter(d => ACCEPTED_DECISIONS.has(d.status) && !superseded.has(d.id) && touches(decisionAnchors(d)))
-      .sort((a, b) => cmp(a.id, b.id));
-    const memories = mem.memories.filter(isWellFormedMemory).filter(m => !m.invalidatedAt && touches(m.anchors)).sort((a, b) => cmp(a.id, b.id));
-    if (!decisions.length && !memories.length) return [];
+    const decisions = dec.decisions.filter(d => ACCEPTED_DECISIONS.has(d.status) && !superseded.has(d.id)).sort((a, b) => cmp(a.id, b.id));
+    const memories = mem.memories.filter(isWellFormedMemory).filter(m => !m.invalidatedAt).sort((a, b) => cmp(a.id, b.id));
+    const recorded = (anchors: ReadonlyArray<{ filePath: string }>) => anchors.some(a => a.filePath === file);
+    if (!decisions.some(d => recorded(decisionAnchors(d))) && !memories.some(m => recorded(m.anchors))) {
+      // A symbol anchor may have moved here from another file: only a graph can tell.
+      if (!decisions.length && !memories.length) return [];
+    }
     const ctx = AnchorContext.open(root);
     // Without a graph, no anchor can be checked: nothing is served as fact.
-    if (!ctx) return [{ kind: 'governance-withheld', text: `${plural(decisions.length + memories.length, 'anchored decision or memory', 'anchored decisions or memories')} on this file could not be checked (no index), so their text is not shown; \`recall\` lists them.` }];
-    const fresh: Array<{ kind: 'decision' | 'memory'; id: string; text: string }> = [];
+    if (!ctx) {
+      const n = decisions.filter(d => recorded(decisionAnchors(d))).length + memories.filter(m => recorded(m.anchors)).length;
+      return n ? [{ kind: 'governance-withheld', text: `${plural(n, 'anchored decision or memory', 'anchored decisions or memories')} on this file could not be checked (no index), so their text is not shown; \`recall\` lists them.` }] : [];
+    }
+    type Item = { kind: 'decision' | 'memory'; id: string; text: string; anchors: readonly import('../../types/index.js').StructuralAnchor[] };
+    const fresh: Item[] = [];
     let withheld = 0;
     try {
+      // Where the anchor is now: a symbol that moved files is briefed in its new file.
+      const here = (anchors: ReadonlyArray<import('../../types/index.js').StructuralAnchor>) => anchors.some(a => ctx.resolvedFileOf(a) === file);
       const view = ctx.freshnessView();
-      // The worst verdict of all its anchors: a record half of whose ground moved is not served as fact.
+      const retirement = buildRetirementGraph(dec.decisions);
+      const checked = (anchors: ReadonlyArray<import('../../types/index.js').StructuralAnchor>) =>
+        anchors.every(a => a.contentHash !== undefined) && memoryFreshness(anchors, view).freshness === 'fresh';
       for (const d of decisions) {
-        if (memoryFreshness(decisionAnchors(d), view).freshness === 'fresh') fresh.push({ kind: 'decision', id: emittedText(d.id), text: d.title });
+        const anchors = decisionAnchors(d);
+        if (!here(anchors)) continue;
+        if (checked(anchors)) fresh.push({ kind: 'decision', id: d.id, text: d.title, anchors });
         else withheld++;
       }
       for (const m of memories) {
-        if (memoryFreshness(m.anchors, view).freshness === 'fresh') fresh.push({ kind: 'memory', id: emittedText(m.id), text: m.content });
+        if (!here(m.anchors)) continue;
+        const claimsHold = !m.claims?.length || (await checkClaims(root, m.claims)).every(c => c.verdict === 'evidence-holds');
+        if (checked(m.anchors) && claimsHold && !staleRefsInText(m.content, retirement).length) fresh.push({ kind: 'memory', id: m.id, text: m.content, anchors: m.anchors });
         else withheld++;
       }
+      // Two records on one symbol are flagged by recall, never served as if they agreed.
+      const contested = new Set(findUnreconciled(fresh.map(f => ({ id: f.id, anchors: f.anchors, freshness: 'fresh' as const }))).flatMap(g => g.memberIds));
+      for (let i = fresh.length - 1; i >= 0; i--) if (contested.has(fresh[i].id)) { fresh.splice(i, 1); withheld++; }
     } finally {
       ctx.close();
     }
@@ -284,51 +364,69 @@ async function governanceLines(root: string, file: string, emittedText: (t: stri
     if (fresh.length) {
       const build = (k: number, q: number) => {
         const more = fresh.length - k;
-        const items = fresh.slice(0, k).map(f => `${f.kind} ${f.id}${q ? ` ${quote(f.text, emittedText, q)}` : ''}`);
+        const items = fresh.slice(0, k).map(f => `${f.kind} ${emittedText(f.id)}${q ? ` ${quote(f.text, emittedText, q)}` : ''}`);
         return `Anchored to this file: ${items.join('; ')}${more > 0 ? `; ${more} more` : ''}. Proof: their anchors, checked fresh against the current text.`;
       };
       const tries: string[] = [];
       for (let k = Math.min(MAX_GOVERNANCE, fresh.length); k >= 1; k--) for (const q of [70, 40, 0]) tries.push(build(k, q));
       out.push({ kind: 'governance', text: fitted(tries) });
     }
-    if (withheld) out.push({ kind: 'governance-withheld', text: `${plural(withheld, 'anchored decision or memory', 'anchored decisions or memories')} on this file ${withheld === 1 ? 'is' : 'are'} drifted or orphaned, so ${withheld === 1 ? 'its' : 'their'} text is not shown; \`recall\` lists them.` });
+    if (withheld) out.push({ kind: 'governance-withheld', text: `${plural(withheld, 'anchored decision or memory', 'anchored decisions or memories')} on this file ${withheld === 1 ? 'is' : 'are'} not served as fact (drifted, orphaned, unhashed, contested, or its claims do not hold); \`recall\` lists them.` });
     return out;
   } catch {
     return [];
   }
 }
 
-/** The file's indexed HTTP routes, each with its indexed in-repo HTTP callers. */
-async function routesLine(root: string, file: string, store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
+type Route = { method: string; path: string; file: string; handler: string };
+
+/** Every indexed route with a concrete method. */
+async function allRoutes(root: string): Promise<Route[]> {
   const { indexedRoutes } = await import('./mcp-handlers/service-contract.js');
   const { HTTP_METHODS } = await import('../analyzer/contract/openapi.js');
   const concrete = new Set<string>(HTTP_METHODS.map(m => m.toUpperCase()));
-  const routes = ((await indexedRoutes(root).catch(() => undefined)) ?? [])
-    .filter(r => r.file === file && concrete.has(r.method.toUpperCase()))
-    .sort((a, b) => cmp(a.path, b.path) || cmp(a.method.toUpperCase(), b.method.toUpperCase()));
+  return ((await indexedRoutes(root).catch(() => undefined)) ?? []).filter(r => concrete.has(r.method.toUpperCase()));
+}
+
+/** The file's indexed routes, one per method and path. */
+async function fileRoutes(root: string, file: string): Promise<Route[]> {
   const seen = new Set<string>();
-  const unique = routes.filter(r => {
-    const k = `${r.method.toUpperCase()} ${r.path}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-  if (!unique.length) return undefined;
-  const nodes = store.getNodesForFile(file).filter(n => !n.isExternal);
-  const parts = unique.slice(0, MAX_ROUTES).map(r => {
+  return (await allRoutes(root))
+    .filter(r => r.file === file)
+    .sort((a, b) => cmp(a.path, b.path) || cmp(a.method.toUpperCase(), b.method.toUpperCase()))
+    .filter(r => {
+      const k = `${r.method.toUpperCase()} ${r.path}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+}
+
+/**
+ * The file's HTTP routes, each with its indexed in-repo HTTP callers when they can be told apart:
+ * an HTTP call edge points at the handler, not the route, so a handler serving several routes has
+ * no per-route count.
+ */
+function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string, inventory: readonly Route[]): FileBriefingLine | undefined {
+  if (!routes.length) return undefined;
+  const nodes = store.getNodesForFile(routes[0].file).filter(n => !n.isExternal);
+  const simple = (r: Route) => r.handler.split('.').pop() ?? '';
+  const parts = routes.slice(0, MAX_ROUTES).map(r => {
     const op = `${r.method.toUpperCase()} ${emittedText(r.path)}`;
-    const simple = r.handler.split('.').pop() ?? '';
-    const handlers = simple ? nodes.filter(n => n.name === simple) : [];
+    const name = simple(r);
+    const handlers = name ? nodes.filter(n => n.name === name) : [];
     // The http_endpoint edges point at the handler node; an inline or ambiguous handler has none to count.
-    if (handlers.length !== 1) return `${op} (handler not a single indexed function: its HTTP callers are not assessed)`;
+    if (handlers.length !== 1) return `${op} (its handler is not one indexed function in this file: HTTP callers not assessed)`;
+    const h = emittedText(handlers[0].name);
+    const shared = inventory.filter(x => simple(x) === name).length;
+    if (shared > 1) return `${op} (${h}, which serves ${shared} routes: HTTP callers not assessed per route)`;
     const sites = store.getCallers(handlers[0].id).filter(e => e.confidence === 'http_endpoint');
+    if (!sites.length) return `${op} (${h})`;
     const files = new Set(sites.map(e => store.getNode(e.callerId)?.filePath).filter((f): f is string => !!f));
-    return sites.length
-      ? `${op} (${emittedText(handlers[0].name)}: ${plural(sites.length, 'HTTP call site')} in ${plural(files.size, 'file')} of this repository ${sites.length === 1 ? 'reaches' : 'reach'} it)`
-      : `${op} (${emittedText(handlers[0].name)}: no indexed HTTP call site in this repository reaches it)`;
+    return `${op} (${h}: ${plural(sites.length, 'indexed HTTP call site')} in ${plural(files.size, 'file')} ${sites.length === 1 ? 'reaches' : 'reach'} it)`;
   });
   const build = (k: number) => {
-    const more = unique.length - k;
+    const more = routes.length - k;
     return `Serves ${parts.slice(0, k).join('; ')}${more > 0 ? `; ${plural(more, 'more route')}` : ''}. Proof: the route inventory and HTTP call edges; calls outside named functions or this repository are not counted.`;
   };
   return { kind: 'routes', text: fitted(parts.map((_, i) => build(parts.length - i))) };
@@ -389,9 +487,12 @@ function packagesLine(root: string, file: string, symbols: readonly SymbolCaller
   };
 }
 
-/** At before-edit: the test files that assert on the file's symbols, or that none does. */
-async function testsLine(root: string, file: string, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
-  if (isTestFile(file)) return undefined;
+/**
+ * At before-edit: the test files that assert on the file's symbols, or that none does. "None" is
+ * said only when every symbol was classified completely and no test file the index knows changed
+ * after the last full build (`builtAt`); otherwise the line says what was not assessed.
+ */
+async function testsLine(root: string, file: string, builtAt: number, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
   const { readCachedContext } = await import('./mcp-handlers/utils.js');
   const ctx = await readCachedContext(root).catch(() => null);
   const cg = ctx?.callGraph;
@@ -402,25 +503,34 @@ async function testsLine(root: string, file: string, emittedText: (t: string) =>
   const cache = newEvidenceCache();
   const assessed = seeds.slice(0, MAX_EVIDENCE_SYMBOLS);
   const asserting = new Set<string>();
-  let complete = assessed.length === seeds.length;
+  const gaps = new Set<string>();
+  if (assessed.length < seeds.length) gaps.add(`it has ${seeds.length} symbols, past the ${MAX_EVIDENCE_SYMBOLS} classified`);
+  // A test file changed after the full build may hold links the index does not have.
+  // The test files the index links: those with test functions, and those `tested_by` edges name
+  // (a test made only of callbacks has no function node).
+  const nodeFile = new Map(cg.nodes.map(n => [n.id, n.filePath]));
+  const testFiles = [...new Set([
+    ...cg.nodes.filter(n => n.isTest).map(n => n.filePath),
+    ...cg.edges.filter(e => e.kind === 'tested_by').map(e => (e.calleeId.endsWith('::*') ? e.calleeId.slice(0, -3) : nodeFile.get(e.calleeId))).filter((f): f is string => !!f),
+  ])];
+  if (testFiles.some(t => !unchangedSince(root, t, builtAt))) gaps.add('a test file changed after the last full index build');
   for (const seed of assessed) {
     const ev = await symbolTestEvidence(root, cg, seed, cache);
     for (const r of ev.relationships) if (r.class === 'asserts-on' && r.recognized) asserting.add(r.testFile);
-    // Asserting files past the listing cap still count in `strongest`, never in the listed names.
-    if (ev.strongest === 'asserts-on' && !ev.relationships.some(r => r.class === 'asserts-on')) complete = false;
-    if (!ev.complete) complete = false;
+    // Relationships past the listing cap count in `strongest`, never in the listed names.
+    if (ev.omittedRelationships > 0 || ev.omittedFiles > 0) gaps.add('some linked tests were past a cap');
+    if (!ev.complete) gaps.add('a linked test file was past a cap, unreadable, or in an unrecognized framework');
   }
+  const gap = [...gaps][0];
   if (asserting.size) {
     const files = [...asserting].sort(cmp);
     const listed = files.slice(0, MAX_TEST_FILES);
     return {
       kind: 'tests',
-      text: `Tests that assert on its symbols: ${listed.map(emittedText).join(', ')}${files.length > listed.length ? `, ${files.length - listed.length} more` : ''}. Proof: asserts-on test evidence.`,
+      text: `Tests that assert on its symbols: ${listed.map(emittedText).join(', ')}${files.length > listed.length ? `, ${files.length - listed.length} more` : ''}${gap ? ` (more may exist: ${gap})` : ''}. Proof: asserts-on test evidence.`,
       pushed: { kind: 'first-touch-tests', tests: listed },
     };
   }
-  if (!complete) {
-    return { kind: 'tests', text: `Asserting tests are not assessed for it: ${seeds.length > MAX_EVIDENCE_SYMBOLS ? `it has ${seeds.length} symbols, past the ${MAX_EVIDENCE_SYMBOLS} classified` : 'a linked test file was past a cap, unreadable, or in an unrecognized framework'}.` };
-  }
+  if (gap) return { kind: 'tests', text: `Asserting tests are not assessed for it: ${gap}.` };
   return { kind: 'tests', text: `No recognized test asserts on its symbols (${plural(seeds.length, 'symbol')} checked). Proof: test evidence from the index.` };
 }

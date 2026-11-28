@@ -18,7 +18,11 @@
       Test: same file. Done when an edited fixture file gets the stale line and no caller line.
       Built: keeps only line 2. Line 3 is left out too: a route registered in the file and the
       symbols other packages use are read from its indexed text, so they are not exact once it
-      changed (ADR-0038 trust bar). Line 2's anchors are checked against the current text.
+      changed (ADR-0038 trust bar). Line 2's anchors are checked against the current text. A file
+      in the index's stale region, or one that cannot be read, gets its own first line. A file
+      written after the last full build (the watcher keeps callers current, but not the route
+      inventory or the call graph that test evidence reads) gets "not assessed" for routes and
+      tests.
 
 ## 2. Hook moments
 
@@ -28,7 +32,8 @@
       shows p95 ≤ 150 ms on the fixture.
       Built: `src/cli/hook-read.ts` (`dist/cli/hook-read.js`); a module-load probe in
       `src/cli/hook-read.test.ts` shows a repeat read never loads `cli/index`; the budget is in
-      `hook-latency.test.ts` (about 120 ms measured on macOS).
+      `hook-latency.test.ts` (about 120 ms measured on macOS), with a probe there that fails if
+      the built entry loads the CLI. The record write is serialized per session (parallel reads).
 - [x] 2.2 Call `renderFileBriefing` from `after-read` and from `before-edit` for a file not yet
       briefed, inside each moment's budget (`BUDGET_CHARS`, `TIMEOUT_MS`). Test:
       `src/cli/commands/hook.test.ts`. Done when the first read prints the briefing as
@@ -37,6 +42,8 @@
       (`src/cli/install/adapters/claude-code.ts`), per repository only. Test:
       `src/cli/install/install.test.ts`. Done when install adds the group, uninstall removes it,
       and a user-scope install does not add it.
+      Built: wired only from a built install, to the fast entry; an install with no built entry
+      (an `npx` run) wires no read hook and removes one an earlier install wrote.
 - [x] 2.4 `hooks.after-read: false` turns the moment off; `openlore status` lists it in
       `hookMoments`. Test: `src/cli/commands/status.test.ts`.
 - [x] 2.5 In `after-read`, call `markUsed(session, { kind: 'read', files })`
@@ -47,7 +54,7 @@
 
 ## 3. Proof from use
 
-- [x] 3.1 Run the built CLI in this repository: read 10 files from a real task and record which
+- [ ] 3.1 Run the built CLI in this repository: read 10 files from a real task and record which
       briefings were printed and whether each line was correct by hand. Done when the PR body
       holds the table and no line was wrong.
 - [ ] 3.2 After one week of daily use in this repository, paste the `openlore status` evidence

@@ -300,6 +300,7 @@ const hooksRule: ConfigRule = {
   strict: true,
   fields: fieldsFor<HooksConfig>({
     'prompt-submitted': booleanRule,
+    'after-read': booleanRule,
     'before-edit': booleanRule,
     'after-tools': booleanRule,
     'before-stop': booleanRule,

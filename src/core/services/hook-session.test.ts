@@ -434,3 +434,25 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(readEvidenceYield(linked)).toEqual([]);
   });
 });
+
+describe('a read follows only lines pushed before it began (change: add-first-touch-file-briefing)', () => {
+  it('a line pushed by a parallel read after this read began is not marked used', () => {
+    const r = rec([]);
+    const line = markPushed(r, 'after-read', 'first-touch-callers', { files: ['src/a.ts'] }, new Date('2026-11-28T10:00:05Z'))!;
+    expect(markUsed(r, { kind: 'read', files: ['src/a.ts'], before: Date.parse('2026-11-28T10:00:04Z') })).toBe(0);
+    expect(line.usedAt).toBeUndefined();
+    expect(markUsed(r, { kind: 'read', files: ['src/a.ts'], before: Date.parse('2026-11-28T10:00:06Z') })).toBe(1);
+    expect(line.usedBy).toBe('read');
+  });
+
+  it('keeps a briefed path as written, however long', async () => {
+    const root = fresh();
+    const r = rec([]);
+    const long = `src/${'d/'.repeat(400)}f.ts`;
+    markBriefed(r, long);
+    markBriefed(r, 'src\\odd.ts');
+    await writeSession(root, 's1', r);
+    const back = readSession(root, 's1');
+    expect(wasBriefed(back, long) && wasBriefed(back, 'src\\odd.ts')).toBe(true);
+  });
+});

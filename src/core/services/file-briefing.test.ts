@@ -4,11 +4,11 @@
  * served symbols left out, and a changed file reduced to the stale line and its anchored records.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildBriefingFixture } from './file-briefing-fixture.js';
-import { renderFileBriefing, MAX_BRIEFING_LINES, MAX_LINE_CHARS, type FileBriefingLine } from './file-briefing.js';
+import { renderFileBriefing as render, MAX_BRIEFING_LINES, MAX_LINE_CHARS, type FileBriefingLine } from './file-briefing.js';
 import { handleRecordDecision } from './mcp-handlers/decisions.js';
 import { handleRemember } from './mcp-handlers/memory.js';
 import { updateDecisionStore } from '../decisions/store.js';
@@ -23,6 +23,12 @@ async function fixture(): Promise<string> {
 }
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
+/** The briefing of an indexed repository (undefined only when the index cannot be read). */
+async function renderFileBriefing(...a: Parameters<typeof render>): Promise<FileBriefingLine[]> {
+  const lines = await render(...a);
+  expect(lines).toBeDefined();
+  return lines!;
+}
 const kinds = (lines: FileBriefingLine[]) => lines.map(l => l.kind);
 const line = (lines: FileBriefingLine[], kind: string) => lines.find(l => l.kind === kind)?.text;
 
@@ -42,7 +48,8 @@ describe('renderFileBriefing on an analyzed fixture', () => {
     root = await fixture();
     approved = await decision(root, 'Keep parseConfig pure', ['src/config.ts'], 'approved');
     draft = await decision(root, 'A draft about config', ['src/config.ts'], 'draft');
-    await handleRemember(root, 'parseConfig trims after the helper adds a space', [{ symbol: 'parseConfig', file: 'src/config.ts' }]);
+    // On `helper`: the decision's anchors resolve to `parseConfig`, and two records on one symbol are contested.
+    await handleRemember(root, 'helper adds a space that parseConfig trims', [{ symbol: 'helper', file: 'src/config.ts' }]);
     // A memory whose recorded hash no longer matches its symbol: drifted.
     const r = await handleRemember(root, 'SECRET-DRIFTED-TEXT loadConfig reads from disk', [{ symbol: 'loadConfig', file: 'src/config.ts' }]) as { id: string };
     drifted = r.id;
@@ -64,11 +71,43 @@ describe('renderFileBriefing on an analyzed fixture', () => {
     const lines = await renderFileBriefing(root, 'src/config.ts', 'after-read');
     const gov = line(lines, 'governance')!;
     expect(gov).toContain(`decision ${approved} "Keep parseConfig pure"`);
-    expect(gov).toContain('"parseConfig trims after the helper adds a space"');
+    expect(gov).toContain('"helper adds a space that parseConfig trims"');
     expect(gov).not.toContain(draft);
-    expect(line(lines, 'governance-withheld')).toBe('1 anchored decision or memory on this file is drifted or orphaned, so its text is not shown; `recall` lists them.');
+    expect(line(lines, 'governance-withheld')).toBe('1 anchored decision or memory on this file is not served as fact (drifted, orphaned, unhashed, contested, or its claims do not hold); `recall` lists them.');
     expect(lines.map(l => l.text).join('\n')).not.toContain('SECRET-DRIFTED-TEXT');
   });
+
+  it('withholds two records on one symbol (contested), an unhashed anchor, and a memory whose claim fails', async () => {
+    const r2 = await mkdtempRoot();
+    await handleRemember(r2, 'runA returns a', [{ symbol: 'runA', file: 'src/a.ts' }]);
+    await handleRemember(r2, 'runA must stay sync', [{ symbol: 'runA', file: 'src/a.ts' }]);
+    let lines = await renderFileBriefing(r2, 'src/a.ts', 'after-read');
+    expect(kinds(lines)).not.toContain('governance');
+    expect(line(lines, 'governance-withheld')).toMatch(/^2 anchored decisions or memories on this file are not served as fact/);
+    // A file anchor with no recorded hash proves only that the file exists.
+    await updateMemoryStore(r2, s => ({ ...s, memories: [] }));
+    await updateMemoryStore(r2, s => ({ ...s, memories: [{ id: 'm-unhashed', kind: 'note', content: 'UNHASHED-TEXT', anchors: [{ filePath: 'src/c.ts' }], recordedAt: new Date().toISOString() }] }));
+    lines = await renderFileBriefing(r2, 'src/c.ts', 'after-read');
+    expect(lines.map(l => l.text).join('\n')).not.toContain('UNHASHED-TEXT');
+    expect(line(lines, 'governance-withheld')).toMatch(/^1 anchored decision or memory on this file is not served as fact/);
+    // A claim that does not hold (runC calls a function that does not exist).
+    await updateMemoryStore(r2, s => ({ ...s, memories: [] }));
+    const m = await handleRemember(r2, 'CLAIM-TEXT runC calls parseConfig', [{ symbol: 'runC', file: 'src/c.ts' }]) as { id: string };
+    // Stored as recorded once; it no longer holds: runC does not call loadConfig.
+    await updateMemoryStore(r2, s => ({ ...s, memories: s.memories.map(x => (x.id === m.id ? { ...x, claims: [{ kind: 'calls' as const, subject: 'runC', object: 'loadConfig' }] } : x)) }));
+    expect(line(await renderFileBriefing(r2, 'src/c.ts', 'after-read'), 'governance-withheld')).toBeDefined();
+    // Control: the same memory with a claim that holds is served.
+    await updateMemoryStore(r2, s => ({ ...s, memories: s.memories.map(x => (x.id === m.id ? { ...x, claims: [{ kind: 'calls' as const, subject: 'runC', object: 'parseConfig' }] } : x)) }));
+    expect(line(await renderFileBriefing(r2, 'src/c.ts', 'after-read'), 'governance')).toContain('CLAIM-TEXT');
+  }, 120_000);
+
+  it('a record whose symbol moved files is briefed where the symbol is now, not where it was recorded', async () => {
+    const r2 = await mkdtempRoot();
+    const m = await handleRemember(r2, 'MOVED-NOTE runC calls parseConfig', [{ symbol: 'runC', file: 'src/c.ts' }]) as { id: string };
+    // As if recorded when runC lived in src/old.ts: the anchor's node still resolves to src/c.ts.
+    await updateMemoryStore(r2, s => ({ ...s, memories: s.memories.map(x => (x.id === m.id ? { ...x, anchors: x.anchors.map(a => ({ ...a, filePath: 'src/old.ts' })) } : x)) }));
+    expect(line(await renderFileBriefing(r2, 'src/c.ts', 'after-read'), 'governance')).toContain('MOVED-NOTE');
+  }, 120_000);
 
   it('leaves a superseded decision out', async () => {
     const r2 = await mkdtempRoot();
@@ -81,7 +120,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
 
   it('states the served route with its indexed HTTP caller', async () => {
     const lines = await renderFileBriefing(root, 'src/server.ts', 'after-read');
-    expect(line(lines, 'routes')).toBe('Serves GET /orders/:id (getOrder: 1 HTTP call site in 1 file of this repository reaches it). Proof: the route inventory and HTTP call edges; calls outside named functions or this repository are not counted.');
+    expect(line(lines, 'routes')).toBe('Serves GET /orders/:id (getOrder: 1 indexed HTTP call site in 1 file reaches it). Proof: the route inventory and HTTP call edges; calls outside named functions or this repository are not counted.');
   });
 
   it('states a symbol used from another package', async () => {
@@ -163,10 +202,83 @@ describe('a file changed since the index was built', () => {
     expect(kinds(lines)).not.toContain('tests');
     // The decision's anchors were hashed when it was recorded: checked against the changed text, it
     // is drifted, so it is counted and its title is not served.
-    expect(line(lines, 'governance-withheld')).toBe('1 anchored decision or memory on this file is drifted or orphaned, so its text is not shown; `recall` lists them.');
+    expect(line(lines, 'governance-withheld')).toBe('1 anchored decision or memory on this file is not served as fact (drifted, orphaned, unhashed, contested, or its claims do not hold); `recall` lists them.');
     expect(lines.map(l => l.text).join('\n')).not.toContain(id);
     expect(lines).toHaveLength(2);
     // An unchanged file of the same index is not stale.
     expect(kinds(await renderFileBriefing(root, 'src/a.ts', 'after-read'))).not.toContain('stale');
+  }, 120_000);
+});
+
+describe('round 1 review: exact or not assessed', () => {
+  let root = '';
+  beforeAll(async () => { root = await fixture(); }, 120_000);
+  const reindex = async (r: string) => {
+    const { openloreAnalyze } = await import('../../api/analyze.js');
+    const { withLoggerOptions } = await import('../../utils/logger.js');
+    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: r, force: true }));
+  };
+
+  it('a handler serving two routes gets no per-route caller count', async () => {
+    const r = await fixture();
+    appendFileSync(join(r, 'src/server.ts'), "app.get('/zeta', getOrder);\n");
+    await reindex(r);
+    const text = line(await renderFileBriefing(r, 'src/server.ts', 'after-read'), 'routes')!;
+    expect(text).toContain('GET /orders/:id (getOrder, which serves 2 routes: HTTP callers not assessed per route)');
+    expect(text).not.toMatch(/call site/);
+  }, 120_000);
+
+  it('a file written after the last full build: routes and tests are not assessed, callers still shown', async () => {
+    const r = await fixture();
+    const later = new Date(Date.now() + 60_000);
+    for (const f of ['src/server.ts', 'src/config.ts']) utimesSync(join(r, f), later, later); // same bytes, newer time (a watcher-era write)
+    const server = await renderFileBriefing(r, 'src/server.ts', 'after-read');
+    expect(kinds(server)).not.toContain('routes');
+    expect(line(server, 'not-assessed')).toBe('Its routes are not assessed: it changed after the last full index build (`openlore analyze`).');
+    const config = await renderFileBriefing(r, 'src/config.ts', 'before-edit');
+    expect(kinds(config)).toContain('callers');
+    expect(kinds(config)).not.toContain('tests');
+    expect(line(config, 'not-assessed')).toBe('Its tests are not assessed: it changed after the last full index build (`openlore analyze`).');
+  }, 120_000);
+
+  it('a test file written after the last full build: "none asserts" is not claimed, a listed file says more may exist', async () => {
+    const r = await fixture();
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(r, 'src/config.test.ts'), later, later);
+    expect(line(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: a test file changed after the last full index build.');
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a test file changed after the last full index build). Proof: asserts-on test evidence.');
+  }, 120_000);
+
+  it('a stale-region file and an unreadable file are not called "changed"', async () => {
+    const { EdgeStore } = await import('./edge-store.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(join(root, '.openlore', 'analysis')));
+    try { store.markFilesStale(['src/b.ts']); } finally { store.close(); }
+    expect((await renderFileBriefing(root, 'src/b.ts', 'after-read'))[0]?.text).toBe("src/b.ts is in the index's stale region (a change elsewhere was not recomputed), so its callers, contracts and tests are not shown.");
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(join(root, 'src/c.ts'), 0o000);
+      try {
+        expect((await renderFileBriefing(root, 'src/c.ts', 'after-read'))[0]?.text).toBe('src/c.ts could not be read, so its callers, contracts and tests are not assessed.');
+      } finally { chmodSync(join(root, 'src/c.ts'), 0o644); }
+    }
+  });
+
+  it('a served span names one of two same-named methods; a bare name naming two is not enough to leave either out', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/views.ts'), 'export class A {\n  render(): number { return 1; }\n}\nexport class B {\n  render(): number { return 2; }\n}\n');
+    writeFileSync(join(r, 'src/use-views.ts'), "import { A, B } from './views.js';\nexport function useA(a: A): number { return a.render(); }\nexport function useB(b: B): number { return b.render(); }\n");
+    await reindex(r);
+    const { EdgeStore } = await import('./edge-store.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(join(r, '.openlore', 'analysis')));
+    const a = store.getNodesForFile('src/views.ts').find(n => n.className === 'A')!;
+    store.close();
+    const all = line(await renderFileBriefing(r, 'src/views.ts', 'after-read'), 'callers')!;
+    expect(all).toContain('A.render');
+    expect(all).toContain('B.render');
+    const spanServed = line(await renderFileBriefing(r, 'src/views.ts', 'after-read', { served: [{ name: 'render', file: 'src/views.ts', start: a.startIndex, end: a.endIndex }] }), 'callers')!;
+    expect(spanServed).not.toContain('A.render');
+    expect(spanServed).toContain('B.render');
+    const nameServed = line(await renderFileBriefing(r, 'src/views.ts', 'after-read', { served: [{ name: 'render', file: 'src/views.ts' }] }), 'callers')!;
+    expect(nameServed).toContain('A.render');
+    expect(nameServed).toContain('B.render');
   }, 120_000);
 });

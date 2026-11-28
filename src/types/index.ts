@@ -138,6 +138,8 @@ export interface OpenLoreConfig {
 export interface HooksConfig {
   /** `openlore orient --inject` on a submitted prompt (change: hook-reliability). */
   'prompt-submitted'?: boolean;
+  /** The first-touch briefing at a read and at an edit of an unread file (change: add-first-touch-file-briefing). */
+  'after-read'?: boolean;
   'before-edit'?: boolean;
   'after-tools'?: boolean;
   'before-stop'?: boolean;

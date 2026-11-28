@@ -4,7 +4,7 @@
  * Run from source through tsx; the latency of the built entry is measured in hook-latency.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,5 +94,22 @@ describe('hook-read fast entry', () => {
       expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
       expect(cliLoaded()).toBe(false);
     }
+  }, 60_000);
+
+  it('processes writing one session record at once each keep what they added (the write is serialized)', async () => {
+    const mod = pathToFileURL(fileURLToPath(new URL('../core/services/hook-session.ts', import.meta.url))).href;
+    const barrier = Date.now() + 4_000;
+    // Each process prepares its change, waits for the same instant, then writes: the writes overlap.
+    const script = `const m = await import(${JSON.stringify(mod)}); const [root, file] = process.argv.slice(-2);
+      const r = m.readSession(root, 'proc-race'); m.markBriefed(r, file);
+      while (Date.now() < ${barrier}) { /* spin to the barrier */ }
+      await m.writeSession(root, 'proc-race', r);`;
+    const files = Array.from({ length: 8 }, (_, i) => `src/race${i}.ts`);
+    const runOne = (file: string) => new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, ['--import', TSX, '--input-type=module', '-e', script, root, file], { stdio: 'ignore', windowsHide: true });
+      child.on('exit', code => resolve(code ?? -1));
+    });
+    expect(await Promise.all(files.map(runOne))).toEqual(files.map(() => 0));
+    expect([...(readSession(root, 'proc-race').briefed ?? [])].sort()).toEqual([...files].sort());
   }, 60_000);
 });

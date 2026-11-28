@@ -15,10 +15,14 @@ vi.mock('../../core/services/mcp-handlers/verify-change.js', async () => {
 });
 
 // Counts the first-touch briefings computed: a repeat touch must compute none.
-const briefing = vi.hoisted(() => ({ calls: 0 }));
+const briefing = vi.hoisted(() => ({ calls: 0, delayMs: 0 }));
 vi.mock('../../core/services/file-briefing.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../core/services/file-briefing.js')>();
-  return { ...real, renderFileBriefing: async (...a: Parameters<typeof real.renderFileBriefing>) => { briefing.calls++; return real.renderFileBriefing(...a); } };
+  return { ...real, renderFileBriefing: async (...a: Parameters<typeof real.renderFileBriefing>) => {
+    briefing.calls++;
+    if (briefing.delayMs) await new Promise(r => setTimeout(r, briefing.delayMs));
+    return real.renderFileBriefing(...a);
+  } };
 });
 
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
@@ -975,5 +979,47 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     await writeSession(root, sid, rec);
     await runHook('after-read', read('src/b.ts', sid)); // a repeat
     expect(Object.values(readSession(root, sid).pushed ?? {}).find(l => l.kind === 'test-runs')?.usedBy).toBe('read');
+  });
+
+  // Round 1 review.
+  it('a symbol orient served in this session is left out: the hook reads the served set from the lease tokens', async () => {
+    const sid = session();
+    await runHook('after-read', read('src/lonely.ts', sid)); // the session's record starts
+    const { issueLeaseToken } = await import('../../core/services/lease-tokens.js');
+    expect(await issueLeaseToken(root, [{ file: 'src/config.ts', name: 'parseConfig' }])).toBeDefined();
+    const ctx = context((await runHook('after-read', read('src/config.ts', sid))).stdout);
+    expect(ctx?.additionalContext).toContain('Callers in other files: loadConfig: 1 calling function');
+    expect(ctx?.additionalContext).not.toContain('parseConfig:');
+  });
+
+  it('Codex gets no first-touch briefing at before-edit (Claude Code only in this change)', async () => {
+    const out = context((await runHook('before-edit', edit('src/config.ts', session()), { harness: 'codex' })).stdout);
+    expect(out?.additionalContext ?? '').not.toContain('Callers in other files');
+  });
+
+  it('a before-edit briefing past its own limit prints nothing of it, and the file counts as briefed', async () => {
+    const sid = session();
+    briefing.delayMs = 3_000;
+    try {
+      const out = context((await runHook('before-edit', edit('src/config.ts', sid))).stdout);
+      expect(out?.additionalContext ?? '').not.toContain('Callers in other files');
+    } finally { briefing.delayMs = 0; }
+    expect(readSession(root, sid).briefed).toEqual(['src/config.ts']);
+  }, 10_000);
+
+  it('a read with no readable index is not marked briefed, so it is briefed once the index exists', async () => {
+    const bare = repo({ 'src/x.ts': 'export const x = 1;\n' });
+    const payloadRead = JSON.stringify({ session_id: 'noindex', cwd: bare, tool_name: 'Read', tool_input: { file_path: join(bare, 'src/x.ts') } });
+    expect((await runHook('after-read', payloadRead)).stdout).toBe('');
+    expect(readSession(bare, 'noindex').briefed).toBeUndefined();
+  });
+
+  it('a batch of parallel reads keeps every briefed file and every pushed line', async () => {
+    const sid = session();
+    const files = ['src/config.ts', 'src/a.ts', 'src/b.ts', 'src/c.ts', 'src/lonely.ts', 'src/server.ts', 'packages/lib/src/util.ts'];
+    await Promise.all(files.map(f => runHook('after-read', read(f, sid))));
+    expect([...(readSession(root, sid).briefed ?? [])].sort()).toEqual([...files].sort());
+    // config.ts and util.ts each push a callers line; util.ts also a packages line.
+    expect(Object.values(readSession(root, sid).pushed ?? {}).filter(l => l.moment === 'after-read')).toHaveLength(3);
   });
 });
