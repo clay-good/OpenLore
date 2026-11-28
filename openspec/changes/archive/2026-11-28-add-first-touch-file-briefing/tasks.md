@@ -58,9 +58,12 @@
 
 ## 3. Proof from use
 
-- [ ] 3.1 Run the built CLI in this repository: read 10 files from a real task and record which
+- [x] 3.1 Run the built CLI in this repository: read 10 files from a real task and record which
       briefings were printed and whether each line was correct by hand. Done when the PR body
       holds the table and no line was wrong.
+      Built: 10 reads and 2 edits through the built hooks (`dist/cli/hook-read.js`,
+      `dist/cli/index.js hook before-edit`) in this repository; every printed line checked against
+      the source by grep; the table is in the PR body (#827). No line was wrong.
 - [ ] 3.2 After one week of daily use in this repository, paste the `openlore status` evidence
       yield lines into this change's PR, and cut or fix each kind it names as a candidate (moved
       from `add-pushed-evidence-yield` task 4.1).

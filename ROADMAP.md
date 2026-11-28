@@ -56,7 +56,7 @@ trusts the answer.
 | 2 | `trim-standing-agent-instructions` (shipped; [archived](openspec/changes/archive/2026-11-27-trim-standing-agent-instructions)) | Standing instructions are a few lines; tool descriptions are 800 characters or fewer; the full-digest `@`-import goes | — |
 | 3 | `add-incremental-early-cutoff` (shipped; [archived](openspec/changes/archive/2026-11-28-add-incremental-early-cutoff)) | A comment or format edit no longer marks answers stale, so "stale" can be trusted | — |
 | 4 | `add-pushed-evidence-yield` (shipped; [archived](openspec/changes/archive/2026-11-28-add-pushed-evidence-yield)) | We see which pushed lines the agent uses, so dead weight is cut | — |
-| 5 | [`add-first-touch-file-briefing`](openspec/changes/add-first-touch-file-briefing) | The first read of a file shows its callers elsewhere, its decisions, its contracts, and its tests | 4 to measure it |
+| 5 | `add-first-touch-file-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-first-touch-file-briefing)) | The first read of a file shows its callers elsewhere, its decisions, and its contracts; its first edit shows its tests | — |
 | 6 | [`add-session-catch-up-briefing`](openspec/changes/add-session-catch-up-briefing) | A new session starts with what changed since the last one, only when it matters | 1 (shipped) |
 | 7 | [`add-verification-feedback-loop`](openspec/changes/add-verification-feedback-loop) group 4 and fold-ins | New breaks are handed back to the agent at stop, once, with proof; breaking exports, contract breaks, and still-set env keys join the receipt | — |
 | 8 | [`add-log-anchor-conclusions`](openspec/changes/add-log-anchor-conclusions) | A failed command's error points at the line that emitted it | — |
