@@ -828,6 +828,8 @@ async function afterRead(root: string, sessionId: string | undefined, files: rea
     // Briefed once, shown or not: a briefing that did not finish is not tried on every later read.
     // One that could not read the index (none yet, not ready, an error) is tried at the next read.
     if (items !== undefined) markBriefed(session, file);
+    // A briefing that said the file is stale has said all an edit would: its tests are not assessed.
+    if (Array.isArray(items) && items.some(i => i.code === 'first-touch-stale')) markBriefed(session, file, 'tests');
     if (items === 'timeout') report.outcome = 'overrun';
     const { text, shown } = items === 'timeout' || items === undefined ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
     // Briefing lines are facts, not findings: the run reports no finding shown.

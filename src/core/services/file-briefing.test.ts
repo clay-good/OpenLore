@@ -430,7 +430,7 @@ describe('review round 3: what the index can vouch for, and what each exclusion 
     writeFileSync(join(r, 'src/config.test.ts'), `${BRIEFING_FIXTURE['src/config.test.ts']}// changed\n`);
     const old = new Date(Date.now() - 60 * 60_000);
     utimesSync(join(r, 'src/config.test.ts'), old, old); // an old time: only its content tells
-    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a linked test file differs from the indexed one). Proof: asserts-on test evidence.');
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a test file differs from the indexed one). Proof: asserts-on test evidence.');
   }, 120_000);
 
   it('the tests line is fitted: long names drop before the proof does', async () => {
@@ -472,13 +472,54 @@ describe('review round 4', () => {
     expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toBe('Callers in other files are not assessed: 1 caller file changed since the index was built (`openlore analyze`).');
   }, 120_000);
 
-  it('the tests-only pass at an edit says nothing for a changed file; a path that is not a safe name is not printed', async () => {
+  it('the tests-only pass at an edit gives a changed file only its stale line; a path that is not a safe name is not printed', async () => {
     const r = await fixture();
     appendFileSync(join(r, 'src/lonely.ts'), '// edited\n');
-    expect(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit', { only: 'tests' })).toEqual([]);
+    expect(kinds(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit', { only: 'tests' }))).toEqual(['stale']);
     writeFileSync(join(r, 'src/odd name.ts'), 'export function odd(): number { return 1; }\n');
     await reindex(r);
     appendFileSync(join(r, 'src/odd name.ts'), '// edited\n');
     expect((await renderFileBriefing(r, 'src/odd name.ts', 'after-read'))[0]?.text).toBe('This file changed since the index was built, so its callers, contracts and tests are not shown; run `openlore analyze` to index it.');
   }, 120_000);
 });
+
+describe('review round 5', () => {
+  it('a test file edited while a long build ran (time before its end) is caught by its bytes: no "none" line', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/lonely.test.ts'), "import { expect, it } from 'vitest';\nimport { lonely } from './lonely.js';\nit('one', () => { expect(lonely()).toBe(1); });\n");
+    await reindex(r);
+    writeFileSync(join(r, 'src/lonely.test.ts'), "import { expect, it } from 'vitest';\nit('none', () => { expect(1).toBe(1); });\n");
+    const during = new Date(Date.now() - 5 * 60_000);
+    utimesSync(join(r, 'src/lonely.test.ts'), during, during);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toContain('more may exist: a test file differs from the indexed one');
+  }, 120_000);
+
+  it('a file written in the 2 s before the build ended is not taken as read by it', async () => {
+    const r = await fixture();
+    const { statSync } = await import('node:fs');
+    const end = statSync(join(r, '.openlore', 'analysis', 'repo-structure.json')).mtimeMs;
+    const near = new Date(end - 1_000);
+    utimesSync(join(r, 'src/server.ts'), near, near);
+    expect(kinds(await renderFileBriefing(r, 'src/server.ts', 'after-read'))).toContain('not-assessed');
+  }, 120_000);
+
+  it('a caller path from a supplied index that is not repository-relative is never opened: its HTTP callers are not assessed', async () => {
+    const r = await fixture();
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(r, '.openlore', 'analysis', 'call-graph.db'));
+    // The outside file exists and its stored hash matches: only the repository-relative rule keeps it out.
+    const { mkdirSync } = await import('node:fs');
+    const { createHash } = await import('node:crypto');
+    const outside = join(r, '..', `outside-${Date.now()}`);
+    mkdirSync(outside, { recursive: true });
+    dirs.push(outside);
+    writeFileSync(join(outside, 'client.ts'), 'x');
+    const rel = `../${outside.split(/[\\/]/).pop()}/client.ts`;
+    try {
+      db.prepare('UPDATE nodes SET file_path = ? WHERE name = ?').run(rel, 'fetchOrder');
+      db.prepare('INSERT OR REPLACE INTO file_hashes (file_path, content_hash, updated_at) VALUES (?, ?, ?)').run(rel, createHash('sha256').update('x').digest('hex'), Date.now());
+    } finally { db.close(); }
+    expect(line(await renderFileBriefing(r, 'src/server.ts', 'after-read'), 'routes')).toContain('HTTP callers not assessed, a caller file changed since the index');
+  }, 120_000);
+});
+

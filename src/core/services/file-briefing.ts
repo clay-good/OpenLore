@@ -182,15 +182,13 @@ function inRepo(rel: string): boolean {
 }
 
 /**
- * Whether `rel` was last written before `at` (so a full build at `at` read it as it is now). A file
- * time with no fraction of a second may be rounded (FAT, HFS+): then it must be clearly before.
+ * Whether `rel` was last written clearly before `at` (so a full build ending at `at` read it as it is
+ * now). The margin covers coarse file times and a write in the build's last moments; a file inside
+ * it is "not assessed", never taken as read.
  */
 function unchangedSince(root: string, rel: string, at: number | undefined): boolean {
   if (at === undefined || !inRepo(rel)) return false;
-  try {
-    const m = statSync(join(root, rel)).mtimeMs;
-    return m % 1000 !== 0 ? m < at : m + MTIME_MARGIN_MS < at;
-  } catch { return false; }
+  try { return statSync(join(root, rel)).mtimeMs + MTIME_MARGIN_MS < at; } catch { return false; }
 }
 
 /**
@@ -247,11 +245,12 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     const current = currentHash(join(root, file));
     const state: StaleState | undefined = current === undefined ? 'unreadable' : current !== indexed ? 'changed' : store.isFileStale(file) ? 'region' : undefined;
     const { emittedText } = await import('./generated-file-guard.js');
-    // The edit of a file already briefed at its read gets the tests line only: a changed file has
-    // none (its tests are not assessed), and its stale line was stated at the read.
-    if (state && opts.only === 'tests') return [];
     const lines: FileBriefingLine[] = [];
     if (state) lines.push({ kind: 'stale', text: STALE_TEXT[state](safeName(file, emittedText) ?? 'This file') });
+    // The edit of a file already briefed at its read gets the tests line only. A file changed since
+    // has none (its tests are not assessed): it gets the stale line, which corrects what the read
+    // said (a read whose briefing already said it was stale marks its tests line as stated).
+    if (state && opts.only === 'tests') return lines;
     const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest);
     const built = state ? undefined : fullBuildAt(root);
     const tests = opts.only === 'tests';
@@ -605,7 +604,10 @@ async function testsLine(root: string, file: string, builtAt: number, store: Pic
     ...cg.nodes.filter(n => n.isTest).map(n => n.filePath),
     ...cg.edges.filter(e => e.kind === 'tested_by').map(e => (e.calleeId.endsWith('::*') ? e.calleeId.slice(0, -3) : nodeFile.get(e.calleeId))).filter((f): f is string => !!f),
   ])];
+  // By time (an edit after the build) and by bytes (an edit while a long build ran: its time is
+  // before the build's end, its bytes are not the ones the build read).
   if (testFiles.some(t => !unchangedSince(root, t, builtAt))) gaps.add('a test file may have changed after the last full index build');
+  else if (testFiles.some(t => { const h = store.getFileHash(t); return !h || h !== currentHash(join(root, t)); })) gaps.add('a test file differs from the indexed one');
   const linked = new Set<string>();
   // A test that imports the symbols through a barrel or re-export is not linked to them; when the
   // index shows such a re-export, "none" is not said.
