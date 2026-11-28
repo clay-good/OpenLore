@@ -501,10 +501,12 @@ function gitPaths(directory: string, argv: string[]): string[] | null {
  * extracted structure as it was at orient (change: add-incremental-early-cutoff):
  *
  *  - every file the commits changed lies under the indexed directory and is indexed;
- *  - each matches HEAD in the working tree (no uncommitted or staged edit, no reset that left the
- *    tree ahead of HEAD) and is indexed at exactly those bytes;
- *  - the index's structure fingerprint — its whole graph, positions left out — still equals the
- *    orient baseline.
+ *  - each is an ordinary tracked file (not skip-worktree or assume-unchanged), matches HEAD in the
+ *    working tree (no uncommitted or staged edit, no reset that left the tree ahead of HEAD), and
+ *    is indexed at exactly those bytes;
+ *  - the index's structure fingerprint (`EdgeStore.structureFingerprintAt`: every file's fact
+ *    digest, plus the relations a digest cannot vouch for) still equals the orient baseline, so
+ *    every indexed file differs from what orient saw only in comments and layout.
  *
  * Anything unproven — no baseline, a git failure, a changed file outside the index, unreadable,
  * deleted, edited since the commit, or not yet re-indexed — answers false, which keeps today's
@@ -531,6 +533,12 @@ function structureUnchangedSince(directory: string, baseHead: string, head: stri
     if (dirty === null) return false;
     const dirtySet = new Set(dirty);
     if (changedFromRoot.some(path => dirtySet.has(path))) return false;
+    // `git diff` does not look at a file marked skip-worktree or assume-unchanged, so such a file
+    // could differ from HEAD unseen: every changed file must be an ordinary tracked file (tag H).
+    const tagged = gitPaths(directory, gitPathArgs('ls-files', '-v', '-z'));
+    if (tagged === null) return false;
+    const ordinary = new Set(tagged.filter(entry => entry.startsWith('H ')).map(entry => entry.slice(2)));
+    if (changed.some(path => !ordinary.has(path))) return false;
     try {
       for (const path of changed) {
         const abs = join(directory, path);
@@ -857,17 +865,19 @@ export function updateTracker(
   // the agent's OWN commits) is a factual index-lag signal — surfaced in the note — not a
   // reason to expire the agent's model. Flag it; at most nudge fresh → degraded. Never
   // force stale/critical: committing well-understood work is the most-informed action.
-  if (now - tracker.lastGitCheckAt > GIT_CHECK_INTERVAL_MS) {
-    tracker.lastGitCheckAt = now;
+  // While the structure-unchanged claim stands, HEAD is read on every call (one `rev-parse`), so the
+  // claim is never shown for a commit it was not proven for; the full proof runs when HEAD moved or
+  // the check interval is due (change: add-incremental-early-cutoff).
+  const claimHolds = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged;
+  const due = now - tracker.lastGitCheckAt > GIT_CHECK_INTERVAL_MS;
+  if (due || claimHolds) {
+    if (due) tracker.lastGitCheckAt = now;
     const currentHash = getGitHash(directory);
     const moved = !!currentHash && !!tracker.graphVersionAtOrient && currentHash !== tracker.graphVersionAtOrient;
-    const firstMove = moved && !tracker.repoMovedSinceOrient;
-    // A movement proven to change no extracted fact keeps the state (change: add-incremental-early-
-    // cutoff). Proven on the first move, then proven AGAIN on every check while the claim stands —
-    // a later commit, an uncommitted edit, or a reset can each end it, and the note must never
-    // outlive its proof by more than one check interval.
-    const holding = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged && !!currentHash;
-    if (firstMove || holding) {
+    const firstMove = due && moved && !tracker.repoMovedSinceOrient;
+    // HEAD unreadable while the claim stands: it cannot be renewed, so it ends.
+    const recheck = firstMove || (claimHolds && (due || !currentHash || currentHash !== tracker.structureCheckedHead));
+    if (recheck) {
       // HEAD back at the orient commit: "new commits since then" is no longer true, so the claim
       // that rests on it ends (the move itself stays flagged, as before this change).
       const unchanged = moved
@@ -921,7 +931,7 @@ export function updateTracker(
 function repoMovedClause(repoMoved: boolean, structureUnchanged = false, checkedHead = ''): string {
   if (!repoMoved) return '';
   return structureUnchanged
-    ? ` The repo has new commits since then (${STRUCTURE_UNCHANGED_NOTE}): at the last check (commit ${checkedHead.slice(0, 12)}), every file they changed matched that commit and was indexed with the same extracted structure as at orient(); line numbers may have moved.`
+    ? ` The repo has new commits since then (${STRUCTURE_UNCHANGED_NOTE}): at commit ${checkedHead.slice(0, 12)}, every file they changed matches that commit, is indexed at those bytes, and differs from what orient() saw only in comments and layout; line numbers may have moved.`
     : ' The repo has new commits since then, so the cached structure may not match HEAD.';
 }
 

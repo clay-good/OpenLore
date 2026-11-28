@@ -1370,8 +1370,8 @@ export class McpWatcher {
    * readers; it does not vouch for everything. So a file is tried only when none of these holds:
    *
    *  - the route readers find a route in it: they scan raw text with fixed windows and anchors
-   *    that layout and comments move. (A client's HTTP edges are its own records: the short path
-   *    rebuilds them with the same counterpart context the full path uses.)
+   *    that layout and comments move. (A client whose call another file's route matched holds an
+   *    `http_endpoint` edge, which `hasCrossFileRelations` refuses.)
    *  - it has a synthesized, HTTP, contract, or cross-file inheritance relation in the store
    *    (`EdgeStore.hasCrossFileRelations`): those readers are not covered, and an override edge
    *    stores the overriding method's line in the other file's record;
@@ -1588,8 +1588,8 @@ export class McpWatcher {
           // (spans, lines, control-flow rows, content hash) and stop — no caller is parsed, no
           // rebinding consumer is searched for, nothing is marked stale. Only an eligible file is
           // tried (`cutoffEligible`); any doubt falls through to the full path below, which is
-          // unchanged. Every build of this file fills `digests`, so storing the digest the next
-          // edit compares with costs the full path no extra parse.
+          // unchanged. An eligible file pays one extraction to decide; every build of the file
+          // fills `digests`, so storing the digest the next edit compares with costs nothing more.
           const digests = new Map<string, string | undefined>();
           const storedDigest = store.getFactDigest(f.rel);
           if (storedDigest !== null && !opts.forceFiles?.has(f.rel) && !deferredToSelf.has(f.rel)
@@ -3222,30 +3222,6 @@ async function routeDefinitionsOf(path: string, content: string): Promise<unknow
 }
 
 /**
- * Whether a file is an HTTP client or route file, by the text test that decides whether a rebuild
- * pulls HTTP counterparts in. Shared by `buildGraphSubset` and the early-cutoff gate.
- */
-function httpRolesOf(path: string, source: string): { client: boolean; route: boolean } {
-  const ext = posix.extname(path).toLowerCase();
-  const client = ext === '.go'
-    ? /["`]net\/http["`]/.test(source)
-    : ext === '.py' || ext === '.pyw'
-      ? /\b(?:requests|httpx)\b/.test(source)
-      : /\.(?:[cm]?[jt]sx?)$/.test(path)
-        ? /\b(?:fetch|axios|ky|got)\b/.test(source)
-        : false;
-  const route = ext === '.py' || ext === '.pyw'
-    ? /@[^\n]+\.(?:get|post|put|patch|delete|head|options|route)\s*\(|\b(?:path|re_path)\s*\(/i.test(source)
-    : ext === '.java'
-      ? /@(?:RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\b/.test(source)
-      : /\.(?:[cm]?[jt]sx?)$/.test(path)
-        ? /\.(?:get|post|put|patch|delete|head|options)\s*\(|@(?:Get|Post|Put|Patch|Delete)\s*\(/.test(source) ||
-          /(?:^|\/)app\/.*\/route\.[jt]sx?$|(?:^|\/)pages\/api\//.test(path.replace(/\\/g, '/'))
-        : false;
-  return { client, route };
-}
-
-/**
  * Re-parse changedFile + the given callerFiles (the closure the caller already
  * bounded by the work budget — fix-transitive-incremental-staleness). Returns
  * fresh edges (all files in the subset) and nodes (changedFile only — callerFiles
@@ -3335,7 +3311,26 @@ export async function buildGraphSubset(
   const HTTP_CONTEXT_CAP = 64;
   const HTTP_CONTEXT_SCAN_CAP = 1_024;
   const HTTP_CONTEXT_EXT = /\.(?:py|pyw|go|ts|tsx|js|jsx|mjs|cjs|java)$/i;
-  const changedHttpRoles = httpRolesOf(changedRel, changedContent);
+  const httpRoles = (path: string, source: string): { client: boolean; route: boolean } => {
+    const ext = posix.extname(path).toLowerCase();
+    const client = ext === '.go'
+      ? /["`]net\/http["`]/.test(source)
+      : ext === '.py' || ext === '.pyw'
+        ? /\b(?:requests|httpx)\b/.test(source)
+        : /\.(?:[cm]?[jt]sx?)$/.test(path)
+          ? /\b(?:fetch|axios|ky|got)\b/.test(source)
+          : false;
+    const route = ext === '.py' || ext === '.pyw'
+      ? /@[^\n]+\.(?:get|post|put|patch|delete|head|options|route)\s*\(|\b(?:path|re_path)\s*\(/i.test(source)
+      : ext === '.java'
+        ? /@(?:RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\b/.test(source)
+        : /\.(?:[cm]?[jt]sx?)$/.test(path)
+          ? /\.(?:get|post|put|patch|delete|head|options)\s*\(|@(?:Get|Post|Put|Patch|Delete)\s*\(/.test(source) ||
+            /(?:^|\/)app\/.*\/route\.[jt]sx?$|(?:^|\/)pages\/api\//.test(path.replace(/\\/g, '/'))
+          : false;
+    return { client, route };
+  };
+  const changedHttpRoles = httpRoles(changedRel, changedContent);
   const needsHttpContext = changedHttpRoles.client || changedHttpRoles.route;
   const alreadyIncluded = new Set(files.map(file => file.path));
   const contextCandidates = needsHttpContext ? [...new Set((resolutionNodes ?? [])
@@ -3346,7 +3341,7 @@ export async function buildGraphSubset(
   for (const rel of contextCandidates.slice(0, HTTP_CONTEXT_SCAN_CAP)) {
     try {
       const contextContent = await readFileConfined(rootDir, rel, MAX_EDIT_VERDICT_BASIS_FILE_BYTES);
-      const roles = httpRolesOf(rel, contextContent);
+      const roles = httpRoles(rel, contextContent);
       const isCounterpart = (changedHttpRoles.client && roles.route) || (changedHttpRoles.route && roles.client);
       if (!isCounterpart) continue;
       if (contextFiles.length >= HTTP_CONTEXT_CAP) {

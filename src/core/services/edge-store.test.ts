@@ -1122,46 +1122,49 @@ describe('EdgeStore', () => {
       }
     });
 
-    it('the structure fingerprint ignores positions and moves with any relation, node fact, or stale mark', () => {
+    it('the structure fingerprint: digests and the relations they cannot vouch for, never positions', () => {
       const p = join(dir, 'fp.db');
       const st = EdgeStore.openForAnalyze(p);
       const fn = (name: string, start: number): FunctionNode => ({
         id: `src/a.ts::${name}`, name, filePath: 'src/a.ts', isAsync: false, language: 'TypeScript',
-        startIndex: start, endIndex: start + 10, fanIn: 0, fanOut: 0, signature: `function ${name}()`,
+        startIndex: start, endIndex: start + 10, fanIn: 0, fanOut: 0,
       });
       try {
         st.insertNodes([fn('f', 0), fn('g', 20)]);
         st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 1, confidence: 'same_file' }]);
+        st.setFileHashes([['src/a.ts', 'h1'], ['README.md', 'r1']]);
+        st.setFactDigest('src/a.ts', 'h1', D1, 'stamp');
         const fp = (): string | null => EdgeStore.structureFingerprintAt(p);
         const base = fp();
         expect(base).toMatch(/^[0-9a-f]{64}$/);
         expect(st.getStructureFingerprint()).toBe(base);
-        // A cut-off edit's footprint: spans and lines move, nothing else.
+        // A cut-off edit: new bytes, same digest, spans and lines moved.
+        st.setFileHash('src/a.ts', 'h2');
+        st.setFactDigest('src/a.ts', 'h2', D1, 'stamp');
         expect(st.moveOwnPositions('src/a.ts',
           new Map([['src/a.ts::f', { startIndex: 40, endIndex: 50 }], ['src/a.ts::g', { startIndex: 60, endIndex: 70 }]]),
           new Map([['src/a.ts::f\0g', [5]]]))).toBe(true);
         expect(fp()).toBe(base);
-        // A relation changes: the fingerprint moves.
-        st.insertEdges([{ callerId: 'src/a.ts::g', calleeId: 'src/a.ts::f', calleeName: 'f', line: 7, confidence: 'same_file' }]);
+        // A digest change moves it; so do the bytes of a file with no digest.
+        st.setFactDigest('src/a.ts', 'h2', D2, 'stamp');
+        expect(fp()).not.toBe(base);
+        st.setFactDigest('src/a.ts', 'h2', D1, 'stamp');
+        expect(fp()).toBe(base);
+        st.setFileHash('README.md', 'r2');
+        expect(fp()).not.toBe(base);
+        st.setFileHash('README.md', 'r1');
+        expect(fp()).toBe(base);
+        // A relation no digest vouches for moves it (an HTTP edge); a stale mark moves it.
+        st.insertEdges([{ callerId: 'src/a.ts::g', calleeId: 'src/b.ts::h', calleeName: 'h', line: 2, confidence: 'http_endpoint' }]);
         expect(fp()).not.toBe(base);
         st.deleteOutgoingEdgesForFile('src/a.ts');
         st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 5, confidence: 'same_file' }]);
         expect(fp()).toBe(base);
-        // A node fact changes: it moves.
-        st.deleteNodesForFile('src/a.ts');
-        st.insertNodes([{ ...fn('f', 40), signature: 'function f(x)' }, fn('g', 60)]);
-        expect(fp()).not.toBe(base);
-        st.deleteNodesForFile('src/a.ts');
-        st.insertNodes([fn('f', 40), fn('g', 60)]);
-        st.recomputeStructuralMetrics();
-        const restored = fp();
-        // A stale mark moves it.
         st.markFilesStale(['src/a.ts'], Date.now());
-        expect(fp()).not.toBe(restored);
+        expect(fp()).not.toBe(base);
       } finally {
         st.close();
       }
-      // Not a store: null, never a throw.
       expect(EdgeStore.structureFingerprintAt(join(dir, 'absent.db'))).toBeNull();
     });
 
@@ -1179,8 +1182,8 @@ describe('EdgeStore', () => {
         expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [3]]]))).toBe(false);
         expect(st.moveOwnPositions('src/a.ts', new Map(), new Map([['src/a.ts::f\0x', [3, 5]]]))).toBe(false);
         expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(0);
-        // Lines that line up move in source order.
-        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [5, 3]]]))).toBe(true);
+        // Lines that line up move in source order; a key only the fresh parse has is ignored.
+        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [5, 3]], ['src/a.ts::f\0param', [4]]]))).toBe(true);
         expect(st.getEdgesForFile('src/a.ts').outgoing.map(e => e.line).sort()).toEqual([3, 5]);
         expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(5);
         expect(EdgeStore.structureFingerprintAt(p)).toBe(before);

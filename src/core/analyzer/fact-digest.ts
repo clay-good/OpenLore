@@ -24,8 +24,9 @@
  *
  * The digest alone is not the whole guard. Readers of raw text with fixed windows and anchors
  * (routes, contracts) and edges that carry another file's position (override edges) are kept
- * out by the watcher's eligibility gate (`McpWatcher.cutoffEligible`): a file that is HTTP-capable,
- * or has any synthesized, HTTP, contract, or cross-file inheritance relation, never cuts off.
+ * out by the watcher's eligibility gate (`McpWatcher.cutoffEligible`): a file with a route, a stale
+ * file, or a file with any synthesized (other than CHA dispatch), HTTP, contract, or cross-file
+ * inheritance relation never cuts off.
  *
  * A file gets no digest — and so never cuts off — when its extraction was not clean: no extractor,
  * no single native tree (an unreliable WASM parse), a parse error, an encoding fallback, a budget
@@ -88,11 +89,6 @@ function canonical(value: unknown, depth = 0): unknown {
 function isMarkupFile(path: string, language: string): boolean {
   return /\.html?$/i.test(path) || scriptContainerFormat(path) !== null
     || (SCRIPT_CONTAINER_FORMATS as readonly string[]).includes(language);
-}
-
-/** `value` with every position key removed at every depth, keys sorted. */
-export function positionFree(value: unknown): unknown {
-  return canonical(value, 1);
 }
 
 /** Why a file's extraction carries no digest, or `undefined` when it can carry one. */

@@ -5747,7 +5747,8 @@ export interface CallGraphBuilderOptions {
    * file Pass 1 actually extracts (not one served from the memo) is parsed with its fact skeleton
    * and its digest — `factDigestOf`, the function the watcher uses — is set here by path
    * (`undefined` when the file carries none). The skeleton is stripped before the facts are
-   * memoized or merged, so nothing else about the build changes. Only `openlore analyze` passes it.
+   * memoized or merged, so nothing else about the build changes. `openlore analyze` and the watcher's
+   * subset builds pass it.
    */
   factDigests?: Map<string, string | undefined>;
 }

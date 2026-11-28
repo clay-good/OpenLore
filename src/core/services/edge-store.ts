@@ -8,7 +8,7 @@ import { CONTRACT_EDGE_KINDS } from '../analyzer/contract/project.js';
 import { PROJECTED_LANGUAGE_SQL } from '../analyzer/projected-language.js';
 import { MAX_DEPRECATION_HINT } from '../analyzer/call-graph-extract.js';
 import { recordPerfWork } from '../analyzer/perf-counters.js';
-import { FACT_DIGEST_VERSION, positionFree } from '../analyzer/fact-digest.js';
+import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
 import type { FunctionCfg } from '../analyzer/cfg.js';
 import type { DecisionNode, DecisionAffectsEdge } from '../decisions/project.js';
 import type { FileProvenance } from '../provenance/git-provenance.js';
@@ -1505,12 +1505,12 @@ export class EdgeStore {
    * freshness check can never migrate, journal-switch, or quarantine the store. Null when there is
    * no store, its schema is not this version, or the read fails.
    *
-   * The fingerprint (change: add-incremental-early-cutoff) is one hash over the graph as served,
-   * with positions left out: every node (without its byte span), every edge (without its line),
-   * every class, every inheritance edge, the stale region, and every control-flow overlay
-   * (without its line numbers). Equal at two moments means the
-   * index's extracted structure is the same, whatever produced it — a cut-off update, a full-path
-   * update, or a re-analyze — with no reader whose coverage must be trusted.
+   * The fingerprint (change: add-incremental-early-cutoff) is one hash over the index's extracted
+   * structure: every indexed file by its fact digest (by its bytes when it has none), plus the
+   * relations a digest cannot vouch for — synthesized edges other than CHA dispatch, HTTP edges,
+   * edges of other kinds or to projected nodes — with lines left out, every class, every inheritance
+   * edge, and the stale region. Equal at two moments means every indexed file differs only in
+   * comments and layout from what the index held before, and no relation outside the digests moved.
    */
   static structureFingerprintAt(dbPath: string): string | null {
     if (!existsSync(dbPath)) return null;
@@ -1591,9 +1591,13 @@ export class EdgeStore {
    *  - the `line` of each edge whose caller is in this file. Lines are paired per (caller, callee
    *    name) in source order: a comment or layout edit moves call sites but never reorders them.
    *    `lines` holds the new distinct lines per `${callerId}\0${calleeName}`, from a fresh parse.
+   *    Only the keys the store holds are paired: a fresh build of the file alone may add edges a
+   *    full build does not keep (calls to a function parameter as `external::` leaves), and the
+   *    stored relations are the ones that stand.
    *
-   * Returns false, writing nothing, when the two do not line up exactly (a node or call site in
-   * one and not the other): the caller then takes the full path. Run inside a transaction.
+   * Returns false, writing nothing, when they do not line up exactly (a stored node or a stored
+   * call-site key missing from the fresh parse, or a different number of sites for one key): the
+   * caller then takes the full path. Run inside a transaction.
    */
   moveOwnPositions(
     filePath: string,
@@ -1615,7 +1619,6 @@ export class EdgeStore {
       if (!list.includes(r.line)) list.push(r.line);
       oldLines.set(key, list);
     }
-    if (oldLines.size !== lines.size) return false;
     const remap = new Map<string, Map<number, number>>();
     for (const [key, before] of oldLines) {
       const after = lines.get(key);
@@ -2228,27 +2231,46 @@ function fileHashesOf(db: DatabaseSync, paths: readonly string[]): Map<string, s
   return out;
 }
 
-/** See {@link EdgeStore.structureFingerprintAt}. Rows are streamed, never held. */
+/** See {@link EdgeStore.structureFingerprintAt}. Rows are streamed, never held; one read snapshot. */
 function structureFingerprintOf(db: DatabaseSync): string {
   const h = createHash('sha256');
-  const feed = (table: string, sql: string): void => {
+  const feed = (table: string, sql: string, ...params: Array<string | number>): void => {
     h.update(`\u0000${table}\u0000`);
-    for (const row of db.prepare(sql).iterate()) h.update(`${JSON.stringify(Object.values(row as object))}\n`);
+    for (const row of db.prepare(sql).iterate(...params)) h.update(`${JSON.stringify(Object.values(row as object))}\n`);
   };
-  feed('nodes', `SELECT id, name, file_path, class_name, is_async, language, fan_in, fan_out, docstring, signature,
-    is_external, external_kind, is_hub, is_entry_point, stable_id, call_arity, deprecation FROM nodes ORDER BY id`);
-  feed('edges', `SELECT caller_id, caller_file, callee_id, callee_file, callee_name, confidence, kind, call_type,
-    synthesized_by, arg_count, arg_count_lower_bound FROM edges
-    ORDER BY caller_id, callee_id, callee_name, COALESCE(confidence, ''), COALESCE(kind, ''), COALESCE(call_type, ''),
-      COALESCE(synthesized_by, ''), COALESCE(arg_count, -1), COALESCE(arg_count_lower_bound, 0), COALESCE(line, -1)`);
-  feed('classes', 'SELECT * FROM classes ORDER BY id');
-  feed('inheritance', 'SELECT parent_id, child_id, kind FROM inheritance_edges ORDER BY parent_id, child_id, kind');
-  feed('stale', 'SELECT file_path FROM stale_files ORDER BY file_path');
-  // The control-flow overlay is extracted structure too; its blocks carry line numbers, which go.
-  h.update('\u0000cfg\u0000');
-  for (const row of db.prepare('SELECT function_id, cfg FROM cfg_overlay ORDER BY function_id').iterate()) {
-    const { function_id, cfg } = row as { function_id: string; cfg: string };
-    h.update(`${function_id}\u0000${JSON.stringify(positionFree(JSON.parse(cfg)))}\n`);
+  const hasDigests = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_fact_digests' LIMIT 1",
+  ).get() !== undefined;
+  // One snapshot for every table. A handle already inside a transaction has one.
+  let began = false;
+  try { db.exec('BEGIN'); began = true; } catch { /* already in a transaction */ }
+  try {
+    // Every indexed file by its fact digest, or by its bytes when it has none.
+    if (hasDigests) {
+      feed('files', `SELECT h.file_path, COALESCE(NULLIF(d.digest, ''), 'h:' || h.content_hash) FROM file_hashes h
+        LEFT JOIN file_fact_digests d ON d.file_path = h.file_path AND d.content_hash = h.content_hash
+          AND d.digest_version = ?
+        ORDER BY h.file_path`, FACT_DIGEST_VERSION);
+    } else {
+      feed('files', "SELECT file_path, 'h:' || content_hash FROM file_hashes ORDER BY file_path");
+    }
+    // The relations the digests cannot vouch for, as stored, lines left out: they are derived by
+    // raw-text readers (routes, contracts) or copy another file's position.
+    feed('relations', `SELECT caller_id, callee_id, callee_name, confidence, kind, call_type, synthesized_by,
+        arg_count, arg_count_lower_bound FROM edges
+      WHERE (synthesized_by IS NOT NULL AND synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS}))
+         OR confidence = 'http_endpoint'
+         OR (confidence = 'synthesized' AND (synthesized_by IS NULL OR synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS})))
+         OR (kind IS NOT NULL AND kind != 'calls')
+         OR caller_id IN (SELECT id FROM nodes WHERE language IN (${PROJECTED_LANGUAGE_SQL}))
+         OR callee_id IN (SELECT id FROM nodes WHERE language IN (${PROJECTED_LANGUAGE_SQL}))
+      ORDER BY caller_id, callee_id, callee_name, COALESCE(confidence, ''), COALESCE(kind, ''), COALESCE(call_type, ''),
+        COALESCE(synthesized_by, ''), COALESCE(arg_count, -1), COALESCE(arg_count_lower_bound, 0), COALESCE(line, -1)`);
+    feed('classes', 'SELECT * FROM classes ORDER BY id');
+    feed('inheritance', 'SELECT parent_id, child_id, kind FROM inheritance_edges ORDER BY parent_id, child_id, kind');
+    feed('stale', 'SELECT file_path FROM stale_files ORDER BY file_path');
+  } finally {
+    if (began) db.exec('COMMIT');
   }
   return h.digest('hex');
 }

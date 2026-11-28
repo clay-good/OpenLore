@@ -28,8 +28,9 @@
 
 ## 3. Freshness lease
 
-- [x] 3.1 In `src/core/services/mcp-handlers/epistemic-lease.ts`, when HEAD moved and every changed
-      file cut off, keep the state and add "repo moved; extracted structure unchanged" to the
+- [x] 3.1 In `src/core/services/mcp-handlers/epistemic-lease.ts`, when HEAD moved and it is proven
+      that every changed file is indexed at its HEAD bytes and the structure fingerprint equals the
+      orient baseline, keep the state and add "repo moved; extracted structure unchanged" to the
       note. `repoMovedSinceOrient` still becomes true. Test:
       `src/core/services/mcp-handlers/epistemic-lease.test.ts`. Done when a comment-only commit
       leaves `fresh` as `fresh`, and a structural commit moves it to `degraded` as today.

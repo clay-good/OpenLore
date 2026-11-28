@@ -1412,6 +1412,63 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     expect(t.freshnessState).toBe('degraded');
   });
 
+  /** A proven claim after one comment-only commit. */
+  const provenClaim = async (): Promise<EpistemicTracker> => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(true);
+    return t;
+  };
+
+  it('a body-only commit (no call or symbol changed) is not called unchanged: the digests moved', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), MATH.replace('return a + b;', 'return a - b * 2;'));
+    await reindex('src/math.ts');
+    commit('body only');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a structural commit within the check interval ends the claim on the very next call', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = await provenClaim();
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    commit('structural');
+    now += 5_000; // well inside the 30 s interval
+    updateTracker(t, 'search_code', repo);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+    expect(injectFreshness('', t)).not.toContain('extracted structure unchanged');
+  });
+
+  it('HEAD unreadable while the claim stands ends the claim', async () => {
+    const t = await provenClaim();
+    mockSpawnSync.mockImplementationOnce((() => ({ stdout: '', status: 128 })) as never);
+    now += 1_000;
+    updateTracker(t, 'search_code', repo);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a changed file marked skip-worktree is not proof', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    git('update-index', '--skip-worktree', 'src/math.ts');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
   it('orient takes a new baseline and clears the flag', async () => {
     const { writeFile } = await import('node:fs/promises');
     const t = createTracker(repo);
