@@ -42,6 +42,7 @@ import { VectorIndex } from '../../core/analyzer/vector-index.js';
 import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { execFileGit } from '../../utils/git-exec.js';
+import { gitPathArgs } from '../../utils/git-args.js';
 import { assessWiring, type WiringScope } from '../install/wiring-scope.js';
 import { collectGovernanceStatus, type GovernanceStatus } from '../../core/decisions/autopilot.js';
 import { jsonOutput } from '../output.js';
@@ -435,7 +436,7 @@ function percent(used: number, pushed: number): string {
 /** File names of session records git tracks in this repository (none outside a git work tree). */
 async function trackedRecords(rootPath: string): Promise<Set<string>> {
   try {
-    const out = String((await execFileGit('git', ['ls-files', '-z', '--', join(OPENLORE_DIR, 'session-ledger', 'hook-delivered')], { cwd: rootPath })).stdout);
+    const out = String((await execFileGit('git', gitPathArgs('ls-files', '-z', '--', join(OPENLORE_DIR, 'session-ledger', 'hook-delivered')), { cwd: rootPath })).stdout);
     return new Set(out.split('\0').filter(Boolean).map(p => p.slice(p.lastIndexOf('/') + 1)));
   } catch {
     return new Set();
