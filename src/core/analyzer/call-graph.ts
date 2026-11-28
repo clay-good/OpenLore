@@ -69,7 +69,7 @@ import { logger } from '../../utils/logger.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { HUB_THRESHOLD } from '../../constants.js';
 import { tallyFileStyle, type FileStyleRaw, type StyleAstNode } from './style-fingerprint.js';
-import { computeFileContentHashes, contentHashesRequested, withContentHashes, type FileContentHashes, type HashTreeNode } from './symbol-content-hash.js';
+import { computeFileContentHashes, contentHashesRequested, recordFactSkeleton, withContentHashes, withFactSkeleton, type FileContentHashes, type HashTreeNode } from './symbol-content-hash.js';
 import {
   tallyParseHealth,
   type FileParseHealth,
@@ -117,7 +117,8 @@ import { extractScriptContainer, SCRIPT_CONTAINER_FORMATS } from './sfc-script-e
 // extraction logic of its own — it dispatches `dispatchFileExtract` to worker threads and
 // merges by input index, with the serial loop as both reference and fallback.
 import { extractFilesForPass1, type ExtractionLaneOptions, type ExtractOutcome } from './extraction-pool.js';
-import type { Pass1FactCache, Pass1CacheDisclosure } from './pass1-fact-cache.js';
+import { computeExtractorStamp, type Pass1FactCache, type Pass1CacheDisclosure } from './pass1-fact-cache.js';
+import { factDigestOf } from './fact-digest.js';
 
 // ============================================================================
 // TYPES — extracted to ./call-graph-types.ts and re-exported here so this file
@@ -249,6 +250,9 @@ function contentHashesFor(root: unknown, nodes: FunctionNode[], content: string,
   // Cooperative per-file extraction-budget checkpoint at a shared phase boundary — every
   // language extractor funnels through here (change: bound-large-literal-extraction).
   checkExtractionBudget();
+  // The fact skeleton rides the same tree (change: add-incremental-early-cutoff); a no-op unless
+  // the caller asked for it through `withFactSkeleton`.
+  recordFactSkeleton(root as HashTreeNode, content);
   if (!contentHashesRequested()) return undefined;
   return computeFileContentHashes(root as HashTreeNode, nodes, content, language);
 }
@@ -5738,11 +5742,21 @@ export interface CallGraphBuilderOptions {
    * resolves to nothing — as before.
    */
   pathAliases?: readonly PathAlias[];
+  /**
+   * Sink for per-file fact digests (change: add-incremental-early-cutoff). When supplied, every
+   * file Pass 1 actually extracts (not one served from the memo) is parsed with its fact skeleton
+   * and its digest — `factDigestOf`, the function the watcher uses — is set here by path
+   * (`undefined` when the file carries none). The skeleton is stripped before the facts are
+   * memoized or merged, so nothing else about the build changes. `openlore analyze` and the watcher's
+   * subset builds pass it.
+   */
+  factDigests?: Map<string, string | undefined>;
 }
 
 export class CallGraphBuilder {
   private readonly extractionOptions: CallGraphBuilderOptions['extraction'];
   private readonly pass1Cache: Pass1FactCache | undefined;
+  private readonly factDigests: Map<string, string | undefined> | undefined;
   private readonly cfgSpill: CfgSpill | undefined;
   private readonly legacyLatePassesForTesting: boolean;
   /** Every mechanism on unless a test/calibration caller explicitly turned one off. */
@@ -5759,6 +5773,7 @@ export class CallGraphBuilder {
   constructor(options: CallGraphBuilderOptions = {}) {
     this.extractionOptions = options.extraction;
     this.pass1Cache = options.pass1Cache;
+    this.factDigests = options.factDigests;
     this.cfgSpill = options.cfgSpill;
     this.legacyLatePassesForTesting = options.legacyLatePassesForTesting === true;
     this.contractFiles = options.contractFiles ?? [];
@@ -5843,16 +5858,19 @@ export class CallGraphBuilder {
     // over the same sequence it would have run over with no cache at all.
     const cache = this.pass1Cache;
     const reusedFacts: Array<{ facts: FileExtractResult | undefined } | undefined> = new Array(files.length);
-    const toExtract: Array<{ path: string; content: string; language: string }> = [];
+    const toExtract: Array<{ path: string; content: string; language: string; factSkeleton?: boolean }> = [];
     const toExtractAt: number[] = [];
+    // A digest sink asks every extracted file for its fact skeleton; the flag rides the file object.
+    const flag = (f: { path: string; content: string; language: string }) =>
+      (this.factDigests ? { ...f, factSkeleton: true } : f);
     if (cache) {
       for (let i = 0; i < files.length; i++) {
         const hit = cache.lookup(files[i]);
         if (hit) reusedFacts[i] = hit;
-        else { toExtract.push(files[i]); toExtractAt.push(i); }
+        else { toExtract.push(flag(files[i])); toExtractAt.push(i); }
       }
     } else {
-      for (let i = 0; i < files.length; i++) { toExtract.push(files[i]); toExtractAt.push(i); }
+      for (let i = 0; i < files.length; i++) { toExtract.push(flag(files[i])); toExtractAt.push(i); }
     }
 
     const { outcomes: laneOutcomes, disclosure: extractionLane } = await extractFilesForPass1(
@@ -5910,6 +5928,16 @@ export class CallGraphBuilder {
         //
         // `undefined` (a language with no extractor) is NOT emptiness: it is a decision made
         // by the dispatch code, which the stamp does cover, so it is recorded.
+        //
+        // The fact digest is taken here too, from the same fresh answer, and its skeleton removed
+        // so neither the memo row nor the graph ever carries it (change: add-incremental-early-cutoff).
+        if (this.factDigests && reusedFacts[fileIndex] === undefined) {
+          this.factDigests.set(file.path, factDigestOf({
+            path: file.path, language: file.language, content: file.content, extract: result,
+            extractorStamp: computeExtractorStamp(),
+          }));
+        }
+        if (result) delete result.factSkeleton;
         if (cache && reusedFacts[fileIndex] === undefined) {
           if (isEmptyExtractResult(result)) uncacheable++;
           else { cache.record(file, result); memoized = true; }
@@ -7469,12 +7497,20 @@ function assignClassStableIds(classes: ClassNode[]): void {
  * lane cannot drift from the serial one. Returns `undefined` for a language with no extractor.
  */
 export async function dispatchFileExtract(
-  file: { path: string; content: string; language: string },
+  file: { path: string; content: string; language: string; factSkeleton?: boolean },
 ): Promise<FileExtractResult | undefined> {
   // The per-file budget starts HERE, not at the parse: it bounds the file's whole extraction
   // (change: bound-large-literal-extraction). Both lanes — serial and pooled — reach extraction
   // through this one function, so neither can escape the bound.
-  return runWithExtractionBudget(() => dispatchFileExtractUnbudgeted(file));
+  if (!file.factSkeleton) return runWithExtractionBudget(() => dispatchFileExtractUnbudgeted(file));
+  // A file flagged for the fact digest (change: add-incremental-early-cutoff) carries the skeleton
+  // of the one tree it was parsed into. The flag rides the file object, so the worker lane honors
+  // it with no protocol change; the build strips the field before the facts are memoized or merged.
+  const { value, skeleton } = await withFactSkeleton(
+    () => runWithExtractionBudget(() => dispatchFileExtractUnbudgeted(file)),
+  );
+  if (value && skeleton) value.factSkeleton = skeleton;
+  return value;
 }
 
 /**

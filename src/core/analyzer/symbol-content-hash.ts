@@ -136,6 +136,31 @@ export function contentHashesRequested(): boolean {
   return requested.getStore() === true;
 }
 
+/** Where one extraction's fact skeleton lands; `walks` counts the roots it saw. */
+interface SkeletonSink { skeleton?: string; walks: number }
+
+const skeletonSink = new AsyncLocalStorage<SkeletonSink>();
+
+/**
+ * Run `fn` (one file's extraction) and return the {@link computeFactSkeleton} of the tree it
+ * parsed (change: add-incremental-early-cutoff). The skeleton is `undefined` unless exactly one tree
+ * was walked: a script container extracts several lanes, and no single walk describes it. Scoped
+ * like {@link withContentHashes}, so a concurrent build in the same process never walks.
+ */
+export async function withFactSkeleton<T>(fn: () => Promise<T>): Promise<{ value: T; skeleton: string | undefined }> {
+  const sink: SkeletonSink = { walks: 0 };
+  const value = await skeletonSink.run(sink, fn);
+  return { value, skeleton: sink.walks === 1 ? sink.skeleton : undefined };
+}
+
+/** Called by every extractor with its parsed root. A no-op outside {@link withFactSkeleton}. */
+export function recordFactSkeleton(root: HashTreeNode, content: string): void {
+  const sink = skeletonSink.getStore();
+  if (!sink) return;
+  sink.walks++;
+  sink.skeleton = computeFactSkeleton(root, content);
+}
+
 function hash16(h: Hash): string {
   return h.digest('hex').slice(0, 16);
 }
@@ -378,4 +403,243 @@ export function computeFileContentHashes(
     residualNames: [...residualNames].sort(),
     ...(residualUnavailable ? { residualUnavailable } : { residual: hash16(residual) }),
   };
+}
+
+/**
+ * Parents whose children are statements or declarations — a program, a block, a class body. A
+ * comment is dropped from the fact skeleton only when it is a child of one of these, so a comment
+ * inside an expression (between call arguments, inside a decorator) always stays in the skeleton:
+ * a reader that takes "the first argument" or the text of an argument list would see it. A grammar
+ * whose container type is missing here only keeps more comments, which never hides a change.
+ */
+const STATEMENT_CONTAINER = new Set([
+  'program', 'module', 'source_file', 'source', 'translation_unit', 'compilation_unit', 'chunk',
+  'statements', 'block', 'statement_block', 'compound_statement', 'declaration_list',
+  'field_declaration_list', 'class_body', 'enum_body', 'interface_body', 'protocol_body',
+  'enum_class_body', 'function_body', 'body_statement', 'do_block', 'template_body', 'do_group',
+  'statement_list', 'enum_body_declarations',
+]);
+
+/**
+ * Bounded whitespace quantifiers that the analyzer's cross-file readers use (`\s{1,80}`,
+ * `\s{0,200}`). A line break inside an expression is recorded with the length class of its
+ * whitespace, cut at these bounds, so a reader whose match depends on that length sees the same
+ * class on both sides. `fact-digest.test.ts` fails when a reader adds a bound not listed here.
+ */
+export const FACT_SKELETON_WHITESPACE_BOUNDS: readonly number[] = [80, 200];
+
+function whitespaceClass(length: number): number {
+  let cls = 0;
+  for (const bound of FACT_SKELETON_WHITESPACE_BOUNDS) if (length > bound) cls++;
+  return cls;
+}
+
+interface SkeletonFrame {
+  node: HashTreeNode;
+  kids: HashTreeNode[];
+  next: number;
+  /** End of the last child handled (kept or dropped): where the rest of the current gap starts. */
+  prevEnd: number;
+  /** Whitespace of the current gap that lies before a dropped comment. */
+  pendingGap: string;
+  /** The current gap spans a dropped comment or a line break carried up from a child's tail. */
+  gapBreaks: boolean;
+  stringLike: boolean;
+  container: boolean;
+}
+
+/** A comment alone at the start or end of its line, so dropping it moves no token onto another line. */
+function lineIsolated(content: string, start: number, end: number): boolean {
+  let i = start - 1;
+  while (i >= 0 && (content[i] === ' ' || content[i] === '\t')) i--;
+  if (i < 0 || content[i] === '\n' || content[i] === '\r') return true;
+  let j = end;
+  while (j < content.length && (content[j] === ' ' || content[j] === '\t')) j++;
+  return j >= content.length || content[j] === '\n' || content[j] === '\r';
+}
+
+const LINE_BREAK = /[\n\r]/;
+
+/**
+ * The fact skeleton of one parsed file (change: add-incremental-early-cutoff): a sha256 over the
+ * tree as every reader of the file can see it, leaving out only what no reader depends on.
+ *
+ * In the stream: every node's type with open and close markers (so a Python statement moved out of
+ * a block changes it), every leaf's text verbatim, every comment that is not a dropped one, the
+ * text a node owns but no child covers, the exact whitespace between two tokens on one line, and a
+ * marker for every line break between two tokens (inside an expression, with the length class of
+ * its whitespace — {@link FACT_SKELETON_WHITESPACE_BOUNDS}).
+ *
+ * Left out: the AMOUNT of whitespace at a line break between two statements (re-indent, blank
+ * lines, trailing spaces), the whitespace and dropped comments before the first token and after
+ * the last, and the text of a dropped comment: a child of a statement container
+ * ({@link STATEMENT_CONTAINER}), alone at the start or end of its line, and not a directive
+ * ({@link DIRECTIVE_COMMENT}). So two revisions with equal skeletons have the same tokens, grouped
+ * onto lines the same way, in the same tree, and differ only in those comments and in indentation. Positions
+ * never enter the stream. Iterative, never recursive.
+ */
+export function computeFactSkeleton(root: HashTreeNode, content: string): string {
+  const walkable = root as HashTreeNode & { walk?: () => SkeletonCursor };
+  // tree-sitter's cursor visits the same children in the same order without allocating a node
+  // object for each — the walk's dominant cost. The node adapter serves the minimal tree shape.
+  const cursor = typeof walkable.walk === 'function' ? walkable.walk() : nodeCursor(root);
+  try {
+    return skeletonOf(cursor, content);
+  } finally {
+    // A WASM grammar's cursor holds memory outside the JS heap until it is deleted.
+    (cursor as { delete?: () => void }).delete?.();
+  }
+}
+
+/** The cursor moves the skeleton walk needs (a subset of tree-sitter's `TreeCursor`). */
+interface SkeletonCursor {
+  readonly nodeType: string;
+  readonly startIndex: number;
+  readonly endIndex: number;
+  gotoFirstChild(): boolean;
+  gotoNextSibling(): boolean;
+  gotoParent(): boolean;
+}
+
+/** A {@link SkeletonCursor} over {@link HashTreeNode}s. Exported for the equivalence test. */
+export function nodeCursor(root: HashTreeNode): SkeletonCursor {
+  const path: Array<{ node: HashTreeNode; siblings: HashTreeNode[]; index: number }> = [{ node: root, siblings: [root], index: 0 }];
+  const top = () => path[path.length - 1];
+  return {
+    get nodeType() { return top().node.type; },
+    get startIndex() { return top().node.startIndex; },
+    get endIndex() { return top().node.endIndex; },
+    gotoFirstChild() {
+      const kids = childrenOf(top().node);
+      if (kids.length === 0) return false;
+      path.push({ node: kids[0], siblings: kids, index: 0 });
+      return true;
+    },
+    gotoNextSibling() {
+      const t = top();
+      if (path.length === 1 || t.index + 1 >= t.siblings.length) return false;
+      t.index++;
+      t.node = t.siblings[t.index];
+      return true;
+    },
+    gotoParent() {
+      if (path.length === 1) return false;
+      path.pop();
+      return true;
+    },
+  };
+}
+
+/** Test hook: the skeleton over an explicit cursor (the node adapter, to compare with `walk()`). */
+export function computeFactSkeletonWith(cursor: SkeletonCursor, content: string): string {
+  return skeletonOf(cursor, content);
+}
+
+function skeletonOf(cursor: SkeletonCursor, content: string): string {
+  const h = createHash('sha256');
+  // Batched: one hash update per few thousand tokens instead of one per token.
+  let parts: string[] = [];
+  const out = (token: string): void => {
+    parts.push(token);
+    if (parts.length >= 4096) { h.update(parts.join('')); parts = []; }
+  };
+  const stack: SkeletonFrame[] = [];
+  /** Nothing has been emitted yet: whitespace and dropped comments before the first token vanish. */
+  let atStart = true;
+
+  const flushGap = (f: SkeletonFrame, to: number): void => {
+    const raw = f.pendingGap + (to > f.prevEnd ? content.slice(f.prevEnd, to) : '');
+    const breaks = f.gapBreaks || LINE_BREAK.test(raw);
+    f.pendingGap = '';
+    f.gapBreaks = false;
+    if (f.stringLike) {
+      if (raw.length > 0) out(frame('G', raw));
+      return;
+    }
+    if (/\S/.test(raw)) { out(frame('G', raw)); return; }
+    if (atStart) return;
+    if (!breaks) { if (raw.length > 0) out(frame('W', raw)); return; }
+    out(frame('N', f.container ? '' : String(whitespaceClass(raw.length))));
+  };
+
+  const isComment = (type: string): boolean => type.toLowerCase().includes('comment');
+
+  /**
+   * Handle the node under the cursor as a child of `parent` (or as the root). Returns true when
+   * the cursor descended into it (its frame is pushed and the cursor is on its first child).
+   */
+  const visit = (parent: SkeletonFrame | undefined): boolean => {
+    const type = cursor.nodeType;
+    const start = cursor.startIndex;
+    const end = cursor.endIndex;
+    if (parent) {
+      if (parent.container && !parent.stringLike && isComment(type)
+          && isDroppedComment(type, () => content.slice(start, end)) && lineIsolated(content, start, end)) {
+        // Neither the comment's text nor a gap of its own: the whitespace on both sides of it is
+        // one gap, which a line break always crosses (that is what `lineIsolated` checked).
+        if (start > parent.prevEnd) parent.pendingGap += content.slice(parent.prevEnd, start);
+        parent.prevEnd = Math.max(parent.prevEnd, end);
+        parent.gapBreaks = true;
+        return false;
+      }
+      flushGap(parent, start);
+      parent.prevEnd = Math.max(parent.prevEnd, end);
+    }
+    if (isComment(type)) {
+      // A kept comment is one token, children and all (Rust doc comments have children).
+      out(frame('C', type, content.slice(start, end)));
+      atStart = false;
+      return false;
+    }
+    if (!cursor.gotoFirstChild()) {
+      out(frame('L', type, content.slice(start, end)));
+      atStart = false;
+      return false;
+    }
+    out(frame('(', type));
+    stack.push({
+      node: { type, startIndex: start, endIndex: end }, kids: [], next: 0, prevEnd: start, pendingGap: '',
+      gapBreaks: false, stringLike: STRING_LIKE.test(type), container: STATEMENT_CONTAINER.has(type),
+    });
+    return true;
+  };
+
+  /** Close the frame on top of the stack (its children are done). */
+  const close = (): void => {
+    const f = stack.pop()!;
+    const tail = f.pendingGap + (f.node.endIndex > f.prevEnd ? content.slice(f.prevEnd, f.node.endIndex) : '');
+    if (f.stringLike || /\S/.test(tail)) {
+      flushGap(f, f.node.endIndex);
+    } else {
+      // Whitespace at the very end of a node belongs to the parent's gap before its next child.
+      const parent = stack[stack.length - 1];
+      if (parent) {
+        parent.pendingGap += tail;
+        parent.gapBreaks ||= f.gapBreaks;
+      }
+    }
+    out(frame(')', f.node.type));
+  };
+
+  const rootEnd = cursor.endIndex;
+  if (visit(undefined)) {
+    // The cursor is on the first child of the frame on top of the stack.
+    for (;;) {
+      if (visit(stack[stack.length - 1])) continue;
+      // Done with this node: move to its next sibling, closing finished frames on the way up.
+      let advanced = false;
+      while (stack.length > 0) {
+        if (cursor.gotoNextSibling()) { advanced = true; break; }
+        close();
+        if (stack.length === 0) break;
+        cursor.gotoParent();
+      }
+      if (!advanced) break;
+    }
+  }
+  // Text after the root (outside every node) is content too, unless it is only whitespace.
+  const after = content.slice(rootEnd);
+  if (/\S/.test(after)) out(frame('G', after));
+  h.update(parts.join(''));
+  return h.digest('hex');
 }

@@ -41,3 +41,32 @@ manifest; it does not treat machine-specific wall-clock observations as portable
 Repositories larger or more complex than this fixture remain supported on a **best-effort**
 performance basis. The certified objectives above do not apply until a larger tier has a complete
 cold, warm, edit, add, delete, rename, and peak-memory matrix plus a passing equivalence suite.
+
+## Early cutoff on a formatting-only commit
+
+The watcher stops at a changed file whose fact digest is unchanged (change:
+`add-incremental-early-cutoff`). Measured on 2026-11-28 on darwin 27.2.0, Apple M4, 10 logical
+CPUs, Node.js 26.12.1, with this repository at the parent of commit `f0264a58` (233 tracked
+`src/**/*.ts` files, indexed by `openlore analyze --no-embed`), applying that commit's
+formatting-only edit of `src/core/services/edge-store.ts` (one added blank line). Both rows use the
+same build; the second bypasses the cutoff for that file and runs the unchanged full path.
+
+| Path | Caller files parsed | Files marked stale | Elapsed |
+|---|---:|---:|---:|
+| With cutoff | 0 | 0 | 1,224 ms |
+| Without cutoff | 40 | 19 | 3,279 ms |
+
+After the cut-off update, every graph table (nodes, edges, classes, inheritance edges,
+control-flow rows, stale region) equals `openlore analyze --force` on the same tree.
+
+The same comparison on today's tree (`origin/main` at `23cf14c22`: 14,078 nodes, 40,644 edges),
+for a one-line comment added at the top of each of the two largest files:
+
+| Edited file | Path | Caller files parsed | Files marked stale | Elapsed |
+|---|---|---:|---:|---:|
+| `src/core/services/edge-store.ts` | With cutoff | 0 | 0 | 4,038 ms |
+| | Without cutoff | 40 | 231 | 6,965 ms |
+| `src/core/analyzer/call-graph.ts` | With cutoff | 0 | 0 | 5,792 ms |
+| | Without cutoff | 40 | 213 | 11,662 ms |
+
+After each cut-off update, all six graph tables equal `openlore analyze --force` on the edited tree.

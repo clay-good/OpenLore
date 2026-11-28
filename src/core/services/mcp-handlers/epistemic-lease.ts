@@ -15,7 +15,11 @@
  *   - Git divergence from the orient baseline (the repo moved — very often the agent's OWN
  *     commits) → a factual "repo moved since orient" flag surfaced in the note. It nudges
  *     fresh→degraded but NEVER forces stale: committing well-understood work is the most-
- *     informed action in a session, not a reason to expire the agent's model.
+ *     informed action in a session, not a reason to expire the agent's model. When it is
+ *     proven that the movement changed no extracted fact (every file the commits changed is
+ *     indexed at its current bytes and the index's structure fingerprint equals the orient
+ *     baseline — change: add-incremental-early-cutoff), the state is kept and the note says
+ *     "repo moved; extracted structure unchanged".
  *
  * Severity within stale ("depth") is driven by accumulated cognitive load, NOT the wall
  * clock (depth 1: load≥60, depth 2: load≥85, depth 3: load≥110), so idle-but-oriented
@@ -25,14 +29,20 @@
  * imperative it must obey. Injecting authoritative commands ("STOP", "do NOT…") into tool
  * output is structurally a prompt-injection pattern and contradicts OpenLore's facts-not-
  * coercion north star (decision 8e95746d, lineage c6d1ad07).
- *   - fresh    → no injection (zero overhead)
+ *   - fresh    → no injection (zero overhead), except the one-line note that HEAD moved with
+ *                extracted structure unchanged; while that claim stands, each call reads HEAD and
+ *                stats the files its proof rests on
  *   - degraded → one-line factual note appended (low friction)
  *   - stale    → one-line factual note prepended (visible before the result)
  */
 
 import { spawnGitSync } from '../../../utils/git-exec.js';
+import { gitPathArgs } from '../../../utils/git-args.js';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { EdgeStore } from '../edge-store.js';
 import {
   OPENLORE_DIR,
   OPENLORE_ANALYSIS_SUBDIR,
@@ -100,6 +110,24 @@ export interface EpistemicTracker {
    *  signal surfaced in the freshness note. It does NOT by itself force a stale state:
    *  the agent's own commits are the most-informed action, not a reason to expire its model. */
   repoMovedSinceOrient: boolean;
+  /**
+   * The index's structure fingerprint at the last orient (change: add-incremental-early-cutoff),
+   * or null when there is no store, its schema differs, or the read fails. The baseline that tells "HEAD moved" apart
+   * from "HEAD moved and changed extracted structure".
+   */
+  structureAtOrient: string | null;
+  /**
+   * HEAD moved since orient, and at the last check every file the new commits changed was indexed
+   * at its current content with the index's extracted structure equal to the baseline. While true,
+   * the movement does not lower the freshness state and the note says so. Rechecked when HEAD moves
+   * again; once false it stays false until the next orient.
+   */
+  repoMovedStructureUnchanged: boolean;
+  /** HEAD at the last structure check, so a further commit triggers another one. */
+  structureCheckedHead: string;
+  /** The files the standing proof rests on, and their stamp when it was proven. */
+  structureProofFiles: string[];
+  structureProofStamp: string;
   /** V3.2: last computed cross-module density [0,1] — stored so callers can read after updateTracker(). */
   density: number;
   // Panic fields — behavioral destabilization tracking (separate from freshness)
@@ -445,6 +473,125 @@ function getGitHash(directory: string): string {
 // than tracking arbitrary filesystem dirs as if they were analyzed modules.
 // ============================================================================
 
+/** The analysis store, or null when there is none yet. */
+function analysisDbPath(directory: string): string {
+  return join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
+}
+
+/** The index's structure fingerprint ({@link EdgeStore.structureFingerprintAt}), or null. */
+function readStructureFingerprint(directory: string): string | null {
+  return EdgeStore.structureFingerprintAt(analysisDbPath(directory));
+}
+
+/** Run git with `argv` in `directory`, returning NUL-separated paths, or null on any failure. */
+function gitPaths(directory: string, argv: string[]): string[] | null {
+  try {
+    const r = spawnGitSync('git', argv, {
+      cwd: directory,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+    return r.stdout.split('\0').filter(path => path.length > 0);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when it is proven that HEAD's movement from `baseHead` to `head` left the index's
+ * extracted structure as it was at orient (change: add-incremental-early-cutoff):
+ *
+ *  - every file the commits changed lies under the indexed directory and is indexed;
+ *  - each is an ordinary tracked file (not skip-worktree or assume-unchanged), matches HEAD in the
+ *    working tree (no uncommitted or staged edit, no reset that left the tree ahead of HEAD), and
+ *    is indexed at exactly those bytes;
+ *  - the index's structure fingerprint (`EdgeStore.structureFingerprintAt`: every file's fact
+ *    digest, plus the relations a digest cannot vouch for) still equals the orient baseline, so
+ *    every indexed file differs from what orient saw only in comments and layout.
+ *
+ * Anything unproven — no baseline, a git failure, a changed file outside the index, unreadable,
+ * deleted, edited since the commit, or not yet re-indexed — answers false, which keeps today's
+ * behavior. Hashes are read before the fingerprint, so an index update between the two reads can
+ * only make the answer false, never true. Every store read is read-only.
+ */
+function structureUnchangedSince(
+  directory: string, baseHead: string, head: string, baseline: string | null,
+): { files: string[]; stamp: string } | null {
+  if (!baseline) return null;
+  const dbPath = analysisDbPath(directory);
+  // "New commits since then": HEAD must descend from the orient commit, not have moved back or aside.
+  try {
+    const ancestry = spawnGitSync('git', ['merge-base', '--is-ancestor', baseHead, head], {
+      cwd: directory, stdio: ['ignore', 'ignore', 'ignore'], timeout: 2000,
+    });
+    if (ancestry.status !== 0) return null;
+  } catch {
+    return null;
+  }
+  // Paths relative to the repository root, so a change OUTSIDE an index rooted in a subdirectory
+  // is seen (and refused) rather than filtered away.
+  const prefixOut = gitPaths(directory, gitPathArgs('rev-parse', '--show-prefix'));
+  if (prefixOut === null) return null;
+  const prefix = (prefixOut[0] ?? '').trim();
+  const indexOut = gitPaths(directory, gitPathArgs('rev-parse', '--path-format=absolute', '--git-path', 'index'));
+  if (indexOut === null || !indexOut[0]) return null;
+  const gitIndex = indexOut[0].trim();
+  // `--ignore-submodules=none`: a config that hides submodule changes must not hide a bump.
+  const changedFromRoot = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', baseHead, head));
+  if (changedFromRoot === null) return null;
+  if (changedFromRoot.some(path => !path.startsWith(prefix))) return null;
+  const changed = changedFromRoot.map(path => path.slice(prefix.length));
+  // What a later call must find untouched for this proof to still stand, stamped BEFORE anything
+  // below reads it: a write during the proof then moves the stamp, and the next call proves again.
+  const files = [dbPath, `${dbPath}-wal`, gitIndex, ...changed.map(path => join(directory, path))];
+  const stamp = proofStamp(files);
+  if (changed.length > 0) {
+    const indexed = EdgeStore.fileHashesAt(dbPath, changed);
+    // The index is asked first: one unindexed path ends the proof before any file is read.
+    if (!indexed || changed.some(path => !indexed.has(path))) return null;
+    const dirty = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', 'HEAD'));
+    if (dirty === null) return null;
+    const dirtySet = new Set(dirty);
+    if (changedFromRoot.some(path => dirtySet.has(path))) return null;
+    // `git diff` does not look at a file marked skip-worktree or assume-unchanged, so such a file
+    // could differ from HEAD unseen: every changed file must be an ordinary tracked file (tag H).
+    const tagged = gitPaths(directory, gitPathArgs('ls-files', '-v', '-z'));
+    if (tagged === null) return null;
+    const ordinary = new Set(tagged.filter(entry => entry.startsWith('H ')).map(entry => entry.slice(2)));
+    if (changed.some(path => !ordinary.has(path))) return null;
+    try {
+      for (const path of changed) {
+        const abs = join(directory, path);
+        if (!existsSync(abs)) return null;
+        if (createHash('sha256').update(readFileSync(abs)).digest('hex') !== indexed.get(path)) return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (EdgeStore.structureFingerprintAt(dbPath) !== baseline) return null;
+  return { files, stamp };
+}
+
+/**
+ * A cheap stamp of the files a structure proof rests on (change: add-incremental-early-cutoff):
+ * any write to the store, the git index, or a changed file moves it, so a call can tell in
+ * microseconds whether the proof still stands or must run again.
+ */
+function proofStamp(paths: readonly string[]): string {
+  return paths.map(path => {
+    try {
+      const st = statSync(path, { bigint: true });
+      return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    } catch {
+      return '-';
+    }
+  }).join('|');
+}
+
 export function getSourceRoots(directory: string): string[] {
   try {
     const dbPath = join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
@@ -554,6 +701,11 @@ export function createTracker(directory: string): EpistemicTracker {
     lastSwitchAt: 0,
     oscillation: 0,
     repoMovedSinceOrient: false,
+    structureAtOrient: readStructureFingerprint(directory),
+    repoMovedStructureUnchanged: false,
+    structureCheckedHead: '',
+    structureProofFiles: [],
+    structureProofStamp: '',
     density: 0,
     panicScore: 0,
     panicLevel: 0,
@@ -643,6 +795,11 @@ function resetTracker(tracker: EpistemicTracker, directory: string): void {
   tracker.lastSwitchAt = 0;
   tracker.oscillation = 0;
   tracker.repoMovedSinceOrient = false;
+  tracker.structureAtOrient = readStructureFingerprint(directory);
+  tracker.repoMovedStructureUnchanged = false;
+  tracker.structureCheckedHead = '';
+  tracker.structureProofFiles = [];
+  tracker.structureProofStamp = '';
   // sourceRoots not reset — project layout doesn't change during a session
 }
 
@@ -752,16 +909,41 @@ export function updateTracker(
   // the agent's OWN commits) is a factual index-lag signal — surfaced in the note — not a
   // reason to expire the agent's model. Flag it; at most nudge fresh → degraded. Never
   // force stale/critical: committing well-understood work is the most-informed action.
-  if (now - tracker.lastGitCheckAt > GIT_CHECK_INTERVAL_MS) {
-    tracker.lastGitCheckAt = now;
+  // While the structure-unchanged claim stands, every call reads HEAD (one `rev-parse`) and stats the
+  // files the proof rests on, so the claim is never shown for a commit, an index, or a file state it
+  // was not proven for; the full proof runs again whenever one moved, and on every check interval
+  // (change: add-incremental-early-cutoff).
+  const claimHolds = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged;
+  const due = now - tracker.lastGitCheckAt > GIT_CHECK_INTERVAL_MS;
+  if (due || claimHolds) {
+    if (due) tracker.lastGitCheckAt = now;
     const currentHash = getGitHash(directory);
-    if (currentHash && tracker.graphVersionAtOrient && currentHash !== tracker.graphVersionAtOrient) {
-      if (!tracker.repoMovedSinceOrient) {
-        tracker.repoMovedSinceOrient = true;
-        if (tracker.freshnessState === 'fresh') {
-          tracker.freshnessState = 'degraded';
-        }
-        emit(directory, 'epistemic-lease', { event: 'repo_moved', trigger: 'git', state: tracker.freshnessState, ...telCtx });
+    const moved = !!currentHash && !!tracker.graphVersionAtOrient && currentHash !== tracker.graphVersionAtOrient;
+    const firstMove = due && moved && !tracker.repoMovedSinceOrient;
+    // HEAD unreadable while the claim stands: it cannot be renewed, so it ends.
+    // Any write to the store, the git index, or a file the proof read since it was proven.
+    const touched = claimHolds && proofStamp(tracker.structureProofFiles) !== tracker.structureProofStamp;
+    const recheck = firstMove
+      || (claimHolds && (due || touched || !currentHash || currentHash !== tracker.structureCheckedHead));
+    if (recheck) {
+      // HEAD back at the orient commit: "new commits since then" is no longer true, so the claim
+      // that rests on it ends (the move itself stays flagged, as before this change).
+      const proof = moved
+        ? structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient)
+        : null;
+      const unchanged = proof !== null;
+      tracker.structureProofFiles = proof?.files ?? [];
+      tracker.structureProofStamp = proof?.stamp ?? '';
+      tracker.structureCheckedHead = currentHash;
+      tracker.repoMovedSinceOrient = true;
+      tracker.repoMovedStructureUnchanged = unchanged;
+      if (!unchanged && tracker.freshnessState === 'fresh') {
+        tracker.freshnessState = 'degraded';
+      }
+      if (firstMove || !unchanged) {
+        emit(directory, 'epistemic-lease', {
+          event: 'repo_moved', trigger: 'git', state: tracker.freshnessState, structure_unchanged: unchanged, ...telCtx,
+        });
       }
     }
   }
@@ -794,12 +976,19 @@ export function updateTracker(
 //   Stale:    prepended (visible before the result).
 // ============================================================================
 
-/** Factual clause appended when the repo has new commits since the last orient(). */
-function repoMovedClause(repoMoved: boolean): string {
-  return repoMoved
-    ? ' The repo has new commits since then, so the cached structure may not match HEAD.'
-    : '';
+/**
+ * Factual clause appended when the repo has new commits since the last orient(). When those
+ * commits were proven to change no extracted fact, it says so instead.
+ */
+function repoMovedClause(repoMoved: boolean, structureUnchanged = false, checkedHead = ''): string {
+  if (!repoMoved) return '';
+  return structureUnchanged
+    ? ` The repo has new commits since then (${STRUCTURE_UNCHANGED_NOTE}): at commit ${checkedHead.slice(0, 12)}, every file they changed matches that commit, is indexed at those bytes, and differs from what orient() saw only in comments and layout; line numbers may have moved.`
+    : ' The repo has new commits since then, so the cached structure may not match HEAD.';
 }
+
+/** The words the note uses for a movement that changed no extracted fact. */
+export const STRUCTURE_UNCHANGED_NOTE = 'repo moved; extracted structure unchanged';
 
 /**
  * Neutral, factual freshness note — information the agent can act on, NOT an imperative it
@@ -824,10 +1013,10 @@ function staleBlock(ageMin: number, load: number, depth: StaleDepth, repoMoved: 
   );
 }
 
-function degradedSignal(ageMin: number, modules: number, repoMoved: boolean): string {
+function degradedSignal(ageMin: number, modules: number, repoMoved: boolean, structureUnchanged: boolean, checkedHead: string): string {
   return (
     `\n[openlore freshness] ${ageMin} min and ${modules} modules since the last orient().` +
-    `${repoMovedClause(repoMoved)} Cached cross-module structure may be drifting — consider ` +
+    `${repoMovedClause(repoMoved, structureUnchanged, checkedHead)} Cached cross-module structure may be drifting — consider ` +
     `re-running orient() if you're relying on it. Informational signal.\n`
   );
 }
@@ -843,20 +1032,30 @@ function degradedSignal(ageMin: number, modules: number, repoMoved: boolean): st
 export function getFreshnessSignal(
   tracker: EpistemicTracker,
 ): { text: string; prepend: boolean } | null {
-  if (tracker.freshnessState === 'fresh') return null;
-
   const ageMin = Math.floor((_clock() - tracker.lastOrientAt.getTime()) / 60_000);
+  const unchanged = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged;
+
+  if (tracker.freshnessState === 'fresh') {
+    // Fresh, yet HEAD moved: the movement changed no extracted fact, and the note still says it moved.
+    if (!unchanged) return null;
+    return {
+      text: `\n[openlore freshness] ${ageMin} min since the last orient().${repoMovedClause(true, true, tracker.structureCheckedHead)} Informational signal.\n`,
+      prepend: false,
+    };
+  }
 
   if (tracker.freshnessState === 'stale') {
     // staleDepth is always ≥1 when freshnessState === 'stale' — invariant enforced by transitionToStale.
     return {
+      // Never the structure-unchanged clause: a stale tracker runs no git check, so the proof
+      // could not be renewed.
       text: staleBlock(ageMin, tracker.cognitiveLoad, tracker.staleDepth as StaleDepth, tracker.repoMovedSinceOrient),
       prepend: true,
     };
   }
 
   return {
-    text: degradedSignal(ageMin, tracker.modulesVisited.size, tracker.repoMovedSinceOrient),
+    text: degradedSignal(ageMin, tracker.modulesVisited.size, tracker.repoMovedSinceOrient, unchanged, tracker.structureCheckedHead),
     prepend: false,
   };
 }

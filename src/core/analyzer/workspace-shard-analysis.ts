@@ -512,6 +512,9 @@ export async function runShardScopedAnalysis(args: {
             store.deleteFileHash(file);
             store.deletePass1FactsForFile(file);
           }
+          // A scoped rebuild records no digest: the next edit of a rebuilt file takes the full
+          // path once, then stores one (change: add-incremental-early-cutoff).
+          store.deleteFactDigest(file);
         }
         for (const file of budgeted.selected.filter(file => !prepared.skipped.includes(file) && !changedRetainedSet.has(file))) {
           store.deleteOutgoingEdgesForFile(file);

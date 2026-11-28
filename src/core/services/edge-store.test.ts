@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { EdgeStore, SCHEMA_VERSION } from './edge-store.js';
+import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
 import type { CallEdge, FunctionNode, ClassNode } from '../analyzer/call-graph.js';
 
 async function makeTmpDir(): Promise<string> {
@@ -1054,6 +1055,141 @@ describe('EdgeStore', () => {
       expect(() => store.checkpoint()).not.toThrow();
       // still usable afterward
       expect(store.countEdges()).toBe(2);
+    });
+  });
+
+  describe('fact digests (add-incremental-early-cutoff)', () => {
+    const D1 = 'a'.repeat(64);
+    const D2 = 'b'.repeat(64);
+    let fx: EdgeStore;
+    beforeEach(() => {
+      fx = EdgeStore.openForAnalyze(join(dir, 'digests.db'));
+      fx.setFileHashes([['a.ts', 'h1'], ['b.ts', 'h2'], ['readme.md', 'h3']]);
+      fx.replaceFactDigests([
+        { filePath: 'a.ts', contentHash: 'h1', digest: D1 },
+        { filePath: 'b.ts', contentHash: 'h2', digest: D2 },
+      ], 'stamp-1');
+    });
+    afterEach(() => fx.close());
+
+    it('returns the stored digest of the indexed content', () => {
+      expect(fx.getFactDigest('a.ts')).toBe(D1);
+      expect(fx.getFactDigest('b.ts')).toBe(D2);
+      expect(fx.getFactDigest('readme.md')).toBeNull();
+    });
+
+    it('a version mismatch returns no stored digest for any file', () => {
+      const raw = new DatabaseSync(join(dir, 'digests.db'));
+      try {
+        raw.prepare('UPDATE file_fact_digests SET digest_version = ?').run(FACT_DIGEST_VERSION + 1);
+      } finally {
+        raw.close();
+      }
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigest('b.ts')).toBeNull();
+      expect(fx.getFactDigestRows('stamp-1').size).toBe(0);
+    });
+
+    it('a digest written for other bytes than the indexed ones is never served', () => {
+      fx.setFileHash('a.ts', 'h1-new');
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigest('b.ts')).toBe(D2);
+    });
+
+    it('a "no digest" row reads as no digest', () => {
+      fx.setFactDigest('a.ts', 'h1', undefined, 'stamp-1');
+      expect(fx.getFactDigest('a.ts')).toBeNull();
+      expect(fx.getFactDigestRows('stamp-1').get('a.ts')).toEqual({ contentHash: 'h1', digest: undefined });
+    });
+
+    it('analyze reuses only rows its own extractor stamp wrote', () => {
+      expect([...fx.getFactDigestRows('stamp-1').keys()].sort()).toEqual(['a.ts', 'b.ts']);
+      expect(fx.getFactDigestRows('stamp-2').size).toBe(0);
+    });
+
+    it('a read-mode store from before the table existed answers null and ignores writes', () => {
+      const legacy = join(dir, 'legacy.db');
+      const w = EdgeStore.open(legacy);
+      w.setFileHash('a.ts', 'h1');
+      w.close();
+      const r = EdgeStore.open(legacy);
+      try {
+        expect(r.hasFactDigests()).toBe(false);
+        expect(r.getFactDigest('a.ts')).toBeNull();
+        expect(() => r.setFactDigest('a.ts', 'h1', D1, 'stamp-1')).not.toThrow();
+      } finally {
+        r.close();
+      }
+    });
+
+    it('the structure fingerprint: digests and the relations they cannot vouch for, never positions', () => {
+      const p = join(dir, 'fp.db');
+      const st = EdgeStore.openForAnalyze(p);
+      const fn = (name: string, start: number): FunctionNode => ({
+        id: `src/a.ts::${name}`, name, filePath: 'src/a.ts', isAsync: false, language: 'TypeScript',
+        startIndex: start, endIndex: start + 10, fanIn: 0, fanOut: 0,
+      });
+      try {
+        st.insertNodes([fn('f', 0), fn('g', 20)]);
+        st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 1, confidence: 'same_file' }]);
+        st.setFileHashes([['src/a.ts', 'h1'], ['README.md', 'r1']]);
+        st.setFactDigest('src/a.ts', 'h1', D1, 'stamp');
+        const fp = (): string | null => EdgeStore.structureFingerprintAt(p);
+        const base = fp();
+        expect(base).toMatch(/^[0-9a-f]{64}$/);
+        expect(st.getStructureFingerprint()).toBe(base);
+        // A cut-off edit: new bytes, same digest, spans and lines moved.
+        st.setFileHash('src/a.ts', 'h2');
+        st.setFactDigest('src/a.ts', 'h2', D1, 'stamp');
+        expect(st.moveOwnPositions('src/a.ts',
+          new Map([['src/a.ts::f', { startIndex: 40, endIndex: 50 }], ['src/a.ts::g', { startIndex: 60, endIndex: 70 }]]),
+          new Map([['src/a.ts::f\0g', [5]]]))).toBe(true);
+        expect(fp()).toBe(base);
+        // A digest change moves it; so do the bytes of a file with no digest.
+        st.setFactDigest('src/a.ts', 'h2', D2, 'stamp');
+        expect(fp()).not.toBe(base);
+        st.setFactDigest('src/a.ts', 'h2', D1, 'stamp');
+        expect(fp()).toBe(base);
+        st.setFileHash('README.md', 'r2');
+        expect(fp()).not.toBe(base);
+        st.setFileHash('README.md', 'r1');
+        expect(fp()).toBe(base);
+        // A relation no digest vouches for moves it (an HTTP edge); a stale mark moves it.
+        st.insertEdges([{ callerId: 'src/a.ts::g', calleeId: 'src/b.ts::h', calleeName: 'h', line: 2, confidence: 'http_endpoint' }]);
+        expect(fp()).not.toBe(base);
+        st.deleteOutgoingEdgesForFile('src/a.ts');
+        st.insertEdges([{ callerId: 'src/a.ts::f', calleeId: 'src/a.ts::g', calleeName: 'g', line: 5, confidence: 'same_file' }]);
+        expect(fp()).toBe(base);
+        st.markFilesStale(['src/a.ts'], Date.now());
+        expect(fp()).not.toBe(base);
+      } finally {
+        st.close();
+      }
+      expect(EdgeStore.structureFingerprintAt(join(dir, 'absent.db'))).toBeNull();
+    });
+
+    it('moveOwnPositions refuses, writing nothing, when the call sites do not line up', () => {
+      const p = join(dir, 'mv.db');
+      const st = EdgeStore.openForAnalyze(p);
+      try {
+        st.insertNodes([{ id: 'src/a.ts::f', name: 'f', filePath: 'src/a.ts', isAsync: false, language: 'TypeScript', startIndex: 0, endIndex: 9, fanIn: 0, fanOut: 0 }]);
+        st.insertEdges([
+          { callerId: 'src/a.ts::f', calleeId: 'external::x', calleeName: 'x', line: 2, confidence: 'external' },
+          { callerId: 'src/a.ts::f', calleeId: 'external::x', calleeName: 'x', line: 4, confidence: 'external' },
+        ]);
+        const before = EdgeStore.structureFingerprintAt(p);
+        const spans = new Map([['src/a.ts::f', { startIndex: 5, endIndex: 14 }]]);
+        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [3]]]))).toBe(false);
+        expect(st.moveOwnPositions('src/a.ts', new Map(), new Map([['src/a.ts::f\0x', [3, 5]]]))).toBe(false);
+        expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(0);
+        // Lines that line up move in source order; a key only the fresh parse has is ignored.
+        expect(st.moveOwnPositions('src/a.ts', spans, new Map([['src/a.ts::f\0x', [5, 3]], ['src/a.ts::f\0param', [4]]]))).toBe(true);
+        expect(st.getEdgesForFile('src/a.ts').outgoing.map(e => e.line).sort()).toEqual([3, 5]);
+        expect(st.getNodesForFile('src/a.ts')[0].startIndex).toBe(5);
+        expect(EdgeStore.structureFingerprintAt(p)).toBe(before);
+      } finally {
+        st.close();
+      }
     });
   });
 });

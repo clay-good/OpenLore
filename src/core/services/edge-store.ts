@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -7,6 +8,7 @@ import { CONTRACT_EDGE_KINDS } from '../analyzer/contract/project.js';
 import { PROJECTED_LANGUAGE_SQL } from '../analyzer/projected-language.js';
 import { MAX_DEPRECATION_HINT } from '../analyzer/call-graph-extract.js';
 import { recordPerfWork } from '../analyzer/perf-counters.js';
+import { FACT_DIGEST_VERSION } from '../analyzer/fact-digest.js';
 import type { FunctionCfg } from '../analyzer/cfg.js';
 import type { DecisionNode, DecisionAffectsEdge } from '../decisions/project.js';
 import type { FileProvenance } from '../provenance/git-provenance.js';
@@ -325,6 +327,7 @@ export class EdgeStore {
         DROP TABLE IF EXISTS classes;
         DROP TABLE IF EXISTS file_hashes;
         DROP TABLE IF EXISTS pass1_facts;
+        DROP TABLE IF EXISTS file_fact_digests;
         DROP TABLE IF EXISTS decisions;
         DROP TABLE IF EXISTS decision_edges;
         DROP TABLE IF EXISTS provenance;
@@ -543,6 +546,22 @@ export class EdgeStore {
     // store simply has no table to read; the memo treats that as a miss (see
     // `BufferedPass1FactCache.lookup`) and the next analyze creates it.
     if (mode === 'analyze') {
+      // Per-file fact digests (change: add-incremental-early-cutoff), next to `file_hashes`. A row
+      // is served only when its version is the current FACT_DIGEST_VERSION AND its content hash is
+      // the one `file_hashes` holds for the file, so a row some writer left behind for older bytes
+      // reads as absent. `digest = ''` records "this content carries no digest" so analyze does not
+      // re-extract it to find out again. The extractor stamp is inside every digest already; the
+      // column lets analyze reuse only rows its own extractor wrote. Analyze-path DDL for the same
+      // reason as the memo below.
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS file_fact_digests (
+          file_path       TEXT PRIMARY KEY,
+          content_hash    TEXT NOT NULL,
+          digest_version  INTEGER NOT NULL,
+          extractor_stamp TEXT NOT NULL,
+          digest          TEXT NOT NULL
+        );
+      `);
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS pass1_facts (
           file_path       TEXT PRIMARY KEY,
@@ -1406,6 +1425,250 @@ export class EdgeStore {
     this.db.prepare('DELETE FROM pass1_facts WHERE file_path = ?').run(filePath);
   }
 
+  // ── Fact digests (add-incremental-early-cutoff) ───────────────────────────────
+
+  /** Does this store carry the fact-digest table? False for a store built before it existed. */
+  hasFactDigests(): boolean {
+    return this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_fact_digests' LIMIT 1")
+      .get() !== undefined;
+  }
+
+  /**
+   * The stored fact digest of this file's indexed content, or null. Null unless the row is of the
+   * current {@link FACT_DIGEST_VERSION} AND was written for the content hash `file_hashes` holds,
+   * so a digest of another version, or of bytes the graph was not built from, is never compared.
+   */
+  getFactDigest(filePath: string): string | null {
+    if (!this.hasFactDigests()) return null;
+    const row = this.db.prepare(`
+      SELECT d.digest AS digest FROM file_fact_digests d
+      JOIN file_hashes h ON h.file_path = d.file_path AND h.content_hash = d.content_hash
+      WHERE d.file_path = ? AND d.digest_version = ?
+    `).get(filePath, FACT_DIGEST_VERSION) as { digest: string } | undefined;
+    return row && row.digest !== '' ? row.digest : null;
+  }
+
+  /**
+   * Record the digest of `contentHash` for this file; `undefined` records that the content carries
+   * none. A no-op on a store without the table (built before it existed; the next analyze adds it).
+   */
+  setFactDigest(filePath: string, contentHash: string, digest: string | undefined, extractorStamp: string): void {
+    if (!this.hasFactDigests()) return;
+    this.db.prepare(
+      'INSERT OR REPLACE INTO file_fact_digests (file_path, content_hash, digest_version, extractor_stamp, digest) VALUES (?, ?, ?, ?, ?)',
+    ).run(filePath, contentHash, FACT_DIGEST_VERSION, extractorStamp, digest ?? '');
+  }
+
+  deleteFactDigest(filePath: string): void {
+    if (!this.hasFactDigests()) return;
+    this.db.prepare('DELETE FROM file_fact_digests WHERE file_path = ?').run(filePath);
+  }
+
+  /**
+   * Every row of the current version written by `extractorStamp`, for analyze to reuse when a
+   * file's content is unchanged. Rows of another version or extractor are not returned (and the
+   * next {@link replaceFactDigests} removes them).
+   */
+  getFactDigestRows(extractorStamp: string): Map<string, { contentHash: string; digest: string | undefined }> {
+    const out = new Map<string, { contentHash: string; digest: string | undefined }>();
+    if (!this.hasFactDigests()) return out;
+    const rows = this.db.prepare(
+      'SELECT file_path, content_hash, digest FROM file_fact_digests WHERE digest_version = ? AND extractor_stamp = ?',
+    ).all(FACT_DIGEST_VERSION, extractorStamp) as Array<{ file_path: string; content_hash: string; digest: string }>;
+    for (const r of rows) out.set(r.file_path, { contentHash: r.content_hash, digest: r.digest === '' ? undefined : r.digest });
+    return out;
+  }
+
+  /** Replace every row with `rows` (one analyze's complete set). */
+  replaceFactDigests(
+    rows: Iterable<{ filePath: string; contentHash: string; digest: string | undefined }>,
+    extractorStamp: string,
+  ): void {
+    if (!this.hasFactDigests()) return;
+    const insert = this.db.prepare(
+      'INSERT OR REPLACE INTO file_fact_digests (file_path, content_hash, digest_version, extractor_stamp, digest) VALUES (?, ?, ?, ?, ?)',
+    );
+    runTransaction(this.db, () => {
+      this.db.exec('DELETE FROM file_fact_digests');
+      for (const r of rows) insert.run(r.filePath, r.contentHash, FACT_DIGEST_VERSION, extractorStamp, r.digest ?? '');
+    });
+  }
+
+  /** {@link EdgeStore.structureFingerprintAt} over this handle. */
+  getStructureFingerprint(): string {
+    return structureFingerprintOf(this.db);
+  }
+
+  /**
+   * The structure fingerprint of the store at `dbPath`, read through a READ-ONLY connection so a
+   * freshness check can never migrate, journal-switch, or quarantine the store. Null when there is
+   * no store, its schema is not this version, or the read fails.
+   *
+   * The fingerprint (change: add-incremental-early-cutoff) is one hash over the index's extracted
+   * structure: every indexed file by its fact digest (by its bytes when it has none), plus the
+   * relations a digest cannot vouch for — synthesized edges other than CHA dispatch, HTTP edges,
+   * edges of other kinds or to projected nodes — with lines left out, every class, every inheritance
+   * edge, and the stale region. Equal at two moments means every indexed file differs only in
+   * comments and layout from what the index held before, and no relation outside the digests moved.
+   */
+  static structureFingerprintAt(dbPath: string): string | null {
+    if (!existsSync(dbPath)) return null;
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+      if (row?.version !== SCHEMA_VERSION) return null;
+      return structureFingerprintOf(db);
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  /** {@link EdgeStore.getFileHashes} through a read-only connection; null when unreadable. */
+  static fileHashesAt(dbPath: string, paths: readonly string[]): Map<string, string> | null {
+    if (!existsSync(dbPath)) return null;
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db.prepare('SELECT version FROM schema_version LIMIT 1').get() as { version: number } | undefined;
+      if (row?.version !== SCHEMA_VERSION) return null;
+      return fileHashesOf(db, paths);
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
+  /**
+   * Does this file take part in any cross-file relation other than a plain call (change:
+   * add-incremental-early-cutoff)? True for an edge to or from another file that was synthesized
+   * (events, callbacks, messages, overrides, route handlers, literal reflection), crossed HTTP, has
+   * a kind other than `calls`, or touches a projected (contract/infrastructure) node (that one even
+   * within the file) — and for an inheritance edge between one of its classes and another file's. Those relations are derived by
+   * readers the fact digest cannot vouch for, and some copy another file's position (an override
+   * edge stores the overriding method's line), so the watcher never cuts off such a file.
+   *
+   * Two syntheses are plain calls for this purpose: CHA virtual dispatch (`cha-declared-type`,
+   * `cha-name-only`) is derived from the CALLER's own text and the callee's methods and class
+   * relationships, which the digest covers, and it stores the caller's own line. Calls into
+   * external placeholders are the file's own.
+   */
+  hasCrossFileRelations(filePath: string): boolean {
+    // Any edge to or from a projected (contract/infrastructure) node, even within the file: their
+    // addresses are repository-global, so such an edge can carry another file's line.
+    const projected = this.db.prepare(`
+      SELECT 1 FROM edges
+      WHERE (caller_file = ? OR callee_file = ?) AND ${TOUCHES_PROJECTED_NODE}
+      LIMIT 1
+    `).get(filePath, filePath);
+    if (projected !== undefined) return true;
+    const edge = this.db.prepare(`
+      SELECT 1 FROM edges
+      WHERE (caller_file = ? OR callee_file = ?)
+        AND caller_file IS NOT callee_file
+        AND substr(callee_id, 1, 10) != 'external::'
+        AND ((synthesized_by IS NOT NULL AND synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS}))
+             OR confidence = 'http_endpoint'
+             OR (confidence = 'synthesized' AND (synthesized_by IS NULL OR synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS})))
+             OR (kind IS NOT NULL AND kind != 'calls')
+             OR ${TOUCHES_PROJECTED_NODE})
+      LIMIT 1
+    `).get(filePath, filePath);
+    if (edge !== undefined) return true;
+    const prefix = `${filePath}::`;
+    const inheritance = this.db.prepare(`
+      SELECT 1 FROM inheritance_edges
+      WHERE (substr(parent_id, 1, ?) = ?) != (substr(child_id, 1, ?) = ?)
+        AND substr(parent_id, 1, 10) != 'external::' AND substr(child_id, 1, 10) != 'external::'
+      LIMIT 1
+    `).get(prefix.length, prefix, prefix.length, prefix);
+    return inheritance !== undefined;
+  }
+
+  /**
+   * Move this file's own records to new positions without touching what they say (change:
+   * add-incremental-early-cutoff). The early cutoff calls it when the file's facts are unchanged,
+   * so every relation stays exactly as the last build that had the whole context resolved it;
+   * only the spans and lines change:
+   *
+   *  - each node's byte span, from `spans` (every stored node of the file must be in it);
+   *  - the `line` of each edge whose caller is in this file. Lines are paired per (caller, callee
+   *    name) in source order: a comment or layout edit moves call sites but never reorders them.
+   *    `lines` holds the new distinct lines per `${callerId}\0${calleeName}`, from a fresh parse.
+   *    Only the keys the store holds are paired: a fresh build of the file alone may add edges a
+   *    full build does not keep (calls to a function parameter as `external::` leaves), and the
+   *    stored relations are the ones that stand.
+   *
+   * Returns false, writing nothing, when they do not line up exactly (a stored node or a stored
+   * call-site key missing from the fresh parse, a different number of sites for one key, or a site
+   * the fresh parse binds in-repo that the store does not): the caller then takes the full path.
+   * Run inside a transaction.
+   */
+  moveOwnPositions(
+    filePath: string,
+    spans: ReadonlyMap<string, { startIndex: number; endIndex: number }>,
+    lines: ReadonlyMap<string, readonly number[]>,
+    /** Fresh keys with an edge to an in-repo symbol; see below. */
+    boundKeys: ReadonlySet<string> = new Set(),
+  ): boolean {
+    const nodeIds = (this.db.prepare('SELECT id FROM nodes WHERE file_path = ? AND is_external = 0')
+      .all(filePath) as Array<{ id: string }>).map(r => r.id);
+    if (nodeIds.length !== spans.size || nodeIds.some(id => !spans.has(id))) return false;
+
+    const rows = this.db.prepare(
+      'SELECT rowid AS rid, caller_id, callee_id, callee_name, line FROM edges WHERE caller_file = ?',
+    ).all(filePath) as Array<{ rid: number; caller_id: string; callee_id: string; callee_name: string; line: number | null }>;
+    // A call site the fresh parse binds to an in-repo symbol must be bound in the store too.
+    // Otherwise resolution has changed since this file was last resolved — a removed or renamed
+    // definition made an ambiguous bare call unique, which no closure finds because the call had
+    // no edge — and only the full path re-resolves it.
+    const storedBound = new Set(rows
+      .filter(r => !r.callee_id.startsWith('external::'))
+      .map(r => `${r.caller_id}\0${r.callee_name}`));
+    for (const key of boundKeys) if (!storedBound.has(key)) return false;
+    const oldLines = new Map<string, number[]>();
+    for (const r of rows) {
+      if (r.line === null) continue;
+      const key = `${r.caller_id}\0${r.callee_name}`;
+      const list = oldLines.get(key) ?? [];
+      if (!list.includes(r.line)) list.push(r.line);
+      oldLines.set(key, list);
+    }
+    const remap = new Map<string, Map<number, number>>();
+    for (const [key, before] of oldLines) {
+      const after = lines.get(key);
+      if (!after || after.length !== before.length) return false;
+      before.sort((a, b) => a - b);
+      const sortedAfter = [...after].sort((a, b) => a - b);
+      remap.set(key, new Map(before.map((line, i) => [line, sortedAfter[i]])));
+    }
+
+    const setSpan = this.db.prepare('UPDATE nodes SET start_index = ?, end_index = ? WHERE id = ?');
+    for (const id of nodeIds) {
+      const span = spans.get(id)!;
+      setSpan.run(span.startIndex, span.endIndex, id);
+    }
+    // Two passes through negative lines, so no intermediate row collides with another's old line
+    // under the edge identity index.
+    const setLine = this.db.prepare('UPDATE edges SET line = ? WHERE rowid = ?');
+    const moved = rows.filter(r => r.line !== null).map(r => ({
+      rid: r.rid,
+      line: remap.get(`${r.caller_id}\0${r.callee_name}`)!.get(r.line!)!,
+    }));
+    for (const m of moved) setLine.run(-1 - m.rid, m.rid);
+    for (const m of moved) setLine.run(m.line, m.rid);
+    return true;
+  }
+
+  /** The indexed content hash of each of `paths` (absent when not indexed), in one statement per chunk. */
+  getFileHashes(paths: readonly string[]): Map<string, string> {
+    return fileHashesOf(this.db, paths);
+  }
+
   // ── Pass-1 fact memo (optimize-hash-keyed-analyze) ────────────────────────────
 
   /**
@@ -1974,6 +2237,69 @@ function rawToDecisionNode(r: RawDecision): DecisionNode {
  */
 const DECLARATION_EDGE_KIND_SQL = [...CONTRACT_EDGE_KINDS, 'deploys_symbol'].map(k => `'${k}'`).join(', ');
 /** An edge whose caller or callee is a projected declaration: not produced by a subset rebuild. */
+/** Indexed content hashes of `paths`, one statement per chunk. */
+function fileHashesOf(db: DatabaseSync, paths: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const chunk of chunkForSqlIn(paths)) {
+    if (chunk.length === 0) continue;
+    const rows = db.prepare(
+      `SELECT file_path, content_hash FROM file_hashes WHERE file_path IN (${chunk.map(() => '?').join(',')})`,
+    ).all(...chunk) as Array<{ file_path: string; content_hash: string }>;
+    for (const r of rows) out.set(r.file_path, r.content_hash);
+  }
+  return out;
+}
+
+/** See {@link EdgeStore.structureFingerprintAt}. Rows are streamed, never held; one read snapshot. */
+function structureFingerprintOf(db: DatabaseSync): string {
+  const h = createHash('sha256');
+  const feed = (table: string, sql: string, ...params: Array<string | number>): void => {
+    h.update(`\u0000${table}\u0000`);
+    for (const row of db.prepare(sql).iterate(...params)) h.update(`${JSON.stringify(Object.values(row as object))}\n`);
+  };
+  const hasDigests = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_fact_digests' LIMIT 1",
+  ).get() !== undefined;
+  // One snapshot for every table. A handle already inside a transaction has one.
+  let began = false;
+  try { db.exec('BEGIN'); began = true; } catch { /* already in a transaction */ }
+  try {
+    // Every indexed file by its fact digest, or by its bytes when it has none.
+    if (hasDigests) {
+      feed('files', `SELECT h.file_path, COALESCE(NULLIF(d.digest, ''), 'h:' || h.content_hash) FROM file_hashes h
+        LEFT JOIN file_fact_digests d ON d.file_path = h.file_path AND d.content_hash = h.content_hash
+          AND d.digest_version = ?
+        ORDER BY h.file_path`, FACT_DIGEST_VERSION);
+    } else {
+      feed('files', "SELECT file_path, 'h:' || content_hash FROM file_hashes ORDER BY file_path");
+    }
+    // The relations the digests cannot vouch for, as stored, lines left out: they are derived by
+    // raw-text readers (routes, contracts) or copy another file's position.
+    feed('relations', `SELECT caller_id, callee_id, callee_name, confidence, kind, call_type, synthesized_by,
+        arg_count, arg_count_lower_bound FROM edges
+      WHERE (synthesized_by IS NOT NULL AND synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS}))
+         OR confidence = 'http_endpoint'
+         OR (confidence = 'synthesized' AND (synthesized_by IS NULL OR synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS})))
+         OR (kind IS NOT NULL AND kind != 'calls')
+         OR caller_id IN (SELECT id FROM nodes WHERE language IN (${PROJECTED_LANGUAGE_SQL}))
+         OR callee_id IN (SELECT id FROM nodes WHERE language IN (${PROJECTED_LANGUAGE_SQL}))
+      ORDER BY caller_id, callee_id, callee_name, COALESCE(confidence, ''), COALESCE(kind, ''), COALESCE(call_type, ''),
+        COALESCE(synthesized_by, ''), COALESCE(arg_count, -1), COALESCE(arg_count_lower_bound, 0), COALESCE(line, -1)`);
+    feed('classes', 'SELECT * FROM classes ORDER BY id');
+    feed('inheritance', 'SELECT parent_id, child_id, kind FROM inheritance_edges ORDER BY parent_id, child_id, kind');
+    feed('stale', 'SELECT file_path FROM stale_files ORDER BY file_path');
+  } finally {
+    if (began) db.exec('COMMIT');
+  }
+  return h.digest('hex');
+}
+
+/**
+ * Synthesized edges that `hasCrossFileRelations` treats as plain calls: CHA virtual dispatch,
+ * derived from the caller's text plus the callee's digested facts, at the caller's line.
+ */
+const CUTOFF_SAFE_SYNTHESIS = `'cha-declared-type', 'cha-name-only'`;
+
 const TOUCHES_PROJECTED_NODE = `EXISTS (
   SELECT 1 FROM nodes n
    WHERE (n.id = edges.caller_id OR n.id = edges.callee_id)
