@@ -176,18 +176,30 @@ function fullBuildAt(root: string): number | undefined {
  */
 const MTIME_MARGIN_MS = 2_000;
 
-/** Whether `rel` was last written clearly before `at` (so a full build at `at` read it as it is now). */
-function unchangedSince(root: string, rel: string, at: number | undefined): boolean {
-  if (at === undefined) return false;
-  try { return statSync(join(root, rel)).mtimeMs + MTIME_MARGIN_MS < at; } catch { return false; }
+/** A repository-relative path (an absolute or `..` path from a supplied index is never opened). */
+function inRepo(rel: string): boolean {
+  return !!rel && !posix.isAbsolute(rel) && !/^[A-Za-z]:/.test(rel) && !rel.includes('\\') && !rel.split('/').includes('..');
 }
 
 /**
- * Whether the index's edge-store facts for `rel` describe its current text: written clearly before
- * the last full build, or (the watcher's case) its current hash is the one the store holds.
+ * Whether `rel` was last written before `at` (so a full build at `at` read it as it is now). A file
+ * time with no fraction of a second may be rounded (FAT, HFS+): then it must be clearly before.
  */
-function storeCurrent(root: string, rel: string, store: Pick<EdgeStore, 'getFileHash'>, builtAt: number | undefined): boolean {
-  if (unchangedSince(root, rel, builtAt)) return true;
+function unchangedSince(root: string, rel: string, at: number | undefined): boolean {
+  if (at === undefined || !inRepo(rel)) return false;
+  try {
+    const m = statSync(join(root, rel)).mtimeMs;
+    return m % 1000 !== 0 ? m < at : m + MTIME_MARGIN_MS < at;
+  } catch { return false; }
+}
+
+/**
+ * Whether the index's edge-store facts for `rel` describe its current text: its current hash is the
+ * one the store holds (a full build's, or the watcher's after it). Compared every time: a file edited
+ * while a long build ran has a time before the build's end, but not the bytes the build read.
+ */
+function storeCurrent(root: string, rel: string, store: Pick<EdgeStore, 'getFileHash'>): boolean {
+  if (!inRepo(rel)) return false;
   const indexed = store.getFileHash(rel);
   return !!indexed && currentHash(join(root, rel)) === indexed;
 }
@@ -235,8 +247,11 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     const current = currentHash(join(root, file));
     const state: StaleState | undefined = current === undefined ? 'unreadable' : current !== indexed ? 'changed' : store.isFileStale(file) ? 'region' : undefined;
     const { emittedText } = await import('./generated-file-guard.js');
+    // The edit of a file already briefed at its read gets the tests line only: a changed file has
+    // none (its tests are not assessed), and its stale line was stated at the read.
+    if (state && opts.only === 'tests') return [];
     const lines: FileBriefingLine[] = [];
-    if (state) lines.push({ kind: 'stale', text: STALE_TEXT[state](emittedText(file)) });
+    if (state) lines.push({ kind: 'stale', text: STALE_TEXT[state](safeName(file, emittedText) ?? 'This file') });
     const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest);
     const built = state ? undefined : fullBuildAt(root);
     const tests = opts.only === 'tests';
@@ -244,7 +259,7 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     if (callers?.length) {
       // A caller file that changed since the index was built may no longer call (or call more).
       const files = [...new Set(callers.flatMap(c => [...c.callers.values()]))];
-      const changed = files.length > MAX_CALLER_FILES_CHECKED ? files.length : files.filter(f => !storeCurrent(root, f, store, built)).length;
+      const changed = files.length > MAX_CALLER_FILES_CHECKED ? files.length : files.filter(f => !storeCurrent(root, f, store)).length;
       if (changed) {
         lines.push({ kind: 'callers', text: files.length > MAX_CALLER_FILES_CHECKED
           ? `Callers in other files are not assessed: ${files.length} caller files, past the ${MAX_CALLER_FILES_CHECKED} checked for changes.`
@@ -261,7 +276,7 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
       const routes = !tests && inventoryCurrent(root, built) ? await fileRoutes(root, file) : [];
       const wantTests = moment === 'before-edit' && !isTestFile(file) && own.length > 0;
       if (routes.length && covered) {
-        const line = routesLine(routes, store, emittedText, f => storeCurrent(root, f, store, built));
+        const line = routesLine(routes, store, emittedText, f => storeCurrent(root, f, store));
         if (line) lines.push(line);
       }
       if (callers) {
@@ -274,7 +289,7 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
       }
       const notAssessed = [routes.length && !covered ? 'routes' : '', wantTests && !covered ? 'tests' : ''].filter(Boolean);
       if (notAssessed.length) {
-        lines.push({ kind: 'not-assessed', text: `Its ${notAssessed.join(' and ')} are not assessed: it may have changed after the last full index build (\`openlore analyze --force\` records it).` });
+        lines.push({ kind: 'not-assessed', text: `Its ${notAssessed.join(' and ')} are not assessed: it may have changed after the last full index build (\`openlore analyze --reanalyze\` records it).` });
       }
     }
     return lines.slice(0, MAX_BRIEFING_LINES).map(l => ({ ...l, text: capLine(l.text) }));
@@ -569,7 +584,7 @@ function packagesLine(root: string, file: string, symbols: readonly SymbolCaller
  * said only when every symbol was classified completely and no test file the index knows changed
  * after the last full build (`builtAt`); otherwise the line says what was not assessed.
  */
-async function testsLine(root: string, file: string, builtAt: number, store: Pick<EdgeStore, 'getFileHash'>, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
+async function testsLine(root: string, file: string, builtAt: number, store: Pick<EdgeStore, 'getFileHash' | 'getCallersForIds'>, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
   const { readCachedContext } = await import('./mcp-handlers/utils.js');
   const ctx = await readCachedContext(root).catch(() => null);
   const cg = ctx?.callGraph;
@@ -592,6 +607,9 @@ async function testsLine(root: string, file: string, builtAt: number, store: Pic
   ])];
   if (testFiles.some(t => !unchangedSince(root, t, builtAt))) gaps.add('a test file may have changed after the last full index build');
   const linked = new Set<string>();
+  // A test that imports the symbols through a barrel or re-export is not linked to them; when the
+  // index shows such a re-export, "none" is not said.
+  if (store.getCallersForIds(seeds.map(n => n.id)).some(e => e.confidence === 're_export')) gaps.add('its symbols are re-exported, and a test through the re-export is not linked');
   for (const seed of assessed) {
     const ev = await symbolTestEvidence(root, cg, seed, cache);
     for (const r of ev.relationships) {
@@ -604,7 +622,7 @@ async function testsLine(root: string, file: string, builtAt: number, store: Pic
   }
   // A linked test whose text is not the one the index read (a copied index, an edit the watcher
   // took into the edge store only) may link otherwise than the index says.
-  if ([...linked].some(t => { const h = store.getFileHash(t); return !!h && h !== currentHash(join(root, t)); })) gaps.add('a linked test file differs from the indexed one');
+  if ([...linked].some(t => { const h = store.getFileHash(t); return !inRepo(t) || (!!h && h !== currentHash(join(root, t))); })) gaps.add('a linked test file differs from the indexed one');
   const gap = [...gaps][0];
   if (asserting.size) {
     const files = [...asserting].sort(cmp);
@@ -623,5 +641,5 @@ async function testsLine(root: string, file: string, builtAt: number, store: Pic
   }
   if (gap) return { kind: 'tests', text: `Asserting tests are not assessed for it: ${gap}.` };
   // Exact about the index: a test file the last full build did not see is not in it.
-  return { kind: 'tests', text: `No test the index knows asserts on its symbols (${plural(seeds.length, 'symbol')} checked). Proof: test evidence from the index.` };
+  return { kind: 'tests', text: `No test the index links asserts on its symbols (${plural(seeds.length, 'symbol')} checked; a test importing them through a re-export is not linked). Proof: test evidence from the index.` };
 }

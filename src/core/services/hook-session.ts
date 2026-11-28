@@ -26,7 +26,7 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim)$/;
 
 /**
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a
@@ -590,7 +590,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
 }
 
 /** How long a hook waits for a sibling's write of the same session record (the write takes a few ms). */
-const RECORD_LOCK_WAIT_MS = 250;
+const RECORD_LOCK_WAIT_MS = 1_000;
 /** A lock this old is a dead writer's (a write holds it for a few ms; a hook killed mid-write leaves it). */
 const RECORD_LOCK_STALE_MS = 2_000;
 
@@ -621,6 +621,36 @@ async function takeRecordLock(path: string): Promise<() => void> {
       await new Promise(r => setTimeout(r, 5)); // a few ms: the holder's write is that short
     }
   }
+}
+
+/** A claim older than this is a dead hook's (a first touch finishes within its 3 s limit). */
+const CLAIM_STALE_MS = 10_000;
+
+/**
+ * Claim the first touch of `file` in this session, so one of several parallel reads of it (a batch
+ * that reads one file in chunks) states the briefing: an exclusive-create file beside the record.
+ * Returns the release, or undefined when another hook holds a live claim (it states the briefing).
+ * Where no claim can be made (a symlinked record folder, an unwritable one) the touch goes ahead.
+ */
+export function claimFirstTouch(root: string, sessionId: string, file: string): (() => void) | undefined {
+  if (!recordDirIsPlain(root)) return () => undefined;
+  const id = deliveredPath(root, sessionId).slice(-29, -5);
+  const path = join(deliveredDir(root), `.${id}.${createHash('sha256').update(file).digest('hex').slice(0, 16)}.claim`);
+  try { mkdirSync(deliveredDir(root), { recursive: true }); } catch { return () => undefined; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      closeSync(openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
+      const mine = statSync(path).mtimeMs;
+      return () => { try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ } };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+      try {
+        if (Date.now() - lstatSync(path).mtimeMs <= CLAIM_STALE_MS) return undefined;
+        unlinkSync(path);
+      } catch { /* raced: try once more */ }
+    }
+  }
+  return undefined;
 }
 
 /** Pushed and used lines of one moment and kind (change: add-pushed-evidence-yield). */

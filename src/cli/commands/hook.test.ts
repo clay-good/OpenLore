@@ -26,7 +26,7 @@ vi.mock('../../core/services/file-briefing.js', async (importOriginal) => {
 });
 
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
-import { deliveredPath, markBriefed, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
+import { deliveredPath, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
 import { buildBriefingFixture, removeFixture } from '../../core/services/file-briefing-fixture.js';
 
 const dirs: string[] = [];
@@ -1037,17 +1037,17 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect(Object.values(readSession(root, sid).pushed ?? {}).find(l => l.files.includes('src/a.ts'))?.usedAt).toBeUndefined();
   });
 
-  it('a parallel read of the same file that finished first means this one prints nothing', async () => {
+  it('parallel reads of one file (a batch reading it in chunks): exactly one states the briefing', async () => {
     const sid = session();
-    briefing.delayMs = 300;
+    briefing.delayMs = 200;
     try {
-      const slow = runHook('after-read', read('src/config.ts', sid));
-      await new Promise(r => setTimeout(r, 50));
-      const rec = readSession(root, sid);
-      markBriefed(rec, 'src/config.ts'); // the sibling's write, while this read renders
-      await writeSession(root, sid, rec);
-      expect((await slow).stdout).toBe('');
+      const outs = await Promise.all([1, 2, 3].map(() => runHook('after-read', read('src/config.ts', sid))));
+      expect(outs.filter(o => o.stdout).length).toBe(1);
     } finally { briefing.delayMs = 0; }
+    expect(readSession(root, sid).briefed).toEqual(['src/config.ts']);
+    expect(Object.values(readSession(root, sid).pushed ?? {}).filter(l => l.moment === 'after-read')).toHaveLength(1);
+    // The claim is released: a later session briefs again.
+    expect(context((await runHook('after-read', read('src/config.ts', session()))).stdout)?.additionalContext).toContain('Callers in other files');
   });
 
   it('briefing lines at before-edit are not counted or recorded as findings', async () => {

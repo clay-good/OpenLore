@@ -154,7 +154,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
   it('at before-edit only: the asserting test file, or that none asserts', async () => {
     expect(line(await renderFileBriefing(root, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts. Proof: asserts-on test evidence.');
     expect(kinds(await renderFileBriefing(root, 'src/config.ts', 'after-read'))).not.toContain('tests');
-    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('No test the index knows asserts on its symbols (1 symbol checked). Proof: test evidence from the index.');
+    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('No test the index links asserts on its symbols (1 symbol checked; a test importing them through a re-export is not linked). Proof: test evidence from the index.');
   });
 
   it('a file with nothing to say returns nothing', async () => {
@@ -246,11 +246,11 @@ describe('round 1 review: exact or not assessed', () => {
     for (const f of ['src/server.ts', 'src/config.ts']) utimesSync(join(r, f), later, later); // same bytes, newer time (a watcher-era write)
     const server = await renderFileBriefing(r, 'src/server.ts', 'after-read');
     expect(kinds(server)).not.toContain('routes');
-    expect(line(server, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
+    expect(line(server, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --reanalyze` records it).');
     const config = await renderFileBriefing(r, 'src/config.ts', 'before-edit');
     expect(kinds(config)).toContain('callers');
     expect(kinds(config)).not.toContain('tests');
-    expect(line(config, 'not-assessed')).toBe('Its tests are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
+    expect(line(config, 'not-assessed')).toBe('Its tests are not assessed: it may have changed after the last full index build (`openlore analyze --reanalyze` records it).');
   }, 120_000);
 
   it('a test file written after the last full build: "none asserts" is not claimed, a listed file says more may exist', async () => {
@@ -347,7 +347,7 @@ describe('review round 2: only a full build stamps routes and tests', () => {
     const lines = await renderFileBriefing(r, 'src/server.ts', 'after-read');
     expect(kinds(lines)).not.toContain('stale');
     expect(kinds(lines)).not.toContain('routes');
-    expect(line(lines, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
+    expect(line(lines, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --reanalyze` records it).');
   }, 120_000);
 
   it('a route inventory older than the last full build (that build found no route) is not read', async () => {
@@ -448,5 +448,37 @@ describe('review round 3: what the index can vouch for, and what each exclusion 
     expect(text.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(text).not.toContain('…');
     expect(text).toMatch(/^Tests that assert on its symbols: .*\(more may exist(: a test file may have changed after the last full index build)?\)\. Proof: asserts-on test evidence\.$/);
+  }, 120_000);
+});
+
+describe('review round 4', () => {
+  it('a test that imports through a barrel is not linked: "none" says so; a non-test re-export makes it not assessed', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/x.ts'), 'export function foo(n: number): number {\n  return n + 1;\n}\n');
+    writeFileSync(join(r, 'src/barrel.ts'), "export * from './x.js';\n");
+    writeFileSync(join(r, 'src/x-barrel.test.ts'), "import { expect, it } from 'vitest';\nimport { foo } from './barrel.js';\nit('adds', () => { expect(foo(1)).toBe(2); });\n");
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/x.ts', 'before-edit'), 'tests')).toBe('No test the index links asserts on its symbols (1 symbol checked; a test importing them through a re-export is not linked). Proof: test evidence from the index.');
+    writeFileSync(join(r, 'src/uses-barrel.ts'), "import { foo } from './barrel.js';\nexport function viaBarrel(): number { return foo(2); }\n");
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/x.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: its symbols are re-exported, and a test through the re-export is not linked.');
+  }, 120_000);
+
+  it('a caller file edited while a long build ran (its time before the build ended) is caught by its bytes', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/c.ts'), 'export function runC(): string {\n  return "no call";\n}\n');
+    const during = new Date(Date.now() - 5 * 60_000);
+    utimesSync(join(r, 'src/c.ts'), during, during);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toBe('Callers in other files are not assessed: 1 caller file changed since the index was built (`openlore analyze`).');
+  }, 120_000);
+
+  it('the tests-only pass at an edit says nothing for a changed file; a path that is not a safe name is not printed', async () => {
+    const r = await fixture();
+    appendFileSync(join(r, 'src/lonely.ts'), '// edited\n');
+    expect(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit', { only: 'tests' })).toEqual([]);
+    writeFileSync(join(r, 'src/odd name.ts'), 'export function odd(): number { return 1; }\n');
+    await reindex(r);
+    appendFileSync(join(r, 'src/odd name.ts'), '// edited\n');
+    expect((await renderFileBriefing(r, 'src/odd name.ts', 'after-read'))[0]?.text).toBe('This file changed since the index was built, so its callers, contracts and tests are not shown; run `openlore analyze` to index it.');
   }, 120_000);
 });

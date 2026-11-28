@@ -40,7 +40,7 @@ import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, armWait, findingIdentity, markBriefed, markFixed, markOpen, markPushed, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, armWait, claimFirstTouch, findingIdentity, markBriefed, markFixed, markOpen, markPushed, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, repoPath, type HookMoment };
 
@@ -809,23 +809,34 @@ async function afterRead(root: string, sessionId: string | undefined, files: rea
     if (used) await writeSession(root, sessionId, session);
     return silent;
   }
-  session.startedAt ??= new Date().toISOString();
-  const items = await withinMs<HookItem[] | undefined | 'timeout'>(withLoggerOptions({ quiet: true }, () => briefingItems(root, file, 'after-read', session)).catch((e: unknown) => {
-    report.outcome = 'error';
-    report.reason = errorReason(e);
-    return undefined;
-  }), timeoutMs, 'timeout' as const);
-  // Briefed once, shown or not: a briefing that did not finish is not tried on every later read.
-  // One that could not read the index (none yet, not ready, an error) is tried at the next read.
-  if (items !== undefined) markBriefed(session, file);
-  if (items === 'timeout') report.outcome = 'overrun';
-  // A parallel read of the same file (one batch) that finished first has stated it: not twice.
-  const sibling = wasBriefed(readSession(root, sessionId), file);
-  const { text, shown } = items === 'timeout' || items === undefined || sibling ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
-  // Briefing lines are facts, not findings: the run reports no finding shown.
-  if (text) recordPushed(session, 'after-read', shown, files);
-  await writeSession(root, sessionId, session);
-  return text ? { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: HOOK_EVENT['after-read'], additionalContext: text } }), exitCode: 0 } : silent;
+  // One of several parallel reads of the file (a batch reading it in chunks) states the briefing:
+  // the one that holds the claim. A read that finds a live claim, or (once it holds the claim) finds
+  // the file briefed by a sibling that finished first, says nothing.
+  const release = claimFirstTouch(root, sessionId, file);
+  if (!release || wasBriefed(readSession(root, sessionId), file)) {
+    release?.();
+    if (used) await writeSession(root, sessionId, session);
+    return silent;
+  }
+  try {
+    session.startedAt ??= new Date().toISOString();
+    const items = await withinMs<HookItem[] | undefined | 'timeout'>(withLoggerOptions({ quiet: true }, () => briefingItems(root, file, 'after-read', session)).catch((e: unknown) => {
+      report.outcome = 'error';
+      report.reason = errorReason(e);
+      return undefined;
+    }), timeoutMs, 'timeout' as const);
+    // Briefed once, shown or not: a briefing that did not finish is not tried on every later read.
+    // One that could not read the index (none yet, not ready, an error) is tried at the next read.
+    if (items !== undefined) markBriefed(session, file);
+    if (items === 'timeout') report.outcome = 'overrun';
+    const { text, shown } = items === 'timeout' || items === undefined ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
+    // Briefing lines are facts, not findings: the run reports no finding shown.
+    if (text) recordPushed(session, 'after-read', shown, files);
+    await writeSession(root, sessionId, session);
+    return text ? { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: HOOK_EVENT['after-read'], additionalContext: text } }), exitCode: 0 } : silent;
+  } finally {
+    release();
+  }
 }
 
 /**

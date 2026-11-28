@@ -499,15 +499,15 @@ describe('the record lock is bounded (review round 3)', () => {
     expect(existsSync(lockOf(root, 's1'))).toBe(false);
   });
 
-  it('a live lock is waited for at most 250 ms, then the write goes ahead', async () => {
+  it('a live lock is waited for at most 1 s, then the write goes ahead', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a']));
     writeFileSync(lockOf(root, 's1'), '');
     const t = Date.now();
     await writeSession(root, 's1', rec(['b']));
     const ms = Date.now() - t;
-    expect(ms).toBeGreaterThanOrEqual(240);
-    expect(ms).toBeLessThan(1_000);
+    expect(ms).toBeGreaterThanOrEqual(950);
+    expect(ms).toBeLessThan(2_000);
     expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
     // Not ours: the other holder's lock stays.
     expect(existsSync(lockOf(root, 's1'))).toBe(true);
