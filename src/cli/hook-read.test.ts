@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { buildBriefingFixture } from '../core/services/file-briefing-fixture.js';
+import { buildBriefingFixture, removeFixture } from '../core/services/file-briefing-fixture.js';
 import { markBriefed, markPushed, readSession, writeSession } from '../core/services/hook-session.js';
 import { hookRunsPath } from '../core/services/hook-health.js';
 
@@ -37,7 +37,7 @@ beforeAll(async () => {
   ].join('\n'));
 }, 120_000);
 afterAll(() => {
-  for (const d of [root, probe && join(probe, '..')]) if (d) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (const d of [root, probe && join(probe, '..')]) if (d) removeFixture(d);
 });
 const cliLoaded = () => existsSync(marker);
 
@@ -109,7 +109,7 @@ describe('hook-read fast entry', () => {
       expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
       expect(cliLoaded()).toBe(false);
     } finally {
-      rmSync(bare, { recursive: true, force: true });
+      removeFixture(bare);
     }
   }, 60_000);
 

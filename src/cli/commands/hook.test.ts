@@ -26,8 +26,8 @@ vi.mock('../../core/services/file-briefing.js', async (importOriginal) => {
 });
 
 import { runHook, parseHookPayload, repoPath, renderReceipt, hasProof } from './hook.js';
-import { deliveredPath, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
-import { buildBriefingFixture } from '../../core/services/file-briefing-fixture.js';
+import { deliveredPath, markBriefed, markPushed, readSession, writeSession } from '../../core/services/hook-session.js';
+import { buildBriefingFixture, removeFixture } from '../../core/services/file-briefing-fixture.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
@@ -888,7 +888,7 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     root = realpathSync(mkdtempSync(join(tmpdir(), 'olhookread-')));
     await buildBriefingFixture(root);
   }, 120_000);
-  afterAll(() => { if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  afterAll(() => { if (root) removeFixture(root); });
 
   it('the first read prints the briefing as additionalContext; the second prints nothing and computes nothing', async () => {
     const sid = session();
@@ -897,7 +897,7 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect(first?.hookEventName).toBe('PostToolUse');
     expect(first?.additionalContext).toBe([
       '[openlore after-read]',
-      '- Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.',
+      '- Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; a lower bound (tests and unresolved calls not counted).',
     ].join('\n'));
     expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
     expect(briefing.calls - before).toBe(1);
@@ -952,10 +952,12 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     // Facts, not findings: no finding id, and the run reports no finding shown.
     expect(ctx?.additionalContext).not.toMatch(/\[f:[0-9a-f]{8}\]/);
     expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
-    // A file already read is not briefed again at its edit.
+    // A file already read gets, at its first edit, only the edit moment's tests line; then nothing.
     const sid2 = session();
-    await runHook('after-read', read('src/lonely.ts', sid2));
-    expect((await runHook('before-edit', edit('src/lonely.ts', sid2))).stdout).toBe('');
+    await runHook('after-read', read('src/config.ts', sid2));
+    const atEdit = context((await runHook('before-edit', edit('src/config.ts', sid2))).stdout)?.additionalContext ?? '';
+    expect(atEdit).toBe('[openlore before-edit]\n- Tests that assert on its symbols: src/config.test.ts. Proof: asserts-on test evidence.');
+    expect((await runHook('before-edit', edit('src/config.ts', sid2))).stdout).toBe('');
   });
 
   // Task 2.5.
@@ -1021,5 +1023,39 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect([...(readSession(root, sid).briefed ?? [])].sort()).toEqual([...files].sort());
     // config.ts and util.ts each push a callers line; util.ts also a packages line.
     expect(Object.values(readSession(root, sid).pushed ?? {}).filter(l => l.moment === 'after-read')).toHaveLength(3);
+  });
+
+  // Review round 3.
+  it('a read follows only lines pushed before it began (a sibling read\'s new line is not followed)', async () => {
+    const sid = session();
+    await runHook('after-read', read('src/lonely.ts', sid));
+    const rec = readSession(root, sid);
+    // A line a parallel read pushed after this read began.
+    markPushed(rec, 'after-read', 'first-touch-callers', { files: ['src/a.ts'] }, new Date(Date.now() + 60_000));
+    await writeSession(root, sid, rec);
+    await runHook('after-read', read('src/a.ts', sid));
+    expect(Object.values(readSession(root, sid).pushed ?? {}).find(l => l.files.includes('src/a.ts'))?.usedAt).toBeUndefined();
+  });
+
+  it('a parallel read of the same file that finished first means this one prints nothing', async () => {
+    const sid = session();
+    briefing.delayMs = 300;
+    try {
+      const slow = runHook('after-read', read('src/config.ts', sid));
+      await new Promise(r => setTimeout(r, 50));
+      const rec = readSession(root, sid);
+      markBriefed(rec, 'src/config.ts'); // the sibling's write, while this read renders
+      await writeSession(root, sid, rec);
+      expect((await slow).stdout).toBe('');
+    } finally { briefing.delayMs = 0; }
+  });
+
+  it('briefing lines at before-edit are not counted or recorded as findings', async () => {
+    const sid = session();
+    let report: { shown: number } | undefined;
+    const out = context((await runHook('before-edit', edit('src/config.ts', sid), { onRun: r => { report = r; } })).stdout);
+    expect(out?.additionalContext).toContain('Callers in other files');
+    expect(report?.shown).toBe(0);
+    expect(readSession(root, sid).findings).toEqual({});
   });
 });

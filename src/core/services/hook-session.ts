@@ -6,8 +6,8 @@
  * already been told, and the commit it started from.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, unlinkSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 
@@ -26,7 +26,7 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock(?:\.gate(?:\..+\.candidate)?)?)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock)$/;
 
 /**
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a
@@ -113,6 +113,8 @@ export interface SessionRecord {
   startedAt?: string;
   /** Root-relative files given their first-touch briefing this session, oldest first. */
   briefed?: string[];
+  /** Files whose asserting-tests line (the edit moment's own line) was stated this session. */
+  testsStated?: string[];
 }
 
 /** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
@@ -131,21 +133,26 @@ export function wasBriefed(rec: SessionRecord, file: string): boolean {
   return rec.briefed?.includes(file) === true;
 }
 
-/** Record that `file` had its first-touch briefing (shown or empty). */
-export function markBriefed(rec: SessionRecord, file: string): void {
-  rec.briefed ??= [];
-  if (!rec.briefed.includes(file)) rec.briefed.push(file);
+/** Record that `file` had its first-touch briefing (shown or empty); `tests`: its edit-moment tests line too. */
+export function markBriefed(rec: SessionRecord, file: string, part: 'briefing' | 'tests' = 'briefing'): void {
+  const list = part === 'tests' ? (rec.testsStated ??= []) : (rec.briefed ??= []);
+  if (!list.includes(file)) list.push(file);
+}
+
+/** Whether the edit-moment tests line for `file` was stated this session. */
+export function testsStated(rec: SessionRecord, file: string): boolean {
+  return rec.testsStated?.includes(file) === true;
 }
 
 /**
- * A small regular file's text, or undefined: a symlink (the last component), a FIFO, a device, or a
- * file over `maxBytes` is not read. Hooks run on every read, in repositories that may be hostile:
+ * A small regular file's text, or undefined: a FIFO, a device, a file over `maxBytes`, or (unless
+ * `followLink`) a symlink as the last component is not read. Hooks run on every read, in repositories that may be hostile:
  * a committed `config.json -> /dev/zero` must not hang one.
  */
-export function readSmallRegularFile(path: string, maxBytes: number): string | undefined {
+export function readSmallRegularFile(path: string, maxBytes: number, opts: { followLink?: boolean } = {}): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (opts.followLink ? 0 : (fsConstants.O_NOFOLLOW ?? 0)));
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return undefined;
     const buf = Buffer.alloc(st.size);
@@ -169,7 +176,9 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 /** Whether `hooks.<moment>` is turned off in `.openlore/config.json` (an unreadable config is "on"). */
 export function momentDisabled(root: string, moment: string): boolean {
   try {
-    const text = readSmallRegularFile(join(root, OPENLORE_DIR, 'config.json'), MAX_CONFIG_BYTES);
+    // A config may be a link (a shared or managed config, as every other reader allows); the
+    // regular-file and size checks still refuse a FIFO or a device it points to.
+    const text = readSmallRegularFile(join(root, OPENLORE_DIR, 'config.json'), MAX_CONFIG_BYTES, { followLink: true });
     if (text === undefined) return false;
     const cfg = JSON.parse(text) as { hooks?: Record<string, unknown> };
     return cfg?.hooks?.[moment] === false;
@@ -464,6 +473,7 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
     const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
     const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
     const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
+    const tested = Array.isArray(v) ? [] : briefedList((v as { testsStated?: unknown }).testsStated);
     return {
       keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
       findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
@@ -471,6 +481,7 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
       ...(Object.keys(pushed).length ? { pushed } : {}),
       ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
       ...(briefed.length ? { briefed } : {}),
+      ...(tested.length ? { testsStated: tested } : {}),
     };
   } catch {
     return { keys: new Set(), findings: {} };
@@ -532,12 +543,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // The harness runs hooks in parallel (a batch of reads): the read-merge-write is serialized per
   // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
   // the wait it writes anyway (best-effort dedupe, as before).
-  let release: (() => Promise<void>) | undefined;
-  try {
-    const { acquireLockAt, isLockHeld } = await import('../runtime/advisory-lock.js');
-    const lock = await acquireLockAt(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`, { maxWaitMs: RECORD_LOCK_WAIT_MS, bestEffortAfterMaxWait: true });
-    if (!isLockHeld(lock)) release = lock.release;
-  } catch { /* unlocked */ }
+  const release = await takeRecordLock(join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
   try {
     const now = readSession(root, sessionId);
     const keys = [...new Set([...now.keys, ...rec.keys])].slice(-MAX_DELIVERED);
@@ -564,11 +570,13 @@ export async function writeSession(root: string, sessionId: string | undefined, 
     const pushedKept = Object.entries(pushed).slice(-MAX_PUSHED);
     // Briefed files: the union, in first-briefed order (the older record's first).
     const briefed = [...new Set([...(now.briefed ?? []), ...(rec.briefed ?? [])])].slice(-MAX_BRIEFED);
+    const tested = [...new Set([...(now.testsStated ?? []), ...(rec.testsStated ?? [])])].slice(-MAX_BRIEFED);
     await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
       startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept),
       ...(pushedKept.length ? { pushed: Object.fromEntries(pushedKept) } : {}),
       startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
       ...(briefed.length ? { briefed } : {}),
+      ...(tested.length ? { testsStated: tested } : {}),
     }));
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {
@@ -577,12 +585,43 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
     }
   } catch { /* dedupe is best-effort: at worst a fact is said twice */ } finally {
-    await release?.().catch(() => undefined);
+    release();
   }
 }
 
-/** How long a hook waits for a sibling's write of the same session record. */
-const RECORD_LOCK_WAIT_MS = 1_000;
+/** How long a hook waits for a sibling's write of the same session record (the write takes a few ms). */
+const RECORD_LOCK_WAIT_MS = 250;
+/** A lock this old is a dead writer's (a write holds it for a few ms; a hook killed mid-write leaves it). */
+const RECORD_LOCK_STALE_MS = 2_000;
+
+/**
+ * Take the record's lock: an exclusive-create file, waited for at most {@link RECORD_LOCK_WAIT_MS},
+ * taken over when older than {@link RECORD_LOCK_STALE_MS}. Past the wait the write goes ahead
+ * unlocked (best-effort, as before). No fsync and no namespace gate, so a hook never waits past the
+ * bound. Returns the release.
+ */
+async function takeRecordLock(path: string): Promise<() => void> {
+  const deadline = Date.now() + RECORD_LOCK_WAIT_MS;
+  try { mkdirSync(dirname(path), { recursive: true }); } catch { return () => undefined; }
+  for (;;) {
+    try {
+      const fd = openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+      closeSync(fd);
+      const mine = statSync(path).mtimeMs;
+      return () => {
+        // Only our own lock: one a waiter took over as stale is not removed.
+        try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ }
+      };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+      try {
+        if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { unlinkSync(path); continue; }
+      } catch { continue; }
+      if (Date.now() >= deadline) return () => undefined;
+      await new Promise(r => setTimeout(r, 5)); // a few ms: the holder's write is that short
+    }
+  }
+}
 
 /** Pushed and used lines of one moment and kind (change: add-pushed-evidence-yield). */
 export interface EvidenceYield { moment: LoopMoment; kind: PushedKind; pushed: number; used: number }

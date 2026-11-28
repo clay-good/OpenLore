@@ -9,7 +9,7 @@
  * | `packages/lib/src/util.ts`  | `shared`, used from the `packages/app` package               |
  * | `src/lonely.ts`             | nothing: no caller, no anchor, no route                      |
  */
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileGitSync } from '../../utils/git-exec.js';
 
@@ -132,4 +132,15 @@ export async function buildBriefingFixture(dir: string): Promise<void> {
   execFileGitSync('git', ['add', '-A'], { cwd: dir, env: GIT_ENV });
   execFileGitSync('git', ['commit', '-qm', 'fixture'], { cwd: dir, env: GIT_ENV });
   await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: dir }));
+}
+
+/**
+ * Remove a fixture, tolerating a handle Windows will not let go of yet: the index's call-graph.db
+ * (and its -wal/-shm) clears a beat after the store closes, and Windows refuses to delete a folder
+ * with an open handle (EPERM). Deletion is not under test, so it is retried, then left to the OS.
+ */
+export function removeFixture(dir: string): void {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); return; } catch { /* handle still open */ }
+  }
 }

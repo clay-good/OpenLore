@@ -161,4 +161,19 @@ describe.skipIf(process.platform === 'win32')('a hostile repository cannot redir
       rmSync(outside, { recursive: true, force: true });
     }
   });
+
+  it('a committed FIFO at hook-runs.jsonl is not written or waited on', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = mkdtempSync(join(tmpdir(), 'olhealth-fifo-'));
+    try {
+      mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+      execFileSync('mkfifo', [hookRunsPath(root)], { windowsHide: true });
+      const t = Date.now();
+      await recordHookRun(root, { moment: 'after-read', ms: 1, outcome: 'ok', shown: 0 });
+      expect(Date.now() - t).toBeLessThan(1_000);
+      expect(statSync(hookRunsPath(root)).isFIFO()).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

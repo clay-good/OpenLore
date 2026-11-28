@@ -14,6 +14,8 @@
       previous session), which needs `add-session-catch-up-briefing`; listed in ROADMAP "Not doing".
 - [x] 1.2 Leave out facts that the session ledger's served set already holds. Test:
       `src/core/services/file-briefing.test.ts`. Done when a symbol `orient` served is not listed again.
+      Built: the served set is the worktree's lease tokens since the session's record started (its
+      first prompt), matched by span; `hook.test.ts` issues a token and reads through the hook.
 - [x] 1.3 When the file's hash differs from the index, say so in line 1 and keep only lines 2 and 3.
       Test: same file. Done when an edited fixture file gets the stale line and no caller line.
       Built: keeps only line 2. Line 3 is left out too: a route registered in the file and the
@@ -38,6 +40,8 @@
       briefed, inside each moment's budget (`BUDGET_CHARS`, `TIMEOUT_MS`). Test:
       `src/cli/commands/hook.test.ts`. Done when the first read prints the briefing as
       `additionalContext`, the second read prints nothing, and a timeout prints nothing.
+      Built: Claude Code makes the agent read an existing file before it edits it, so the edit of a
+      file already briefed at its read gets the edit moment's own line (asserting tests) once.
 - [x] 2.3 Wire `PostToolUse` with matcher `Read` in `MANAGED_HOOKS`
       (`src/cli/install/adapters/claude-code.ts`), per repository only. Test:
       `src/cli/install/install.test.ts`. Done when install adds the group, uninstall removes it,

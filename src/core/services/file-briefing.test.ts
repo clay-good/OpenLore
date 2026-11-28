@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appendFileSync, chmodSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBriefingFixture } from './file-briefing-fixture.js';
+import { BRIEFING_FIXTURE, buildBriefingFixture, removeFixture } from './file-briefing-fixture.js';
 import { renderFileBriefing as render, MAX_BRIEFING_LINES, MAX_LINE_CHARS, type FileBriefingLine } from './file-briefing.js';
 import { handleRecordDecision } from './mcp-handlers/decisions.js';
 import { handleRemember } from './mcp-handlers/memory.js';
@@ -21,7 +21,7 @@ async function fixture(): Promise<string> {
   await buildBriefingFixture(root);
   return root;
 }
-afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterAll(() => { for (const d of dirs) removeFixture(d); });
 
 /** The briefing of an indexed repository (undefined only when the index cannot be read). */
 async function renderFileBriefing(...a: Parameters<typeof render>): Promise<FileBriefingLine[]> {
@@ -78,7 +78,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
   it('states the callers in other files exactly: functions, files, and up to two caller files', async () => {
     const lines = await renderFileBriefing(root, 'src/config.ts', 'after-read');
     // runA, runA2 (src/a.ts), runB (src/b.ts), runC (src/c.ts); the test file and the same-file helper are not counted.
-    expect(line(lines, 'callers')).toBe('Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.');
+    expect(line(lines, 'callers')).toBe('Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; a lower bound (tests and unresolved calls not counted).');
     expect(line(lines, 'callers')).not.toContain('helper');
     expect(lines.find(l => l.kind === 'callers')?.pushed).toEqual({
       kind: 'first-touch-callers', files: ['src/a.ts', 'src/b.ts'],
@@ -144,7 +144,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
 
   it('states a symbol used from another package', async () => {
     const lines = await renderFileBriefing(root, 'packages/lib/src/util.ts', 'after-read');
-    expect(line(lines, 'packages')).toBe('Used from other packages: shared: 1 file in 1 package (packages/app). Proof: resolved call edges; test files and calls outside named functions not counted. A package is the nearest package.json.');
+    expect(line(lines, 'packages')).toBe('Used from other packages: shared: 1 file in 1 package (packages/app). Proof: resolved call edges; a lower bound (tests and unresolved calls not counted). A package is the nearest package.json.');
   });
 
   it('a caller in the same package is not a package line', async () => {
@@ -154,7 +154,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
   it('at before-edit only: the asserting test file, or that none asserts', async () => {
     expect(line(await renderFileBriefing(root, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts. Proof: asserts-on test evidence.');
     expect(kinds(await renderFileBriefing(root, 'src/config.ts', 'after-read'))).not.toContain('tests');
-    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toEqual(expect.stringMatching(/^No test the index knows asserts on its symbols \(1 symbol checked; index built \d{4}-\d\d-\d\d \d\d:\d\d UTC\)\. Proof: test evidence from the index\.$/));
+    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('No test the index knows asserts on its symbols (1 symbol checked). Proof: test evidence from the index.');
   });
 
   it('a file with nothing to say returns nothing', async () => {
@@ -191,13 +191,13 @@ describe('renderFileBriefing on an analyzed fixture', () => {
     expect(text.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(text).not.toContain('…');
     // runA, runA2, runB, runC and the 12 new callers; runB and the 12 call loadConfig.
-    expect(text).toMatch(/^Callers in other files: parseConfig: 16 calling functions in 15 files[^;]*; loadConfig: 13 calling functions in 13 files[^;]*\. Proof: resolved call edges; test files and calls outside named functions not counted\.$/);
+    expect(text).toMatch(/^Callers in other files: parseConfig: 16 calling functions in 15 files[^;]*; loadConfig: 13 calling functions in 13 files[^;]*\. Proof: resolved call edges; a lower bound \(tests and unresolved calls not counted\)\.$/);
   }, 120_000);
 
   // Task 1.2.
   it('leaves out a symbol the session was already served', async () => {
     const lines = await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/config.ts' }] });
-    expect(line(lines, 'callers')).toBe('Callers in other files: loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.');
+    expect(line(lines, 'callers')).toBe('Callers in other files: loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; a lower bound (tests and unresolved calls not counted).');
     // The same name in another file is another symbol: not left out.
     expect(line(await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/a.ts' }] }), 'callers')).toContain('parseConfig: 4');
     const both = await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/config.ts' }, { name: 'loadConfig', file: 'src/config.ts' }] });
@@ -246,19 +246,19 @@ describe('round 1 review: exact or not assessed', () => {
     for (const f of ['src/server.ts', 'src/config.ts']) utimesSync(join(r, f), later, later); // same bytes, newer time (a watcher-era write)
     const server = await renderFileBriefing(r, 'src/server.ts', 'after-read');
     expect(kinds(server)).not.toContain('routes');
-    expect(line(server, 'not-assessed')).toBe('Its routes are not assessed: it changed after the last full index build (`openlore analyze`).');
+    expect(line(server, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
     const config = await renderFileBriefing(r, 'src/config.ts', 'before-edit');
     expect(kinds(config)).toContain('callers');
     expect(kinds(config)).not.toContain('tests');
-    expect(line(config, 'not-assessed')).toBe('Its tests are not assessed: it changed after the last full index build (`openlore analyze`).');
+    expect(line(config, 'not-assessed')).toBe('Its tests are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
   }, 120_000);
 
   it('a test file written after the last full build: "none asserts" is not claimed, a listed file says more may exist', async () => {
     const r = await fixture();
     const later = new Date(Date.now() + 60_000);
     utimesSync(join(r, 'src/config.test.ts'), later, later);
-    expect(line(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: a test file changed after the last full index build.');
-    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a test file changed after the last full index build). Proof: asserts-on test evidence.');
+    expect(line(await renderFileBriefing(r, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: a test file may have changed after the last full index build.');
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a test file may have changed after the last full index build). Proof: asserts-on test evidence.');
   }, 120_000);
 
   it('a stale-region file and an unreadable file are not called "changed"', async () => {
@@ -347,7 +347,7 @@ describe('review round 2: only a full build stamps routes and tests', () => {
     const lines = await renderFileBriefing(r, 'src/server.ts', 'after-read');
     expect(kinds(lines)).not.toContain('stale');
     expect(kinds(lines)).not.toContain('routes');
-    expect(line(lines, 'not-assessed')).toBe('Its routes are not assessed: it changed after the last full index build (`openlore analyze`).');
+    expect(line(lines, 'not-assessed')).toBe('Its routes are not assessed: it may have changed after the last full index build (`openlore analyze --force` records it).');
   }, 120_000);
 
   it('a route inventory older than the last full build (that build found no route) is not read', async () => {
@@ -364,5 +364,89 @@ describe('review round 2: only a full build stamps routes and tests', () => {
     writeFileSync(join(r, 'src/server2.ts'), "import express from 'express';\nconst app = express();\nexport function getOrder(req: unknown, res: { json(v: unknown): void }): void { res.json(req); }\napp.get('/v2/orders/:id', getOrder);\n");
     await reindex(r);
     expect(line(await renderFileBriefing(r, 'src/server.ts', 'after-read'), 'routes')).not.toContain('which serves');
+  }, 120_000);
+});
+
+describe('review round 3: what the index can vouch for, and what each exclusion keeps out', () => {
+  const edgesInto = async (r: string, file: string) => {
+    const { EdgeStore } = await import('./edge-store.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(join(r, '.openlore', 'analysis')));
+    try {
+      const ids = store.getNodesForFile(file).map(n => n.id);
+      return store.getCallersForIds(ids).map(e => ({ confidence: e.confidence, from: store.getNode(e.callerId)?.filePath }));
+    } finally { store.close(); }
+  };
+
+  it('a caller file changed since the index makes the callers not assessed, not a stale count', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/c.ts'), 'export function runC(): string {\n  return "no longer calls parseConfig";\n}\n');
+    const lines = await renderFileBriefing(r, 'src/config.ts', 'after-read');
+    expect(line(lines, 'callers')).toBe('Callers in other files are not assessed: 1 caller file changed since the index was built (`openlore analyze`).');
+    // A caller file touched but not changed is still current (its hash is the indexed one).
+    writeFileSync(join(r, 'src/c.ts'), BRIEFING_FIXTURE['src/c.ts']);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 4 calling functions in 3 files');
+  }, 120_000);
+
+  it('a name-only call (no import) is not a caller; a self call in the same file is not one either', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/g1.ts'), 'export function uniqueNameForBriefing(): number {\n  return 1;\n}\n');
+    writeFileSync(join(r, 'src/g2.js'), 'export function usesByNameOnly() {\n  return uniqueNameForBriefing();\n}\n');
+    writeFileSync(join(r, 'src/selfish.ts'), 'export class Selfish {\n  a(): number { return this.b(); }\n  b(): number { return 2; }\n}\n');
+    await reindex(r);
+    // The edges exist, so the exclusions are what keep them out.
+    expect((await edgesInto(r, 'src/g1.ts')).map(e => e.confidence)).toContain('name_only');
+    expect(await edgesInto(r, 'src/selfish.ts')).toContainEqual({ confidence: 'self_cls', from: 'src/selfish.ts' });
+    expect(kinds(await renderFileBriefing(r, 'src/g1.ts', 'after-read'))).not.toContain('callers');
+    expect(kinds(await renderFileBriefing(r, 'src/selfish.ts', 'after-read'))).not.toContain('callers');
+  }, 120_000);
+
+  it('a caller in a test file is not counted', async () => {
+    const r = await fixture();
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(r, '.openlore', 'analysis', 'call-graph.db'));
+    try { db.prepare("UPDATE nodes SET file_path = 'src/c.test.ts' WHERE name = 'runC'").run(); } finally { db.close(); }
+    writeFileSync(join(r, 'src/c.test.ts'), BRIEFING_FIXTURE['src/c.ts']);
+    const before = new Date(Date.now() - 60_000);
+    utimesSync(join(r, 'src/c.test.ts'), before, before);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 3 calling functions in 2 files');
+  }, 120_000);
+
+  it('a caller directory with spaces that ranks first is counted, not printed', async () => {
+    const r = await fixture();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(r, 'src/run setup first'), { recursive: true });
+    writeFileSync(join(r, 'src/run setup first/many.ts'), "import { parseConfig } from '../config.js';\nexport function m1(): string { return parseConfig('1'); }\nexport function m2(): string { return parseConfig('2'); }\nexport function m3(): string { return parseConfig('3'); }\n");
+    await reindex(r);
+    const text = line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')!;
+    expect(text).toContain('parseConfig: 7 calling functions in 4 files (src/a.ts, src/b.ts, 2 more)');
+    expect(text).not.toContain('setup');
+  }, 120_000);
+
+  it('a file with more symbols than are classified says so; a linked test that differs from the index says more may exist', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/wide.ts'), Array.from({ length: 21 }, (_, i) => `export function w${i}(): number { return ${i}; }\n`).join(''));
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/wide.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: 21 symbols, past the 20 classified.');
+    writeFileSync(join(r, 'src/config.test.ts'), `${BRIEFING_FIXTURE['src/config.test.ts']}// changed\n`);
+    const old = new Date(Date.now() - 60 * 60_000);
+    utimesSync(join(r, 'src/config.test.ts'), old, old); // an old time: only its content tells
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts (more may exist: a linked test file differs from the indexed one). Proof: asserts-on test evidence.');
+  }, 120_000);
+
+  it('the tests line is fitted: long names drop before the proof does', async () => {
+    const r = await fixture();
+    const { mkdirSync } = await import('node:fs');
+    const dir = 'src/a-rather-long-directory-name-for-the-test-files';
+    mkdirSync(join(r, dir), { recursive: true });
+    for (let i = 0; i < 4; i++) {
+      writeFileSync(join(r, dir, `parse-config-behaves-as-documented-${i}.test.ts`), `import { expect, it } from 'vitest';\nimport { parseConfig } from '../config.js';\nit('t${i}', () => { expect(parseConfig('${i}')).toBe('${i}'); });\n`);
+    }
+    await reindex(r);
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(r, dir, 'parse-config-behaves-as-documented-0.test.ts'), later, later);
+    const text = line(await renderFileBriefing(r, 'src/config.ts', 'before-edit'), 'tests')!;
+    expect(text.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
+    expect(text).not.toContain('…');
+    expect(text).toMatch(/^Tests that assert on its symbols: .*\(more may exist(: a test file may have changed after the last full index build)?\)\. Proof: asserts-on test evidence\.$/);
   }, 120_000);
 });

@@ -5,18 +5,20 @@
  * (`before-edit`), the hook states at most six lines about it, each a fact from the index with its
  * proof, from a closed list:
  *
- *   1. callers in other files: the up-to-3 symbols with the most calling functions outside the file;
- *   2. accepted decisions and memories anchored to it whose anchors are fresh, and one line counting
- *      the drifted or orphaned ones (never their text);
+ *   1. callers in other files: the up-to-3 symbols with the most calling functions outside the file
+ *      (resolved edges only, never a name-only match; a lower bound);
+ *   2. accepted decisions and memories anchored to it that `recall` would serve as authoritative,
+ *      and one line counting the others (never their text);
  *   3. contracts served from it: its indexed HTTP routes with their indexed in-repo HTTP callers, and
  *      its symbols used from other packages;
- *   4. at `before-edit` only: the test files that assert on its symbols, or that none does.
+ *   4. at `before-edit` only: the test files that assert on its symbols, or that none the index
+ *      knows does. (An edit of a file already read gets this line alone, once.)
  *
- * Exact or silent: a line whose fact is empty is left out; a file not in the index gets nothing.
- * Callers count only resolved edges (import, re-export, type-inferred receivers), never a name-only
- * match. A symbol the session was already served (`orient`, `blast_radius`, …) is left out. When the
- * file changed since the index was built, the first line says so and only the decision and memory
- * lines follow: those are checked against the file's current text, the others are not.
+ * Exact or silent: a line whose fact is empty is left out; a file not in the index gets nothing; a
+ * fact the index cannot vouch for now says "not assessed" and why. A symbol an OpenLore tool served
+ * in this worktree since the session's record started is left out. When the file changed since the
+ * index was built (or sits in its stale region, or cannot be read), the first line says so and only
+ * the decision and memory lines follow: those are checked against the file's current text.
  *
  * Read-only, local, no LLM.
  */
@@ -43,6 +45,8 @@ export interface FileBriefingLine {
 }
 
 export interface FileBriefingOptions {
+  /** Only the edit moment's tests line (an edit of a file whose briefing was stated at its read). */
+  only?: 'tests';
   /**
    * Functions already served this session (name, root-relative file, and the served span when
    * known): their facts are left out. A served span names one symbol; without one, a name names a
@@ -73,7 +77,7 @@ const EXACT_EDGES: ReadonlySet<EdgeConfidence> = new Set<EdgeConfidence>(['impor
  * The proof of a line built from call edges, and its limit: a call in module scope or in an unnamed
  * callback has no calling function in the index, so it is not counted.
  */
-const CALL_PROOF = 'Proof: resolved call edges; test files and calls outside named functions not counted.';
+const CALL_PROOF = 'Proof: resolved call edges; a lower bound (tests and unresolved calls not counted).';
 
 /** Decision statuses that are accepted: approved by a person or the autopilot, or synced to the specs. */
 const ACCEPTED_DECISIONS: ReadonlySet<string> = new Set(['approved', 'auto-approved', 'synced']);
@@ -178,6 +182,19 @@ function unchangedSince(root: string, rel: string, at: number | undefined): bool
   try { return statSync(join(root, rel)).mtimeMs + MTIME_MARGIN_MS < at; } catch { return false; }
 }
 
+/**
+ * Whether the index's edge-store facts for `rel` describe its current text: written clearly before
+ * the last full build, or (the watcher's case) its current hash is the one the store holds.
+ */
+function storeCurrent(root: string, rel: string, store: Pick<EdgeStore, 'getFileHash'>, builtAt: number | undefined): boolean {
+  if (unchangedSince(root, rel, builtAt)) return true;
+  const indexed = store.getFileHash(rel);
+  return !!indexed && currentHash(join(root, rel)) === indexed;
+}
+
+/** Caller files read for freshness per briefing; past it the callers are not assessed. */
+const MAX_CALLER_FILES_CHECKED = 200;
+
 /** Whether the route inventory is the last full build's (a build that finds no route leaves an older file). */
 function inventoryCurrent(root: string, builtAt: number | undefined): boolean {
   if (builtAt === undefined) return false;
@@ -221,19 +238,30 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     const lines: FileBriefingLine[] = [];
     if (state) lines.push({ kind: 'stale', text: STALE_TEXT[state](emittedText(file)) });
     const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest);
-    const callers = state ? undefined : callersFromOtherFiles(store, file, unserved(own, file, opts.served ?? []));
-    if (callers) {
-      const line = callersLine(file, callers, emittedText);
-      if (line) lines.push(line);
+    const built = state ? undefined : fullBuildAt(root);
+    const tests = opts.only === 'tests';
+    let callers = state || tests ? undefined : callersFromOtherFiles(store, file, unserved(own, file, opts.served ?? []));
+    if (callers?.length) {
+      // A caller file that changed since the index was built may no longer call (or call more).
+      const files = [...new Set(callers.flatMap(c => [...c.callers.values()]))];
+      const changed = files.length > MAX_CALLER_FILES_CHECKED ? files.length : files.filter(f => !storeCurrent(root, f, store, built)).length;
+      if (changed) {
+        lines.push({ kind: 'callers', text: files.length > MAX_CALLER_FILES_CHECKED
+          ? `Callers in other files are not assessed: ${files.length} caller files, past the ${MAX_CALLER_FILES_CHECKED} checked for changes.`
+          : `Callers in other files are not assessed: ${plural(changed, 'caller file')} changed since the index was built (\`openlore analyze\`).` });
+        callers = undefined;
+      } else {
+        const line = callersLine(file, callers, emittedText);
+        if (line) lines.push(line);
+      }
     }
-    lines.push(...(await governanceLines(root, file, emittedText)));
+    if (!tests) lines.push(...(await governanceLines(root, file, emittedText)));
     if (!state) {
-      const built = fullBuildAt(root);
       const covered = unchangedSince(root, file, built);
-      const routes = inventoryCurrent(root, built) ? await fileRoutes(root, file) : [];
+      const routes = !tests && inventoryCurrent(root, built) ? await fileRoutes(root, file) : [];
       const wantTests = moment === 'before-edit' && !isTestFile(file) && own.length > 0;
       if (routes.length && covered) {
-        const line = routesLine(routes, store, emittedText);
+        const line = routesLine(routes, store, emittedText, f => storeCurrent(root, f, store, built));
         if (line) lines.push(line);
       }
       if (callers) {
@@ -241,12 +269,12 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
         if (pkg) lines.push(pkg);
       }
       if (wantTests && covered) {
-        const tests = await testsLine(root, file, built!, emittedText);
-        if (tests) lines.push(tests);
+        const line = await testsLine(root, file, built!, store, emittedText);
+        if (line) lines.push(line);
       }
       const notAssessed = [routes.length && !covered ? 'routes' : '', wantTests && !covered ? 'tests' : ''].filter(Boolean);
       if (notAssessed.length) {
-        lines.push({ kind: 'not-assessed', text: `Its ${notAssessed.join(' and ')} are not assessed: it changed after the last full index build (\`openlore analyze\`).` });
+        lines.push({ kind: 'not-assessed', text: `Its ${notAssessed.join(' and ')} are not assessed: it may have changed after the last full index build (\`openlore analyze --force\` records it).` });
       }
     }
     return lines.slice(0, MAX_BRIEFING_LINES).map(l => ({ ...l, text: capLine(l.text) }));
@@ -446,7 +474,7 @@ async function fileRoutes(root: string, file: string): Promise<Route[]> {
  * an HTTP call edge points at the handler, not the route, so a handler serving several routes has
  * no per-route count.
  */
-function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string): FileBriefingLine | undefined {
+function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string, current: (file: string) => boolean): FileBriefingLine | undefined {
   if (!routes.length) return undefined;
   const nodes = store.getNodesForFile(routes[0].file).filter(n => !n.isExternal);
   const simple = (r: Route) => r.handler.split('.').pop() ?? '';
@@ -467,6 +495,7 @@ function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string
     const sites = store.getCallers(handlers[0].id).filter(e => e.confidence === 'http_endpoint');
     if (!sites.length) return `${op} (${h})`;
     const files = new Set(sites.map(e => store.getNode(e.callerId)?.filePath).filter((f): f is string => !!f));
+    if ([...files].some(f => !current(f))) return `${op} (${h}: HTTP callers not assessed, a caller file changed since the index)`;
     return `${op} (${h}: ${plural(sites.length, 'indexed HTTP call site')} in ${plural(files.size, 'file')} ${sites.length === 1 ? 'reaches' : 'reach'} it)`;
   });
   const build = (k: number) => {
@@ -540,7 +569,7 @@ function packagesLine(root: string, file: string, symbols: readonly SymbolCaller
  * said only when every symbol was classified completely and no test file the index knows changed
  * after the last full build (`builtAt`); otherwise the line says what was not assessed.
  */
-async function testsLine(root: string, file: string, builtAt: number, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
+async function testsLine(root: string, file: string, builtAt: number, store: Pick<EdgeStore, 'getFileHash'>, emittedText: (t: string) => string): Promise<FileBriefingLine | undefined> {
   const { readCachedContext } = await import('./mcp-handlers/utils.js');
   const ctx = await readCachedContext(root).catch(() => null);
   const cg = ctx?.callGraph;
@@ -552,7 +581,7 @@ async function testsLine(root: string, file: string, builtAt: number, emittedTex
   const assessed = seeds.slice(0, MAX_EVIDENCE_SYMBOLS);
   const asserting = new Set<string>();
   const gaps = new Set<string>();
-  if (assessed.length < seeds.length) gaps.add(`it has ${seeds.length} symbols, past the ${MAX_EVIDENCE_SYMBOLS} classified`);
+  if (assessed.length < seeds.length) gaps.add(`${seeds.length} symbols, past the ${MAX_EVIDENCE_SYMBOLS} classified`);
   // A test file changed after the full build may hold links the index does not have.
   // The test files the index links: those with test functions, and those `tested_by` edges name
   // (a test made only of callbacks has no function node).
@@ -561,25 +590,38 @@ async function testsLine(root: string, file: string, builtAt: number, emittedTex
     ...cg.nodes.filter(n => n.isTest).map(n => n.filePath),
     ...cg.edges.filter(e => e.kind === 'tested_by').map(e => (e.calleeId.endsWith('::*') ? e.calleeId.slice(0, -3) : nodeFile.get(e.calleeId))).filter((f): f is string => !!f),
   ])];
-  if (testFiles.some(t => !unchangedSince(root, t, builtAt))) gaps.add('a test file changed after the last full index build');
+  if (testFiles.some(t => !unchangedSince(root, t, builtAt))) gaps.add('a test file may have changed after the last full index build');
+  const linked = new Set<string>();
   for (const seed of assessed) {
     const ev = await symbolTestEvidence(root, cg, seed, cache);
-    for (const r of ev.relationships) if (r.class === 'asserts-on' && r.recognized) asserting.add(r.testFile);
+    for (const r of ev.relationships) {
+      linked.add(r.testFile);
+      if (r.class === 'asserts-on' && r.recognized) asserting.add(r.testFile);
+    }
     // Relationships past the listing cap count in `strongest`, never in the listed names.
     if (ev.omittedRelationships > 0 || ev.omittedFiles > 0) gaps.add('some linked tests were past a cap');
     if (!ev.complete) gaps.add('a linked test file was past a cap, unreadable, or in an unrecognized framework');
   }
+  // A linked test whose text is not the one the index read (a copied index, an edit the watcher
+  // took into the edge store only) may link otherwise than the index says.
+  if ([...linked].some(t => { const h = store.getFileHash(t); return !!h && h !== currentHash(join(root, t)); })) gaps.add('a linked test file differs from the indexed one');
   const gap = [...gaps][0];
   if (asserting.size) {
     const files = [...asserting].sort(cmp);
-    const listed = files.filter(f => safeName(f, emittedText)).slice(0, MAX_TEST_FILES);
-    return {
-      kind: 'tests',
-      text: `Tests that assert on its symbols: ${listed.length ? listed.join(', ') : `${plural(files.length, 'file')} (names not shown)`}${listed.length && files.length > listed.length ? `, ${files.length - listed.length} more` : ''}${gap ? ` (more may exist: ${gap})` : ''}. Proof: asserts-on test evidence.`,
-      pushed: { kind: 'first-touch-tests', tests: listed },
+    const printable = files.filter(f => safeName(f, emittedText));
+    // Fitted: fewer names, then the shorter reason, never a cut name or a lost proof.
+    const build = (n: number, why: boolean) => {
+      const listed = printable.slice(0, n);
+      const names = listed.length ? `${listed.join(', ')}${files.length > listed.length ? `, ${files.length - listed.length} more` : ''}` : plural(files.length, 'file');
+      return { listed, text: `Tests that assert on its symbols: ${names}${gap ? (why ? ` (more may exist: ${gap})` : ' (more may exist)') : ''}. Proof: asserts-on test evidence.` };
     };
+    const tries = [];
+    for (let n = Math.min(MAX_TEST_FILES, printable.length); n >= 0; n--) for (const why of [true, false]) tries.push(build(n, why));
+    const text = fitted(tries.map(t => t.text));
+    const pick = tries.find(t => t.text === text)!;
+    return { kind: 'tests', text, ...(pick.listed.length ? { pushed: { kind: 'first-touch-tests' as const, tests: pick.listed } } : {}) };
   }
   if (gap) return { kind: 'tests', text: `Asserting tests are not assessed for it: ${gap}.` };
   // Exact about the index: a test file the last full build did not see is not in it.
-  return { kind: 'tests', text: `No test the index knows asserts on its symbols (${plural(seeds.length, 'symbol')} checked; index built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')} UTC). Proof: test evidence from the index.` };
+  return { kind: 'tests', text: `No test the index knows asserts on its symbols (${plural(seeds.length, 'symbol')} checked). Proof: test evidence from the index.` };
 }

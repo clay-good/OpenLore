@@ -10,7 +10,8 @@
  * |               |                              | briefing (`file-briefing.ts`); a repeat read is settled by  |
  * |               |                              | the `hook-read.ts` fast entry before the CLI loads          |
  * | `before-edit` | `PreToolUse` (edit tools)    | the target is a generated file: its source and command;     |
- * |               |                              | a file not touched before this session: its briefing        |
+ * |               |                              | a file not read (Read tool) or edited this session: its     |
+ * |               |                              | briefing; a file read but not yet edited: its tests line    |
  * | `after-tools` | `PostToolUse` (edit tools)   | the edit recorded for the session ledger; new ledger facts; |
  * |               |                              | generated-file, phantom-reference and check-weakening facts |
  * |               |                              | for the edited file                                         |
@@ -39,7 +40,7 @@ import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, armWait, findingIdentity, markBriefed, markFixed, markOpen, markPushed, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, wasBriefed, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, armWait, findingIdentity, markBriefed, markFixed, markOpen, markPushed, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, repoPath, type HookMoment };
 
@@ -773,7 +774,7 @@ const MIN_BRIEFING_MS = 300;
  * The first-touch briefing of `file` as receipt items (change: add-first-touch-file-briefing). A
  * symbol an OpenLore tool served in this worktree since the session started is left out.
  */
-async function briefingItems(root: string, file: string, moment: 'after-read' | 'before-edit', session: SessionRecord): Promise<HookItem[] | undefined> {
+async function briefingItems(root: string, file: string, moment: 'after-read' | 'before-edit', session: SessionRecord, only?: 'tests'): Promise<HookItem[] | undefined> {
   const started = session.startedAt ? Date.parse(session.startedAt) : NaN;
   let served: Array<{ name: string; file: string; start?: number; end?: number }> = [];
   if (Number.isFinite(started)) {
@@ -783,7 +784,7 @@ async function briefingItems(root: string, file: string, moment: 'after-read' | 
     } catch { /* no served set: nothing is left out */ }
   }
   const { renderFileBriefing } = await import('../../core/services/file-briefing.js');
-  const lines = await renderFileBriefing(root, file, moment, { served });
+  const lines = await renderFileBriefing(root, file, moment, { served, ...(only ? { only } : {}) });
   // Undefined: the index could not be read now (none yet, not ready): the file is tried again later.
   return lines?.map(l => ({
     key: `first-touch:${l.kind}:${file}`, code: `first-touch-${l.kind}`, subject: file,
@@ -1006,15 +1007,18 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         // Bounded by the time this moment has left (a margin kept for the receipt and the record).
         // Claude Code only (the proposal's scope): another harness gets the edit's own checks.
         const briefMs = Math.min(BRIEFING_MS, deadline - Date.now() - BRIEFING_MARGIN_MS);
+        // A file read first (Claude Code requires it for an existing file) was briefed at its read:
+        // its edit still gets the edit moment's own line, the asserting tests, once.
+        const briefedAtRead = files.length === 1 && wasBriefed(session, files[0]);
         const brief = payload.sessionId && files.length === 1 && opts.harness !== 'codex' && briefMs >= MIN_BRIEFING_MS
-          && !wasBriefed(session, files[0]) && !momentDisabled(root, 'after-read');
+          && !(briefedAtRead && testsStated(session, files[0])) && !momentDisabled(root, 'after-read');
         if (brief) { session.startedAt ??= new Date().toISOString(); briefStarted = files[0]; }
         const [items, briefing] = await Promise.all([
           beforeEdit(root, files, payload.edit),
-          brief ? withinMs<HookItem[] | undefined | 'timeout'>(briefingItems(root, files[0], 'before-edit', session).catch(() => undefined), briefMs, 'timeout') : Promise.resolve(undefined),
+          brief ? withinMs<HookItem[] | undefined | 'timeout'>(briefingItems(root, files[0], 'before-edit', session, briefedAtRead ? 'tests' : undefined).catch(() => undefined), briefMs, 'timeout') : Promise.resolve(undefined),
         ]);
         // Undefined: the index could not be read; the file is briefed at a later touch.
-        if (brief && briefing !== undefined) markBriefed(session, files[0]);
+        if (brief && briefing !== undefined) { markBriefed(session, files[0]); markBriefed(session, files[0], 'tests'); }
         return { items: [...items, ...(Array.isArray(briefing) ? briefing : [])] };
       }
       if (moment === 'after-tools') {
@@ -1027,7 +1031,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const done = await Promise.race([work, timeout]);
     if (done === 'timeout') {
       report.outcome = 'overrun';
-      if (briefStarted) markBriefed(session, briefStarted);
+      if (briefStarted) { markBriefed(session, briefStarted); markBriefed(session, briefStarted, 'tests'); }
       if (used || briefStarted) await writeSession(root, payload.sessionId, session);
       return silent;
     }

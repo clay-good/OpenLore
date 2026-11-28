@@ -860,6 +860,10 @@ describe('the after-read hook runs the built fast entry (change: add-first-touch
     expect(group?.hooks[0].command).toBe('[ -f /opt/x/node_modules/openlore/dist/cli/hook-read.js ] && [ -f /usr/local/bin/node ] || exit 0; /usr/local/bin/node /opt/x/node_modules/openlore/dist/cli/hook-read.js hook after-read');
   });
 
+  it('a user-scope install with a built entry still does not add it (it fires on every read)', async () => {
+    expect(await apply(entry, 'user')).toBeUndefined();
+  });
+
   it('uninstall removes the group', async () => {
     await writeFile(join(dir, 'CLAUDE.md'), '# project\n');
     expect(await apply(entry)).toBeDefined();

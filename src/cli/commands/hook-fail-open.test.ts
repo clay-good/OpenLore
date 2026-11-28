@@ -334,3 +334,21 @@ describe('an unreadable payload is silent', () => {
     });
   }
 });
+
+describe('a before-edit that overruns after its briefing started (change: add-first-touch-file-briefing)', () => {
+  it('prints nothing, and the file counts as briefed so the next edit does not pay again', async () => {
+    vi.doMock('../../core/services/generated-file-guard.js', () => ({
+      classifyGeneratedFiles: () => new Promise(r => setTimeout(() => r({ facts: new Map() }), 3_000)),
+      emittedText: (t: string) => t,
+    }));
+    mockFileBriefing();
+    const runHook = await loadRunHook();
+    const root = repo();
+    const { readSession } = await import('../../core/services/hook-session.js');
+    const p = JSON.stringify({ session_id: 's-over', cwd: root, tool_name: 'Edit', tool_input: { file_path: join(root, 'src/f.ts'), old_string: 'x', new_string: 'y' } });
+    let report: { outcome: string } | undefined;
+    await expect(runHook('before-edit', p, { timeoutMs: 1_500, onRun: r => { report = r; } })).resolves.toEqual(SILENT);
+    expect(report?.outcome).toBe('overrun');
+    expect(readSession(root, 's-over').briefed).toEqual(['src/f.ts']);
+  }, 10_000);
+});

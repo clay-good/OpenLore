@@ -469,4 +469,47 @@ describe.skipIf(process.platform === 'win32')('the off switch never hangs on a h
     expect(readSmallRegularFile(join(root, '.openlore', 'config.json'), 1024)).toBeUndefined();
     expect(Date.now() - t).toBeLessThan(1_000);
   });
+
+  it('a config.json that is a symlink to a real config is read (a shared or managed config)', async () => {
+    const { symlinkSync, mkdirSync: mk } = await import('node:fs');
+    const { momentDisabled } = await import('./hook-session.js');
+    const root = fresh();
+    const shared = fresh();
+    writeFileSync(join(shared, 'config.json'), JSON.stringify({ hooks: { 'before-stop': false } }));
+    mk(join(root, '.openlore'), { recursive: true });
+    symlinkSync(join(shared, 'config.json'), join(root, '.openlore', 'config.json'));
+    expect(momentDisabled(root, 'before-stop')).toBe(true);
+    expect(momentDisabled(root, 'after-read')).toBe(false);
+  });
+});
+
+describe('the record lock is bounded (review round 3)', () => {
+  const lockOf = (root: string, sid: string) => join(dirname(deliveredPath(root, sid)), `.${deliveredPath(root, sid).slice(-29, -5)}.lock`);
+
+  it('a lock left by a killed writer (older than 2 s) is taken over at once', async () => {
+    const root = fresh();
+    await writeSession(root, 's1', rec(['a']));
+    writeFileSync(lockOf(root, 's1'), '');
+    const old = new Date(Date.now() - 10_000);
+    utimesSync(lockOf(root, 's1'), old, old);
+    const t = Date.now();
+    await writeSession(root, 's1', rec(['b']));
+    expect(Date.now() - t).toBeLessThan(150);
+    expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
+    expect(existsSync(lockOf(root, 's1'))).toBe(false);
+  });
+
+  it('a live lock is waited for at most 250 ms, then the write goes ahead', async () => {
+    const root = fresh();
+    await writeSession(root, 's1', rec(['a']));
+    writeFileSync(lockOf(root, 's1'), '');
+    const t = Date.now();
+    await writeSession(root, 's1', rec(['b']));
+    const ms = Date.now() - t;
+    expect(ms).toBeGreaterThanOrEqual(240);
+    expect(ms).toBeLessThan(1_000);
+    expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
+    // Not ours: the other holder's lock stays.
+    expect(existsSync(lockOf(root, 's1'))).toBe(true);
+  });
 });
