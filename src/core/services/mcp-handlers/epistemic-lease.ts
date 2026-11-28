@@ -30,7 +30,8 @@
  * output is structurally a prompt-injection pattern and contradicts OpenLore's facts-not-
  * coercion north star (decision 8e95746d, lineage c6d1ad07).
  *   - fresh    → no injection (zero overhead), except the one-line note that HEAD moved with
- *                extracted structure unchanged
+ *                extracted structure unchanged; while that claim stands, each call reads HEAD and
+ *                stats the files its proof rests on
  *   - degraded → one-line factual note appended (low friction)
  *   - stale    → one-line factual note prepended (visible before the result)
  */
@@ -38,7 +39,7 @@
 import { spawnGitSync } from '../../../utils/git-exec.js';
 import { gitPathArgs } from '../../../utils/git-args.js';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { EdgeStore } from '../edge-store.js';
@@ -111,7 +112,7 @@ export interface EpistemicTracker {
   repoMovedSinceOrient: boolean;
   /**
    * The index's structure fingerprint at the last orient (change: add-incremental-early-cutoff),
-   * or null when the index carries no fact digests. The baseline that tells "HEAD moved" apart
+   * or null when there is no store, its schema differs, or the read fails. The baseline that tells "HEAD moved" apart
    * from "HEAD moved and changed extracted structure".
    */
   structureAtOrient: string | null;
@@ -124,6 +125,9 @@ export interface EpistemicTracker {
   repoMovedStructureUnchanged: boolean;
   /** HEAD at the last structure check, so a further commit triggers another one. */
   structureCheckedHead: string;
+  /** The files the standing proof rests on, and their stamp when it was proven. */
+  structureProofFiles: string[];
+  structureProofStamp: string;
   /** V3.2: last computed cross-module density [0,1] — stored so callers can read after updateTracker(). */
   density: number;
   // Panic fields — behavioral destabilization tracking (separate from freshness)
@@ -513,43 +517,79 @@ function gitPaths(directory: string, argv: string[]): string[] | null {
  * behavior. Hashes are read before the fingerprint, so an index update between the two reads can
  * only make the answer false, never true. Every store read is read-only.
  */
-function structureUnchangedSince(directory: string, baseHead: string, head: string, baseline: string | null): boolean {
-  if (!baseline) return false;
+function structureUnchangedSince(
+  directory: string, baseHead: string, head: string, baseline: string | null,
+): { files: string[]; stamp: string } | null {
+  if (!baseline) return null;
   const dbPath = analysisDbPath(directory);
+  // "New commits since then": HEAD must descend from the orient commit, not have moved back or aside.
+  try {
+    const ancestry = spawnGitSync('git', ['merge-base', '--is-ancestor', baseHead, head], {
+      cwd: directory, stdio: ['ignore', 'ignore', 'ignore'], timeout: 2000,
+    });
+    if (ancestry.status !== 0) return null;
+  } catch {
+    return null;
+  }
   // Paths relative to the repository root, so a change OUTSIDE an index rooted in a subdirectory
   // is seen (and refused) rather than filtered away.
   const prefixOut = gitPaths(directory, gitPathArgs('rev-parse', '--show-prefix'));
-  if (prefixOut === null) return false;
+  if (prefixOut === null) return null;
   const prefix = (prefixOut[0] ?? '').trim();
-  const changedFromRoot = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '-z', baseHead, head));
-  if (changedFromRoot === null) return false;
-  if (changedFromRoot.some(path => !path.startsWith(prefix))) return false;
+  const indexOut = gitPaths(directory, gitPathArgs('rev-parse', '--path-format=absolute', '--git-path', 'index'));
+  if (indexOut === null || !indexOut[0]) return null;
+  const gitIndex = indexOut[0].trim();
+  // `--ignore-submodules=none`: a config that hides submodule changes must not hide a bump.
+  const changedFromRoot = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', baseHead, head));
+  if (changedFromRoot === null) return null;
+  if (changedFromRoot.some(path => !path.startsWith(prefix))) return null;
   const changed = changedFromRoot.map(path => path.slice(prefix.length));
+  // What a later call must find untouched for this proof to still stand, stamped BEFORE anything
+  // below reads it: a write during the proof then moves the stamp, and the next call proves again.
+  const files = [dbPath, `${dbPath}-wal`, gitIndex, ...changed.map(path => join(directory, path))];
+  const stamp = proofStamp(files);
   if (changed.length > 0) {
     const indexed = EdgeStore.fileHashesAt(dbPath, changed);
     // The index is asked first: one unindexed path ends the proof before any file is read.
-    if (!indexed || changed.some(path => !indexed.has(path))) return false;
-    const dirty = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '-z', 'HEAD'));
-    if (dirty === null) return false;
+    if (!indexed || changed.some(path => !indexed.has(path))) return null;
+    const dirty = gitPaths(directory, gitPathArgs('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', 'HEAD'));
+    if (dirty === null) return null;
     const dirtySet = new Set(dirty);
-    if (changedFromRoot.some(path => dirtySet.has(path))) return false;
+    if (changedFromRoot.some(path => dirtySet.has(path))) return null;
     // `git diff` does not look at a file marked skip-worktree or assume-unchanged, so such a file
     // could differ from HEAD unseen: every changed file must be an ordinary tracked file (tag H).
     const tagged = gitPaths(directory, gitPathArgs('ls-files', '-v', '-z'));
-    if (tagged === null) return false;
+    if (tagged === null) return null;
     const ordinary = new Set(tagged.filter(entry => entry.startsWith('H ')).map(entry => entry.slice(2)));
-    if (changed.some(path => !ordinary.has(path))) return false;
+    if (changed.some(path => !ordinary.has(path))) return null;
     try {
       for (const path of changed) {
         const abs = join(directory, path);
-        if (!existsSync(abs)) return false;
-        if (createHash('sha256').update(readFileSync(abs)).digest('hex') !== indexed.get(path)) return false;
+        if (!existsSync(abs)) return null;
+        if (createHash('sha256').update(readFileSync(abs)).digest('hex') !== indexed.get(path)) return null;
       }
     } catch {
-      return false;
+      return null;
     }
   }
-  return EdgeStore.structureFingerprintAt(dbPath) === baseline;
+  if (EdgeStore.structureFingerprintAt(dbPath) !== baseline) return null;
+  return { files, stamp };
+}
+
+/**
+ * A cheap stamp of the files a structure proof rests on (change: add-incremental-early-cutoff):
+ * any write to the store, the git index, or a changed file moves it, so a call can tell in
+ * microseconds whether the proof still stands or must run again.
+ */
+function proofStamp(paths: readonly string[]): string {
+  return paths.map(path => {
+    try {
+      const st = statSync(path, { bigint: true });
+      return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    } catch {
+      return '-';
+    }
+  }).join('|');
 }
 
 export function getSourceRoots(directory: string): string[] {
@@ -664,6 +704,8 @@ export function createTracker(directory: string): EpistemicTracker {
     structureAtOrient: readStructureFingerprint(directory),
     repoMovedStructureUnchanged: false,
     structureCheckedHead: '',
+    structureProofFiles: [],
+    structureProofStamp: '',
     density: 0,
     panicScore: 0,
     panicLevel: 0,
@@ -756,6 +798,8 @@ function resetTracker(tracker: EpistemicTracker, directory: string): void {
   tracker.structureAtOrient = readStructureFingerprint(directory);
   tracker.repoMovedStructureUnchanged = false;
   tracker.structureCheckedHead = '';
+  tracker.structureProofFiles = [];
+  tracker.structureProofStamp = '';
   // sourceRoots not reset — project layout doesn't change during a session
 }
 
@@ -865,9 +909,10 @@ export function updateTracker(
   // the agent's OWN commits) is a factual index-lag signal — surfaced in the note — not a
   // reason to expire the agent's model. Flag it; at most nudge fresh → degraded. Never
   // force stale/critical: committing well-understood work is the most-informed action.
-  // While the structure-unchanged claim stands, HEAD is read on every call (one `rev-parse`), so the
-  // claim is never shown for a commit it was not proven for; the full proof runs when HEAD moved or
-  // the check interval is due (change: add-incremental-early-cutoff).
+  // While the structure-unchanged claim stands, every call reads HEAD (one `rev-parse`) and stats the
+  // files the proof rests on, so the claim is never shown for a commit, an index, or a file state it
+  // was not proven for; the full proof runs again whenever one moved, and on every check interval
+  // (change: add-incremental-early-cutoff).
   const claimHolds = tracker.repoMovedSinceOrient && tracker.repoMovedStructureUnchanged;
   const due = now - tracker.lastGitCheckAt > GIT_CHECK_INTERVAL_MS;
   if (due || claimHolds) {
@@ -876,12 +921,19 @@ export function updateTracker(
     const moved = !!currentHash && !!tracker.graphVersionAtOrient && currentHash !== tracker.graphVersionAtOrient;
     const firstMove = due && moved && !tracker.repoMovedSinceOrient;
     // HEAD unreadable while the claim stands: it cannot be renewed, so it ends.
-    const recheck = firstMove || (claimHolds && (due || !currentHash || currentHash !== tracker.structureCheckedHead));
+    // Any write to the store, the git index, or a file the proof read since it was proven.
+    const touched = claimHolds && proofStamp(tracker.structureProofFiles) !== tracker.structureProofStamp;
+    const recheck = firstMove
+      || (claimHolds && (due || touched || !currentHash || currentHash !== tracker.structureCheckedHead));
     if (recheck) {
       // HEAD back at the orient commit: "new commits since then" is no longer true, so the claim
       // that rests on it ends (the move itself stays flagged, as before this change).
-      const unchanged = moved
-        && structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient);
+      const proof = moved
+        ? structureUnchangedSince(directory, tracker.graphVersionAtOrient, currentHash, tracker.structureAtOrient)
+        : null;
+      const unchanged = proof !== null;
+      tracker.structureProofFiles = proof?.files ?? [];
+      tracker.structureProofStamp = proof?.stamp ?? '';
       tracker.structureCheckedHead = currentHash;
       tracker.repoMovedSinceOrient = true;
       tracker.repoMovedStructureUnchanged = unchanged;

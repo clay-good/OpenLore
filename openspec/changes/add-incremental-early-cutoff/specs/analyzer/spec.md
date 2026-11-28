@@ -10,7 +10,7 @@ equals the stored digest: only that file's positions move, no relation is rewrit
 file is parsed again, and no file is marked stale. Digests of different versions SHALL NOT be
 compared. Otherwise the resulting graph SHALL NOT change.
 
-#### Scenario: A comment-only edit costs one parse
+#### Scenario: A comment-only edit parses no caller
 
 - **WHEN** an indexed file with callers in other files is edited to change only comments and formatting
 - **THEN** no caller file is parsed, and no file is marked stale

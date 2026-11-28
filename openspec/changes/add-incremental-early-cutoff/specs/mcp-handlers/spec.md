@@ -5,10 +5,10 @@
 ### Requirement: LeaseDistinguishesStructuralMovement
 
 The freshness lease SHALL tell repository movement that changed extracted structure apart from
-movement that did not. When HEAD moved, every file the commits changed is indexed at its bytes at
-HEAD, and the index's structure fingerprint equals the one taken at orient, the note SHALL state
-"repo moved; extracted structure unchanged" with the commit checked, and the state SHALL NOT be
-lowered. The note SHALL always state that HEAD moved. Other movement SHALL behave as before.
+movement that did not. When HEAD moved to a descendant of the orient commit, every file that
+differs between the two is indexed at its HEAD bytes, and the structure fingerprint equals the one
+taken at orient, the note SHALL say "repo moved; extracted structure unchanged" with the commit
+checked, and the state SHALL NOT be lowered. Other movement SHALL behave as before.
 
 #### Scenario: A comment-only commit does not degrade freshness
 

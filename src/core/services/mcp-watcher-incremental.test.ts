@@ -796,3 +796,114 @@ describe('McpWatcher — after a cutoff, verdicts and vectors match the full pat
     expect(cut.fanIn).toBe(full.fanIn);
   });
 });
+
+// ── Early cutoff: writers that change a file's records without rebuilding it (round-4 review) ───
+describe('McpWatcher — a digest never vouches for records rebuilt from other bytes', () => {
+  async function plant(files: Record<string, string>): Promise<{ repo: string; out: string }> {
+    const repo = await mkdtemp(join(tmpdir(), 'ol-cutoff-writers-'));
+    for (const [rel, content] of Object.entries(files)) {
+      await mkdir(join(repo, rel, '..'), { recursive: true });
+      await writeFile(join(repo, rel), content, 'utf-8');
+    }
+    const out = join(repo, '.openlore', 'analysis');
+    await analyzeInto(repo, out, true);
+    return { repo, out };
+  }
+  async function expectOracle(repo: string, out: string, ignore: string[] = []): Promise<void> {
+    const oracle = await mkdtemp(join(tmpdir(), 'ol-cutoff-writers-oracle-'));
+    try {
+      await analyzeInto(repo, oracle, true);
+      const actual = await dumpGraph(out);
+      const expected = await dumpGraph(oracle);
+      for (const table of ignore) { delete actual[table]; delete expected[table]; }
+      expect((actual.nodes as unknown[]).length).toBeGreaterThan(0);
+      expect(actual).toEqual(expected);
+    } finally {
+      await rm(oracle, { recursive: true, force: true });
+    }
+  }
+
+  it('a caller re-parsed by another file\'s closure from newer, unprocessed text does not cut off later', async () => {
+    const A = "import { foo, bar } from './b.js';\nexport function run(): number {\n  return foo() + bar();\n}\n";
+    const B = 'export function foo(): number { return 1; }\nexport function bar(): number { return 2; }\n';
+    const { repo, out } = await plant({ 'src/a.ts': A, 'src/b.ts': B });
+    try {
+      // a.ts changes on disk (a call removed) but is not processed; b.ts's closure re-parses it.
+      await writeFile(join(repo, 'src/a.ts'), A.replace('foo() + bar()', 'foo()'), 'utf-8');
+      await writeFile(join(repo, 'src/b.ts'), B.replace('return 1', 'return 3'), 'utf-8');
+      await new McpWatcher({ rootPath: repo, embed: false }).applyRepositoryDelta(['src/b.ts'], []);
+      // a.ts goes back to its indexed text plus a comment: equal digest, but its edges are E1's.
+      await writeFile(join(repo, 'src/a.ts'), '// header\n' + A, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: false });
+      await watcher.applyRepositoryDelta(['src/a.ts'], []);
+      await expectOracle(repo, out);
+      expect(watcher.cutoffFileCount).toBe(0);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a deletion on the watch lane leaves the callers it orphaned to the full path', async () => {
+    const A = "import { foo } from './b.js';\nexport function run(): number {\n  return foo();\n}\n";
+    const { repo, out } = await plant({ 'src/a.ts': A, 'src/b.ts': 'export function foo(): number { return 1; }\n' });
+    try {
+      await rm(join(repo, 'src/b.ts'));
+      await writeFile(join(repo, 'src/a.ts'), '// note\n' + A, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: false });
+      await (watcher as unknown as {
+        flushBatchWithBusyRetry(batch: string[], deletions: string[], opts: { syncFlush?: boolean }): Promise<void>;
+      }).flushBatchWithBusyRetry([join(repo, 'src/a.ts')], [join(repo, 'src/b.ts')], { syncFlush: true });
+      // The watch-lane deletion has always kept the deleted file's `file_hashes` row; every graph
+      // table must still match.
+      await expectOracle(repo, out, ['hashes']);
+      expect(watcher.cutoffFileCount).toBe(0);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a route file never cuts off, even with no client yet (the route readers decide, not an edge)', async () => {
+    const ROUTE = "export async function GET(req: Request): Promise<Response> { return new Response('[]'); }\n";
+    const { repo } = await plant({ 'app/api/users/route.ts': ROUTE, 'src/other.ts': 'export function o(): number { return 1; }\n' });
+    try {
+      await writeFile(join(repo, 'app/api/users/route.ts'), '// a comment\n' + ROUTE, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: false });
+      await watcher.applyRepositoryDelta(['app/api/users/route.ts'], []);
+      expect(watcher.cutoffFileCount).toBe(0);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a stale file never cuts off: the full path converges its edges and clears it', async () => {
+    const A = "import { foo } from './b.js';\nexport function run(): number { return foo(); }\n";
+    const { repo, out } = await plant({ 'src/a.ts': A, 'src/b.ts': 'export function foo(): number { return 1; }\n' });
+    try {
+      const { EdgeStore } = await import('./edge-store.js');
+      const store = EdgeStore.open(EdgeStore.dbPath(out));
+      try { store.markFilesStale(['src/a.ts'], Date.now()); } finally { store.close(); }
+      await writeFile(join(repo, 'src/a.ts'), '// a comment\n' + A, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: false });
+      const result = await watcher.applyRepositoryDelta(['src/a.ts'], []);
+      expect(watcher.cutoffFileCount).toBe(0);
+      expect(result.staleFiles).toEqual([]);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('a file with an edge to a projected (IaC) node never cuts off, even when the edge stays in the file', async () => {
+    const { readFile: read } = await import('node:fs/promises');
+    const app = await read(join(__dirname, '../analyzer/iac/fixtures/cross-domain/app.ts'), 'utf-8');
+    const stack = await read(join(__dirname, '../analyzer/iac/fixtures/pulumi/index.ts'), 'utf-8');
+    const { repo } = await plant({ 'infra/a-app.ts': app, 'infra/b-stack.ts': stack });
+    try {
+      await writeFile(join(repo, 'infra/a-app.ts'), '// one\n// two\n' + app, 'utf-8');
+      const watcher = new McpWatcher({ rootPath: repo, embed: false });
+      await watcher.applyRepositoryDelta(['infra/a-app.ts'], []);
+      expect(watcher.cutoffFileCount).toBe(0);
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+});

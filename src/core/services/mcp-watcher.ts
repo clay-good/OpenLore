@@ -1803,6 +1803,12 @@ export class McpWatcher {
             store.setFileHash(f.rel, newHash);
             // The digest of the content just indexed, so the next edit of this file can cut off.
             store.setFactDigest(f.rel, newHash, digests.get(f.rel), computeExtractorStamp());
+            // A caller rebuilt here from bytes other than the ones its hash records (edited on disk,
+            // not yet processed) now holds edges its stored digest does not describe: that digest
+            // must not vouch for them, so its next edit takes the full path.
+            for (const cf of recomputed) {
+              if (sub.analyzedFileHashes.get(cf) !== store.getFileHash(cf)) store.deleteFactDigest(cf);
+            }
             // Self-heal: every file we actually recomputed has converged, so it
             // leaves the explicit stale region. Soundness fallback: files we could
             // not afford to recompute (over budget) OR could not read (skipped) are
@@ -2974,6 +2980,10 @@ export class McpWatcher {
           return;
         }
         const deleted = new Set(rels);
+        // Surviving files that called into a deleted one lose those edges below without being
+        // rebuilt: their digests no longer describe their records, so their next edit takes the
+        // full path, which re-resolves them (change: add-incremental-early-cutoff).
+        const orphanedCallers = [...new Set(rels.flatMap(rel => store.getCallerFiles(rel)))].filter(c => !deleted.has(c));
         for (const rel of rels) {
           for (const e of store.getEdgesForFile(rel).incoming) {
             if (e.synthesizedBy !== MESSAGE_TOPOLOGY_RULE) continue;
@@ -2991,6 +3001,7 @@ export class McpWatcher {
             // (change: add-incremental-early-cutoff).
             store.deleteFactDigest(rel);
           }
+          for (const caller of orphanedCallers) store.deleteFactDigest(caller);
           const survivingClassIds = new Set(store.getAllClasses().map(cls => cls.id));
           store.replaceInheritanceEdges(store.getAllInheritanceEdges().filter(edge =>
             survivingClassIds.has(edge.parentId) && survivingClassIds.has(edge.childId)));

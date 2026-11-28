@@ -1,7 +1,7 @@
 # Comment and format edits stop marking the index stale
 
 > Priority: P1 · Built (a false "stale" flag costs trust the way a wrong grep result would)
-> Reaches the agent through: the after-edit moment (the index is current sooner, with no false stale flags), and the freshness note on `orient`, `recall`, and `blast_radius`
+> Reaches the agent through: the after-edit moment (the index is current sooner, with no false stale flags), and the freshness note on every tool response
 > Why it helps the agent: after an edit that changed no structure, answers stay fresh and the agent is not told to re-orient for nothing.
 
 ## Problem
@@ -22,8 +22,9 @@ degrades the agent's freshness signal exactly like a refactor does.
   left out: the file's Pass-1 facts (symbols, class membership, signatures, async flag,
   docstrings, call sites by callee name and call type, control-flow shape, imports), the exact
   output of the readers that build other files' import bindings from its raw text, and a skeleton
-  of its parse tree (every token, the tree shape, every line break; only indentation at line
-  breaks between statements and line-isolated comments between statements are left out). Files
+  of its parse tree (every token, the tree shape, and whether two tokens are separated by a line
+  break; only indentation and blank lines between statements and line-isolated comments between
+  statements are left out). Files
   extracted out of markup, files with parse errors, and budget overruns carry no digest.
 - **Cutoff, for an eligible file only.** If the digest equals the stored digest, the watcher moves
   only that file's positions (node spans, the lines of its own edges, control-flow rows) and sets
@@ -41,8 +42,9 @@ degrades the agent's freshness signal exactly like a refactor does.
   file the commits changed lies in the index, matches HEAD, is indexed at those bytes, and that
   the index's structure fingerprint (every file's fact digest, plus the relations a digest cannot
   vouch for) equals the orient baseline, the note says "repo moved; extracted structure unchanged"
-  with the checked commit, and the state is not moved from `fresh` to `degraded`. The proof is
-  renewed on every check while it holds; the fact that HEAD moved is always stated.
+  with the checked commit, and the state is not moved from `fresh` to `degraded`. HEAD must
+  descend from the orient commit. The proof runs again whenever HEAD, the git index, the store, or
+  a changed file moves, and every 30 s; the fact that HEAD moved is always stated.
 - **One implementation.** `openlore analyze` stores the digests with the same function
   (`factDigestOf`), from the extraction it already runs.
 

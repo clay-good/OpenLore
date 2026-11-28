@@ -1403,7 +1403,9 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     await runAnalysis(sub, join(sub, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: true });
     const t = createTracker(sub);
     expect(t.structureAtOrient).toMatch(/^[0-9a-f]{64}$/);
-    await writeFile(join(repo, 'src', 'math.ts'), '// outside pkg\n' + MATH);
+    // Outside the install, at a path that would read as `src/p.ts` once a 4-character prefix is cut.
+    await mkdir(join(repo, 'abc', 'src'), { recursive: true });
+    await writeFile(join(repo, 'abc', 'src', 'p.ts'), 'export function p(): number { return 1; }\n');
     commit('outside');
     now += 31_000;
     updateTracker(t, 'search_code', sub);
@@ -1467,6 +1469,63 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     tick(t);
     expect(t.repoMovedStructureUnchanged).toBe(false);
     expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('an uncommitted edit the watcher re-indexes ends the claim on the very next call', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = await provenClaim();
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    now += 5_000; // inside the check interval, HEAD unmoved
+    updateTracker(t, 'search_code', repo);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('HEAD moved backward is not "new commits": no claim', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const base = git('rev-parse', 'HEAD');
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    const t = createTracker(repo); // orient at the comment-only commit
+    git('reset', '-q', '--hard', base);
+    await reindex('src/math.ts');
+    tick(t);
+    expect(t.repoMovedSinceOrient).toBe(true);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a submodule bump is seen even when git config hides submodule changes', async () => {
+    const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const innerRepo = await mkdtemp(join(tmpdir(), 'ol-lease-sub-'));
+    try {
+      const inner = (...args: string[]): string => {
+        const r = realSpawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: innerRepo, encoding: 'utf-8' });
+        if (r.status !== 0) throw new Error(String(r.stderr));
+        return String(r.stdout).trim();
+      };
+      await mkdir(join(innerRepo, 'x'), { recursive: true });
+      await writeFile(join(innerRepo, 'lib.ts'), 'export function lib(): number { return 1; }\n');
+      inner('init', '-q'); inner('add', '-A'); inner('commit', '-q', '-m', 'one');
+      git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', innerRepo, 'inner');
+      commit('add submodule');
+      git('config', 'diff.ignoreSubmodules', 'all');
+      const { runAnalysis } = await import('../../../cli/commands/analyze.js');
+      await runAnalysis(repo, join(repo, '.openlore', 'analysis'), { maxFiles: 50, include: [], exclude: [], reExtract: true });
+      const t = createTracker(repo);
+      await writeFile(join(innerRepo, 'lib.ts'), 'export function lib(n: number): number { return n; }\n');
+      inner('commit', '-q', '-am', 'two');
+      realSpawnSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--remote', 'inner'], { cwd: repo });
+      commit('bump');
+      tick(t);
+      expect(t.repoMovedSinceOrient).toBe(true);
+      expect(t.repoMovedStructureUnchanged).toBe(false);
+    } finally {
+      await rm(innerRepo, { recursive: true, force: true });
+    }
   });
 
   it('orient takes a new baseline and clears the flag', async () => {

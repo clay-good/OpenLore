@@ -19,8 +19,9 @@
  *    files' import bindings from this file's raw text (packages, namespaces, declared types, JS
  *    exports and imports, Python imports). These readers work on text, not the tree, so their
  *    own quirks (a comment mask, a line anchor) are captured by running them.
- *  - **Skeleton**: `computeFactSkeleton` over the parse tree — every token, the tree shape, the
- *    line breaks — for the readers that walk the tree in the cross-file passes.
+ *  - **Skeleton**: `computeFactSkeleton` over the parse tree — every token, the tree shape, and
+ *    whether two tokens are separated by a line break — for the readers that walk the tree in the
+ *    cross-file passes.
  *
  * The digest alone is not the whole guard. Readers of raw text with fixed windows and anchors
  * (routes, contracts) and edges that carry another file's position (override edges) are kept

@@ -474,8 +474,8 @@ const LINE_BREAK = /[\n\r]/;
  * lines, trailing spaces), the whitespace and dropped comments before the first token and after
  * the last, and the text of a dropped comment: a child of a statement container
  * ({@link STATEMENT_CONTAINER}), alone at the start or end of its line, and not a directive
- * ({@link DIRECTIVE_COMMENT}). So two revisions with equal skeletons have the same tokens on the
- * same lines in the same tree, and differ only in those comments and in indentation. Positions
+ * ({@link DIRECTIVE_COMMENT}). So two revisions with equal skeletons have the same tokens, grouped
+ * onto lines the same way, in the same tree, and differ only in those comments and in indentation. Positions
  * never enter the stream. Iterative, never recursive.
  */
 export function computeFactSkeleton(root: HashTreeNode, content: string): string {

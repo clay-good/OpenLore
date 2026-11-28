@@ -1547,8 +1547,8 @@ export class EdgeStore {
    * Does this file take part in any cross-file relation other than a plain call (change:
    * add-incremental-early-cutoff)? True for an edge to or from another file that was synthesized
    * (events, callbacks, messages, overrides, route handlers, literal reflection), crossed HTTP, has
-   * a kind other than `calls`, or touches a projected (contract/infrastructure) node — and for an
-   * inheritance edge between one of its classes and another file's. Those relations are derived by
+   * a kind other than `calls`, or touches a projected (contract/infrastructure) node (that one even
+   * within the file) — and for an inheritance edge between one of its classes and another file's. Those relations are derived by
    * readers the fact digest cannot vouch for, and some copy another file's position (an override
    * edge stores the overriding method's line), so the watcher never cuts off such a file.
    *
@@ -1558,6 +1558,14 @@ export class EdgeStore {
    * external placeholders are the file's own.
    */
   hasCrossFileRelations(filePath: string): boolean {
+    // Any edge to or from a projected (contract/infrastructure) node, even within the file: their
+    // addresses are repository-global, so such an edge can carry another file's line.
+    const projected = this.db.prepare(`
+      SELECT 1 FROM edges
+      WHERE (caller_file = ? OR callee_file = ?) AND ${TOUCHES_PROJECTED_NODE}
+      LIMIT 1
+    `).get(filePath, filePath);
+    if (projected !== undefined) return true;
     const edge = this.db.prepare(`
       SELECT 1 FROM edges
       WHERE (caller_file = ? OR callee_file = ?)
