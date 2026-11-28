@@ -100,9 +100,10 @@ The same `hook-delivered/<session>.json` record also keeps each pushed line that
 symbol, or a test path (change: `add-pushed-evidence-yield`): its moment, its kind, what it names,
 and when. Never its text. A line is **followed by use** the first time, later in the same session,
 the agent edits a file it names, runs a shell command whose text names a test path it names (as a
-whole path: after the repository's absolute path, or bare or after `./` from the command's working
-directory when the command does not change directory first with `cd`, `pushd`, `-C`, or
-`--prefix`), or `orient` or `recall` in this worktree serves a symbol it names (their lease
+whole path: after the repository's absolute path, or bare or after `./` from the directory the
+command runs in: its working directory, moved by leading `cd <dir> &&` steps; a command that changes
+directory any other way, such as a later or quoted `cd`, `pushd`, `-C`, `--prefix`, or `--filter`,
+counts only the absolute path), or `orient` or `recall` in this worktree serves a symbol it names (their lease
 tokens record what they served; other tools record nothing). A before-edit line that names the file being edited is not
 followed by that same edit, only by a later one.
 

@@ -323,6 +323,32 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(commandNamesPath('abcd src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
   });
 
+  it('a leading cd moves the directory a bare path is read from; other directory changes refuse it (round 5)', () => {
+    const N = (cmd: string, path: string, cwd = '/r') => commandNamesPath(cmd, path, '/r', cwd);
+    // The agent's usual form: cd to the root, then run.
+    expect(N('cd /r && npx vitest run src/a.test.ts', 'src/a.test.ts')).toBe(true);
+    expect(N('cd "/r" ; npx vitest run ./src/a.test.ts', 'src/a.test.ts', '/elsewhere')).toBe(true);
+    // cd into a package: its own bare path is re-based.
+    expect(N('cd packages/web && npx vitest run src/index.test.ts', 'packages/web/src/index.test.ts')).toBe(true);
+    expect(N('cd packages/web && npx vitest run src/index.test.ts', 'src/index.test.ts')).toBe(false);
+    // From a subfolder cwd, a cd to a sibling package runs that package's test (the round-5 false use).
+    expect(N('cd ../web && npx vitest run src/index.test.ts', 'packages/api/src/index.test.ts', '/r/packages/api')).toBe(false);
+    expect(N('cd ../web && npx vitest run src/index.test.ts', 'packages/web/src/index.test.ts', '/r/packages/api')).toBe(true);
+    // A cd above the root, or to a place it cannot read (a variable), counts nothing bare.
+    expect(N('cd .. && vitest run src/a.test.ts', 'src/a.test.ts')).toBe(false);
+    expect(N('cd $DIR && vitest run src/a.test.ts', 'src/a.test.ts')).toBe(false);
+    // Directory changes elsewhere in the command refuse bare matches.
+    for (const cmd of [
+      'bash -c "cd pkg && vitest run src/a.test.ts"', "sh -c 'cd pkg && vitest run src/a.test.ts'",
+      'make -Cpkg test src/a.test.ts', 'pnpm --filter pkg exec vitest run src/a.test.ts', 'pnpm -F pkg exec vitest run src/a.test.ts',
+      'popd; vitest run src/a.test.ts', 'yarn workspace pkg vitest run src/a.test.ts', 'npm -w pkg test -- src/a.test.ts',
+      'vitest run x; cd pkg && vitest run src/a.test.ts',
+    ]) expect(N(cmd, 'src/a.test.ts')).toBe(false);
+    // Flags that do not change directory do not refuse it.
+    expect(N('npx playwright test src/a.test.ts --project=chromium', 'src/a.test.ts')).toBe(true);
+    expect(N('npx vitest run src/a.test.ts --project unit', 'src/a.test.ts')).toBe(true);
+  });
+
   it('a parallel hook\'s use survives the merge', async () => {
     const root = fresh();
     const r = rec([]);

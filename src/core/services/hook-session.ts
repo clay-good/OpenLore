@@ -7,7 +7,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 
@@ -228,8 +228,13 @@ export function commandNamesPath(text: string, path: string, root?: string, cwd?
 
 /** Command text read for test paths: test commands are short; a long heredoc is cut here. */
 const MAX_COMMAND_CHARS = 64 * 1024;
-/** A command that runs from another directory than the one the hook was given. */
-const CHANGES_DIRECTORY = /(?:^|[\s;&|(`])(?:cd|pushd|chdir)(?:\s|$)|\s(?:-C|--prefix|--root|--dir|--cwd|--cd|--chdir|--project|--workspace)(?:[\s=]|$)/;
+/**
+ * A command that runs (part of itself) from another directory than the one it starts in. Wide on
+ * purpose: a match only turns off bare-path matching (a missed use, never a false one).
+ */
+const CHANGES_DIRECTORY = /(?:^|[\s;&|(`"'])(?:cd|pushd|popd|chdir)(?:[\s;&|)"'`]|$)|\s-C|\s(?:-F|--filter|--prefix|--root|--dir|--cwd|--cd|--chdir|--workspace|-w)(?:[\s=]|$)|\byarn\s+workspace\s/;
+/** A leading `cd <dir> &&` (or `;`): the rest runs from `<dir>`. */
+const LEADING_CD = /^\s*cd\s+("[^"$`\\]*"|'[^']*'|[^\s;&|"'$`~(){}]+)\s*(?:&&|;)\s*/;
 
 /** Time one command event may spend looking for test paths. */
 const COMMAND_SCAN_MS = 200;
@@ -241,19 +246,28 @@ function namesPath(t: string, path: string, root?: string, cwd?: string): boolea
   const slash = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
   const bound = (s: string, i: number) => i <= 0 || !/[\w./~@-]/.test(s[i - 1]);
   const whole = (s: string, p: string, i: number) => !/[\w./-]/.test(s[i + p.length] ?? '');
-  // A bare or `./` path is read from the command's working directory: the root, or a folder in it.
-  // A command that changes directory first (`cd`, `pushd`, `-C`, `--prefix`) reads it from
-  // elsewhere: only the absolute path counts then.
-  let bare: string | undefined = CHANGES_DIRECTORY.test(t) ? undefined : path;
-  if (root && cwd && slash(cwd) !== slash(root)) {
+  // A bare or `./` path is read from the directory the command runs in: the hook's working
+  // directory, moved by leading `cd <dir> &&` steps. Any other change of directory (a later `cd`,
+  // `pushd`, `-C`, `--prefix`, a quoted `cd` in `sh -c`) means only the absolute path counts.
+  let rest = t;
+  let dir = cwd ?? root;
+  for (let m = LEADING_CD.exec(rest); m && dir !== undefined; m = LEADING_CD.exec(rest)) {
+    const target = m[1].replace(/^(["'])(.*)\1$/, '$2');
+    dir = /^(?:\/|[A-Za-z]:\/)/.test(target) ? posix.normalize(target) : posix.normalize(posix.join(slash(dir), target));
+    rest = rest.slice(m[0].length);
+  }
+  let bare: string | undefined;
+  if (root && dir !== undefined && !CHANGES_DIRECTORY.test(rest)) {
     const r = slash(root);
-    const c = slash(cwd);
-    bare = c.startsWith(`${r}/`) && path.startsWith(`${c.slice(r.length + 1)}/`) ? path.slice(c.length - r.length) : undefined;
+    const d = slash(dir);
+    bare = d === r ? path : d.startsWith(`${r}/`) && path.startsWith(`${d.slice(r.length + 1)}/`) ? path.slice(d.length - r.length) : undefined;
+  } else if (!root && !CHANGES_DIRECTORY.test(t)) {
+    bare = path;
   }
   if (bare) {
-    for (let i = t.indexOf(bare), n = 0; i >= 0 && n < MAX_OCCURRENCES; i = t.indexOf(bare, i + 1), n++) {
-      if (!whole(t, bare, i)) continue;
-      if (bound(t, i) || (i >= 2 && t.startsWith('./', i - 2) && bound(t, i - 2))) return true;
+    for (let i = rest.indexOf(bare), n = 0; i >= 0 && n < MAX_OCCURRENCES; i = rest.indexOf(bare, i + 1), n++) {
+      if (!whole(rest, bare, i)) continue;
+      if (bound(rest, i) || (i >= 2 && rest.startsWith('./', i - 2) && bound(rest, i - 2))) return true;
     }
   }
   if (root) {
