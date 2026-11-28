@@ -1518,6 +1518,44 @@ export class EdgeStore {
     return h.digest('hex');
   }
 
+  /**
+   * Does this file take part in any cross-file relation other than a plain call (change:
+   * add-incremental-early-cutoff)? True for an edge to or from another file that was synthesized
+   * (events, callbacks, messages, overrides, route handlers, literal reflection), crossed HTTP, has
+   * a kind other than `calls`, or touches a projected (contract/infrastructure) node — and for an
+   * inheritance edge between one of its classes and another file's. Those relations are derived by
+   * readers the fact digest cannot vouch for, and some copy another file's position (an override
+   * edge stores the overriding method's line), so the watcher never cuts off such a file.
+   *
+   * Two syntheses are plain calls for this purpose: CHA virtual dispatch (`cha-declared-type`,
+   * `cha-name-only`) is derived from the CALLER's own text and the callee's methods and class
+   * relationships, which the digest covers, and it stores the caller's own line. Calls into
+   * external placeholders are the file's own.
+   */
+  hasCrossFileRelations(filePath: string): boolean {
+    const edge = this.db.prepare(`
+      SELECT 1 FROM edges
+      WHERE (caller_file = ? OR callee_file = ?)
+        AND caller_file IS NOT callee_file
+        AND substr(callee_id, 1, 10) != 'external::'
+        AND ((synthesized_by IS NOT NULL AND synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS}))
+             OR confidence = 'http_endpoint'
+             OR (confidence = 'synthesized' AND (synthesized_by IS NULL OR synthesized_by NOT IN (${CUTOFF_SAFE_SYNTHESIS})))
+             OR (kind IS NOT NULL AND kind != 'calls')
+             OR ${TOUCHES_PROJECTED_NODE})
+      LIMIT 1
+    `).get(filePath, filePath);
+    if (edge !== undefined) return true;
+    const prefix = `${filePath}::`;
+    const inheritance = this.db.prepare(`
+      SELECT 1 FROM inheritance_edges
+      WHERE (substr(parent_id, 1, ?) = ?) != (substr(child_id, 1, ?) = ?)
+        AND substr(parent_id, 1, 10) != 'external::' AND substr(child_id, 1, 10) != 'external::'
+      LIMIT 1
+    `).get(prefix.length, prefix, prefix.length, prefix);
+    return inheritance !== undefined;
+  }
+
   /** The indexed content hash of each of `paths` (absent when not indexed), in one statement per chunk. */
   getFileHashes(paths: readonly string[]): Map<string, string> {
     const out = new Map<string, string>();
@@ -2099,6 +2137,12 @@ function rawToDecisionNode(r: RawDecision): DecisionNode {
  */
 const DECLARATION_EDGE_KIND_SQL = [...CONTRACT_EDGE_KINDS, 'deploys_symbol'].map(k => `'${k}'`).join(', ');
 /** An edge whose caller or callee is a projected declaration: not produced by a subset rebuild. */
+/**
+ * Synthesized edges that `hasCrossFileRelations` treats as plain calls: CHA virtual dispatch,
+ * derived from the caller's text plus the callee's digested facts, at the caller's line.
+ */
+const CUTOFF_SAFE_SYNTHESIS = `'cha-declared-type', 'cha-name-only'`;
+
 const TOUCHES_PROJECTED_NODE = `EXISTS (
   SELECT 1 FROM nodes n
    WHERE (n.id = edges.caller_id OR n.id = edges.callee_id)

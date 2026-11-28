@@ -5932,7 +5932,8 @@ export class CallGraphBuilder {
         // so neither the memo row nor the graph ever carries it (change: add-incremental-early-cutoff).
         if (this.factDigests && reusedFacts[fileIndex] === undefined) {
           this.factDigests.set(file.path, factDigestOf({
-            path: file.path, language: file.language, extract: result, extractorStamp: computeExtractorStamp(),
+            path: file.path, language: file.language, content: file.content, extract: result,
+            extractorStamp: computeExtractorStamp(),
           }));
         }
         if (result) delete result.factSkeleton;

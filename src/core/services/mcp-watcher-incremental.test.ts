@@ -453,7 +453,12 @@ async function dumpGraph(out: string): Promise<Record<string, unknown[]>> {
     return {
       nodes: all('SELECT * FROM nodes ORDER BY id'),
       edges: all('SELECT * FROM edges ORDER BY caller_id, callee_id, callee_name, line, kind, confidence'),
-      classes: all('SELECT * FROM classes ORDER BY id'),
+      // The synthetic `external` class lists its members in insertion order, which every watcher
+      // update (full path or cutoff alike) leaves different from a fresh build: a set compare.
+      classes: all('SELECT * FROM classes ORDER BY id').map(row => {
+        const c = row as { id: string; method_ids: string };
+        return c.id === 'external' ? { ...c, method_ids: JSON.stringify((JSON.parse(c.method_ids) as string[]).sort()) } : c;
+      }),
       inheritance: all('SELECT * FROM inheritance_edges ORDER BY parent_id, child_id, kind'),
       cfg: all('SELECT * FROM cfg_overlay ORDER BY function_id'),
       stale: all('SELECT file_path FROM stale_files ORDER BY file_path'),
@@ -566,6 +571,98 @@ describe('McpWatcher — early cutoff at the fact digest', () => {
         expect((actual.nodes as unknown[]).length).toBeGreaterThan(0);
         expect(actual).toEqual(expected);
       } finally {
+        await rm(oracle, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+// ── Early cutoff: the cases review proved unsafe (change: add-incremental-early-cutoff) ─────────
+//
+// Each case is an edit the fact digest alone could not see through: a raw-text route reader with
+// an anchor or a fixed window, an override edge that stores the other file's line, a caller shared
+// by two members of one batch. Each must take the full path and converge with `analyze --force`.
+describe('McpWatcher — early cutoff refuses what the digest cannot vouch for', () => {
+  const CLIENT = "export async function loadUsers(): Promise<unknown> { return fetch('/api/users'); }\n";
+  const cases: Array<{
+    name: string;
+    files: Record<string, string>;
+    edits: Record<string, (s: string) => string>;
+  }> = [
+    {
+      name: 'Next.js route file, export indented (the route reader is anchored at column 0)',
+      files: {
+        'app/api/users/route.ts': "export async function GET(req: Request): Promise<Response> { return new Response('[]'); }\n",
+        'src/client.ts': CLIENT,
+      },
+      edits: { 'app/api/users/route.ts': s => '  ' + s },
+    },
+    {
+      name: 'NestJS controller, long comment between decorator and handler (the reader reads a 200-char window)',
+      files: {
+        'src/users.controller.ts': "import { Controller, Get } from '@nestjs/common';\n@Controller('api')\nexport class UsersController {\n  @Get('users')\n  listUsers(): string[] { return []; }\n}\n",
+        'src/client.ts': CLIENT,
+      },
+      edits: { 'src/users.controller.ts': s => s.replace("  @Get('users')\n", `  @Get('users')\n  // ${'x'.repeat(220)}\n`) },
+    },
+    {
+      name: 'FastAPI view, blank lines inside a multi-line decorator (the reader looks 10 lines ahead)',
+      files: {
+        'app/views.py': 'from fastapi import FastAPI\napp = FastAPI()\n\n@app.get(\n    "/api/users",\n    summary="list",\n)\ndef list_users():\n    return []\n',
+        'src/client.ts': CLIENT,
+      },
+      edits: { 'app/views.py': s => s.replace('    "/api/users",\n', '    "/api/users",\n\n\n\n\n\n\n\n') },
+    },
+    {
+      name: 'derived class re-indented (an override edge stores the overriding method\'s line in the base file)',
+      files: {
+        'src/base.ts': 'export class Base {\n  greet(): string { return "base"; }\n}\n',
+        'src/derived.ts': "import { Base } from './base.js';\nexport class Derived extends Base {\n  greet(): string { return 'derived'; }\n}\n",
+        'src/use.ts': "import { Derived } from './derived.js';\nexport function hi(): string { return new Derived().greet(); }\n",
+      },
+      edits: { 'src/derived.ts': s => '// moved down\n\n\n' + s.replace(/^( +)/gm, m => m + m) },
+    },
+    {
+      name: 'one batch: a signature edit and a comment edit to two files sharing a caller',
+      files: {
+        'src/core/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
+        'src/core/util.ts': 'export function clamp(n: number): number { return n < 0 ? 0 : n; }\n',
+        'src/other.ts': "import { add } from './core/math.js';\nimport { clamp } from './core/util.js';\nexport function twice(n: number): number { return clamp(add(n, 2)); }\n",
+      },
+      edits: {
+        'src/core/math.ts': s => s.replace('b: number)', 'b: number, c = 0)'),
+        'src/core/util.ts': s => '// a comment\n' + s,
+      },
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name}: no cutoff, and the graph equals analyze --force`, async () => {
+      const repo = await mkdtemp(join(tmpdir(), 'ol-cutoff-refuse-'));
+      const oracle = await mkdtemp(join(tmpdir(), 'ol-cutoff-refuse-oracle-'));
+      try {
+        for (const [rel, content] of Object.entries(c.files)) {
+          await mkdir(join(repo, rel, '..'), { recursive: true });
+          await writeFile(join(repo, rel), content, 'utf-8');
+        }
+        const out = join(repo, '.openlore', 'analysis');
+        await analyzeInto(repo, out, true);
+        for (const [rel, edit] of Object.entries(c.edits)) {
+          await writeFile(join(repo, rel), edit(c.files[rel]), 'utf-8');
+        }
+        const watcher = new McpWatcher({ rootPath: repo, embed: false });
+        await watcher.applyRepositoryDelta(Object.keys(c.edits), []);
+
+        // The graph first: with the refusal removed, these cases leave a wrong graph (each was
+        // shown to), so the failure names the hazard rather than just the counter.
+        await analyzeInto(repo, oracle, true);
+        const actual = await dumpGraph(out);
+        const expected = await dumpGraph(oracle);
+        expect((actual.edges as unknown[]).length).toBeGreaterThan(0);
+        expect(actual).toEqual(expected);
+        expect(watcher.cutoffFileCount).toBe(0);
+      } finally {
+        await rm(repo, { recursive: true, force: true });
         await rm(oracle, { recursive: true, force: true });
       }
     });

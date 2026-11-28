@@ -256,6 +256,40 @@ export function goImportSpecs(content: string): GoImportSpec[] {
   return specs;
 }
 
+/**
+ * What import resolution reads out of ONE file's text, as the readers below read it (change:
+ * add-incremental-early-cutoff). Other files' bindings are built from these reads — a Go package
+ * name, a JVM/.NET/PHP namespace and the types and functions it declares, a JS module's exports
+ * (a barrel's re-exports and the imports its chain follows), a Python module's imports — so the
+ * fact digest includes them verbatim, quirks and all: a comment or layout edit that changes any
+ * of them changes the digest and takes the full path. Keep this in step with
+ * {@link buildStaticLanguageImportMaps} and {@link buildResolvedImportMap}: every per-file read
+ * they make belongs here.
+ */
+export function fileResolutionReads(file: { content: string; language: string }): unknown {
+  const { content, language } = file;
+  const reads: Record<string, unknown> = {};
+  if (language === 'Go') {
+    reads.goPackage = sanitizeForRegex(content, false).match(/^[ \t]*package\s{1,80}([A-Za-z_]\w*)\b/m)?.[1] ?? null;
+    reads.goImports = goImportSpecs(content).map(({ alias, source }) => [alias ?? null, source]);
+    reads.goQualifiers = [...goQualifierAliases(content)];
+  }
+  if (['Java', 'Kotlin', 'C#', 'PHP'].includes(language)) {
+    reads.namespace = declaredNamespace(content, language) ?? null;
+    reads.types = declaredTypes(content, language);
+    if (language === 'Kotlin') {
+      reads.kotlinFunctions = [...sanitizeForRegex(content, false, true).matchAll(/^[ \t]*fun\s{1,80}([A-Za-z_]\w*)[ \t]*\(/gm)].map(m => m[1]);
+    }
+    if (language === 'PHP') reads.topLevelFunctions = declaredTopLevelFunctions(content);
+  }
+  if (language === 'TypeScript' || language === 'JavaScript') {
+    reads.jsExports = parseJSExports(content);
+    reads.jsImports = parseJSImports(content);
+  }
+  if (language === 'Python') reads.pyImports = parsePythonImports(content);
+  return reads;
+}
+
 /** Build import/package bindings (change: widen-import-resolution). */
 function buildStaticLanguageImportMaps(
   files: Array<{ path: string; content: string; language: string }>,

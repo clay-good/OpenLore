@@ -149,7 +149,6 @@ import {
   spendClosureBudget,
 } from '../analyzer/incremental-closure.js';
 import { EdgeStore } from './edge-store.js';
-import { computeFactDigest } from '../analyzer/fact-digest.js';
 import { computeExtractorStamp } from '../analyzer/pass1-fact-cache.js';
 import { refreshAttestationCounts } from '../analyzer/index-attestation.js';
 import { primeContextCache, type CachedContext } from './mcp-handlers/utils.js';
@@ -1365,13 +1364,34 @@ export class McpWatcher {
   }
 
   /**
-   * The fact digest of a changed file's content (change: add-incremental-early-cutoff), from the
-   * same function `openlore analyze` stores digests with. `undefined` when the file carries none.
+   * May this changed file stop at its fact digest (change: add-incremental-early-cutoff)? The
+   * digest vouches for the facts cross-file resolution reads from the tree and the import
+   * readers; it does not vouch for everything. So a file is tried only when none of these holds:
+   *
+   *  - the route readers find a route in it: they scan raw text with fixed windows and anchors
+   *    that layout and comments move. (A client's HTTP edges are its own records: the short path
+   *    rebuilds them with the same counterpart context the full path uses.)
+   *  - it has a synthesized, HTTP, contract, or cross-file inheritance relation in the store
+   *    (`EdgeStore.hasCrossFileRelations`): those readers are not covered, and an override edge
+   *    stores the overriding method's line in the other file's record;
+   *  - a caller it owns in this batch is also a caller of another member: that member's rebuild
+   *    deleted the caller's edges into it, trusting this file's closure to rebuild them.
    */
-  private async factDigestFor(rel: string, content: string): Promise<string | undefined> {
-    const language = detectLanguage(rel);
-    if (language === 'unknown') return undefined;
-    return computeFactDigest({ path: rel, content, language });
+  private async cutoffEligible(
+    store: EdgeStore,
+    f: { rel: string; content: string },
+    itemIndex: number,
+    directCallersByFile: ReadonlyMap<string, string[]>,
+    directCallerOwner: ReadonlyMap<string, number>,
+    listedCallers: ReadonlyArray<ReadonlySet<string>>,
+  ): Promise<boolean> {
+    // Routes are matched to other files' clients by raw-text readers with anchors and fixed
+    // windows; ask those readers. A route the OLD content had that another file's client matched
+    // is an `http_endpoint` edge, which `hasCrossFileRelations` below refuses.
+    if ((await routeDefinitionsOf(f.rel, f.content)).length > 0) return false;
+    const owned = (directCallersByFile.get(f.rel) ?? []).filter(c => directCallerOwner.get(c) === itemIndex);
+    if (owned.some(c => listedCallers.some((callers, j) => j !== itemIndex && callers.has(c)))) return false;
+    return !store.hasCrossFileRelations(f.rel);
   }
 
   /**
@@ -1530,7 +1550,10 @@ export class McpWatcher {
         const batchMemberIndex = new Map(work.map((item, index) => [item.f.rel, index]));
         const directCallersByFile = new Map<string, string[]>();
         const directCallerOwner = new Map<string, number>();
+        // Every caller file each member lists, before ownership is decided (early cutoff below).
+        const listedCallers: Array<Set<string>> = [];
         for (const [index, item] of work.entries()) {
+          listedCallers[index] = new Set(store.getCallerFiles(item.f.rel).filter(caller => caller !== item.f.rel));
           const callers = store.getCallerFiles(item.f.rel)
             .filter(caller => caller !== item.f.rel)
             // A later batch member rebuilds itself against this producer. An
@@ -1555,11 +1578,16 @@ export class McpWatcher {
           // When this file's fact digest equals the one stored for its indexed content, nothing any
           // other file's records were built from has changed: rewrite this file's own records
           // (spans, lines, control-flow rows, content hash) and stop — no caller is parsed, no
-          // rebinding consumer is searched for, nothing is marked stale. Any doubt falls through to
-          // the full path below, which is unchanged.
-          const newDigest = await this.factDigestFor(f.rel, f.content);
-          if (!opts.forceFiles?.has(f.rel) && newDigest !== undefined && store.getFactDigest(f.rel) === newDigest) {
-            const own = await buildGraphSubset(f.rel, f.content, [], this.rootPath, resolutionNodes, resolutionClasses);
+          // rebinding consumer is searched for, nothing is marked stale. Only an eligible file is
+          // tried (`cutoffEligible`); any doubt falls through to the full path below, which is
+          // unchanged. Every build of this file fills `digests`, so the digest the next edit
+          // compares with costs no extra parse.
+          const digests = new Map<string, string | undefined>();
+          const storedDigest = store.getFactDigest(f.rel);
+          if (storedDigest !== null && !opts.forceFiles?.has(f.rel)
+              && await this.cutoffEligible(store, f, itemIndex, directCallersByFile, directCallerOwner, listedCallers)) {
+            const own = await buildGraphSubset(f.rel, f.content, [], this.rootPath, resolutionNodes, resolutionClasses, { factDigests: digests });
+            const newDigest = digests.get(f.rel);
             // Belt and braces: callers' stored edges point at this file's ids, so the ids must be
             // exactly the stored ones. The digest already covers them; a mismatch is a bug, and
             // the full path is the safe answer to it.
@@ -1569,8 +1597,8 @@ export class McpWatcher {
               const y = b.map(n => n.id).sort();
               return x.length === y.length && x.every((id, i) => id === y[i]);
             };
-            if (own.skipped.length === 0 && sameIds(ownNodes, oldNodes)
-                && sameIds(own.classes, store.getClassesForFile(f.rel))) {
+            if (newDigest !== undefined && newDigest === storedDigest && own.skipped.length === 0
+                && sameIds(ownNodes, oldNodes) && sameIds(own.classes, store.getClassesForFile(f.rel))) {
               const ownEdges = own.edges.filter(e => e.callerId.slice(0, e.callerId.indexOf('::')) === f.rel);
               this.appliedClosureFiles?.add(f.rel);
               store.transaction(() => {
@@ -1645,6 +1673,7 @@ export class McpWatcher {
             this.rootPath,
             resolutionNodes,
             resolutionClasses,
+            { factDigests: digests },
           );
 
           // Class-P closure: a symbol this edit ADDED can newly bind a previously-
@@ -1701,6 +1730,7 @@ export class McpWatcher {
                   this.rootPath,
                   resolutionNodes,
                   resolutionClasses,
+                  { factDigests: digests },
                 );
               }
             }
@@ -1744,7 +1774,7 @@ export class McpWatcher {
             store.recomputeStructuralMetrics();
             store.setFileHash(f.rel, newHash);
             // The digest of the content just indexed, so the next edit of this file can cut off.
-            store.setFactDigest(f.rel, newHash, newDigest, computeExtractorStamp());
+            store.setFactDigest(f.rel, newHash, digests.get(f.rel), computeExtractorStamp());
             // Self-heal: every file we actually recomputed has converged, so it
             // leaves the explicit stale region. Soundness fallback: files we could
             // not afford to recompute (over budget) OR could not read (skipped) are
@@ -3147,6 +3177,46 @@ export class McpWatcher {
 // or the watcher would add test files (e.g. foo_test.go, tests/foo.py) that a
 // full rebuild drops — leaving the incremental graph divergent from the rebuilt one.
 
+/** The route definitions the HTTP pass would read from this file (TS/JS, Python, Java). */
+async function routeDefinitionsOf(path: string, content: string): Promise<unknown[]> {
+  const { extractTsRouteDefinitions, extractRouteDefinitions, extractJavaRouteDefinitions } =
+    await import('../analyzer/http-route-parser.js');
+  const ext = posix.extname(path).toLowerCase();
+  try {
+    if (['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'].includes(ext)) return await extractTsRouteDefinitions(path, content);
+    if (ext === '.py' || ext === '.pyw') return await extractRouteDefinitions(path, content);
+    if (ext === '.java') return await extractJavaRouteDefinitions(path, content);
+  } catch {
+    // A reader that fails cannot vouch for the file: treat it as a route file.
+    return [null];
+  }
+  return [];
+}
+
+/**
+ * Whether a file is an HTTP client or route file, by the text test that decides whether a rebuild
+ * pulls HTTP counterparts in. Shared by `buildGraphSubset` and the early-cutoff gate.
+ */
+function httpRolesOf(path: string, source: string): { client: boolean; route: boolean } {
+  const ext = posix.extname(path).toLowerCase();
+  const client = ext === '.go'
+    ? /["`]net\/http["`]/.test(source)
+    : ext === '.py' || ext === '.pyw'
+      ? /\b(?:requests|httpx)\b/.test(source)
+      : /\.(?:[cm]?[jt]sx?)$/.test(path)
+        ? /\b(?:fetch|axios|ky|got)\b/.test(source)
+        : false;
+  const route = ext === '.py' || ext === '.pyw'
+    ? /@[^\n]+\.(?:get|post|put|patch|delete|head|options|route)\s*\(|\b(?:path|re_path)\s*\(/i.test(source)
+    : ext === '.java'
+      ? /@(?:RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\b/.test(source)
+      : /\.(?:[cm]?[jt]sx?)$/.test(path)
+        ? /\.(?:get|post|put|patch|delete|head|options)\s*\(|@(?:Get|Post|Put|Patch|Delete)\s*\(/.test(source) ||
+          /(?:^|\/)app\/.*\/route\.[jt]sx?$|(?:^|\/)pages\/api\//.test(path.replace(/\\/g, '/'))
+        : false;
+  return { client, route };
+}
+
 /**
  * Re-parse changedFile + the given callerFiles (the closure the caller already
  * bounded by the work budget — fix-transitive-incremental-staleness). Returns
@@ -3162,6 +3232,8 @@ export async function buildGraphSubset(
   rootDir: string,
   resolutionNodes?: import('../analyzer/call-graph.js').FunctionNode[],
   resolutionClasses?: import('../analyzer/call-graph.js').ClassNode[],
+  /** `factDigests`: the builder's digest sink (change: add-incremental-early-cutoff). */
+  options: { factDigests?: Map<string, string | undefined> } = {},
 ): Promise<{
   edges: import('../analyzer/call-graph.js').CallEdge[];
   nodes: import('../analyzer/call-graph.js').FunctionNode[];
@@ -3235,26 +3307,7 @@ export async function buildGraphSubset(
   const HTTP_CONTEXT_CAP = 64;
   const HTTP_CONTEXT_SCAN_CAP = 1_024;
   const HTTP_CONTEXT_EXT = /\.(?:py|pyw|go|ts|tsx|js|jsx|mjs|cjs|java)$/i;
-  const httpRoles = (path: string, source: string): { client: boolean; route: boolean } => {
-    const ext = posix.extname(path).toLowerCase();
-    const client = ext === '.go'
-      ? /["`]net\/http["`]/.test(source)
-      : ext === '.py' || ext === '.pyw'
-        ? /\b(?:requests|httpx)\b/.test(source)
-        : /\.(?:[cm]?[jt]sx?)$/.test(path)
-          ? /\b(?:fetch|axios|ky|got)\b/.test(source)
-          : false;
-    const route = ext === '.py' || ext === '.pyw'
-      ? /@[^\n]+\.(?:get|post|put|patch|delete|head|options|route)\s*\(|\b(?:path|re_path)\s*\(/i.test(source)
-      : ext === '.java'
-        ? /@(?:RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\b/.test(source)
-        : /\.(?:[cm]?[jt]sx?)$/.test(path)
-          ? /\.(?:get|post|put|patch|delete|head|options)\s*\(|@(?:Get|Post|Put|Patch|Delete)\s*\(/.test(source) ||
-            /(?:^|\/)app\/.*\/route\.[jt]sx?$|(?:^|\/)pages\/api\//.test(path.replace(/\\/g, '/'))
-          : false;
-    return { client, route };
-  };
-  const changedHttpRoles = httpRoles(changedRel, changedContent);
+  const changedHttpRoles = httpRolesOf(changedRel, changedContent);
   const needsHttpContext = changedHttpRoles.client || changedHttpRoles.route;
   const alreadyIncluded = new Set(files.map(file => file.path));
   const contextCandidates = needsHttpContext ? [...new Set((resolutionNodes ?? [])
@@ -3265,7 +3318,7 @@ export async function buildGraphSubset(
   for (const rel of contextCandidates.slice(0, HTTP_CONTEXT_SCAN_CAP)) {
     try {
       const contextContent = await readFileConfined(rootDir, rel, MAX_EDIT_VERDICT_BASIS_FILE_BYTES);
-      const roles = httpRoles(rel, contextContent);
+      const roles = httpRolesOf(rel, contextContent);
       const isCounterpart = (changedHttpRoles.client && roles.route) || (changedHttpRoles.route && roles.client);
       if (!isCounterpart) continue;
       if (contextFiles.length >= HTTP_CONTEXT_CAP) {
@@ -3318,7 +3371,7 @@ export async function buildGraphSubset(
   const barrelPaths = new Set(barrels.map((b) => b.path));
   const buildInput = [...files, ...contextFiles, ...barrels];
 
-  const builder = new CallGraphBuilder();
+  const builder = new CallGraphBuilder(options.factDigests ? { factDigests: options.factDigests } : {});
   const retainedClasses = resolutionClasses?.filter(cls => cls.filePath !== changedRel);
   const result = await builder.build(buildInput, undefined, undefined, resolutionNodes, retainedClasses);
 

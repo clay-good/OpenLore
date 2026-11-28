@@ -53,8 +53,8 @@ cutoff for that file and runs the unchanged full path.
 
 | Path | Caller files parsed | Files marked stale | Elapsed |
 |---|---:|---:|---:|
-| With cutoff | 0 | 0 | 1,225 ms |
-| Without cutoff | 40 | 19 | 3,158 ms |
+| With cutoff | 0 | 0 | 1,380 ms |
+| Without cutoff | 40 | 19 | 3,530 ms |
 
 After the cut-off update, the stored edges, control-flow rows, inheritance edges, stale region, and
 every shared node row equal `openlore analyze --force` on the same tree. Both paths differ from

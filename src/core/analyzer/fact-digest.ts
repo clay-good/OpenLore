@@ -8,16 +8,24 @@
  * so the digest errs one way only — it may differ when nothing a dependent reads changed (no
  * cutoff, today's cost), never be equal when something did.
  *
- * Two parts, from the one parse the extraction already does:
+ * Three parts, from the one parse the extraction already does:
  *
  *  - **Facts**: the file's Pass-1 extraction (`FileExtractResult`) — symbols, class membership,
  *    signatures, async flag, docstrings, deprecation markers, call sites by callee name and call
  *    type, control-flow shape, receiver fields, dynamic-dispatch registrations, HTTP calls — with
  *    every position field removed. This covers what an extractor reads out of a comment
  *    (a docstring), which the skeleton leaves out.
+ *  - **Resolution reads**: `fileResolutionReads`, the exact output of the readers that build OTHER
+ *    files' import bindings from this file's raw text (packages, namespaces, declared types, JS
+ *    exports and imports, Python imports). These readers work on text, not the tree, so their
+ *    own quirks (a comment mask, a line anchor) are captured by running them.
  *  - **Skeleton**: `computeFactSkeleton` over the parse tree — every token, the tree shape, the
- *    line breaks — which covers what the cross-file resolution passes read from the source text
- *    itself (imports, exports, packages, routes, event names), so no reader list has to be kept.
+ *    line breaks — for the readers that walk the tree in the cross-file passes.
+ *
+ * The digest alone is not the whole guard. Readers of raw text with fixed windows and anchors
+ * (routes, contracts) and edges that carry another file's position (override edges) are kept
+ * out by the watcher's eligibility gate (`McpWatcher.cutoffEligible`): a file that is HTTP-capable,
+ * or has any synthesized, HTTP, contract, or cross-file inheritance relation, never cuts off.
  *
  * A file gets no digest — and so never cuts off — when its extraction was not clean: no extractor,
  * no single native tree (an unreliable WASM parse), a parse error, an encoding fallback, a budget
@@ -33,6 +41,7 @@ import { createHash } from 'node:crypto';
 import type { FileExtractResult } from './call-graph-types.js';
 import { SCRIPT_CONTAINER_FORMATS } from './language-detection.js';
 import { scriptContainerFormat } from './sfc-script-extractor.js';
+import { fileResolutionReads } from './import-resolver-bridge.js';
 
 /**
  * Version of this digest algorithm. Bump it whenever the digest's input changes; the edge store
@@ -42,9 +51,9 @@ export const FACT_DIGEST_VERSION = 1;
 
 /**
  * Keys that hold a byte or line position. Removed at every depth of the facts, so a comment
- * inserted above a symbol changes no fact. A key named here that some extractor used for
- * something else would only be dropped from the comparison of that file with itself; dependents
- * address a file's symbols by id and name, never by position.
+ * inserted above a symbol changes no fact. Plain call edges address a file's symbols by id and
+ * name, never by position; the one edge kind that copies a position across files (an override
+ * edge) is excluded by the watcher's eligibility gate.
  */
 const POSITION_KEYS = new Set([
   'startIndex', 'endIndex', 'startLine', 'endLine', 'line', 'lines', 'column', 'startColumn',
@@ -105,6 +114,8 @@ function undigestable(input: { path: string; language: string; extract: FileExtr
 export function factDigestOf(input: {
   path: string;
   language: string;
+  /** The exact text that was extracted: the resolution readers run over it. */
+  content: string;
   extract: FileExtractResult | undefined;
   extractorStamp: string;
 }): string | undefined {
@@ -117,6 +128,7 @@ export function factDigestOf(input: {
     language: input.language,
     skeleton: extract.factSkeleton,
     facts: canonical(extract),
+    reads: canonical(fileResolutionReads({ content: input.content, language: input.language })),
   });
   return createHash('sha256').update(payload).digest('hex');
 }
@@ -135,5 +147,5 @@ export async function computeFactDigest(file: { path: string; content: string; l
   } catch {
     return undefined;
   }
-  return factDigestOf({ path: file.path, language: file.language, extract, extractorStamp: computeExtractorStamp() });
+  return factDigestOf({ ...file, extract, extractorStamp: computeExtractorStamp() });
 }

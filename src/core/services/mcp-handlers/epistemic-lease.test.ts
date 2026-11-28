@@ -1283,6 +1283,81 @@ describe('updateTracker — HEAD moved with extracted structure unchanged', () =
     expect(t.freshnessState).toBe('degraded');
   });
 
+  it('a baseline taken by orient itself, then a comment-only commit, stays fresh; the note names the checked commit', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    updateTracker(t, 'orient', repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    const head = git('rev-parse', 'HEAD');
+    tick(t);
+    expect(t.freshnessState).toBe('fresh');
+    expect(injectFreshness('', t)).toContain(`commit ${head.slice(0, 12)}`);
+  });
+
+  it('stale never carries the claim: a structural commit after going stale is not called unchanged', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(true);
+    // 31 minutes later the session is stale; then a structural commit lands and is indexed.
+    now += 31 * 60_000;
+    updateTracker(t, 'search_code', repo);
+    expect(t.freshnessState).toBe('stale');
+    await writeFile(join(repo, 'src', 'math.ts'), MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    commit('structural');
+    tick(t);
+    const note = injectFreshness('', t);
+    expect(note).not.toContain('extracted structure unchanged');
+    expect(note).toContain('may not match HEAD');
+  });
+
+  it('an uncommitted structural edit after a proven move ends the claim at the next check', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH);
+    await reindex('src/math.ts');
+    commit('comment only');
+    tick(t);
+    expect(t.freshnessState).toBe('fresh');
+    await writeFile(join(repo, 'src', 'math.ts'), '// note\n' + MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    tick(t); // HEAD did not move
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+    expect(injectFreshness('', t)).not.toContain('extracted structure unchanged');
+  });
+
+  it('a soft reset that leaves the working tree ahead of HEAD is not proof', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(join(repo, 'src', 'math.ts'), MATH.replace('b: number)', 'b: number, c = 0)'));
+    await reindex('src/math.ts');
+    commit('structural');
+    const t = createTracker(repo); // orient at the structural commit
+    git('reset', '--soft', 'HEAD~1'); // HEAD lacks the change; tree and index still hold it
+    tick(t);
+    expect(t.repoMovedSinceOrient).toBe(true);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
+  it('a commit that deletes an indexed file is not proof', async () => {
+    const { rm } = await import('node:fs/promises');
+    const t = createTracker(repo);
+    await rm(join(repo, 'src', 'user.ts'));
+    const { McpWatcher } = await import('../mcp-watcher.js');
+    await new McpWatcher({ rootPath: repo, embed: false }).applyRepositoryDelta([], ['src/user.ts']);
+    commit('delete');
+    tick(t);
+    expect(t.repoMovedStructureUnchanged).toBe(false);
+    expect(t.freshnessState).toBe('degraded');
+  });
+
   it('orient takes a new baseline and clears the flag', async () => {
     const { writeFile } = await import('node:fs/promises');
     const t = createTracker(repo);

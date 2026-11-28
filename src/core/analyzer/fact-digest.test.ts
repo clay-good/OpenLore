@@ -177,6 +177,24 @@ describe('fact digest — Go and Java', () => {
   });
 });
 
+describe('fact digest — the resolution readers are run, quirks and all', () => {
+  // Found by review: these readers parse raw text, so a comment the tree ignores can still change
+  // what they hand other files. The digest runs them instead of trusting the skeleton.
+  it('PHP: a `#` comment that the namespace reader takes for a class declaration changes the digest', async () => {
+    const php = '<?php\nnamespace App;\nclass Other { public function run() { return 1; } }\n';
+    const base = await digest(php, 'PHP', 'src/Other.php');
+    expect(await digest(php.replace('class Other', '// a plain note\nclass Other'), 'PHP', 'src/Other.php')).toBe(base);
+    expect(await digest(php.replace('class Other', '# class Helper was split out\nclass Other'), 'PHP', 'src/Other.php')).not.toBe(base);
+  });
+
+  it('TS barrel: a `/*` inside a line comment that the export reader mis-masks changes the digest', async () => {
+    const barrel = "// exports\nexport { foo } from './impl';\n// end\n";
+    const base = await digest(barrel, 'TypeScript', 'src/lib/index.ts');
+    expect(await digest(barrel.replace('// exports', '// exported names'), 'TypeScript', 'src/lib/index.ts')).toBe(base);
+    expect(await digest(barrel.replace('// exports', '// exports (see /* below)').replace('// end', '// end */'), 'TypeScript', 'src/lib/index.ts')).not.toBe(base);
+  });
+});
+
 describe('fact skeleton whitespace bounds cover the cross-file readers', () => {
   /**
    * A bounded whitespace quantifier makes a reader's answer depend on HOW MUCH whitespace sits at a
