@@ -95,3 +95,15 @@ describe('the printed briefing is recorded for evidence yield (change: add-pushe
     expect(delivery).toEqual({ sessionId: 's9', pushed: [] });
   });
 });
+
+describe('the session record starts at the first prompt (change: add-first-touch-file-briefing)', () => {
+  it('a prompt with a session id stamps startedAt once, so tools served from then on are the session\'s', async () => {
+    prompt('s-start');
+    await injectOutput(root, undefined);
+    const first = readSession(root, 's-start').startedAt;
+    expect(Number.isFinite(Date.parse(first!))).toBe(true);
+    await new Promise(r => setTimeout(r, 5));
+    await injectOutput(root, undefined);
+    expect(readSession(root, 's-start').startedAt).toBe(first);
+  });
+});

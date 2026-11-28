@@ -9,7 +9,7 @@
  * | `packages/lib/src/util.ts`  | `shared`, used from the `packages/app` package               |
  * | `src/lonely.ts`             | nothing: no caller, no anchor, no route                      |
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileGitSync } from '../../utils/git-exec.js';
 
@@ -116,9 +116,13 @@ export const BRIEFING_FIXTURE: Record<string, string> = {
 
 /** Write the fixture into `dir`, commit it, and build its index. */
 export async function buildBriefingFixture(dir: string): Promise<void> {
+  // Written a minute before the build, as a real edit is: a file written within seconds of a full
+  // build is not taken as read by it (file-briefing.ts MTIME_MARGIN_MS).
+  const before = new Date(Date.now() - 60_000);
   for (const [rel, text] of Object.entries(BRIEFING_FIXTURE)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), text);
+    utimesSync(join(dir, rel), before, before);
   }
   execFileGitSync('git', ['init', '-q', '-b', 'main'], { cwd: dir, env: GIT_ENV });
   const { openloreInit } = await import('../../api/init.js');

@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -93,6 +93,23 @@ describe('hook-read fast entry', () => {
       const r = run(input);
       expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
       expect(cliLoaded()).toBe(false);
+    }
+  }, 60_000);
+
+  it('with no index yet, a first read settles in the entry: nothing printed, the CLI not loaded', () => {
+    const bare = realpathSync(mkdtempSync(join(tmpdir(), 'olhookreadbare-')));
+    try {
+      mkdirSync(join(bare, '.openlore'));
+      writeFileSync(join(bare, '.openlore', 'config.json'), '{}');
+      writeFileSync(join(bare, 'x.ts'), 'export const x = 1;\n');
+      const r = spawnSync(process.execPath, ['--import', TSX, '--import', pathToFileURL(probe).href, ENTRY, 'hook', 'after-read'], {
+        cwd: bare, encoding: 'utf8', timeout: 60_000, env: { ...process.env, OPENLORE_NO_AUTO_ANALYZE: '1' },
+        input: JSON.stringify({ session_id: 'bare', cwd: bare, tool_name: 'Read', tool_input: { file_path: join(bare, 'x.ts') } }),
+      });
+      expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
+      expect(cliLoaded()).toBe(false);
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
     }
   }, 60_000);
 

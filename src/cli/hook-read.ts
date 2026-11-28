@@ -9,7 +9,9 @@
  * the moment is off. A first touch, or an unexpected error, hands the payload to the full CLI.
  */
 import { readStdin, setPreReadStdin } from '../utils/stdin.js';
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { ARTIFACT_CALL_GRAPH_DB, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../constants.js';
 import { readTarget } from './hook-target.js';
 import { openloreProjectRoot } from '../utils/project-root.js';
 import { markUsed, momentDisabled, readSession, wasBriefed, writeSession } from '../core/services/hook-session.js';
@@ -42,7 +44,8 @@ async function settledHere(): Promise<boolean> {
     return true;
   }
   const session = readSession(t.root, t.sessionId);
-  if (!wasBriefed(session, t.file)) return false;
+  // No index yet: the CLI would say nothing either, and must not pay its start on every read.
+  if (!wasBriefed(session, t.file) && existsSync(join(t.root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB))) return false;
   // A repeat read still follows the lines pushed since the first one.
   if (session.pushed && markUsed(session, { kind: 'read', files: [t.file], before: startedAt })) await writeSession(t.root, t.sessionId, session);
   await recordHookRun(t.root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0 });

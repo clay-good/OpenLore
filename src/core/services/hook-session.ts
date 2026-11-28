@@ -26,7 +26,7 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock(?:\.gate(?:\..+\.candidate)?)?)$/;
 
 /**
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a

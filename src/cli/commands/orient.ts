@@ -90,6 +90,12 @@ export async function injectOutput(
     }
   }
   if (delivery) delivery.sessionId = sessionId;
+  // The session's record starts at its first prompt, so tools served from then on are this session's
+  // served set (change: add-first-touch-file-briefing): a first read then leaves out what `orient`
+  // already served. Best-effort; one write per session.
+  if (sessionId && existsSync(join(directory, OPENLORE_DIR)) && !readSession(directory, sessionId).startedAt) {
+    await writeSession(directory, sessionId, readSession(directory, sessionId)).catch(() => undefined);
+  }
   try {
     // Keep stdout clean: handleOrient → validateDirectory writes a "[ok] …"
     // success line via console.log, which would otherwise pollute the injected

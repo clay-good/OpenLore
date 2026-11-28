@@ -21,12 +21,12 @@
  * Read-only, local, no LLM.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
+import { ARTIFACT_REPO_STRUCTURE, ARTIFACT_ROUTE_INVENTORY, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
 import type { CallEdge, EdgeConfidence, FunctionNode } from '../analyzer/call-graph-types.js';
 import { isTestFile } from '../analyzer/test-file.js';
-import { readSmallRegularFile, type PushedKind, type PushedRefs } from './hook-session.js';
+import type { PushedKind, PushedRefs } from './hook-session.js';
 import type { EdgeStore } from './edge-store.js';
 
 export type FileBriefingMoment = 'after-read' | 'before-edit';
@@ -73,7 +73,7 @@ const EXACT_EDGES: ReadonlySet<EdgeConfidence> = new Set<EdgeConfidence>(['impor
  * The proof of a line built from call edges, and its limit: a call in module scope or in an unnamed
  * callback has no calling function in the index, so it is not counted.
  */
-const CALL_PROOF = 'Proof: resolved call edges; calls outside named functions are not counted.';
+const CALL_PROOF = 'Proof: resolved call edges; test files and calls outside named functions not counted.';
 
 /** Decision statuses that are accepted: approved by a person or the autopilot, or synced to the specs. */
 const ACCEPTED_DECISIONS: ReadonlySet<string> = new Set(['approved', 'auto-approved', 'synced']);
@@ -150,29 +150,43 @@ const STALE_TEXT: Record<StaleState, (file: string) => string> = {
   unreadable: f => `${f} could not be read, so its callers, contracts and tests are not assessed.`,
 };
 
-/** Bytes of `generation.json` read: it lists a few dozen artifacts. */
-const MAX_GENERATION_BYTES = 1024 * 1024;
-
 /**
- * When the last full index build published, or undefined. Only a full build writes
- * `generation.json`; the watcher keeps the edge store current but never rewrites the route
- * inventory or the call graph in `llm-context.json`, which the routes and tests lines read.
+ * When the last full index build wrote its artifacts, or undefined: the time of
+ * `repo-structure.json`, which every full build writes and the watcher never does. The watcher keeps
+ * the edge store (callers) current, and republishes `generation.json` after each flush, but never
+ * rewrites the route inventory or the call graph in `llm-context.json`, which the routes and tests
+ * lines read.
  */
 function fullBuildAt(root: string): number | undefined {
   try {
-    const text = readSmallRegularFile(join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'generation.json'), MAX_GENERATION_BYTES);
-    if (text === undefined) return undefined;
-    const at = Date.parse((JSON.parse(text) as { publishedAt?: unknown }).publishedAt as string);
-    return Number.isFinite(at) ? at : undefined;
+    const st = lstatSync(join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_REPO_STRUCTURE));
+    return st.isFile() ? st.mtimeMs : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Whether `rel` was last written no later than `at` (a full build then read it as it is now). */
+/**
+ * Margin for coarse file times (FAT keeps 2 s, HFS+ 1 s): a file written within it of the build is
+ * not taken as read by the build.
+ */
+const MTIME_MARGIN_MS = 2_000;
+
+/** Whether `rel` was last written clearly before `at` (so a full build at `at` read it as it is now). */
 function unchangedSince(root: string, rel: string, at: number | undefined): boolean {
   if (at === undefined) return false;
-  try { return statSync(join(root, rel)).mtimeMs <= at; } catch { return false; }
+  try { return statSync(join(root, rel)).mtimeMs + MTIME_MARGIN_MS < at; } catch { return false; }
+}
+
+/** Whether the route inventory is the last full build's (a build that finds no route leaves an older file). */
+function inventoryCurrent(root: string, builtAt: number | undefined): boolean {
+  if (builtAt === undefined) return false;
+  try {
+    const st = lstatSync(join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_ROUTE_INVENTORY));
+    return st.isFile() && Math.abs(st.mtimeMs - builtAt) <= 60_000;
+  } catch {
+    return false;
+  }
 }
 
 /** The file's nodes minus the ones already served (see {@link FileBriefingOptions.served}). */
@@ -216,10 +230,10 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     if (!state) {
       const built = fullBuildAt(root);
       const covered = unchangedSince(root, file, built);
-      const routes = await fileRoutes(root, file);
+      const routes = inventoryCurrent(root, built) ? await fileRoutes(root, file) : [];
       const wantTests = moment === 'before-edit' && !isTestFile(file) && own.length > 0;
       if (routes.length && covered) {
-        const line = routesLine(routes, store, emittedText, await allRoutes(root));
+        const line = routesLine(routes, store, emittedText);
         if (line) lines.push(line);
       }
       if (callers) {
@@ -432,7 +446,7 @@ async function fileRoutes(root: string, file: string): Promise<Route[]> {
  * an HTTP call edge points at the handler, not the route, so a handler serving several routes has
  * no per-route count.
  */
-function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string, inventory: readonly Route[]): FileBriefingLine | undefined {
+function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string): FunctionNode[]; getCallers(id: string): CallEdge[]; getNode(id: string): FunctionNode | null }, emittedText: (t: string) => string): FileBriefingLine | undefined {
   if (!routes.length) return undefined;
   const nodes = store.getNodesForFile(routes[0].file).filter(n => !n.isExternal);
   const simple = (r: Route) => r.handler.split('.').pop() ?? '';
@@ -447,7 +461,8 @@ function routesLine(routes: readonly Route[], store: { getNodesForFile(f: string
     // The http_endpoint edges point at the handler node; an inline or ambiguous handler has none to count.
     if (handlers.length !== 1) return `${op} (its handler is not one indexed function in this file: HTTP callers not assessed)`;
     const h = safeName(handlers[0].name, emittedText) ?? 'its handler';
-    const shared = inventory.filter(x => simple(x) === name).length;
+    // Routes of this file (one per method and path) whose handler is this same function.
+    const shared = routes.filter(x => simple(x) === name).length;
     if (shared > 1) return `${op} (${h}, which serves ${shared} routes: HTTP callers not assessed per route)`;
     const sites = store.getCallers(handlers[0].id).filter(e => e.confidence === 'http_endpoint');
     if (!sites.length) return `${op} (${h})`;
@@ -529,7 +544,7 @@ async function testsLine(root: string, file: string, builtAt: number, emittedTex
   const { readCachedContext } = await import('./mcp-handlers/utils.js');
   const ctx = await readCachedContext(root).catch(() => null);
   const cg = ctx?.callGraph;
-  if (!cg) return undefined;
+  if (!cg) return { kind: 'tests', text: 'Asserting tests are not assessed for it: the test evidence in the index could not be read.' };
   const seeds = cg.nodes.filter(n => n.filePath === file && !n.isExternal && !n.isTest).sort((a, b) => cmp(a.id, b.id));
   if (!seeds.length) return undefined;
   const { symbolTestEvidence, newEvidenceCache } = await import('../analyzer/test-evidence.js');
@@ -565,5 +580,6 @@ async function testsLine(root: string, file: string, builtAt: number, emittedTex
     };
   }
   if (gap) return { kind: 'tests', text: `Asserting tests are not assessed for it: ${gap}.` };
-  return { kind: 'tests', text: `No recognized test asserts on its symbols (${plural(seeds.length, 'symbol')} checked). Proof: test evidence from the index.` };
+  // Exact about the index: a test file the last full build did not see is not in it.
+  return { kind: 'tests', text: `No test the index knows asserts on its symbols (${plural(seeds.length, 'symbol')} checked; index built ${new Date(builtAt).toISOString().slice(0, 16).replace('T', ' ')} UTC). Proof: test evidence from the index.` };
 }

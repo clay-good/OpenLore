@@ -818,7 +818,9 @@ async function afterRead(root: string, sessionId: string | undefined, files: rea
   // One that could not read the index (none yet, not ready, an error) is tried at the next read.
   if (items !== undefined) markBriefed(session, file);
   if (items === 'timeout') report.outcome = 'overrun';
-  const { text, shown } = items === 'timeout' || items === undefined ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
+  // A parallel read of the same file (one batch) that finished first has stated it: not twice.
+  const sibling = wasBriefed(readSession(root, sessionId), file);
+  const { text, shown } = items === 'timeout' || items === undefined || sibling ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
   // Briefing lines are facts, not findings: the run reports no finding shown.
   if (text) recordPushed(session, 'after-read', shown, files);
   await writeSession(root, sessionId, session);

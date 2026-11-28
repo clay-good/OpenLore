@@ -897,7 +897,7 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect(first?.hookEventName).toBe('PostToolUse');
     expect(first?.additionalContext).toBe([
       '[openlore after-read]',
-      '- Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; calls outside named functions are not counted.',
+      '- Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.',
     ].join('\n'));
     expect((await runHook('after-read', read('src/config.ts', sid))).stdout).toBe('');
     expect(briefing.calls - before).toBe(1);

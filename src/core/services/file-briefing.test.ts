@@ -29,6 +29,25 @@ async function renderFileBriefing(...a: Parameters<typeof render>): Promise<File
   expect(lines).toBeDefined();
   return lines!;
 }
+/**
+ * Rebuild the index after a test changed files. The files are dated a minute back first, as a real
+ * edit before a build is: one written within seconds of a full build is not taken as read by it.
+ */
+async function reindex(r: string): Promise<void> {
+  const { readdirSync, statSync: st } = await import('node:fs');
+  const before = new Date(Date.now() - 60_000);
+  const walk = (d: string): void => {
+    for (const n of readdirSync(d)) {
+      if (n === '.openlore' || n === '.git') continue;
+      const p = join(d, n);
+      if (st(p).isDirectory()) walk(p); else utimesSync(p, before, before);
+    }
+  };
+  walk(r);
+  const { openloreAnalyze } = await import('../../api/analyze.js');
+  const { withLoggerOptions } = await import('../../utils/logger.js');
+  await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: r, force: true }));
+}
 const kinds = (lines: FileBriefingLine[]) => lines.map(l => l.kind);
 const line = (lines: FileBriefingLine[], kind: string) => lines.find(l => l.kind === kind)?.text;
 
@@ -59,7 +78,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
   it('states the callers in other files exactly: functions, files, and up to two caller files', async () => {
     const lines = await renderFileBriefing(root, 'src/config.ts', 'after-read');
     // runA, runA2 (src/a.ts), runB (src/b.ts), runC (src/c.ts); the test file and the same-file helper are not counted.
-    expect(line(lines, 'callers')).toBe('Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; calls outside named functions are not counted.');
+    expect(line(lines, 'callers')).toBe('Callers in other files: parseConfig: 4 calling functions in 3 files (src/a.ts, src/b.ts, 1 more); loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.');
     expect(line(lines, 'callers')).not.toContain('helper');
     expect(lines.find(l => l.kind === 'callers')?.pushed).toEqual({
       kind: 'first-touch-callers', files: ['src/a.ts', 'src/b.ts'],
@@ -125,7 +144,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
 
   it('states a symbol used from another package', async () => {
     const lines = await renderFileBriefing(root, 'packages/lib/src/util.ts', 'after-read');
-    expect(line(lines, 'packages')).toBe('Used from other packages: shared: 1 file in 1 package (packages/app). Proof: resolved call edges; calls outside named functions are not counted. A package is the nearest package.json.');
+    expect(line(lines, 'packages')).toBe('Used from other packages: shared: 1 file in 1 package (packages/app). Proof: resolved call edges; test files and calls outside named functions not counted. A package is the nearest package.json.');
   });
 
   it('a caller in the same package is not a package line', async () => {
@@ -135,7 +154,7 @@ describe('renderFileBriefing on an analyzed fixture', () => {
   it('at before-edit only: the asserting test file, or that none asserts', async () => {
     expect(line(await renderFileBriefing(root, 'src/config.ts', 'before-edit'), 'tests')).toBe('Tests that assert on its symbols: src/config.test.ts. Proof: asserts-on test evidence.');
     expect(kinds(await renderFileBriefing(root, 'src/config.ts', 'after-read'))).not.toContain('tests');
-    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('No recognized test asserts on its symbols (1 symbol checked). Proof: test evidence from the index.');
+    expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toEqual(expect.stringMatching(/^No test the index knows asserts on its symbols \(1 symbol checked; index built \d{4}-\d\d-\d\d \d\d:\d\d UTC\)\. Proof: test evidence from the index\.$/));
   });
 
   it('a file with nothing to say returns nothing', async () => {
@@ -167,20 +186,18 @@ describe('renderFileBriefing on an analyzed fixture', () => {
       w(join(r, `src/a-very-long-directory-name-for-callers/caller-module-with-a-long-name-${i}.ts`),
         `import { parseConfig, loadConfig } from '../config.js';\nexport function use${i}(): string {\n  return parseConfig('x') + loadConfig('y');\n}\n`);
     }
-    const { openloreAnalyze } = await import('../../api/analyze.js');
-    const { withLoggerOptions } = await import('../../utils/logger.js');
-    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: r, force: true }));
+    await reindex(r);
     const text = line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')!;
     expect(text.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(text).not.toContain('…');
     // runA, runA2, runB, runC and the 12 new callers; runB and the 12 call loadConfig.
-    expect(text).toMatch(/^Callers in other files: parseConfig: 16 calling functions in 15 files[^;]*; loadConfig: 13 calling functions in 13 files[^;]*\. Proof: resolved call edges; calls outside named functions are not counted\.$/);
+    expect(text).toMatch(/^Callers in other files: parseConfig: 16 calling functions in 15 files[^;]*; loadConfig: 13 calling functions in 13 files[^;]*\. Proof: resolved call edges; test files and calls outside named functions not counted\.$/);
   }, 120_000);
 
   // Task 1.2.
   it('leaves out a symbol the session was already served', async () => {
     const lines = await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/config.ts' }] });
-    expect(line(lines, 'callers')).toBe('Callers in other files: loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; calls outside named functions are not counted.');
+    expect(line(lines, 'callers')).toBe('Callers in other files: loadConfig: 1 calling function in 1 file (src/b.ts). Proof: resolved call edges; test files and calls outside named functions not counted.');
     // The same name in another file is another symbol: not left out.
     expect(line(await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/a.ts' }] }), 'callers')).toContain('parseConfig: 4');
     const both = await renderFileBriefing(root, 'src/config.ts', 'after-read', { served: [{ name: 'parseConfig', file: 'src/config.ts' }, { name: 'loadConfig', file: 'src/config.ts' }] });
@@ -213,11 +230,6 @@ describe('a file changed since the index was built', () => {
 describe('round 1 review: exact or not assessed', () => {
   let root = '';
   beforeAll(async () => { root = await fixture(); }, 120_000);
-  const reindex = async (r: string) => {
-    const { openloreAnalyze } = await import('../../api/analyze.js');
-    const { withLoggerOptions } = await import('../../utils/logger.js');
-    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: r, force: true }));
-  };
 
   it('a handler serving two routes gets no per-route caller count', async () => {
     const r = await fixture();
@@ -284,11 +296,6 @@ describe('round 1 review: exact or not assessed', () => {
 });
 
 describe('review round 2: repository text cannot speak in the line', () => {
-  const reindex = async (r: string) => {
-    const { openloreAnalyze } = await import('../../api/analyze.js');
-    const { withLoggerOptions } = await import('../../utils/logger.js');
-    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: r, force: true }));
-  };
 
   it('a route path with prose, and a caller directory with spaces, are counted, never printed', async () => {
     const r = await fixture();
@@ -322,5 +329,40 @@ describe('review round 2: repository text cannot speak in the line', () => {
     const lines = await renderFileBriefing(r, 'packages/lib/src/util.ts', 'after-read');
     expect(Date.now() - t).toBeLessThan(5_000);
     expect(lines.map(l => l.text).join('\n')).not.toContain('/abs');
+  }, 120_000);
+});
+
+describe('review round 2: only a full build stamps routes and tests', () => {
+  it('a watcher flush (generation.json republished) does not make a later edit covered', async () => {
+    const r = await fixture();
+    appendFileSync(join(r, 'src/server.ts'), '// edited after the build\n');
+    // The watcher would bring the edge store up to date: here, the file hash.
+    const { createHash } = await import('node:crypto');
+    const { readFileSync } = await import('node:fs');
+    const { EdgeStore } = await import('./edge-store.js');
+    const store = EdgeStore.open(EdgeStore.dbPath(join(r, '.openlore', 'analysis')));
+    try { store.setFileHash('src/server.ts', createHash('sha256').update(readFileSync(join(r, 'src/server.ts'))).digest('hex')); } finally { store.close(); }
+    const gen = join(r, '.openlore', 'analysis', 'generation.json');
+    writeFileSync(gen, JSON.stringify({ ...JSON.parse(readFileSync(gen, 'utf8')), publishedAt: new Date(Date.now() + 60_000).toISOString(), coherence: 'incremental' }));
+    const lines = await renderFileBriefing(r, 'src/server.ts', 'after-read');
+    expect(kinds(lines)).not.toContain('stale');
+    expect(kinds(lines)).not.toContain('routes');
+    expect(line(lines, 'not-assessed')).toBe('Its routes are not assessed: it changed after the last full index build (`openlore analyze`).');
+  }, 120_000);
+
+  it('a route inventory older than the last full build (that build found no route) is not read', async () => {
+    const r = await fixture();
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(join(r, '.openlore', 'analysis', 'route-inventory.json'), old, old);
+    const lines = await renderFileBriefing(r, 'src/server.ts', 'after-read');
+    expect(kinds(lines)).not.toContain('routes');
+    expect(kinds(lines)).not.toContain('not-assessed');
+  }, 120_000);
+
+  it('a handler name shared with another file does not make a route "shared"', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/server2.ts'), "import express from 'express';\nconst app = express();\nexport function getOrder(req: unknown, res: { json(v: unknown): void }): void { res.json(req); }\napp.get('/v2/orders/:id', getOrder);\n");
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/server.ts', 'after-read'), 'routes')).not.toContain('which serves');
   }, 120_000);
 });
