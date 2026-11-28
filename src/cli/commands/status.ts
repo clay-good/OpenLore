@@ -414,8 +414,9 @@ export const CUT_CANDIDATE_PUSHES = 20;
 const USED_MEANS = 'later in the session, an edit of a file it names, a shell command naming a test path it names, or `orient`/`recall` in this worktree (any session) serving a symbol it names';
 
 /** The yield report, or undefined when no pushed line was recorded. */
-export function collectEvidenceYield(rootPath: string, now = Date.now()): EvidenceYieldStatus | undefined {
-  const kinds = readEvidenceYield(rootPath, now);
+export async function collectEvidenceYield(rootPath: string, now = Date.now()): Promise<EvidenceYieldStatus | undefined> {
+  // A record git tracks came with the repository, not from a session here: it is not counted.
+  const kinds = readEvidenceYield(rootPath, now, await trackedRecords(rootPath));
   if (!kinds.length) return undefined;
   return {
     windowDays: 7,
@@ -429,6 +430,16 @@ export function collectEvidenceYield(rootPath: string, now = Date.now()): Eviden
 function percent(used: number, pushed: number): string {
   const p = Math.round((used / pushed) * 100);
   return used > 0 && p === 0 ? '<1%' : used < pushed && p === 100 ? '>99%' : `${p}%`;
+}
+
+/** File names of session records git tracks in this repository (none outside a git work tree). */
+async function trackedRecords(rootPath: string): Promise<Set<string>> {
+  try {
+    const out = String((await execFileGit('git', ['ls-files', '-z', '--', join(OPENLORE_DIR, 'session-ledger', 'hook-delivered')], { cwd: rootPath })).stdout);
+    return new Set(out.split('\0').filter(Boolean).map(p => p.slice(p.lastIndexOf('/') + 1)));
+  } catch {
+    return new Set();
+  }
 }
 
 /** The text lines: one per moment and kind, then the cut candidates when there are any. */
@@ -582,7 +593,7 @@ Read-only: this never builds, rebuilds, or locks the index.
       hookMoments: collectHookMoments(rootPath),
       ...(health.length ? { hookHealth: health, hookOutcomes: await readFindingOutcomes(rootPath) } : {}),
     };
-    const evidence = collectEvidenceYield(rootPath);
+    const evidence = await collectEvidenceYield(rootPath);
     if (evidence) status.evidenceYield = evidence;
     Object.assign(status, await findDigestNotes(rootPath));
 

@@ -130,7 +130,9 @@ and spec-domain lines, the stop receipt's other items (`structural_diff`, `blast
 rest), and the handoff's open-change and in-scope lines are not. A line that names nothing (a notice, the slim
 digest, a disclosure) is not recorded either, and neither is the `subagent-start` briefing: Claude Code
 does not document that a sub-agent's tool calls carry the parent's `session_id`. Only sessions whose
-hooks send a `session_id` are measured.
+hooks send a `session_id` are measured. A record git tracks came with the repository and is not
+counted; a record copied in some other way (an archive) cannot be told from your own, so read the
+yield of a repository you did not create with care.
 
 ## Lease tokens
 

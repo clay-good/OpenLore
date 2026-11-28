@@ -444,7 +444,7 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
     const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
     try {
       await fixture(root);
-      const y = collectEvidenceYield(root)!;
+      const y = (await collectEvidenceYield(root))!;
       expect(y.kinds).toEqual([
         { moment: 'prompt-submitted', kind: 'briefing-files', pushed: 20, used: 1, share: 0.05 },
         { moment: 'after-tools', kind: 'phantom-reference', pushed: 4, used: 1, share: 0.25 },
@@ -476,17 +476,38 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
     ]);
   });
 
+  it('a record git tracks came with the repository and is not counted (round 4)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
+    try {
+      const a = fresh();
+      for (let i = 0; i < 25; i++) markPushed(a, 'before-stop', 'test-evidence', { files: [`src/t${i}.ts`] });
+      await writeSession(root, 'committed', a);
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
+      execFileSync('git', ['init', '-q'], { cwd: root, env });
+      execFileSync('git', ['add', '-f', '.openlore'], { cwd: root, env });
+      execFileSync('git', ['commit', '-qm', 'records'], { cwd: root, env });
+      expect(await collectEvidenceYield(root)).toBeUndefined();
+      // The user's own (untracked) record still counts.
+      const b = fresh();
+      markPushed(b, 'after-tools', 'edit-loop', { files: ['src/e.ts'] });
+      await writeSession(root, 'mine', b);
+      expect((await collectEvidenceYield(root))!.kinds).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 1, used: 0, share: 0 }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('a kind pushed fewer than 20 times with no use is not named; exactly 20 is', async () => {
     const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
     try {
       const a = fresh();
       for (let i = 0; i < 19; i++) markPushed(a, 'after-tools', 'edit-loop', { files: [`src/e${i}.ts`] });
       await writeSession(root, 's1', a);
-      expect(collectEvidenceYield(root)!.cutCandidates).toEqual([]);
-      expect(formatEvidenceYield(collectEvidenceYield(root)!).candidates).toBeUndefined();
+      expect((await collectEvidenceYield(root))!.cutCandidates).toEqual([]);
+      expect(formatEvidenceYield((await collectEvidenceYield(root))!).candidates).toBeUndefined();
       markPushed(a, 'after-tools', 'edit-loop', { files: ['src/e19.ts'] });
       await writeSession(root, 's1', a);
-      expect(collectEvidenceYield(root)!.cutCandidates).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 20 }]);
+      expect((await collectEvidenceYield(root))!.cutCandidates).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 20 }]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

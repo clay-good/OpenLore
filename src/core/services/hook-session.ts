@@ -228,6 +228,10 @@ export function commandNamesPath(text: string, path: string, root?: string, cwd?
 
 /** Command text read for test paths: test commands are short; a long heredoc is cut here. */
 const MAX_COMMAND_CHARS = 64 * 1024;
+/** Time one command event may spend looking for test paths. */
+const COMMAND_SCAN_MS = 200;
+/** Occurrences of one path read in a command: a real command names a test a few times at most. */
+const MAX_OCCURRENCES = 64;
 
 /** {@link commandNamesPath} over text already read with `/` for `\\`. */
 function namesPath(t: string, path: string, root?: string, cwd?: string): boolean {
@@ -242,7 +246,7 @@ function namesPath(t: string, path: string, root?: string, cwd?: string): boolea
     bare = c.startsWith(`${r}/`) && path.startsWith(`${c.slice(r.length + 1)}/`) ? path.slice(c.length - r.length) : undefined;
   }
   if (bare) {
-    for (let i = t.indexOf(bare); i >= 0; i = t.indexOf(bare, i + 1)) {
+    for (let i = t.indexOf(bare), n = 0; i >= 0 && n < MAX_OCCURRENCES; i = t.indexOf(bare, i + 1), n++) {
       if (!whole(t, bare, i)) continue;
       if (bound(t, i) || (i >= 2 && t.startsWith('./', i - 2) && bound(t, i - 2))) return true;
     }
@@ -253,7 +257,7 @@ function namesPath(t: string, path: string, root?: string, cwd?: string): boolea
     const hay = fold ? t.toLowerCase() : t;
     const abs = `${slash(root)}/${path}`;
     const needle = fold ? abs.toLowerCase() : abs;
-    for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) if (whole(hay, needle, i) && bound(hay, i)) return true;
+    for (let i = hay.indexOf(needle), n = 0; i >= 0 && n < MAX_OCCURRENCES; i = hay.indexOf(needle, i + 1), n++) if (whole(hay, needle, i) && bound(hay, i)) return true;
   }
   return false;
 }
@@ -266,8 +270,16 @@ function namesPath(t: string, path: string, root?: string, cwd?: string): boolea
  */
 export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): number {
   let marked = 0;
-  // Read once per event, not once per line.
+  // Read once per event, not once per line; each distinct test path is looked for once, within a
+  // time budget (past it, a path counts as not named: a missed use, never a false one).
   const commandText = event.kind === 'command' ? event.text.slice(0, MAX_COMMAND_CHARS).replace(/\\/g, '/') : undefined;
+  const named = new Map<string, boolean>();
+  const deadline = Date.now() + COMMAND_SCAN_MS;
+  const names = (t: string): boolean => {
+    let hit = named.get(t);
+    if (hit === undefined) { hit = Date.now() < deadline && namesPath(commandText!, t, event.kind === 'command' ? event.root : undefined, event.kind === 'command' ? event.cwd : undefined); named.set(t, hit); }
+    return hit;
+  };
   for (const line of Object.values(rec.pushed ?? {})) {
     if (line.usedAt) continue;
     let usedAt: string | undefined;
@@ -277,7 +289,7 @@ export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): 
       if (event.kind === 'edit' && awaitsEdit(line)) { clearWait(line, at); marked++; continue; }
       usedAt = at.toISOString();
     } else if (event.kind === 'command') {
-      if (line.tests.some(t => namesPath(commandText!, t, event.root, event.cwd))) usedAt = at.toISOString();
+      if (line.tests.some(names)) usedAt = at.toISOString();
     } else if (event.kind === 'tool') {
       const pushedAt = Date.parse(line.at);
       const served = event.served;
@@ -454,19 +466,19 @@ export async function writeSession(root: string, sessionId: string | undefined, 
 export interface EvidenceYield { moment: LoopMoment; kind: PushedKind; pushed: number; used: number }
 
 const YIELD_WINDOW_MS = 7 * 24 * 3600 * 1000;
-/** A record larger than this was not written by this module (its caps keep it far smaller): skipped. */
-const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+/** Larger than any record this module writes at its caps (about 21 MB): a larger one is skipped. */
+const MAX_RECORD_BYTES = 32 * 1024 * 1024;
 
 /**
  * Pushed and used lines per moment and kind over the session records of the last 7 days (the
  * records kept), in moment order. Lines pushed before the window are left out. Read-only.
  */
-export function readEvidenceYield(root: string, now = Date.now()): EvidenceYield[] {
+export function readEvidenceYield(root: string, now = Date.now(), skip: ReadonlySet<string> = new Set()): EvidenceYield[] {
   const counts = new Map<string, EvidenceYield>();
   // Records reached through a symlinked folder are not this repository's (as the writer refuses).
   if (!recordDirIsPlain(root)) return [];
   let names: string[];
-  try { names = readdirSync(deliveredDir(root)).filter(n => /^[0-9a-f]{24}\.json$/.test(n)); } catch { return []; }
+  try { names = readdirSync(deliveredDir(root)).filter(n => /^[0-9a-f]{24}\.json$/.test(n) && !skip.has(n)); } catch { return []; }
   // Never follow a link, and never wait on a FIFO a local process left there.
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   for (const n of names) {

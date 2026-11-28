@@ -297,6 +297,14 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(awaitsEdit(line(readSession(root, 's1')))).toBe(true);
   });
 
+  it('a command event stays bounded at the record\'s caps (round 4)', () => {
+    const r = rec([]);
+    for (let i = 0; i < 2000; i++) markPushed(r, 'before-stop', 'test-runs', { tests: Array.from({ length: 20 }, (_, k) => 'x'.repeat(k + 1)) });
+    const start = Date.now();
+    markUsed(r, { kind: 'command', text: 'x'.repeat(64 * 1024), root: '/r', cwd: '/r' });
+    expect(Date.now() - start).toBeLessThan(1500);
+  });
+
   it('a bare test path is read from the command\'s working directory (round 2)', () => {
     expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(false);
     expect(commandNamesPath('npx vitest run src/f.test.ts', 'pkg/a/src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
@@ -360,7 +368,7 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     if (process.platform !== 'win32') execFileSync('mkfifo', [join(dir, 'a'.repeat(24) + '.json')]);
     // An oversized record holding a real line is skipped whole.
     const big = { pushed: { '0123456789abcdef': { moment: 'after-tools', kind: 'edit-loop', at: new Date().toISOString(), files: ['z.ts'], symbols: [], tests: [] } } };
-    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify(big) + ' '.repeat(17 * 1024 * 1024));
+    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify(big) + ' '.repeat(33 * 1024 * 1024));
     // Returns (a FIFO would block a plain open) and counts the one real record.
     expect(readEvidenceYield(root)).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 1, used: 0 }]);
     const linked = fresh();
