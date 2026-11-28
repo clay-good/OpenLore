@@ -34,7 +34,7 @@ import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, releaseAwaitedEdits, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, armWait, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, type HookMoment };
 
@@ -790,6 +790,13 @@ async function markServedUse(root: string, session: SessionRecord): Promise<numb
   }
 }
 
+/** `p`, or `fallback` once `ms` pass. */
+async function withinMs<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<T>(r => { timer = setTimeout(() => r(fallback), ms); timer.unref?.(); });
+  try { return await Promise.race([p, limit]); } finally { if (timer) clearTimeout(timer); }
+}
+
 /**
  * Record the printed lines that name something (change: add-pushed-evidence-yield). A before-edit
  * line that names a file of the pending edit waits for that edit: it does not follow the line.
@@ -798,7 +805,7 @@ function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonl
   for (const i of shown) {
     if (!i.pushed) continue;
     const line = markPushed(session, moment, i.pushed.kind, i.pushed);
-    if (line && moment === 'before-edit' && line.files.some(f => files.includes(f))) line.awaitsEdit = true;
+    if (line && moment === 'before-edit' && line.files.some(f => files.includes(f))) armWait(line);
   }
 }
 
@@ -894,10 +901,13 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     if (payload.sessionId) {
       const { recordShellCommand } = await import('../../core/services/test-run-ledger.js');
       await withLoggerOptions({ quiet: true }, async () => recordShellCommand(root, payload.sessionId!, payload.command!, payload.exit, payload.interrupted === true)).catch(() => undefined);
-      // A command that runs a test a pushed line named follows that line.
+      // A command that names a test path a pushed line named follows that line. Bounded by the
+      // moment's limit: a shell call is never held up past it.
       const session = readSession(root, payload.sessionId);
-      if (session.pushed && markUsed(session, { kind: 'command', text: payload.command, root }) + await markServedUse(root, session)) {
-        await writeSession(root, payload.sessionId, session);
+      if (session.pushed) {
+        const changed = markUsed(session, { kind: 'command', text: payload.command, root, cwd: start })
+          + await withinMs(markServedUse(root, session), opts.timeoutMs ?? TIMEOUT_MS[moment], 0);
+        if (changed) await writeSession(root, payload.sessionId, session);
       }
     }
     return silent;
@@ -910,10 +920,9 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const session = readSession(root, payload.sessionId);
     // Use first, then this run's own lines: a line is followed only by what comes after it. An
     // edit follows the lines that name the edited file; a before-edit is only an intent.
-    // A before-edit starts a new edit call: an earlier call that never landed releases its lines.
-    if (moment === 'before-edit' && session.pushed) releaseAwaitedEdits(session, files);
     const used = session.pushed
-      ? (moment === 'after-tools' ? markUsed(session, { kind: 'edit', files }) : 0) + await markServedUse(root, session)
+      ? (moment === 'after-tools' ? markUsed(session, { kind: 'edit', files }) : 0)
+        + await Promise.race([markServedUse(root, session), timeout.then(() => 0)])
       : 0;
     // The commit this session started from: recorded by its first hook (git's empty tree on an
     // unborn branch), reused by every later one.
@@ -948,6 +957,13 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const audience = moment === 'before-stop' ? 'user' : 'agent';
     // A finding with no proof is not stated (design section 4); briefings are other moments.
     const all = done.items.filter(hasProof).map(i => ({ ...i, ...withIdentity(i) }));
+    // A completed before-edit starts a new edit call: a line an earlier call never landed is released,
+    // and a line this call states again (shown now or before) waits for this call's edit. An
+    // overrun changes no wait: it cannot tell which lines this call repeats.
+    if (moment === 'before-edit' && session.pushed) {
+      releaseAwaitedEdits(session, files);
+      for (const i of all) if (i.pushed?.files?.some(f => files.includes(f))) rearmWaits(session, i.pushed.kind, i.pushed.files);
+    }
     const reported = new Set(all.map(i => i.identity));
     // Acted-on states (design section 4): after an agent edit, a check that ran to completion and
     // no longer reports a finding on the edited file fixed it; the stop receipt marks what is open.

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import {
   HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
-  readEvidenceYield, readSession, releaseAwaitedEdits, wasShown, writeSession,
+  armWait, awaitsEdit, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -234,6 +235,11 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(commandNamesPath('vitest run ./src/f.test.ts:12', 'src/f.test.ts')).toBe(true);
     expect(commandNamesPath('vitest run src\\f.test.ts', 'src/f.test.ts')).toBe(true);
     expect(commandNamesPath('vitest run C:\\repo\\src\\f.test.ts', 'src/f.test.ts', 'C:\\repo')).toBe(true);
+    expect(commandNamesPath('vitest run c:\\repo\\src\\f.test.ts', 'src/f.test.ts', 'C:\\repo')).toBe(true);
+    // Only the first 64 KB of a command is read for test paths.
+    const r2 = rec([]);
+    markPushed(r2, 'before-stop', 'test-runs', { tests: ['src/f.test.ts'] });
+    expect(markUsed(r2, { kind: 'command', text: `${'x'.repeat(70_000)} src/f.test.ts` })).toBe(0);
   });
 
   it('an OpenLore tool call marks the line used only for a named symbol served after the push', () => {
@@ -245,25 +251,59 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     expect(line(r)).toMatchObject({ usedAt: '2026-11-28T10:05:00.000Z', usedBy: 'tool' });
   });
 
-  it('a line pushed before an edit is not followed by that edit, only by a later one (round 1)', async () => {
+  it('a line pushed before an edit is not followed by that edit, only by a later one (rounds 1, 2)', async () => {
     const r = rec([]);
-    markPushed(r, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
-    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(0);
-    expect(line(r).usedAt).toBeUndefined();
+    armWait(markPushed(r, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
+    // The landed edit clears the wait and is counted as a change, not a use.
     expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
-    // A denied call never lands: the next call's before-edit releases the wait.
+    expect(line(r).usedAt).toBeUndefined();
+    expect(awaitsEdit(line(r))).toBe(false);
+    expect(markUsed(r, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    expect(line(r).usedBy).toBe('edit');
+    // A denied call never lands: the next call's before-edit releases the wait...
     const d = rec([]);
-    markPushed(d, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
-    releaseAwaitedEdits(d, ['src/other.ts']);
-    expect(line(d).awaitsEdit).toBe(true);
-    releaseAwaitedEdits(d, ['src/main.ts']);
+    armWait(markPushed(d, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
+    expect(releaseAwaitedEdits(d, ['src/other.ts'])).toBe(0);
+    expect(awaitsEdit(line(d))).toBe(true);
+    expect(releaseAwaitedEdits(d, ['src/main.ts'])).toBe(1);
+    // ...unless that call states the same line again: then it waits for this call's edit too.
+    expect(rearmWaits(d, 'pending-reference', ['src/main.ts'])).toBe(1);
     expect(markUsed(d, { kind: 'edit', files: ['src/main.ts'] })).toBe(1);
+    expect(line(d).usedAt).toBeUndefined();
+    expect(rearmWaits(d, 'generated-file', ['src/main.ts'])).toBe(0);
     // The wait survives the record.
     const root = fresh();
     const w = rec([]);
-    markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!.awaitsEdit = true;
+    armWait(markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!);
     await writeSession(root, 's1', w);
-    expect(line(readSession(root, 's1')).awaitsEdit).toBe(true);
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(true);
+  });
+
+  it('a merge keeps the later of two wait changes (round 2)', async () => {
+    const root = fresh();
+    const w = rec([]);
+    armWait(markPushed(w, 'before-edit', 'pending-reference', { files: ['src/main.ts'] })!, new Date(Date.now() - 10_000));
+    await writeSession(root, 's1', w);
+    const stale = readSession(root, 's1');
+    const fresh1 = readSession(root, 's1');
+    markUsed(fresh1, { kind: 'edit', files: ['src/main.ts'] }); // clears the wait
+    await writeSession(root, 's1', fresh1);
+    await writeSession(root, 's1', stale); // a parallel hook that read before the clear
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(false);
+    // And a later re-arm wins over the earlier clear.
+    const again = readSession(root, 's1');
+    rearmWaits(again, 'pending-reference', ['src/main.ts'], new Date(Date.now() + 1000));
+    await writeSession(root, 's1', again);
+    expect(awaitsEdit(line(readSession(root, 's1')))).toBe(true);
+  });
+
+  it('a bare test path is read from the command\'s working directory (round 2)', () => {
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(false);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'pkg/a/src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run ./src/f.test.ts', 'pkg/a/src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run /r/src/f.test.ts', 'src/f.test.ts', '/r', '/r/pkg/a')).toBe(true);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/r')).toBe(true);
+    expect(commandNamesPath('npx vitest run src/f.test.ts', 'src/f.test.ts', '/r', '/elsewhere')).toBe(false);
   });
 
   it('a parallel hook\'s use survives the merge', async () => {
@@ -309,5 +349,21 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
       { moment: 'after-tools', kind: 'phantom-reference', pushed: 2, used: 1 },
     ]);
     expect(readEvidenceYield(fresh(), now)).toEqual([]);
+  });
+
+  it('status skips a FIFO, an oversized record, and a symlinked record folder (round 2)', async () => {
+    const root = fresh();
+    const r1 = rec([]);
+    markPushed(r1, 'after-tools', 'edit-loop', { files: ['a.ts'] });
+    await writeSession(root, 's1', r1);
+    const dir = dirname(deliveredPath(root, 's1'));
+    if (process.platform !== 'win32') execFileSync('mkfifo', [join(dir, 'a'.repeat(24) + '.json')]);
+    writeFileSync(join(dir, 'b'.repeat(24) + '.json'), JSON.stringify({ pushed: {} }) + ' '.repeat(17 * 1024 * 1024));
+    // Returns (a FIFO would block a plain open) and counts the one real record.
+    expect(readEvidenceYield(root)).toEqual([{ moment: 'after-tools', kind: 'edit-loop', pushed: 1, used: 0 }]);
+    const linked = fresh();
+    mkdirSync(join(linked, '.openlore'));
+    symlinkSync(join(root, '.openlore', 'session-ledger'), join(linked, '.openlore', 'session-ledger'));
+    expect(readEvidenceYield(linked)).toEqual([]);
   });
 });

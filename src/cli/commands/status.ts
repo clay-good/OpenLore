@@ -420,15 +420,21 @@ export function collectEvidenceYield(rootPath: string, now = Date.now()): Eviden
   return {
     windowDays: 7,
     usedMeans: USED_MEANS,
-    kinds: kinds.map(k => ({ ...k, share: Math.round((k.used / k.pushed) * 100) / 100 })),
+    kinds: kinds.map(k => ({ ...k, share: Math.round((k.used / k.pushed) * 10_000) / 10_000 })),
     cutCandidates: kinds.filter(k => k.pushed >= CUT_CANDIDATE_PUSHES && k.used === 0).map(k => ({ moment: k.moment, kind: k.kind, pushed: k.pushed })),
   };
+}
+
+/** A share as a whole percent; a nonzero share that rounds to 0 is "<1%", never "0%". */
+function percent(used: number, pushed: number): string {
+  const p = Math.round((used / pushed) * 100);
+  return used > 0 && p === 0 ? '<1%' : used < pushed && p === 100 ? '>99%' : `${p}%`;
 }
 
 /** The text lines: one per moment and kind, then the cut candidates when there are any. */
 export function formatEvidenceYield(y: EvidenceYieldStatus): { kinds: string[]; candidates?: string } {
   return {
-    kinds: y.kinds.map(k => `${k.moment} ${k.kind}: ${k.used} of ${k.pushed} followed by use (${Math.round((k.used / k.pushed) * 100)}%)`),
+    kinds: y.kinds.map(k => `${k.moment} ${k.kind}: ${k.used} of ${k.pushed} followed by use (${percent(k.used, k.pushed)})`),
     ...(y.cutCandidates.length
       ? { candidates: `${y.cutCandidates.map(k => `${k.moment} ${k.kind} (${k.pushed} pushed)`).join(', ')}: never followed by use — cut or fix` }
       : {}),

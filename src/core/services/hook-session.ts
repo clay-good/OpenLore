@@ -6,7 +6,7 @@
  * already been told, and the commit it started from.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
@@ -132,16 +132,35 @@ export interface PushedLine {
   files: string[]; symbols: Array<{ name: string; file: string }>; tests: string[];
   usedAt?: string; usedBy?: UseKind;
   /**
-   * Pushed before an edit of a file it names (the before-edit moment): that edit was decided before
-   * the line was shown, so it does not follow the line. The next edit of the file is not that one.
+   * Pushed (or stated again) before an edit of a file it names, at the before-edit moment: that edit
+   * was decided before the line was shown, so it does not follow the line. Armed then, cleared when
+   * that edit lands or the next edit call starts without the line; the later event wins a merge.
    */
-  awaitsEdit?: true;
+  wait?: { armedAt: string; clearedAt?: string };
 }
+
+/** Whether the line waits for the edit it was pushed before. */
+export const awaitsEdit = (l: PushedLine): boolean => !!l.wait && !l.wait.clearedAt;
+
+/** Arm the line's wait for its own edit. Returns whether it changed. */
+export function armWait(l: PushedLine, at = new Date()): boolean {
+  if (awaitsEdit(l)) return false;
+  l.wait = { armedAt: at.toISOString() };
+  return true;
+}
+
+function clearWait(l: PushedLine, at = new Date()): boolean {
+  if (!awaitsEdit(l)) return false;
+  l.wait = { ...l.wait!, clearedAt: at.toISOString() };
+  return true;
+}
+
+const waitTime = (w: PushedLine['wait']) => (w ? Math.max(Date.parse(w.armedAt), w.clearedAt ? Date.parse(w.clearedAt) : 0) : 0);
 
 /** A later event of the same session that can follow a line. */
 export type UseEvent =
   | { kind: 'read' | 'edit'; files: readonly string[] }
-  | { kind: 'command'; text: string; root?: string }
+  | { kind: 'command'; text: string; root?: string; cwd?: string }
   | { kind: 'tool'; served: ReadonlyArray<{ name: string; file: string; servedAt: string }> };
 
 const MAX_PUSHED = 2000;
@@ -178,23 +197,63 @@ export function markPushed(rec: SessionRecord, moment: LoopMoment, kind: PushedK
  * A new edit tool call on `files` started: a before-edit line still waiting for its own edit of one
  * of them never saw that edit land (the call was denied), so the next edit is a later one.
  */
-export function releaseAwaitedEdits(rec: SessionRecord, files: readonly string[]): void {
-  for (const l of Object.values(rec.pushed ?? {})) if (l.awaitsEdit && l.files.some(f => files.includes(f))) delete l.awaitsEdit;
+export function releaseAwaitedEdits(rec: SessionRecord, files: readonly string[], at = new Date()): number {
+  let changed = 0;
+  for (const l of Object.values(rec.pushed ?? {})) if (l.files.some(f => files.includes(f)) && clearWait(l, at)) changed++;
+  return changed;
+}
+
+/**
+ * The before-edit moment stated `kind` about `files` again (or would have, but it was already
+ * shown): the session's unused before-edit lines of that kind naming exactly those files wait for
+ * this call's edit too. Returns how many changed.
+ */
+export function rearmWaits(rec: SessionRecord, kind: PushedKind, files: readonly string[], at = new Date()): number {
+  const want = [...new Set(files.map(refPath))].sort().join('\0');
+  let changed = 0;
+  for (const l of Object.values(rec.pushed ?? {})) {
+    if (l.moment !== 'before-edit' || l.kind !== kind || l.usedAt || [...l.files].sort().join('\0') !== want) continue;
+    if (armWait(l, at)) changed++;
+  }
+  return changed;
 }
 
 /**
  * Whether `text` holds the root-relative `path` as a whole path: bare, after `./`, or after the
  * root's own absolute path, and not inside a longer name on either side. `\\` reads as `/`.
  */
-export function commandNamesPath(text: string, path: string, root?: string): boolean {
-  const t = text.replace(/\\/g, '/');
-  const bound = (i: number) => i <= 0 || !/[\w./~@-]/.test(t[i - 1]);
-  const top = root ? `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/` : undefined;
-  for (let i = t.indexOf(path); i >= 0; i = t.indexOf(path, i + 1)) {
-    if (/[\w./-]/.test(t[i + path.length] ?? '')) continue;
-    if (bound(i)) return true;
-    if (i >= 2 && t.startsWith('./', i - 2) && bound(i - 2)) return true;
-    if (top && i >= top.length && t.startsWith(top, i - top.length) && bound(i - top.length)) return true;
+export function commandNamesPath(text: string, path: string, root?: string, cwd?: string): boolean {
+  return namesPath(text.replace(/\\/g, '/'), path, root, cwd);
+}
+
+/** Command text read for test paths: test commands are short; a long heredoc is cut here. */
+const MAX_COMMAND_CHARS = 64 * 1024;
+
+/** {@link commandNamesPath} over text already read with `/` for `\\`. */
+function namesPath(t: string, path: string, root?: string, cwd?: string): boolean {
+  const slash = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  const bound = (s: string, i: number) => i <= 0 || !/[\w./~@-]/.test(s[i - 1]);
+  const whole = (s: string, p: string, i: number) => !/[\w./-]/.test(s[i + p.length] ?? '');
+  // A bare or `./` path is read from the command's working directory: the root, or a folder in it.
+  let bare: string | undefined = path;
+  if (root && cwd && slash(cwd) !== slash(root)) {
+    const r = slash(root);
+    const c = slash(cwd);
+    bare = c.startsWith(`${r}/`) && path.startsWith(`${c.slice(r.length + 1)}/`) ? path.slice(c.length - r.length) : undefined;
+  }
+  if (bare) {
+    for (let i = t.indexOf(bare); i >= 0; i = t.indexOf(bare, i + 1)) {
+      if (!whole(t, bare, i)) continue;
+      if (bound(t, i) || (i >= 2 && t.startsWith('./', i - 2) && bound(t, i - 2))) return true;
+    }
+  }
+  if (root) {
+    // A Windows path is matched without case (`c:\\repo` is `C:\\repo`).
+    const fold = /^[A-Za-z]:\//.test(slash(root));
+    const hay = fold ? t.toLowerCase() : t;
+    const abs = `${slash(root)}/${path}`;
+    const needle = fold ? abs.toLowerCase() : abs;
+    for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) if (whole(hay, needle, i) && bound(hay, i)) return true;
   }
   return false;
 }
@@ -202,20 +261,23 @@ export function commandNamesPath(text: string, path: string, root?: string): boo
 /**
  * Mark the lines `event` follows as used: a read or edit of a file a line names, a command whose
  * text holds a test path a line names, or a symbol a line names served by an OpenLore tool after the
- * line was pushed. A line counts once, at its first use. Returns how many lines it marked.
+ * line was pushed. A line counts once, at its first use. Returns how many lines it changed (marked
+ * used, or its wait cleared by the edit it waited for), so the caller knows to write the record.
  */
 export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): number {
   let marked = 0;
+  // Read once per event, not once per line.
+  const commandText = event.kind === 'command' ? event.text.slice(0, MAX_COMMAND_CHARS).replace(/\\/g, '/') : undefined;
   for (const line of Object.values(rec.pushed ?? {})) {
     if (line.usedAt) continue;
     let usedAt: string | undefined;
     if (event.kind === 'read' || event.kind === 'edit') {
       if (!line.files.some(f => event.files.includes(f))) continue;
       // The edit the line was pushed before landed: it does not follow the line.
-      if (event.kind === 'edit' && line.awaitsEdit) { delete line.awaitsEdit; continue; }
+      if (event.kind === 'edit' && awaitsEdit(line)) { clearWait(line, at); marked++; continue; }
       usedAt = at.toISOString();
     } else if (event.kind === 'command') {
-      if (line.tests.some(t => commandNamesPath(event.text, t, event.root))) usedAt = at.toISOString();
+      if (line.tests.some(t => namesPath(commandText!, t, event.root, event.cwd))) usedAt = at.toISOString();
     } else if (event.kind === 'tool') {
       const pushedAt = Date.parse(line.at);
       const served = event.served;
@@ -241,14 +303,18 @@ export function oldestUnusedSymbolLine(rec: SessionRecord): number | undefined {
 function readPushed(v: unknown): Record<string, PushedLine> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
   const out: Record<string, PushedLine> = {};
-  for (const [id, l] of Object.entries(v as Record<string, unknown>)) {
+  // The writer keeps the newest MAX_PUSHED at the end; a larger record was not written here.
+  for (const [id, l] of Object.entries(v as Record<string, unknown>).slice(-MAX_PUSHED)) {
     if (!PUSHED_ID.test(id) || !l || typeof l !== 'object') continue;
     const r = l as Record<string, unknown>;
     if (!(LOOP_MOMENTS as readonly unknown[]).includes(r.moment) || !(PUSHED_KINDS as readonly unknown[]).includes(r.kind)) continue;
     if (typeof r.at !== 'string' || !Number.isFinite(Date.parse(r.at))) continue;
     const line: PushedLine = { moment: r.moment as LoopMoment, kind: r.kind as PushedKind, at: r.at, files: refList(r.files), symbols: symbolList(r.symbols), tests: refList(r.tests) };
     if (!line.files.length && !line.symbols.length && !line.tests.length) continue;
-    if (r.awaitsEdit === true) line.awaitsEdit = true;
+    const w = r.wait as { armedAt?: unknown; clearedAt?: unknown } | undefined;
+    if (w && typeof w === 'object' && typeof w.armedAt === 'string' && Number.isFinite(Date.parse(w.armedAt))) {
+      line.wait = { armedAt: w.armedAt, ...(typeof w.clearedAt === 'string' && Number.isFinite(Date.parse(w.clearedAt)) ? { clearedAt: w.clearedAt } : {}) };
+    }
     if (typeof r.usedAt === 'string' && Number.isFinite(Date.parse(r.usedAt)) && ['read', 'edit', 'command', 'tool'].includes(r.usedBy as string)) {
       line.usedAt = r.usedAt;
       line.usedBy = r.usedBy as UseKind;
@@ -364,7 +430,11 @@ export async function writeSession(root: string, sessionId: string | undefined, 
     for (const [id, l] of Object.entries(rec.pushed ?? {})) {
       const prior = pushed[id];
       const used = [prior, l].filter((x): x is PushedLine => !!x?.usedAt).sort((a, b) => a.usedAt!.localeCompare(b.usedAt!))[0];
-      pushed[id] = used ? { ...l, usedAt: used.usedAt, usedBy: used.usedBy } : l;
+      // The wait: the copy whose last arm or clear is later.
+      const wait = prior && waitTime(prior.wait) > waitTime(l.wait) ? prior.wait : l.wait;
+      const merged: PushedLine = { ...l, ...(used ? { usedAt: used.usedAt, usedBy: used.usedBy } : {}) };
+      if (wait) merged.wait = wait; else delete merged.wait;
+      pushed[id] = merged;
     }
     const pushedKept = Object.entries(pushed).slice(-MAX_PUSHED);
     await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
@@ -384,6 +454,8 @@ export async function writeSession(root: string, sessionId: string | undefined, 
 export interface EvidenceYield { moment: LoopMoment; kind: PushedKind; pushed: number; used: number }
 
 const YIELD_WINDOW_MS = 7 * 24 * 3600 * 1000;
+/** A record larger than this was not written by this module (its caps keep it far smaller): skipped. */
+const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
 /**
  * Pushed and used lines per moment and kind over the session records of the last 7 days (the
@@ -391,16 +463,20 @@ const YIELD_WINDOW_MS = 7 * 24 * 3600 * 1000;
  */
 export function readEvidenceYield(root: string, now = Date.now()): EvidenceYield[] {
   const counts = new Map<string, EvidenceYield>();
+  // Records reached through a symlinked folder are not this repository's (as the writer refuses).
+  if (!recordDirIsPlain(root)) return [];
   let names: string[];
   try { names = readdirSync(deliveredDir(root)).filter(n => /^[0-9a-f]{24}\.json$/.test(n)); } catch { return []; }
+  // Never follow a link, and never wait on a FIFO a local process left there.
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   for (const n of names) {
     try {
-      // One descriptor for the age check and the read: no check-then-use on the path.
-      const fd = openSync(join(deliveredDir(root), n), 'r');
+      // One descriptor for the checks and the read: no check-then-use on the path.
+      const fd = openSync(join(deliveredDir(root), n), flags);
       let text: string;
       try {
         const st = fstatSync(fd);
-        if (!st.isFile() || now - st.mtimeMs > YIELD_WINDOW_MS) continue;
+        if (!st.isFile() || st.size > MAX_RECORD_BYTES || now - st.mtimeMs > YIELD_WINDOW_MS) continue;
         text = readFileSync(fd, 'utf8');
       } finally {
         closeSync(fd);

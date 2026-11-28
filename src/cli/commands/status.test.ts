@@ -465,6 +465,17 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
     }
   });
 
+  it('a share that rounds to 0 or 100 is never printed as 0% or 100% (round 2)', () => {
+    const y = { windowDays: 7 as const, usedMeans: '', cutCandidates: [], kinds: [
+      { moment: 'after-tools' as const, kind: 'edit-loop' as const, pushed: 300, used: 1, share: 0.0033 },
+      { moment: 'after-tools' as const, kind: 'peer-change' as const, pushed: 300, used: 299, share: 0.9967 },
+    ] };
+    expect(formatEvidenceYield(y).kinds).toEqual([
+      'after-tools edit-loop: 1 of 300 followed by use (<1%)',
+      'after-tools peer-change: 299 of 300 followed by use (>99%)',
+    ]);
+  });
+
   it('a kind pushed fewer than 20 times with no use is not named', async () => {
     const root = await mkdtemp(join(tmpdir(), 'openlore-status-yield-'));
     try {

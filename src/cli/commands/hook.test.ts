@@ -761,6 +761,26 @@ describe('evidence yield (change: add-pushed-evidence-yield)', () => {
     expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
   });
 
+  it('a failed or denied warned edit, retried as is, does not follow the line (round 2)', async () => {
+    const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+    const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const edit = { old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" };
+    const call = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), ...edit } });
+    expect((await runHook('before-edit', call)).stdout).not.toBe('');
+    // The call fails (no after-tools); the agent retries the same edit: the line is not stated again.
+    expect((await runHook('before-edit', call)).stdout).toBe('');
+    write(root, 'src/main.ts', MAIN.replace('{ parseDate }', '{ parseDate, formatDate }'));
+    await runHook('after-tools', call);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedAt).toBeUndefined();
+    // A different edit call of the file after that is a later edit.
+    const fix = payload(root, 'src/main.ts', { tool_input: { file_path: join(root, 'src/main.ts'), old_string: '{ parseDate, formatDate }', new_string: '{ parseDate }' } });
+    await runHook('before-edit', fix);
+    write(root, 'src/main.ts', MAIN);
+    await runHook('after-tools', fix);
+    expect(pushedLines(root).find(l => l.moment === 'before-edit')!.usedBy).toBe('edit');
+  });
+
   it('a lockfile line and a header source not in the repository record nothing (round 1)', async () => {
     const root = repo({ 'package.json': '{"name":"x"}\n', 'package-lock.json': '{"lockfileVersion":3}\n', 'gen/order.pb.go': GENERATED });
     expect(context((await runHook('before-edit', payload(root, 'package-lock.json'))).stdout)?.additionalContext).toContain('lockfile');
