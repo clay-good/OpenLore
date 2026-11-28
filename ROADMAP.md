@@ -54,7 +54,7 @@ trusts the answer.
 |---|--------|----------------------------|-------|
 | 1 | `adopt-agent-context-interop` (shipped; [archived](openspec/changes/archive/2026-11-27-adopt-agent-context-interop)) | A 9-line digest once per session, and five short plugin skills | — |
 | 2 | `trim-standing-agent-instructions` (shipped; [archived](openspec/changes/archive/2026-11-27-trim-standing-agent-instructions)) | Standing instructions are a few lines; tool descriptions are 800 characters or fewer; the full-digest `@`-import goes | — |
-| 3 | [`add-incremental-early-cutoff`](openspec/changes/add-incremental-early-cutoff) | A comment or format edit no longer marks answers stale, so "stale" can be trusted | — |
+| 3 | `add-incremental-early-cutoff` (shipped; [archived](openspec/changes/archive/2026-11-28-add-incremental-early-cutoff)) | A comment or format edit no longer marks answers stale, so "stale" can be trusted | — |
 | 4 | [`add-pushed-evidence-yield`](openspec/changes/add-pushed-evidence-yield) | We see which pushed lines the agent uses, so dead weight is cut | — |
 | 5 | [`add-first-touch-file-briefing`](openspec/changes/add-first-touch-file-briefing) | The first read of a file shows its callers elsewhere, its decisions, its contracts, and its tests | 4 to measure it |
 | 6 | [`add-session-catch-up-briefing`](openspec/changes/add-session-catch-up-briefing) | A new session starts with what changed since the last one, only when it matters | 1 (shipped) |
