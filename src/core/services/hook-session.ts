@@ -497,7 +497,10 @@ function readFindings(v: unknown): Record<string, ShownFinding> {
   return out;
 }
 
-/** Windows: a read that races a sibling's atomic replace of the record fails for a moment with one of these. */
+/**
+ * Windows: a read that races a sibling's atomic replace of the record, or the create of a lock a
+ * sibling just removed, fails for a moment with one of these.
+ */
 const READ_CONTENTION_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 /**
@@ -851,11 +854,14 @@ async function takeRecordLock(path: string): Promise<() => void> {
         try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ }
       };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      // Windows: a lock a sibling just removed is "delete pending" for a moment, and creating it
+      // fails with EPERM/EACCES/EBUSY. That is a busy lock, not a lock that cannot be taken.
+      if (code !== 'EEXIST' && !READ_CONTENTION_CODES.has(code)) return () => undefined;
+      if (Date.now() >= deadline) return () => undefined;
       try {
         if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { unlinkSync(path); continue; }
-      } catch { continue; }
-      if (Date.now() >= deadline) return () => undefined;
+      } catch { /* gone or delete pending: wait, then try again */ }
       await new Promise(r => setTimeout(r, 5)); // a few ms: the holder's write is that short
     }
   }
