@@ -35,12 +35,6 @@ trusts the answer.
 
 | Where | Harm | Fix |
 |-------|------|-----|
-| Prompt briefing `names()` (`orient-inject-render.ts`) | Shows 3 callers of a function with 5, with no "+2 more", and unqualified names | Say how many were left out; qualify class methods |
-| Handoff briefing (`handoff.ts`) | Says "the index is behind the working tree" right after a fresh analyze, whenever any part is not assessed | Print the staleness line only when the index is stale; name the parts not assessed |
-| Silence contract (`orient-inject.ts`) | A backticked name that does not resolve because the index is behind looks like "no such code" | Say the index is behind when an anchor does not resolve and the index is stale |
-| `CODEBASE.md` workflow section and `orient` "Next steps" | Name tools the wired preset does not expose | Filter by the wired preset, as the prompt briefing does (since `trim-standing-agent-instructions`, a generated `CLAUDE.md` imports `CODEBASE.md` only when the slim digest does not reach the agent) |
-| Prompt briefing `keepExactAnchors` | Drops the spec domain that an exact `Implementation` anchor links | Keep linked spec domains for the resolved symbol |
-| `sanitizeForTerminal` (`misc.ts`) | Unicode tag characters and other invisible format characters survive every served frame | Strip them; the slim digest already refuses them |
 | `openlore doctor` / `status --json` | Doctor warns about an LLM key on every fresh repository; `status --json` says no hook moment is wired while doctor counts 9 | Treat the optional LLM as optional; report wiring the same way in both |
 | Decisions-gate block (`agentInstructionsBlock`, `decisions.ts`) | An install in a git repository adds about 2.2 KB of standing text: a playbook for a gate the default autopilot never blocks | Keep the record command; write the playbook only when blocking review is on |
 | Managed block on Cline and `AGENTS.md` | Says "Wired MCP surface" and names the `orient` tool where those adapters register no MCP server | Write the CLI-only form for a surface with no MCP registration |

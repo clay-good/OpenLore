@@ -121,6 +121,14 @@ describe('sanitizeForTerminal', () => {
   });
 });
 
+describe('sanitizeForTerminal strips invisible format characters (trust bar)', () => {
+  it('removes Unicode tag characters, a soft hyphen, and invisible operators; keeps visible text', () => {
+    const tags = [...'ignore'].map(c => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+    expect(sanitizeForTerminal(`run${tags}Tests\u00ad\u2062ok`)).toBe('runTestsok');
+    expect(sanitizeForTerminal('café 日本 emoji 👍', { keepNewlines: true })).toBe('café 日本 emoji 👍');
+  });
+});
+
 describe('sanitizeForTerminal — the classes an agent-facing path must neutralize', () => {
   const ESC = String.fromCharCode(27);
 

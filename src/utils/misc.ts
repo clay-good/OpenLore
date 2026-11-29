@@ -102,7 +102,9 @@ export function sanitizeForTerminal(
     ? /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g
     // eslint-disable-next-line no-control-regex -- all of C0, plus DEL, C1, bidi, separators, zero-width
     : /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g;
-  return stripTerminalEscapeSequences(value).replace(pattern, '');
+  // Every Unicode format character too (`\p{Cf}`): tag characters (U+E0000 block), soft hyphen,
+  // invisible operators, interlinear annotations. They render as nothing, so text can hide in them.
+  return stripTerminalEscapeSequences(value).replace(pattern, '').replace(/\p{Cf}/gu, '');
 }
 
 /**
