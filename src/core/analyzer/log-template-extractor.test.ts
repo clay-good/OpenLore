@@ -125,7 +125,7 @@ describe('log-template extractor', () => {
     const { dispatchFileExtract } = await import('./call-graph.js');
     const facts = await dispatchFileExtract({ path: 'src/big.ts', language: 'TypeScript', content: `export function big() { console.error(${chain}); throw new Error(${chain}); }\n` });
     expect(facts?.nodes.map(n => n.name)).toContain('big');
-    expect(facts?.logTemplates).toEqual({ records: [], unmatchable: 2 });
+    expect(facts?.logTemplates).toEqual({ contentHash: expect.any(String), records: [], unmatchable: 2 });
     // A shallow chain is still a template.
     expect((await ts('function g(x) { console.error("a long " + "message " + x + " here"); }'))?.records[0]?.parts).toEqual(['a long ', 'message ', ' here']);
   });
@@ -155,8 +155,8 @@ describe('log-template extractor', () => {
 
   it('the report is in path order and absent when no template language was walked', () => {
     const byFile = new Map([
-      ['b.ts', { language: 'TypeScript', records: [], unmatchable: 1 }],
-      ['a.ts', { language: 'TypeScript', records: [], unmatchable: 2 }],
+      ['b.ts', { language: 'TypeScript', contentHash: 'h', records: [], unmatchable: 1 }],
+      ['a.ts', { language: 'TypeScript', contentHash: 'h', records: [], unmatchable: 2 }],
     ]);
     const report = buildLogTemplateReport(byFile, { TypeScript: 3 });
     expect(report?.files.map(f => f.file)).toEqual(['a.ts', 'b.ts']);

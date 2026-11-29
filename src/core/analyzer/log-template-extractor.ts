@@ -16,7 +16,13 @@
  * count). The walk adds no parse: it runs two queries over the tree the extractor already holds.
  */
 
+import { createHash } from 'node:crypto';
 import { checkExtractionBudget } from './extraction-budget.js';
+
+/** The hash a file's templates are bound to: sha256 of its text, as UTF-8. */
+export function contentHashOf(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
 
 /** Languages whose files yield template records. Every other language yields none. */
 export const LOG_TEMPLATE_LANGUAGES: ReadonlySet<string> = new Set(['TypeScript', 'JavaScript', 'Python']);
@@ -58,6 +64,11 @@ export interface LogTemplateRecord {
 
 /** One file's templates, as Pass 1 stores them. */
 export interface FileLogTemplates {
+  /**
+   * sha256 of the text the records were extracted from. A reader states a record only while the
+   * file on disk has this hash, so its lines, enclosing symbol, and callee are exactly as recorded.
+   */
+  contentHash: string;
   records: LogTemplateRecord[];
   /** Messages with no constant part. */
   unmatchable: number;
@@ -293,6 +304,7 @@ export function extractLogTemplates(
   language: string,
   matches: readonly LogTemplateMatch[],
   enclosing: (startIndex: number) => string | undefined,
+  content: string,
 ): FileLogTemplates | undefined {
   if (!LOG_TEMPLATE_LANGUAGES.has(language)) return undefined;
   const records: LogTemplateRecord[] = [];
@@ -355,7 +367,7 @@ export function extractLogTemplates(
       messageArgument(args, language, argsFollow => ({ printf: argsFollow ? printf : false, braces: false }), method.text === 'log'));
   }
   if (!records.length && !unmatchable) return undefined;
-  return { records, unmatchable, ...(truncated ? { truncated: true as const } : {}) };
+  return { contentHash: contentHashOf(content), records, unmatchable, ...(truncated ? { truncated: true as const } : {}) };
 }
 
 // ── The persisted report ─────────────────────────────────────────────────────
@@ -389,7 +401,7 @@ export function buildLogTemplateReport(
   const files = [...(byFile ?? new Map()).entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .map(([file, t]) => ({
-      file, language: t.language, records: t.records, unmatchable: t.unmatchable,
+      file, language: t.language, contentHash: t.contentHash, records: t.records, unmatchable: t.unmatchable,
       ...(t.truncated ? { truncated: true as const } : {}),
     }));
   const scanned: Record<string, number> = {};

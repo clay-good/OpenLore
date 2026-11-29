@@ -494,6 +494,7 @@ export async function runShardScopedAnalysis(args: {
           retained: [
             'repo-structure.json', 'llm-context.json', 'dependency-graph.json', 'SUMMARY.md',
             'CODEBASE.md', 'CODEBASE.slim.md', 'dependencies.mermaid', 'parse-health.json', 'style-fingerprint.json',
+            'log-templates.json',
             'vector index', 'BM25 corpus', 'repository vocabulary', 'text-line index',
           ],
         },

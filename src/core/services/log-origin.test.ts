@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -7,12 +7,15 @@ import {
   confirmOnDisk, containsInOrder, templateKeys, indexReport, inputLines, loadLogTemplateIndex, matchLine, resolveLogLines, statedOrigins,
   type LogOriginCandidate,
 } from './log-origin.js';
-import { LOG_TEMPLATE_SCHEMA_VERSION, type LogTemplateReport } from '../analyzer/log-template-extractor.js';
+import { LOG_TEMPLATE_SCHEMA_VERSION, contentHashOf, type LogTemplateReport } from '../analyzer/log-template-extractor.js';
 
 const rec = (file: string, line: number, parts: string[], symbol = 'fn') => ({ file, records: [{ parts, line, endLine: line, symbol, kind: 'log' as const, via: 'logger.error' }] });
+/** The directory whose files the report's hashes are taken from (the on-disk tests set it). */
+let hashRoot: string | undefined;
+const hashOf = (file: string) => (hashRoot && existsSync(join(hashRoot, file)) ? contentHashOf(readFileSync(join(hashRoot, file), 'utf8')) : '');
 const report = (files: Array<{ file: string; records: LogTemplateReport['files'][number]['records'] }>, unmatchable = 0): LogTemplateReport => ({
   version: LOG_TEMPLATE_SCHEMA_VERSION, languages: ['JavaScript', 'Python', 'TypeScript'], filesScanned: { TypeScript: files.length },
-  files: files.map((f, i) => ({ ...f, language: 'TypeScript', unmatchable: i === 0 ? unmatchable : 0 })),
+  files: files.map((f, i) => ({ ...f, language: 'TypeScript', contentHash: hashOf(f.file), unmatchable: i === 0 ? unmatchable : 0 })),
 });
 const templates = (r: LogTemplateReport): LogOriginCandidate[] => indexReport(r).templates;
 
@@ -121,10 +124,11 @@ describe('stated origins are re-checked on disk', () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'log-origin-'));
+    hashRoot = root;
     mkdirSync(join(root, 'src'));
     writeFileSync(join(root, 'src/pay.ts'), 'export function charge(id, n) {\n  logger.error(`payment ${id} failed after ${n} retries`);\n}\n');
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => { hashRoot = undefined; rmSync(root, { recursive: true, force: true }); });
 
   it('a template that still holds is stated; one the file no longer holds is not', async () => {
     const t = templates(report([rec('src/pay.ts', 2, ['payment ', ' failed after ', ' retries'], 'charge')]));
@@ -191,7 +195,7 @@ describe('stated origins are re-checked on disk', () => {
   });
 
   it('a path outside the root is never read', async () => {
-    expect(await confirmOnDisk(root, { file: '../etc/passwd', line: 1, endLine: 1, parts: ['root'] })).toBe(false);
+    expect(await confirmOnDisk(root, { file: '../etc/passwd', line: 1, endLine: 1, parts: ['root'], contentHash: 'x' })).toBe(false);
   });
 
   it('the index: absent, unreadable, and well-formed', async () => {

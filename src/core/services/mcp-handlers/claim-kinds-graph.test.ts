@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
@@ -295,7 +295,29 @@ describe('log-origin (change: add-log-anchor-conclusions)', () => {
     write(root, 'src/pay.ts', `// a new first line\n${PAY}`);
     const r = await claim(root, 'log-origin', LINE);
     expect(r.verdict).toBe('unverifiable');
-    expect(r.reason).toContain('no longer on its recorded lines');
+    expect(r.reason).toContain('changed since it was indexed');
+  });
+
+  it('one match beside a truncated file is unverifiable, never confirmed (review round 3)', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    const path = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'log-templates.json');
+    const report = JSON.parse(readFileSync(path, 'utf-8'));
+    report.files.push({ file: 'src/big.ts', language: 'TypeScript', contentHash: 'h', records: [], unmatchable: 0, truncated: true });
+    writeFileSync(path, JSON.stringify(report));
+    const r = await claim(root, 'log-origin', LINE) as R & { confidenceBoundary?: { complete?: boolean } };
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('1 file(s) hold more messages than were indexed (src/big.ts)');
+    expect(r.reason).toContain('src/pay.ts:2 in charge');
+    expect(r.confidenceBoundary?.complete, 'never complete beside a disclosed gap').toBe(false);
+  });
+
+  it('a rename that leaves the message on its line is unverifiable, never the old name (review round 3)', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    write(root, 'src/pay.ts', PAY.replace('charge', 'refund').replace('logger.error', 'logger.warn'));
+    const r = await claim(root, 'log-origin', LINE);
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('changed since it was indexed');
+    expect(r.reason).toContain('dependencies, skipped directories');
   });
 
   it('no index, and a subject that is source code, are unverifiable with the reason', async () => {

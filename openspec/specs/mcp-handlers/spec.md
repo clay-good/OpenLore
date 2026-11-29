@@ -534,7 +534,7 @@ This domain SHALL conform to the canonical statement of decision `c6e36101`, whi
 ### Requirement: StructuralClaimVerification
 
 The system SHALL provide a `verify_claim` capability that accepts a structured claim
-(`{ kind: 'calls' | 'reaches' | 'dead' | 'impacts' | 'safe-to-change' | 'decision-current' | 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current', subject, object? }`)
+(`{ kind: 'calls' | 'reaches' | 'dead' | 'impacts' | 'safe-to-change' | 'decision-current' | 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current' | 'tested' | 'log-origin', subject, object? }`)
 and returns
 a deterministic `{ verdict: 'confirmed' | 'refuted' | 'unverifiable', reason, receipt?, confidenceBoundary }`.
 The verdict SHALL be computed by the existing deterministic analysis for that claim kind (call-graph

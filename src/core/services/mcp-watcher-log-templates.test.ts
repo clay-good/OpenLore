@@ -36,12 +36,13 @@ describe('watcher log-template lane', () => {
     const expected = buildLogTemplateReport(full.logTemplatesByFile, built.logTemplateFilesScanned);
     expect(read(outputPath)).toEqual(JSON.parse(JSON.stringify(expected)));
 
-    // A save that leaves the file's templates as they were does not rewrite the index.
+    // A save of the same text does not rewrite the index. Any edit does: the entry is bound to the
+    // file's hash, so even a comment changes it.
     const { statSync } = await import('node:fs');
     const before = statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino;
-    await splice(watcher, [{ rel: 'src/b.ts', content: B + '\n// a comment\n' }]);
+    await splice(watcher, [{ rel: 'src/b.ts', content: B }]);
     expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino, 'unchanged entry: no atomic rewrite').toBe(before);
-    await splice(watcher, [{ rel: 'src/b.ts', content: B.replace('could not be sent', 'was never sent') }]);
+    await splice(watcher, [{ rel: 'src/b.ts', content: B + '\n// a comment\n' }]);
     expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino, 'changed entry: rewritten').not.toBe(before);
 
     await splice(watcher, [], ['src/a.ts']);

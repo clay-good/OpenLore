@@ -2852,7 +2852,9 @@ export class McpWatcher {
       const { LOG_TEMPLATE_LANGUAGES, LOG_TEMPLATE_SCHEMA_VERSION, buildLogTemplateReport } = await import('../analyzer/log-template-extractor.js');
       const existing = JSON.parse(raw) as import('../analyzer/log-template-extractor.js').LogTemplateReport;
       if (existing?.version !== LOG_TEMPLATE_SCHEMA_VERSION || !Array.isArray(existing.files)) return;
-      const byFile = new Map(existing.files.map(f => [f.file, { language: f.language, records: f.records, unmatchable: f.unmatchable, ...(f.truncated ? { truncated: true as const } : {}) }]));
+      const entry = (language: string, t: import('../analyzer/log-template-extractor.js').FileLogTemplates) =>
+        ({ language, contentHash: t.contentHash, records: t.records, unmatchable: t.unmatchable, ...(t.truncated ? { truncated: true as const } : {}) });
+      const byFile = new Map(existing.files.map(f => [f.file, entry(f.language, f)]));
       let touched = false;
       for (const rel of deletedRels) if (byFile.delete(rel)) touched = true;
       for (const f of changedFiles) {
@@ -2862,7 +2864,7 @@ export class McpWatcher {
         try { t = await extractFileLogTemplates({ path: f.rel, content: f.content, language }); } catch { t = undefined; }
         // Written only when the file's entry changed: most saves leave its templates as they were.
         const before = byFile.get(f.rel);
-        const next = t ? { language, records: t.records, unmatchable: t.unmatchable, ...(t.truncated ? { truncated: true as const } : {}) } : undefined;
+        const next = t ? entry(language, t) : undefined;
         if (JSON.stringify(before ?? null) === JSON.stringify(next ?? null)) continue;
         if (next) byFile.set(f.rel, next); else byFile.delete(f.rel);
         touched = true;

@@ -1495,7 +1495,7 @@ async function extractTSGraph(
     : [];
   const dynamicDispatch = collectPass1DynamicDispatch('TypeScript', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const httpCalls = await extractHttpCalls(filePath, content);
-  const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes);
+  const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
   return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
@@ -1733,7 +1733,7 @@ async function extractPyGraph(
   const dynamicDispatch = collectPass1DynamicDispatch('Python', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractPythonHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
-  const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes);
+  const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
   return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
@@ -2293,6 +2293,7 @@ function collectLogTemplates(
   lang: object,
   root: Parser.SyntaxNode,
   nodes: FunctionNode[],
+  content: string,
 ): FileLogTemplates | undefined {
   const source = logTemplateQueryFor(language);
   if (!source) return undefined;
@@ -2301,7 +2302,7 @@ function collectLogTemplates(
   return extractLogTemplates(language, matches, pos => {
     const fn = findEnclosingFunction(nodes, pos);
     return fn ? (fn.className ? `${fn.className}.${fn.name}` : fn.name) : undefined;
-  });
+  }, content);
 }
 
 function safeQuery(
@@ -7691,7 +7692,10 @@ function mergeScriptContainerResults(
     if (result.httpCalls?.length) merged.httpCalls = [...(merged.httpCalls ?? []), ...result.httpCalls];
     if (result.logTemplates) {
       const prior = merged.logTemplates;
+      // The lanes hashed blanked script text, not the container's own: a container's templates are
+      // not recorded (see the collection above), so no hash is claimed for them.
       merged.logTemplates = {
+        contentHash: '',
         records: [...(prior?.records ?? []), ...result.logTemplates.records],
         unmatchable: (prior?.unmatchable ?? 0) + result.logTemplates.unmatchable,
         ...(prior?.truncated || result.logTemplates.truncated ? { truncated: true as const } : {}),

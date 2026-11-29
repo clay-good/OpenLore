@@ -162,14 +162,16 @@ counted per file as unmatchable.
 
 **The match.** A template matches a line when all its parts appear in the line, in order. Matches
 rank by total constant length. A template with fewer than 12 constant characters (whitespace
-excluded) is never matched. Before a match is stated, its file is read again: the parts must still
-be on the recorded lines, or nothing is stated.
+excluded) is never matched. Each file's templates are bound to the hash of the text they came from:
+before a match is stated, the file is read again, and an origin is stated only when the file still has
+that hash (so its line, function, and callee are exactly as recorded) and the parts are on the
+recorded lines. An edit not yet re-indexed makes that file's origins silent.
 
 | Moment | When | What is added |
 |--------|------|---------------|
 | `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32,768 characters of its output, last 200 lines | per matched line, at most three per call: `file:line`, the enclosing function, the logger or error, and the matched parts |
 | `prompt-submitted` | the prompt holds a matching line | the same, as a `Log origins` block after the task block, inside the same token budget |
-| `verify_claim` kind `log-origin` | you ask (subject: the line) | `confirmed` when exactly one template matches and still holds on disk; else `unverifiable`, with the candidates or the counts |
+| `verify_claim` kind `log-origin` | you ask (subject: the line) | `confirmed` when exactly one template matches, its file is unchanged since it was indexed, and no file was cut at the 2,000-template cap; else `unverifiable`, with the candidates or the counts |
 
 Each origin is stated once per session, across both moments (marked only once it is printed), and
 is advisory: it never blocks. The printed line is shown with credentials redacted. A
@@ -182,7 +184,10 @@ Loggers are found through a closed table (`console`, `logger`, `log`, `logging`,
 `bunyan`, `consola`, `signale`, `loglevel`, or a receiver ending in `logger`, with a method such as
 `error`, `warn`, `info`, `debug`); a custom wrapper is missed. The hooks state one origin, or up to
 three tied ones with the tie named; with more they stay silent, and the claim kind gives the count.
-A line printed by another version of the code may match a different line or nothing. A message
+Code analyze does not index (dependencies, `node_modules`, `vendor`, build output, excluded files)
+may print the same line: an origin names the indexed template that matches, and `confirmed` means
+the only indexed one. A line printed by another version of the code may match a different line or
+nothing. A message
 split across printed lines (an embedded newline) is not matched. A source line in the output (a
 code frame, a grep hit) is skipped, since it is not a printed message.
 

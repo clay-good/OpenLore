@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { ARTIFACT_LOG_TEMPLATES, OPENLORE_ANALYSIS_REL_PATH } from '../../constants.js';
 import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
-import { LOG_TEMPLATE_SCHEMA_VERSION, type LogTemplateRecord, type LogTemplateReport } from '../analyzer/log-template-extractor.js';
+import { LOG_TEMPLATE_SCHEMA_VERSION, contentHashOf, type LogTemplateRecord, type LogTemplateReport } from '../analyzer/log-template-extractor.js';
 
 /** The fewest constant characters (whitespace excluded) a template needs to be matched at all. */
 export const MIN_TEMPLATE_CONSTANT_CHARS = 12;
@@ -33,6 +33,8 @@ export const MAX_TIED_ORIGINS = 3;
 /** One template as matched, with where it lives. */
 export interface LogOriginCandidate extends LogTemplateRecord {
   file: string;
+  /** The hash of the file text the record was extracted from. */
+  contentHash: string;
   /** Total constant characters, whitespace excluded: the rank. */
   score: number;
 }
@@ -54,7 +56,7 @@ export type LogTemplateIndex =
   | { status: 'unreadable'; reason: string };
 
 /** Constant characters of a template, whitespace excluded. */
-export function constantLength(parts: readonly string[]): number {
+function constantLength(parts: readonly string[]): number {
   let n = 0;
   for (const p of parts) n += p.replace(/\s+/g, '').length;
   return n;
@@ -194,7 +196,7 @@ export function indexReport(report: LogTemplateReport): Extract<LogTemplateIndex
     for (const r of f.records) {
       const score = constantLength(r.parts);
       if (score < MIN_TEMPLATE_CONSTANT_CHARS) { underFloor++; continue; }
-      templates.push({ ...r, file: f.file, score });
+      templates.push({ ...r, file: f.file, contentHash: f.contentHash, score });
     }
   }
   return { status: 'ok', templates, unmatchable, underFloor, truncatedFiles, filesScanned: report.filesScanned, languages: report.languages };
@@ -204,7 +206,7 @@ function isReport(v: unknown): v is LogTemplateReport {
   const r = v as LogTemplateReport;
   return !!r && typeof r === 'object' && r.version === LOG_TEMPLATE_SCHEMA_VERSION && Array.isArray(r.files)
     && Array.isArray(r.languages) && !!r.filesScanned && typeof r.filesScanned === 'object'
-    && r.files.every(f => f && typeof f.file === 'string' && Array.isArray(f.records) && typeof f.unmatchable === 'number'
+    && r.files.every(f => f && typeof f.file === 'string' && typeof f.contentHash === 'string' && Array.isArray(f.records) && typeof f.unmatchable === 'number'
       && f.records.every(x => x && Array.isArray(x.parts) && x.parts.length > 0 && x.parts.every(p => typeof p === 'string' && p.length > 0)
         && Number.isInteger(x.line) && Number.isInteger(x.endLine) && x.endLine >= x.line && x.line >= 1
         && (x.kind === 'log' || x.kind === 'throw') && typeof x.via === 'string'
@@ -237,15 +239,18 @@ export async function loadLogTemplateIndex(root: string): Promise<LogTemplateInd
 const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 
 /**
- * Whether the candidate's parts still appear, in order, on its recorded lines of the file on disk.
- * False for a file that changed since `analyze`, is gone, or cannot be read inside `root`.
+ * Whether the file on disk is the text the candidate was extracted from (same hash), and its parts
+ * appear, in order, on the recorded lines. Then the lines, the enclosing symbol, and the callee are
+ * exactly as recorded. False for a file that changed since it was indexed, is gone, or cannot be read
+ * inside `root`.
  */
-export async function confirmOnDisk(root: string, c: Pick<LogOriginCandidate, 'file' | 'line' | 'endLine' | 'parts'>): Promise<boolean> {
+export async function confirmOnDisk(root: string, c: Pick<LogOriginCandidate, 'file' | 'line' | 'endLine' | 'parts' | 'contentHash'>): Promise<boolean> {
   try {
     const { readFileConfined } = await import('../../utils/path-confinement.js');
     const { realpath } = await import('node:fs/promises');
     // A link inside the repository is refused; one above it (macOS `/var` → `/private/var`) is not.
     const text = await readFileConfined(await realpath(root), c.file, MAX_SOURCE_BYTES, true);
+    if (!c.contentHash || contentHashOf(text) !== c.contentHash) return false;
     const lines = text.split(/\r?\n/);
     if (c.endLine > lines.length) return false;
     return containsInOrder(lines.slice(c.line - 1, c.endLine).join('\n'), c.parts);
@@ -257,7 +262,10 @@ export async function confirmOnDisk(root: string, c: Pick<LogOriginCandidate, 'f
 /** A candidate as one line of text: `file:line in symbol (via)`. */
 export function describeOrigin(c: LogOriginCandidate): string {
   // One line, whatever the index holds: a newline in a name must not start a line of its own.
-  const one = (t: string) => t.replace(/\s+/g, ' ').trim();
+  const one = (t: string) => {
+    const flat = sanitizeForTerminal(t.replace(/\s+/g, ' ')).trim();
+    return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+  };
   return `${one(c.file)}:${c.line}${c.symbol ? ` in ${one(c.symbol)}` : ''} (${one(c.via)})`;
 }
 

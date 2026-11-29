@@ -170,7 +170,9 @@ export async function readFindingOutcomes(root: string, now = Date.now()): Promi
         if (!/^[0-9a-f]{64}$/.test(identity) || !f || typeof f !== 'object') continue;
         // A once-per-session notice (the no-index line, the silence contract, the slim digest) is
         // not a finding: counting it would report deliveries as findings shown or fixed.
-        if (f.code === 'notice') continue;
+        // A log origin (change: add-log-anchor-conclusions) is evidence, not a fault to fix: no check
+        // settles it, so counting it would report it as a finding forever "not assessed".
+        if (f.code === 'notice' || f.code === 'log-origin') continue;
         const prior = findings.get(identity);
         const state = typeof f.state === 'string' ? f.state : undefined;
         const handedBackAt = typeof f.handedBackAt === 'string' ? f.handedBackAt : prior?.handedBackAt;

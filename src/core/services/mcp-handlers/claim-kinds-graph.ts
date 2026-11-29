@@ -346,8 +346,8 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
   const { emittedText } = await import('../generated-file-guard.js');
   const claim = { kind: 'log-origin' as const, subject: emittedText(subject) };
   const staleness = await computeStaleness(root);
-  const unverifiable = (reason: string, receipt?: Record<string, unknown>) =>
-    ({ claim, verdict: 'unverifiable' as Verdict, reason, ...(receipt ? { receipt } : {}), confidenceBoundary: assembleBoundary({ staleness }) });
+  const unverifiable = (reason: string, receipt?: Record<string, unknown>, disclosures?: string[]) =>
+    ({ claim, verdict: 'unverifiable' as Verdict, reason, ...(receipt ? { receipt } : {}), confidenceBoundary: assembleBoundary({ staleness, ...(disclosures?.length ? { disclosures } : {}) }) });
   const lo = await import('../log-origin.js');
   const index = await lo.loadLogTemplateIndex(root);
   if (index.status === 'absent') return unverifiable('No log template index: run `openlore analyze` to index the message templates of TypeScript, JavaScript, and Python files.');
@@ -361,9 +361,12 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
     templates: index.templates.length, unmatchable: index.unmatchable, underFloor: index.underFloor,
     filesScanned: index.filesScanned, ...(index.truncatedFiles.length ? { truncatedFiles: index.truncatedFiles.slice(0, 5).map(emittedText) } : {}),
   };
-  const scope = `Templates are indexed for ${index.languages.join(', ')} only; ${index.unmatchable} message(s) have no constant text and ${index.underFloor} have under ${lo.MIN_TEMPLATE_CONSTANT_CHARS} constant characters, so they match nothing. A line printed by another version of the code, or by code in another language, is not visible here.`;
+  const scope = `Templates are indexed for ${index.languages.join(', ')} only; ${index.unmatchable} message(s) have no constant text and ${index.underFloor} have under ${lo.MIN_TEMPLATE_CONSTANT_CHARS} constant characters, so they match nothing. Code analyze does not index — dependencies, skipped directories (node_modules, vendor, build output), excluded files, another language, or another version of this code — may print the same line and is not visible here.`;
   const { candidates } = lo.matchLine(line, index.templates);
-  if (!candidates.length) return unverifiable(`No indexed message template matches this line${judged}. ${scope}`, counts);
+  if (!candidates.length) {
+    const cut = index.truncatedFiles.length ? `${index.truncatedFiles.length} file(s) hold more messages than were indexed.` : '';
+    return unverifiable(`No indexed message template matches this line${judged}. ${cut ? `${cut} ` : ''}${scope}`, counts, cut ? [cut] : undefined);
+  }
   const checked = candidates.slice(0, MAX_CHECKED_ORIGINS);
   const held = await Promise.all(checked.map(c => lo.confirmOnDisk(root, c)));
   const shown = (c: (typeof candidates)[number], i: number) => ({
@@ -373,20 +376,26 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
   });
   const { readIndexCommit } = await import('./claim-verification.js');
   const indexCommit = await readIndexCommit(root);
-  if (candidates.length === 1 && held[0]) {
+  // A file past the per-file template cap lost its later templates; one of them may match too.
+  const truncated = index.truncatedFiles.length
+    ? `${index.truncatedFiles.length} file(s) hold more messages than were indexed (${index.truncatedFiles.slice(0, 3).map(emittedText).join(', ')}), so another emitter may be missing. `
+    : '';
+  if (candidates.length === 1 && held[0] && !truncated) {
     const c = candidates[0];
     return {
       claim, verdict: 'confirmed' as Verdict,
-      reason: `Exactly one indexed message template matches${judged}: ${emittedText(lo.describeOrigin(c))}, constant parts ${emittedText(lo.describeParts(c.parts))}; the file still holds them on those lines. ${scope}`,
+      reason: `Exactly one indexed message template matches${judged}: ${emittedText(lo.describeOrigin(c))}, constant parts ${emittedText(lo.describeParts(c.parts))}; the file is unchanged since it was indexed. ${scope}`,
       receipt: { indexCommit, origin: shown(c, 0), ...counts },
       confidenceBoundary: assembleBoundary({ staleness }),
     };
   }
   const changed = held.filter(h => !h).length;
-  const why = candidates.length === 1
-    ? 'The one matching template is no longer on its recorded lines: its file changed since `analyze`.'
-    : `${candidates.length} indexed message templates match this line${judged}${changed ? ` (${changed} of them are no longer on their recorded lines)` : ''}, so the emitter is not settled.`;
-  return unverifiable(`${why} ${scope}`, { indexCommit, candidates: candidates.slice(0, 5).map(shown), candidateCount: candidates.length, ...counts });
+  const why = candidates.length > 1
+    ? `${candidates.length} indexed message templates match this line${judged}${changed ? ` (the files of ${changed} of them changed since they were indexed)` : ''}, so the emitter is not settled.`
+    : !held[0]
+      ? 'The one matching template\'s file changed since it was indexed, so its lines, function, and callee are not settled.'
+      : `One indexed message template matches${judged} (${emittedText(lo.describeOrigin(candidates[0]))}), but the emitter is not settled.`;
+  return unverifiable(`${why} ${truncated}${scope}`, { indexCommit, candidates: candidates.slice(0, 5).map(shown), candidateCount: candidates.length, ...counts }, truncated ? [truncated.trim()] : undefined);
 }
 
 export async function verifyGraphClaim(root: string, kind: GraphClaimKind, subject: string): Promise<unknown> {

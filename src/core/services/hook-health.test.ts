@@ -157,6 +157,13 @@ describe('readFindingOutcomes (task 7.2)', () => {
     expect(await readFindingOutcomes(root)).toEqual({ total: 1, fixed: 0, decided: 0, open: 1, notAssessed: 0 });
   });
 
+  it('a stated log origin is evidence, not a finding (change: add-log-anchor-conclusions)', async () => {
+    const root = fresh();
+    const origin = { ...f(), code: 'log-origin', subject: 'src/pay.ts:3' };
+    writeRecord(root, 'one', { [ids[0]]: origin, [ids[1]]: f('open') });
+    expect(await readFindingOutcomes(root)).toEqual({ total: 1, fixed: 0, decided: 0, open: 1, notAssessed: 0 });
+  });
+
   it('with no records, all zero; a corrupt record counts nothing', async () => {
     const root = fresh();
     expect(await readFindingOutcomes(root)).toEqual({ total: 0, fixed: 0, decided: 0, open: 0, notAssessed: 0 });

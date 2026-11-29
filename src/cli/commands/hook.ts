@@ -191,7 +191,7 @@ export function parseHookPayload(raw: string): HookPayload {
 }
 
 /** Characters of a failed shell call's output kept (its end, where the failure is printed). */
-export const MAX_OUTPUT_TAIL_CHARS = 32_768;
+const MAX_OUTPUT_TAIL_CHARS = 32_768;
 
 /** The output text of a failed shell call, bounded to its tail; undefined when the payload has none. */
 function failedOutputTail(p: Record<string, unknown>, response: Record<string, unknown>): string | undefined {
@@ -957,9 +957,10 @@ function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonl
 /**
  * The log-origin items for printed text (change: add-log-anchor-conclusions): per printed line that
  * matches a message template, its emitting call site, re-checked on disk. One origin, or up to three
- * tied ones with the tie named; a larger tie states nothing. Shared by the after-tools moment.
+ * tied ones with the tie named; a larger tie states nothing. The prompt-submitted moment states the
+ * same {@link originStatements} with the same identity, so one origin is stated once per session.
  */
-export async function logOriginItems(root: string, text: string): Promise<HookItem[]> {
+async function logOriginItems(root: string, text: string): Promise<HookItem[]> {
   const { originStatements } = await import('../../core/services/log-origin.js');
   return (await originStatements(root, text)).map(o => ({
     key: `log-origin:${o.subject}`, code: 'log-origin', subject: o.subject, proof: o.proof,
