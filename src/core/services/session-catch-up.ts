@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import type { SessionMark } from './hook-session.js';
+import { frameServedContent, type ServedContentProvenance } from './served-content.js';
 
 /** The tiers a catch-up names; every other changed symbol is only counted. */
 const NOTABLE_TIERS = new Set(['surprising-change', 'hub-change', 'chokepoint-change']);
@@ -79,34 +80,41 @@ async function checkBase(root: string, base: string): Promise<BaseCheck> {
 }
 
 /** A briefed change, as `handleBriefingSince` returns it. */
-interface Briefed { name: string; file: string; tier: string }
+interface Briefed { id: string; name: string; file: string; tier: string }
 
 /**
- * The symbol line: up to 3 notable changed symbols in files the commits since the base changed and
- * the working tree does not (an uncommitted edit is not in the range), and how many others changed.
+ * The symbol line: up to 3 notable symbols the briefing's symbol changed-set proved changed or
+ * added, in files the commits since the base changed and the working tree does not (an uncommitted
+ * edit is not in the range), and how many other proven changes there are. A file the changed-set
+ * judged only as a whole (a module-level edit, a cap) proves no symbol changed: it is left out.
  */
 async function symbolLine(root: string, base: string, committed: Set<string>, dirty: Set<string>): Promise<string | undefined> {
   const { handleBriefingSince } = await import('./mcp-handlers/briefing-since.js');
-  const r = await handleBriefingSince({ directory: root, baseRef: base, maxResults: MAX_BRIEFED }) as {
-    error?: string; baseRef?: string; baseRefFallback?: unknown; briefing?: Briefed[]; truncation?: { omitted?: number };
-    tierCounts?: Record<string, number>;
+  let set: import('./symbol-changed-set.js').SymbolChangedSet | undefined;
+  const r = await handleBriefingSince({ directory: root, baseRef: base, maxResults: MAX_BRIEFED, onChangedSet: s => { set = s; } }) as {
+    error?: string; baseRef?: string; baseRefFallback?: unknown; briefing?: Briefed[];
+    truncation?: { omitted?: number; omittedByTier?: Record<string, number> };
   };
   // The briefing must have diffed against this base, not a fallback it chose.
-  if (r.error || r.baseRefFallback || r.baseRef !== base || !Array.isArray(r.briefing)) return undefined;
-  const inRange = r.briefing.filter(c => committed.has(c.file) && !dirty.has(c.file));
+  if (r.error || r.baseRefFallback || r.baseRef !== base || !Array.isArray(r.briefing) || !set) return undefined;
+  const changedSet = set;
+  const proven = (c: Briefed): boolean => {
+    const change = changedSet.byFile.get(c.file);
+    return change?.granularity === 'symbol' && (change.changed.includes(c.id) || change.appeared.includes(c.id));
+  };
+  const inRange = r.briefing.filter(c => committed.has(c.file) && !dirty.has(c.file) && proven(c));
   const notable = inRange.filter(c => NOTABLE_TIERS.has(c.tier));
   if (notable.length === 0) return undefined;
   const named = notable.slice(0, MAX_SYMBOLS);
-  // With no uncommitted edit, every briefed change is in the range, so the briefing's own tier
-  // counts (over every changed symbol, past its list cap) are exact. Otherwise count what was listed.
-  const counts = dirty.size === 0 ? r.tierCounts : undefined;
-  const notableTotal = counts ? [...NOTABLE_TIERS].reduce((n, t) => n + (counts[t] ?? 0), 0) : notable.length;
-  const moreNotable = Math.max(0, notableTotal - named.length);
-  const others = counts ? (counts['ordinary-change'] ?? 0) : inRange.length - notable.length;
-  const capped = !counts && (r.truncation?.omitted ?? 0) > 0;
+  // Past the briefing's list cap more changes exist that were not checked here: say "at least".
+  const omitted = r.truncation?.omittedByTier ?? {};
+  const notableCapped = [...NOTABLE_TIERS].some(t => (omitted[t] ?? 0) > 0);
+  const capped = (r.truncation?.omitted ?? 0) > 0;
+  const moreNotable = notable.length - named.length;
+  const others = inRange.length - notable.length;
   const tail = [
-    moreNotable > 0 ? `${moreNotable} more in these tiers` : '',
-    others > 0 ? `${capped ? 'at least ' : ''}${others} other changed symbol(s)` : '',
+    moreNotable > 0 ? `${notableCapped ? 'at least ' : ''}${moreNotable} more in these tiers` : notableCapped ? 'more in these tiers past the list cap' : '',
+    others > 0 ? `${capped ? 'at least ' : ''}${others} other changed symbol(s)` : capped ? 'more changed symbols past the list cap' : '',
   ].filter(Boolean).join(', ');
   return `- Changed: ${named.map(c => `${c.tier} ${clean(c.name, 80)} (${clean(c.file, 120)})`).join('; ')}${tail ? `; ${tail}` : ''}.`;
 }
@@ -167,10 +175,12 @@ async function decisionLine(root: string, ledgerBytes: number | undefined): Prom
   const items: string[] = [];
   const seen = new Set<string>();
   for (const e of entries) {
-    const kind = e.from === null ? (supersedes.has(e.id) ? `superseded ${supersedes.get(e.id)} with` : 'recorded') : e.to === 'rejected' ? 'rejected' : undefined;
+    const kind = e.from === null ? 'recorded' : e.to === 'rejected' ? 'rejected' : undefined;
     if (!kind || seen.has(`${kind}:${e.id}`)) continue;
     seen.add(`${kind}:${e.id}`);
-    items.push(`${kind} ${e.id} ${JSON.stringify(clean(e.title, 80))}`);
+    // What the record says, not a verdict: a draft can name the decision it means to supersede.
+    const sup = kind === 'recorded' && supersedes.has(e.id) ? ` (its record names it as superseding ${supersedes.get(e.id)})` : '';
+    items.push(`${kind} ${e.id} ${JSON.stringify(clean(e.title, 80))}${sup}`);
   }
   if (!items.length) return undefined;
   const more = items.length - MAX_DECISIONS;
@@ -207,7 +217,7 @@ async function memoryLine(root: string, committed: Set<string>, dirty: Set<strin
   }
   if (!stale.length) return undefined;
   const more = stale.length - MAX_MEMORIES;
-  return `- Remembered facts now stale: ${stale.length} (${stale.slice(0, MAX_MEMORIES).join(', ')}${more > 0 ? `, ${more} more` : ''}); check them with recall.`;
+  return `- Remembered facts anchored in files changed since then that now read stale: ${stale.length} (${stale.slice(0, MAX_MEMORIES).join(', ')}${more > 0 ? `, ${more} more` : ''}); check them with recall.`;
 }
 
 /** The peer line: live board entries of other worktrees of this clone. */
@@ -231,6 +241,34 @@ function safeRealpath(p: string): string {
   try { return realpathSync(p); } catch { return p; }
 }
 
+/** The provenance of each fact line, from the prefixes this module writes. */
+export function catchUpProvenance(lines: readonly string[]): ServedContentProvenance[] {
+  const out = new Set<ServedContentProvenance>();
+  for (const l of lines) {
+    if (l.startsWith('- Changed:')) out.add('source-derived');
+    else if (l.startsWith('- Decisions:') || l.startsWith('- Remembered facts')) out.add('local-unreviewed');
+    else if (l.startsWith('- Live peers')) out.add('foreign-actor');
+  }
+  return [...out];
+}
+
+/**
+ * The block as printed: the header, then the fact lines framed as untrusted data (they carry
+ * repository and peer text: symbol names, decision titles, branch names). A lone not-assessed
+ * line carries no such text.
+ */
+export function renderCatchUpBlock(lines: readonly string[]): string {
+  if (lines.length <= 1) return lines.join('\n');
+  // The cut notice is this module's own text: it stays outside the frame.
+  const cut = CUT_LINE.test(lines[lines.length - 1]) ? lines[lines.length - 1] : undefined;
+  const facts = lines.slice(1, cut ? -1 : undefined);
+  const provenance = catchUpProvenance(facts);
+  const framed = facts.length ? frameServedContent(facts.join('\n'), provenance.length ? provenance : 'local-unreviewed', 'session-catch-up') : '';
+  return [lines[0], framed, cut].filter(Boolean).join('\n');
+}
+
+const CUT_LINE = /^- \d+ catch-up line\(s\) cut \(token budget\)\.$/;
+
 /** One part that fails is left out; it never fails the catch-up. */
 async function orNothing(work: () => Promise<string | undefined>): Promise<string | undefined> {
   try { return await work(); } catch { return undefined; }
@@ -247,7 +285,7 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     const short = base.slice(0, 12);
     const check = await checkBase(root, base);
     if (!check) return [];
-    if (!check.ok) return [`OpenLore catch-up since the last session: not assessed. Its last commit ${short}: ${check.reason}.`];
+    if (!check.ok) return [`OpenLore catch-up since the last session: not assessed. HEAD was ${short} at its last hook, and ${check.reason}.`];
     let committed = new Set<string>();
     let dirty = new Set<string>();
     if (check.commits > 0) {
@@ -261,7 +299,7 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     ]);
     const facts = [symbols, decisions, memories, peers].filter((l): l is string => !!l);
     if (!facts.length) return [];
-    return [`OpenLore catch-up since the last session (its last commit ${short}; ${check.commits} commit(s) since):`, ...facts];
+    return [`OpenLore catch-up since the last session (HEAD was ${short} at its last hook; ${check.commits} commit(s) since):`, ...facts];
   } catch {
     return [];
   }

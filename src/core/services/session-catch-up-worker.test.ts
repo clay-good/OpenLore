@@ -29,7 +29,10 @@ beforeEach(() => {
   writeFileSync(join(root, 'src/hub.ts'), 'b');
   git('commit', '-q', '-am', 'two');
   briefing.mockReset();
-  briefing.mockResolvedValue({ baseRef: base, briefing: [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } });
+  briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
+    input.onChangedSet?.({ byFile: new Map([['src/hub.ts', { granularity: 'symbol', changed: [`src/hub.ts::${'hub'}`], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [] }]]), carried: [] });
+    return { baseRef: base, briefing: [{ id: `src/hub.ts::${'hub'}`, name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } };
+  });
 });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
@@ -41,7 +44,7 @@ describe('runCatchUpWorker', () => {
     await runCatchUpWorker(root, env(result));
     const lines = readCatchUpResult(result);
     expect(lines).toEqual([
-      `OpenLore catch-up since the last session (its last commit ${base.slice(0, 12)}; 1 commit(s) since):`,
+      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since):`,
       '- Changed: hub-change hub (src/hub.ts).',
     ]);
   });

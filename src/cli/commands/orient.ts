@@ -27,7 +27,7 @@ import { ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DIR } from '
 import { DECISIONS_REVIEW_COMMAND, takeAutoAcceptsSinceLastSession } from '../../core/decisions/autopilot.js';
 import { CATCH_UP_NOTICE, buildCatchUp, buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest, type BriefingPushed } from './orient-inject.js';
 import { SILENCE_CONTRACT_LINE, isHarnessEvent } from './orient-inject-render.js';
-import { fitCatchUp } from '../../core/services/session-catch-up.js';
+import { fitCatchUp, renderCatchUpBlock } from '../../core/services/session-catch-up.js';
 import {
   oneShotBuildNote,
   registerOneShotRepair,
@@ -169,13 +169,13 @@ export async function injectOutput(
     // budget; the catch-up drops lines to fit and says how many it cut.
     let caught: string[] = [];
     if (catchUp && sessionId && withheld !== 'harness-event') {
-      const assemble = (lines: readonly string[]) => [digest, lines.join('\n'), out].filter(Boolean).join('\n\n');
+      const assemble = (lines: readonly string[]) => [digest, renderCatchUpBlock(lines), out].filter(Boolean).join('\n\n');
       caught = fitCatchUp(catchUp.lines, lines => estimateTokens(assemble(lines)) <= catchUp.tokenBudget);
       const session = readSession(directory, sessionId);
       markShown(session, findingIdentity('notice', CATCH_UP_NOTICE).identity, { code: 'notice', subject: CATCH_UP_NOTICE }, 'prompt-submitted', 'agent');
       await writeSession(directory, sessionId, session);
     }
-    out = [digest, caught.join('\n'), out].filter(Boolean).join('\n\n');
+    out = [digest, renderCatchUpBlock(caught), out].filter(Boolean).join('\n\n');
     // Screened on the way out, whole-block: the framed part is already screened by
     // frameServedContent, but the pointer line and the build note are assembled here, and this is
     // the always-on UserPromptSubmit path. A bare console.log is invisible to the terminal-sink

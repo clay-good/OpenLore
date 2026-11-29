@@ -41,6 +41,7 @@ import { injectOutput } from './orient.js';
 import { buildCatchUp } from './orient-inject.js';
 import { catchUpPaths, CATCH_UP_WORKER_STALE_MS } from '../../core/services/session-catch-up-worker.js';
 import { utimesSync } from 'node:fs';
+import { renderCatchUpBlock } from '../../core/services/session-catch-up.js';
 import { SILENCE_CONTRACT_LINE } from './orient-inject-render.js';
 import { renderSlimDigest } from '../../core/analyzer/codebase-digest.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
@@ -71,16 +72,22 @@ const say = (session: string | undefined, text = 'please keep going with the pla
 };
 
 let base = '';
+/** The raw catch-up lines the last `s1ThenHubChange` set up. */
+let lastLines: string[] = [];
 /** Session s1 runs at `base`; then a commit changes the hub. Returns the catch-up lines s2 should get. */
 const s1ThenHubChange = async (name = 'hub'): Promise<string> => {
   say('s1');
   await injectOutput(root, undefined);
   commitFile('src/hub.ts', 'export function hub() { return 1; }\n');
-  briefing.mockResolvedValue({ baseRef: base, briefing: [{ name, file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } });
-  return [
-    `OpenLore catch-up since the last session (its last commit ${base.slice(0, 12)}; 1 commit(s) since):`,
+  briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
+    input.onChangedSet?.({ byFile: new Map([['src/hub.ts', { granularity: 'symbol', changed: [`src/hub.ts::${name}`], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [] }]]), carried: [] });
+    return { baseRef: base, briefing: [{ id: `src/hub.ts::${name}`, name: name, file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } };
+  });
+  lastLines = [
+    `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since):`,
     `- Changed: hub-change ${name} (src/hub.ts).`,
-  ].join('\n');
+  ];
+  return renderCatchUpBlock(lastLines);
 };
 
 beforeEach(() => {
@@ -161,7 +168,7 @@ describe('session catch-up at the prompt-submitted moment', () => {
     const t0 = Date.now();
     expect(await injectOutput(root, undefined)).toBe(`${slim().replace(/\n$/, '')}\n\n${SILENCE_CONTRACT_LINE}`);
     // It waited for the worker, within the moment's limit.
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(1_900);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1_400);
     expect(Date.now() - t0).toBeLessThan(3_000);
     // A later prompt only looks: still running, so nothing, and at once.
     say('s2');
@@ -169,7 +176,7 @@ describe('session catch-up at the prompt-submitted moment', () => {
     expect(await injectOutput(root, undefined)).toBe('');
     expect(Date.now() - t1).toBeLessThan(1_000);
     // The worker writes its result; the next prompt prints it, and only that one.
-    writeFileSync(catchUpPaths(root, 's2').result, JSON.stringify({ lines: catchUp.split('\n') }));
+    writeFileSync(catchUpPaths(root, 's2').result, JSON.stringify({ lines: lastLines }));
     say('s2');
     expect(await injectOutput(root, undefined)).toBe(catchUp);
     say('s2');

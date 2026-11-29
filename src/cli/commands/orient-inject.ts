@@ -145,8 +145,11 @@ export async function readSlimDigest(directory: string): Promise<{ text: string;
   }
 }
 
-/** How long the first prompt waits for the catch-up's worker; the moment as a whole has 3 s. */
-export const CATCH_UP_WAIT_MS = 2_000;
+/**
+ * How long the first prompt waits for the catch-up's worker. The moment as a whole has 3 s, and the
+ * index bootstrap, the digest, and the record writes share it.
+ */
+export const CATCH_UP_WAIT_MS = 1_500;
 
 /** The notice that marks the catch-up as given in a session. */
 export const CATCH_UP_NOTICE = 'session-catch-up';

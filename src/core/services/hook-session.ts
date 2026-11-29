@@ -546,6 +546,8 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // Writing and pruning through it would create and DELETE files outside the repository, so a
   // symlinked component means no record at all (dedupe is best-effort).
   if (!recordDirIsPlain(root)) return;
+  // Asked before the lock: a git spawn while holding it would serialize a parallel batch of hooks.
+  const head = await currentHead(root);
   // The harness runs hooks in parallel (a batch of reads): the read-merge-write is serialized per
   // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
   // the wait it writes anyway (best-effort dedupe, as before).
@@ -584,7 +586,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
     }));
-    await writeLastSession(root, sessionId);
+    await writeLastSession(root, sessionId, head);
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {
       // Only the records this module writes are pruned, never another file that sits there.
@@ -664,9 +666,8 @@ function ledgerSize(root: string): number | undefined {
  * `prior`, so a session whose first write came from another moment still finds the session before
  * it. Best-effort: a failed write leaves the older mark.
  */
-async function writeLastSession(root: string, sessionId: string): Promise<void> {
+async function writeLastSession(root: string, sessionId: string, head: string | undefined): Promise<void> {
   const session = sessionHash(sessionId);
-  const head = await currentHead(root);
   const ledgerBytes = ledgerSize(root);
   const before = readLastSessionFile(root);
   const prior = before ? (before.last.session === session ? before.prior : before.last) : undefined;
