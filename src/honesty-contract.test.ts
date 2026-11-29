@@ -1,12 +1,11 @@
 /**
  * Spec 25 — honesty-contract enforcement (the guard the contract asks for).
  *
- * The README Value Scorecard, the orient skill, and the install template make
+ * docs/AGENT-BENCHMARKS.md, the orient skill, and the install template make
  * public cost/token claims. This test makes the honesty contract executable
  * rather than aspirational:
- *   1. Every figure published in the README scorecard must match the canonical
- *      measured values below (sourced from docs/AGENT-BENCHMARKS.md). Re-measure
- *      → update BOTH the doc and these constants in the same reviewed change.
+ *   1. The README cites no benchmark figure; the measured values below live in
+ *      docs/AGENT-BENCHMARKS.md with their method, losses included.
  *   2. The retired unproven estimates must never reappear in any shipped surface.
  *
  * If you change a published number without updating CANONICAL (or you let an
@@ -22,7 +21,7 @@ import { LEAN_DEFAULT_PRESET } from './constants.js';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel: string) => readFileSync(join(REPO_ROOT, rel), 'utf-8');
 
-/** The measured numbers the README is allowed to publish (docs/AGENT-BENCHMARKS.md). */
+/** The measured numbers published in docs/AGENT-BENCHMARKS.md, kept out of the README. */
 const CANONICAL = {
   measuredDate: '2026-06-01',       // Round 2 (N=4) headline measurement
   reproveDate: '2026-06-03',        // Round 3 live re-prove (N=2)
@@ -40,24 +39,12 @@ const BANNED = ['15,000', '50,000', 'replaces 10+ file reads', '1–3k vs 15'];
 describe('honesty contract (spec-25)', () => {
   const readme = read('README.md');
 
-  it('README contains a Value Scorecard section', () => {
-    expect(readme).toContain('## Value Scorecard');
-  });
-
-  it('every canonical measured figure appears in the README', () => {
-    expect(readme).toContain(CANONICAL.measuredDate);
-    expect(readme).toContain(CANONICAL.reproveDate);
-    expect(readme).toContain(CANONICAL.aggregateRoundTripsDelta);
-    expect(readme).toContain(CANONICAL.smallRepoCostDelta);
-    for (const r of CANONICAL.deepCostRange) expect(readme).toContain(r);
-    for (const cell of CANONICAL.perRepo) expect(readme, `missing per-repo round-trips "${cell}"`).toContain(cell);
-    for (const r of CANONICAL.round3) expect(readme, `missing Round-3 figure "${r}"`).toContain(r);
-  });
-
-  it('publishes the loss cell next to the wins (never hides +43%)', () => {
-    // The scorecard must mention both an improvement and the regression.
-    expect(readme).toContain(CANONICAL.smallRepoCostDelta);
-    expect(readme.toLowerCase()).toMatch(/adds overhead|don't use it here|doesn't help/);
+  it('README publishes no benchmark figure (measured numbers live in docs/AGENT-BENCHMARKS.md)', () => {
+    // The README sells the product; the dated, reproducible measurements and their losses are
+    // published in the benchmark doc, where they can carry their method and caveats.
+    for (const figure of [CANONICAL.measuredDate, CANONICAL.reproveDate, ...CANONICAL.perRepo]) {
+      expect(readme, `README must not cite benchmark figure "${figure}" without its method`).not.toContain(figure);
+    }
   });
 
   it('no retired unproven estimate appears in README, skill, or install template', () => {

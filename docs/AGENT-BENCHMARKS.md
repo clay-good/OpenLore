@@ -9,7 +9,7 @@
 
 ## Honesty contract (Spec 25)
 
-The README [Value Scorecard](../README.md#value-scorecard--does-it-pay-for-itself) and every public
+The scorecard below and every public
 token/cost claim about OpenLore are bound by these rules:
 
 1. **No unmeasured numbers.** Never publish a savings figure the `bench:agent` harness did not
