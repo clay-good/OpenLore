@@ -433,6 +433,9 @@ describe('generateCodebaseDigest', () => {
 
 // ── Slim digest (change: adopt-agent-context-interop) ─────────────────────────
 
+/** sha256 of CODEBASE.md for the pinned input below; update it in the PR that changes the file on purpose. */
+const EXPECTED_DIGEST_SHA = 'b2e5358fe01a3b7d2ccbbb1a9d0139d445d87616af110dd48b15d7030fc1c487';
+
 describe('slim digest', () => {
   function fullGraph(): SerializedCallGraph {
     const node = (id: string, fanIn: number, language = 'TypeScript', extra: Record<string, unknown> = {}) => ({
@@ -651,7 +654,30 @@ describe('slim digest', () => {
     cg.stats = { totalNodes: 7, totalEdges: 7, avgFanIn: 1.5, avgFanOut: 0.5 };
     await generateCodebaseDigest(makeContext(cg), null, { rootPath: tmpDir, outputDir: tmpDir });
     const bytes = await readFile(join(tmpDir, 'CODEBASE.md'));
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe('1fa73b0be26209339baafbb9d27b8d16609825779316c48b81dc53c05e495bfe');
+    // Changed on purpose by the trust-bar fix that names only wired tools: an unwired repository is
+    // on the default surface, which has no inventory tools.
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    expect(digest).toBe(EXPECTED_DIGEST_SHA);
+  });
+
+  it('names only tools the wired surface exposes in the workflow section (trust bar)', async () => {
+    const { TOOL_PRESETS } = await import('../../cli/commands/mcp.js');
+    const section = async (preset?: string) => {
+      const tmpDir = await mkdtemp(join(tmpdir(), 'slim-'));
+      if (preset) await writeFile(join(tmpDir, '.mcp.json'), JSON.stringify({ mcpServers: { openlore: { command: 'npx', args: ['-y', 'openlore', 'mcp', '--preset', preset] } } }));
+      await generateCodebaseDigest(makeContext(fullGraph()), null, { rootPath: tmpDir, outputDir: tmpDir });
+      const md = await readFile(join(tmpDir, 'CODEBASE.md'), 'utf-8');
+      return md.slice(md.indexOf('## openlore MCP workflow'));
+    };
+    const full = await section('full');
+    expect(full).toContain('`get_schema_inventory`');
+    expect(full).toContain('`trace_execution_path`');
+    for (const preset of ['substrate', 'navigation', 'configuration']) {
+      const text = await section(preset);
+      const named = [...text.matchAll(/`([a-z_]+)(?: <domain>)?`/g)].map(m => m[1]);
+      expect(named.filter(t => !TOOL_PRESETS[preset]!.has(t)), preset).toEqual([]);
+    }
+    expect(await section('configuration')).toContain('`openlore orient "<task description>"`** (CLI)');
   });
 
   describe('ensureSlimDigestCurrent (the "up to date" analyze path)', () => {

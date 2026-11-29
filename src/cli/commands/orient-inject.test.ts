@@ -468,6 +468,28 @@ describe('renderInjectionBlock', () => {
   });
 });
 
+describe('call neighbours say how many were left out (trust bar: names())', () => {
+  const caller = (name: string, className?: string) => ({ name, filePath: 'src/a.ts', ...(className ? { className } : {}) });
+  const block = (path: Record<string, unknown>) => renderInjectionBlock({ task: 't', callPaths: [{ function: 'save', ...path }] } as never, cfg({ tokenBudget: 4000 }));
+
+  it('three shown of seven callers says "+4 more"', () => {
+    const out = block({ callers: ['a', 'b', 'c', 'd', 'e'].map(n => caller(n)), callerCount: 7, callees: [] });
+    expect(out).toContain('save: ← a, b, c +4 more');
+  });
+
+  it('a method is qualified by its class', () => {
+    expect(block({ callers: [caller('flush', 'OrderRepo')], callerCount: 1, callees: [] })).toContain('← OrderRepo.flush');
+    expect(block({ callers: [caller('OrderRepo.flush', 'OrderRepo')], callerCount: 1, callees: [] })).not.toContain('OrderRepo.OrderRepo');
+  });
+
+  it('every caller shown: no count; no total and a full list: "or more"', () => {
+    const exact = block({ callers: [caller('a'), caller('b')], callerCount: 2, callees: [] });
+    expect(exact).toContain('← a, b');
+    expect(exact).not.toContain('more');
+    expect(block({ callers: ['a', 'b', 'c', 'd', 'e'].map(n => caller(n)), callees: [] })).toContain('← a, b, c +2 or more');
+  });
+});
+
 describe('extractPrompt', () => {
   it('extracts the prompt field from a Claude Code hook JSON payload', () => {
     const payload = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '  fix the cache  ' });

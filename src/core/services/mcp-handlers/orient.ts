@@ -158,6 +158,8 @@ interface OrientFunction {
 interface CallNeighbour {
   name: string;
   filePath: string;
+  /** The neighbour's class, for a method: `save` alone does not say which class's. */
+  className?: string;
 
   /** Set when the neighbour is a projected declaration, not code: infrastructure or a contract. */
   domain?: 'infra' | 'contract';
@@ -171,6 +173,9 @@ interface OrientCallPath {
   filePath: string;
   callers: CallNeighbour[];
   callees: CallNeighbour[];
+  /** How many distinct callers and callees there are; the lists above show at most five of each. */
+  callerCount?: number;
+  calleeCount?: number;
   provenance: AnalysisContentProvenance;
 }
 
@@ -450,6 +455,7 @@ export async function handleOrient(
       n && !n.isExternal
         ? {
           name: n.name, filePath: n.filePath, provenance: analysisProvenance,
+          ...(n.className ? { className: n.className } : {}),
           ...(isIacLanguage(n.language) ? { domain: 'infra' as const } : {}),
           // A declared operation is not code the agent can edit; say which domain it is
           // (change: add-contract-node-projection).
@@ -459,24 +465,33 @@ export async function handleOrient(
         : null;
     // One neighbour per linked node; a directly-resolved edge wins over a synthesized one for the
     // same pair, and a hop only a synthesized edge realizes names its rule (change: label-synthesized-hops).
-    const neighbours = (edges: ReturnType<typeof es.getCallers>, otherOf: (e: (typeof edges)[number]) => string): CallNeighbour[] => {
+    // Five shown, all counted: a briefing that lists three of five callers says how many it left out.
+    const neighbours = (edges: ReturnType<typeof es.getCallers>, otherOf: (e: (typeof edges)[number]) => string): { list: CallNeighbour[]; count: number } => {
       // Keyed by the neighbour alone (a placeholder for the fixed side of every edge).
       const byNode = buildPairEdgeIndex(edges.map(e => ({ ...e, callerId: 'self', calleeId: otherOf(e) })));
       const seen = new Set<string>();
       const out: CallNeighbour[] = [];
+      let count = 0;
       for (const e of edges) {
         const id = otherOf(e);
         if (seen.has(id)) continue;
         seen.add(id);
-        const n = toNeighbour(es.getNode(id), hopVia(byNode.get('self\x00' + id)));
-        if (n) out.push(n);
-        if (out.length === 5) break;
+        const node = es.getNode(id);
+        if (!node || node.isExternal) continue;
+        count++;
+        if (out.length < 5) {
+          const n = toNeighbour(node, hopVia(byNode.get('self\x00' + id)));
+          if (n) out.push(n);
+        }
       }
-      return out;
+      return { list: out, count };
     };
     const callers = neighbours(es.getCallers(r.record.id), e => e.callerId);
     const callees = neighbours(es.getCallees(r.record.id), e => e.calleeId);
-    return { function: r.record.name, filePath: r.record.filePath, callers, callees, provenance: analysisProvenance };
+    return {
+      function: r.record.name, filePath: r.record.filePath, callers: callers.list, callees: callees.list,
+      callerCount: callers.count, calleeCount: callees.count, provenance: analysisProvenance,
+    };
   };
   const callPaths: OrientCallPath[] = callPathResults.map(toCallPath);
   // Functions ranked past `limit`, each paired with its call path: exact duplicates of an answer function
@@ -1017,8 +1032,10 @@ export async function handleOrient(
     const searchTerms = near?.indexedTokens.join(' OR ')
       || emptyResult.missedTokens.join(' ')
       || task;
-    nextSteps.push(`Call search_code with identifier-style terms such as "${searchTerms}"`);
-    nextSteps.push('Call get_map to inspect the repository structure and choose a concrete symbol');
+    nextSteps.push(toolIsWired('search_code')
+      ? `Call search_code with identifier-style terms such as "${searchTerms}"`
+      : `Search the code for identifier-style terms such as "${searchTerms}"`);
+    if (toolIsWired('get_map')) nextSteps.push('Call get_map to inspect the repository structure and choose a concrete symbol');
     if (near) {
       nextSteps.push(
         `Near-token receipt: "${near.queryToken}" did not match; indexed identifiers include ${near.indexedTokens.map(token => `"${token}"`).join(', ')}`,
@@ -1033,7 +1050,7 @@ export async function handleOrient(
       ? 'Before making an architectural choice, call record_decision(title, rationale, consequences, affectedFiles) to document it'
       : 'Before making an architectural choice, record it with `openlore decisions record --title "…" --rationale "…"` (the record_decision tool is not in the wired preset)');
   }
-  if (!emptyResult && insertionPoints.length > 0) {
+  if (!emptyResult && insertionPoints.length > 0 && toolIsWired('get_subgraph')) {
     nextSteps.push(
       `Call get_subgraph("${insertionPoints[0].name}") to trace the call neighbourhood`,
     );

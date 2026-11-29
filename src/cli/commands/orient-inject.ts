@@ -380,7 +380,14 @@ async function buildTaskInjection(
       return evaluation.reason === 'no-graph' ? pointerLineFor('no-graph') : '';
     }
     const exact = keepExactAnchors(found, anchors);
-    if (!exact) return withhold('no-anchor', ['anchor-unresolved']);
+    if (!exact) {
+      // Silence means "no such code" only while the index is current: a name added since the last
+      // analyze does not resolve either, so say that the index is behind (trust bar).
+      const withheld = withhold('no-anchor', ['anchor-unresolved']);
+      const { computeStaleness } = await import('../../core/services/mcp-handlers/confidence-boundary.js');
+      const stale = await computeStaleness(directory).catch(() => undefined);
+      return stale ? staleAnchorLine(anchors, stale.detail) : withheld;
+    }
     const result = exact;
     result.suggestedTools = found.suggestedTools;
     // Suggest only tools the wired MCP surface exposes (default surface when unwired).
@@ -401,6 +408,13 @@ async function buildTaskInjection(
     // what failed goes to hook health.
     return withhold('error', ['orient-error'], errorReason(error));
   }
+}
+
+/** The line for names that did not resolve against an index that is behind the working tree. */
+export function staleAnchorLine(anchors: readonly string[], detail: string): string {
+  const one = (t: string) => t.replace(/\s+/g, ' ').trim();
+  const shown = anchors.slice(0, 3).map(a => `\`${one(a).slice(0, 60)}\``).join(', ');
+  return `[OpenLore] ${shown}${anchors.length > 3 ? ` and ${anchors.length - 3} more` : ''} did not resolve, but the index is behind the working tree (${one(detail)}): the code may exist. Search for it, or run \`openlore analyze\`.`;
 }
 
 /**
