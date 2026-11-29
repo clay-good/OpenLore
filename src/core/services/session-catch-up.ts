@@ -288,6 +288,8 @@ const NOT_ASSESSED_REASONS = {
   otherCommit: (c: string) => `the index was built at ${c.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it)`,
   workingTree: (n: number) => `${n} source path(s) in the working tree differ from HEAD, and the index is built from the working tree`,
   notMatching: 'the index does not match the working tree (`openlore analyze` rebuilds it)',
+  unrecordedContent: 'the index does not record the content it was built from (`openlore analyze` records it)',
+  unchecked: 'whether the index holds HEAD could not be checked',
 } as const;
 
 const OWN_LINES = [
@@ -296,6 +298,8 @@ const OWN_LINES = [
   /^- Changed symbols: not assessed; the index was built at [0-9a-f]{12}, not at HEAD \(`openlore analyze` rebuilds it\)\.$/,
   /^- Changed symbols: not assessed; \d+ source path\(s\) in the working tree differ from HEAD, and the index is built from the working tree\.$/,
   /^- Changed symbols: not assessed; the index does not match the working tree \(`openlore analyze` rebuilds it\)\.$/,
+  /^- Changed symbols: not assessed; the index does not record the content it was built from \(`openlore analyze` records it\)\.$/,
+  /^- Changed symbols: not assessed; whether the index holds HEAD could not be checked\.$/,
 ];
 
 /** The commit the index was last fully built at; undefined when unreadable or not recorded. */
@@ -321,12 +325,15 @@ async function indexNotAtHead(root: string, head: string, dirty: Set<string>): P
   const commit = indexBuildCommit(root);
   if (!commit) return NOT_ASSESSED_REASONS.unrecorded;
   if (commit !== head) return NOT_ASSESSED_REASONS.otherCommit(commit);
-  const untracked = (await git(root, gitPathArgs('ls-files', '--others', '--exclude-standard', '-z'))).split('\0').filter(Boolean);
+  // The analyzer skips what `.gitignore` files ignore, not `.git/info/exclude` or a global
+  // excludes file: list untracked paths by the same rule.
+  const untracked = (await git(root, gitPathArgs('ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'))).split('\0').filter(Boolean);
   const differing = [...dirty, ...untracked].filter(isSource).length;
   if (differing) return NOT_ASSESSED_REASONS.workingTree(differing);
   const { openloreIndexState } = await import('../../api/index-state.js');
   const state = await openloreIndexState({ rootPath: root });
-  return state.matchesWorkingTree ? undefined : NOT_ASSESSED_REASONS.notMatching;
+  if (state.matchesWorkingTree) return undefined;
+  return state.reason === 'fingerprint-mismatch' ? NOT_ASSESSED_REASONS.notMatching : NOT_ASSESSED_REASONS.unrecordedContent;
 }
 
 /**
@@ -371,7 +378,8 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     // a clean tree, states them as facts about this range.
     // Only a range that changed source code can have changed symbols to name or assess.
     const ranged = check.commits > 0 && [...committed].some(isSource);
-    const notAtHead = ranged ? await indexNotAtHead(root, check.head, dirty) : undefined;
+    // A check that fails says so; it never drops the other lines.
+    const notAtHead = ranged ? await indexNotAtHead(root, check.head, dirty).catch(() => NOT_ASSESSED_REASONS.unchecked) : undefined;
     const [symbols, decisions, memories] = await Promise.all([
       !ranged ? undefined : !notAtHead ? orNothing(() => symbolLine(root, base, committed, dirty))
         : Promise.resolve(`- Changed symbols: not assessed; ${notAtHead}.`),

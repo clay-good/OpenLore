@@ -17,9 +17,12 @@ const stubs = vi.hoisted(() => ({
   board: { live: [] as unknown[], ended: [], unreadable: 0, boundaries: [] },
   decisions: [] as unknown[],
   /** Whether the index's content fingerprint matches the working tree. */
-  indexMatches: true,
+  indexMatches: true as boolean | 'unbaselined' | 'throw',
 }));
-vi.mock('../../api/index-state.js', () => ({ openloreIndexState: async () => ({ matchesWorkingTree: stubs.indexMatches }) }));
+vi.mock('../../api/index-state.js', () => ({ openloreIndexState: async () => {
+  if (stubs.indexMatches === 'throw') throw new Error('source changed while fingerprinting');
+  return stubs.indexMatches === true ? { matchesWorkingTree: true } : { matchesWorkingTree: false, reason: stubs.indexMatches === false ? 'fingerprint-mismatch' : stubs.indexMatches };
+} }));
 
 vi.mock('./mcp-handlers/briefing-since.js', () => ({ handleBriefingSince: stubs.briefing }));
 vi.mock('../decisions/memory-store.js', () => ({ loadMemoryStore: async () => ({ memories: stubs.memories }) }));
@@ -231,7 +234,33 @@ describe('renderCatchUp', () => {
     briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
     stubs.indexMatches = false;
     expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; the index does not match the working tree (`openlore analyze` rebuilds it).');
+    // An index that records no content hash: unknown, not a mismatch.
+    stubs.indexMatches = 'unbaselined';
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; the index does not record the content it was built from (`openlore analyze` records it).');
     expect(stubs.briefing).not.toHaveBeenCalled();
+  });
+
+  it('a gate check that fails says so and keeps the other lines', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    stubs.indexMatches = 'throw';
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('22222222', 'use sqlite', null, 'draft'));
+    expect((await renderCatchUp(root, mark(base, 0))).slice(1)).toEqual([
+      '- Changed symbols: not assessed; whether the index holds HEAD could not be checked.',
+      '- Decisions: recorded 22222222 "use sqlite".',
+    ]);
+  });
+
+  it('a source file hidden only by .git/info/exclude still counts (the analyzer indexes it)', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    writeFileSync(join(root, 'src/gen.ts'), 'export function gen() {}\n');
+    writeFileSync(join(root, '.git', 'info', 'exclude'), 'src/gen.ts\n');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; 1 source path(s) in the working tree differ from HEAD, and the index is built from the working tree.');
+    // Ignored by a .gitignore, the analyzer skips it too: it does not count.
+    writeFileSync(join(root, '.gitignore'), 'src/gen.ts\n');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/hub.ts).');
   });
 
   it('a range that changed no source file says nothing about symbols', async () => {
