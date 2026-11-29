@@ -59,7 +59,7 @@ trusts the answer.
 | 5 | `add-first-touch-file-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-first-touch-file-briefing)) | The first read of a file shows its callers elsewhere, its decisions, and its contracts; its first edit shows its tests | — |
 | 6 | `add-session-catch-up-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-session-catch-up-briefing)) | A new session starts with what changed since the last one, only when it matters | — |
 | 7 | `add-verification-feedback-loop` (shipped; [archived](openspec/changes/archive/2026-11-28-add-verification-feedback-loop)) | New breaks are handed back to the agent at stop, once, with proof; breaking exports, contract breaks, still-set env keys, new architecture violations, added credentials, and new import cycles join the receipt | — |
-| 8 | [`add-log-anchor-conclusions`](openspec/changes/add-log-anchor-conclusions) | A failed command's error points at the line that emitted it | — |
+| 8 | `add-log-anchor-conclusions` (shipped; [archived](openspec/changes/archive/2026-11-28-add-log-anchor-conclusions)) | A failed command's error points at the line that emitted it | — |
 | 9 | [`ship-claude-code-plugin`](openspec/changes/ship-claude-code-plugin) (finish) | One install, no setup: a week of daily use on three OS, the `doctor` double-wiring check, the directory submission | — |
 
 ## After that
