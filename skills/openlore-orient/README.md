@@ -58,7 +58,7 @@ openlore orient --metrics --task "your task"
 ```
 
 The end-to-end, task-dependent benchmark numbers (wins *and* the small-repo loss cases) live in the
-main project README's [Value Scorecard](https://github.com/clay-good/OpenLore#value-scorecard--does-it-pay-for-itself).
+[benchmark doc](https://github.com/clay-good/OpenLore/blob/main/docs/AGENT-BENCHMARKS.md).
 Links here use absolute URLs on purpose: copying this bundle into another project's `.claude/skills/`
 must never produce a broken relative link.
 
