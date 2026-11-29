@@ -114,14 +114,24 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
 /** The opening line of a PEM private-key block. */
 const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
 
-/** A token body that mixes letters and digits with at least 10 distinct characters. */
-function looksRandom(token: string): boolean {
+/**
+ * A token whose body reads as generated: not a documented example (`…EXAMPLE`), at least 10
+ * distinct characters, digits, and — except an AWS key id, which is upper case by format — both
+ * letter cases. A date-and-word slug (`sk-2024-11-28-migration-v2-rollout`) or a placeholder is not.
+ */
+function looksRandom(token: string, kind: SecretKind): boolean {
+  if (/example/i.test(token)) return false;
   const body = token.replace(/^(?:sk-ant-|sk-|rk_|sk_|gh[pousr]_|AKIA|AIza|eyJ)/, '');
-  return /[0-9]/.test(body) && /[A-Za-z]/.test(body) && new Set(body).size >= 10;
+  if (!/[0-9]/.test(body) || new Set(body).size < 10) return false;
+  if (kind === 'cloud-credential') return (body.match(/[0-9]/g) ?? []).length >= 2;
+  return kind === 'jwt' || (/[a-z]/.test(body) && /[A-Z]/.test(body));
 }
 
-/** A credential found in a text by its own shape: where it starts, and its kind. Never its value. */
-export interface DetectedSecret { index: number; kind: SecretKind }
+/**
+ * A credential found in a text by its own shape: where it is, and its kind. Never its value; a
+ * caller that must compare it reads it from its own text, in memory.
+ */
+export interface DetectedSecret { index: number; length: number; kind: SecretKind }
 
 /**
  * The self-identifying credential patterns of this module (provider-prefixed keys, private-key
@@ -145,11 +155,11 @@ export function detectSelfIdentifyingSecrets(text: string): DetectedSecret[] {
       if (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1])) continue;
       // A placeholder (`sk-xxxxxxxx…`) or a slug (`sk-learn-preprocessing-…`) is not a key: a key
       // body mixes letters and digits and repeats few characters.
-      if (kind !== 'private-key' && !looksRandom(m[0])) continue;
+      if (kind !== 'private-key' && !looksRandom(m[0], kind)) continue;
       // Broadest pattern first: `sk-ant-…` is one key, not also an `sk-` key.
       if (taken.some(([a, b]) => start < b && end > a)) continue;
       taken.push([start, end]);
-      out.push({ index: start, kind });
+      out.push({ index: start, length: end - start, kind });
     }
   }
   return out.sort((a, b) => a.index - b.index);

@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execFileGitSync } from '../../../utils/git-exec.js';
@@ -245,5 +245,74 @@ describe('a move is not a new import edge (review round 1)', () => {
     } finally {
       removeFixture(dir);
     }
+  }, 240_000);
+});
+
+describe('exact and new, under review round 2', () => {
+  /** An analyzed repository; `sub` places the OpenLore root below the repository top. */
+  async function analyzed(files: Record<string, string>, sub = ''): Promise<{ top: string; root: string }> {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'olvc2-')));
+    const root = sub ? join(top, sub) : top;
+    for (const [rel, text] of Object.entries(files)) write(root, rel, text);
+    git(top, 'init', '-q', '-b', 'main');
+    const { openloreInit } = await import('../../../api/init.js');
+    const { openloreAnalyze } = await import('../../../api/analyze.js');
+    const { withLoggerOptions } = await import('../../../utils/logger.js');
+    await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: root }));
+    git(top, 'add', '-A');
+    git(top, 'commit', '-qm', 'base');
+    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: root }));
+    return { top, root };
+  }
+  const imp = (to: string, name: string) => `import { ${to} } from './${to}.js';\n\nexport const ${name} = (): number => (${to} ? 1 : 0);\n`;
+  const cycles = (r: Receipt) => (r.findings ?? []).filter(f => f.code === 'cycle-introduced').map(f => f.subject);
+  const PKG = JSON.stringify({ name: 'p', private: true, type: 'module' });
+
+  it('an unchanged importer of a moved file does not import the moved file', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': imp('b', 'a'), 'src/b.ts': 'export const b = (): number => 1;\n' });
+    try {
+      git(top, 'mv', 'src/b.ts', 'src/b2.ts');
+      write(top, 'src/b2.ts', imp('a', 'b'));
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual([]);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('an index older than the base does not make a cycle the working tree does not have', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': imp('b', 'a'), 'src/b.ts': imp('c', 'b'), 'src/c.ts': imp('a', 'c') });
+    try {
+      // c stops importing a, committed without re-analysis; then a imports c.
+      write(top, 'src/c.ts', 'export const c = (): number => 1;\n');
+      git(top, 'commit', '-qam', 'c no longer imports a');
+      write(top, 'src/a.ts', "import { b } from './b.js';\nimport { c } from './c.js';\n\nexport const a = (): number => (b && c ? 1 : 0);\n");
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual([]);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('files that already formed a cycle at the base are not a new cycle; a new one is', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': imp('b', 'a'), 'src/b.ts': imp('c', 'b'), 'src/c.ts': imp('a', 'c'), 'src/d.ts': 'export const d = (): number => 1;\n' });
+    try {
+      // a → c joins files already in one cycle; d → a with a → d is new.
+      write(top, 'src/a.ts', "import { b } from './b.js';\nimport { c } from './c.js';\nimport { d } from './d.js';\n\nexport const a = (): number => (b && c && d ? 1 : 0);\n");
+      write(top, 'src/d.ts', imp('a', 'd'));
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual(['src/a.ts → src/d.ts → src/a.ts']);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('below a monorepo root: a moved key is not added, and an import-only edit removes no export', async () => {
+    const key = ['gh', 'p_', 'Zq7RtY2vX9mK4pL8nB3cD6fG1hJ5kW0sA2eU'].join('');
+    const { top, root } = await analyzed({ 'package.json': PKG, 'src/keys.ts': `export const k = '${key}';\n`, 'src/math.ts': 'export function add(a: number, b: number): number {\n  return a + b;\n}\n', 'src/other.ts': 'export const o = 1;\n' }, 'pkg');
+    try {
+      // Moved without git (delete + untracked), and an import added above an export.
+      renameSync(join(root, 'src/keys.ts'), join(root, 'src/moved.ts'));
+      write(root, 'src/math.ts', "import { o } from './other.js';\n\nexport function add(a: number, b: number): number {\n  return a + b + o;\n}\n");
+      const r = await handleVerifyChange({ directory: root }) as unknown as Receipt;
+      expect(r.error).toBeUndefined();
+      expect((r.findings ?? []).filter(f => f.code === 'secret-added')).toEqual([]);
+      expect(r.items.filter(i => i.check === 'public_surface' && i.subject.includes('add'))).toEqual([]);
+      expect(r.checksIncomplete).not.toContain('import_cycles');
+    } finally { removeFixture(top); }
   }, 240_000);
 });

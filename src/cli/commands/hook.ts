@@ -298,10 +298,11 @@ function withIdentity(i: HookItem): { identity: string; id: string } {
 
 /** The text of line `line` of a repository path (`prefix` + root-relative), or undefined. */
 async function citedLine(root: string, prefix: string, repoFile: string, line: number): Promise<string | undefined> {
-  if (prefix && !repoFile.startsWith(prefix)) return undefined;
+  // A repository path below the root, or (as checks below a monorepo root give it) a root path.
+  const rootFile = prefix && repoFile.startsWith(prefix) ? repoFile.slice(prefix.length) : repoFile;
   try {
     const { readFileConfined } = await import('../../utils/path-confinement.js');
-    const text = await readFileConfined(root, repoFile.slice(prefix.length), MAX_PENDING_BYTES);
+    const text = await readFileConfined(root, rootFile, MAX_PENDING_BYTES);
     return text.split(/\r?\n/)[line - 1];
   } catch {
     return undefined;
@@ -606,6 +607,8 @@ const RAISE_CODES = new Set(['contract-breaking', 'secret-added']);
  * records (so one problem keeps one identity and one outcome; change: hook-reliability, task 7.2).
  */
 const SAME_FINDING: Record<string, string> = { phantom_references: 'phantom', check_weakening: 'weakening', test_evidence: 'test-evidence' };
+/** The checks whose finding line is a line the diff added (so the working tree holds it). */
+const CITES_ADDED_LINE = new Set(['phantom_references', 'contract_payload']);
 const PUSHED_KIND: Record<string, PushedKind> = {
   phantom_references: 'phantom-reference', check_weakening: 'check-weakening', test_evidence: 'test-evidence',
   public_surface: 'public-surface', service_contract: 'service-contract',
@@ -621,7 +624,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
   const certificates = certificateItems(root, baseline ?? 'HEAD').catch(() => [] as HookItem[][]);
   const r = await handleVerifyChange({ directory: root, ...(baseline ? { baseRef: baseline } : {}) }) as {
     error?: string;
-    items?: Array<{ subject: string; check: string; severity: string; nextAction: string; finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } }; consumers?: string[] }>;
+    items?: Array<{ subject: string; check: string; severity: string; nextAction: string; finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } }; consumers?: string[]; env?: { name: string; files: string[] } }>;
     findings?: Array<{ code: string; subject: string; message: string; enforcementClass?: string; remediation?: string; discriminator?: string; location?: { path: string; line?: number } }>;
     gated?: boolean;
     checksIncomplete?: string[];
@@ -642,14 +645,20 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     // An item that states a registered finding takes that finding's identity, the same one the
     // after-edit hook gave it: one problem is one finding, so its outcome is counted once.
     const f = i.finding;
-    // A still-set env key is exact (file and line of the site) and keyed by its name.
-    if (i.check === 'env_declarations') item.handBack = true;
+    // A still-set env key is exact (file and line of each site); it is identified by its name and
+    // the files that set it, not by the line numbers its text names.
+    if (i.check === 'env_declarations' && i.env) {
+      Object.assign(item, { subject: `env ${i.env.name}`, proof: { discriminator: i.env.files.join('\0') }, handBack: true as const });
+    }
     if (f) {
       const check = SAME_FINDING[i.check] ?? i.check;
-      // A located finding is identified by the text of its line, not the line number, so lines
-      // added above it do not make it new. A credential's line is never read back (its value would
-      // be the proof): its discriminator already holds a hash of the line.
-      const lineText = f.location?.line && i.check !== 'secret_added' ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
+      // A finding located on a line the diff added (an import, a request body) is identified by the
+      // text of that line, not its number, so lines added above it do not make it new; the
+      // after-edit hook identifies a phantom reference the same way. Every other finding keeps its
+      // source's discriminator, exactly as the after-edit hook does: a removed test or operation
+      // cites a BASE line, which the working tree does not hold, and a credential's line is never
+      // read back (its discriminator holds a hash of the line).
+      const lineText = f.location?.line && CITES_ADDED_LINE.has(i.check) ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
       const file = rel(f.location?.path);
       // An unproven export is not a break, so it stays the user's line.
       if (f.code !== 'signature-unprovable') item.handBack = true;
@@ -941,7 +950,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     if (payload.stopHookActive) return silent;
     if (!payload.stopHookActiveKnown && payload.sessionId) {
       const rec = readSession(root, payload.sessionId);
-      if (rec.lastStop === 'held') { rec.lastStop = 'free'; await writeSession(root, payload.sessionId, rec); return silent; }
+      if (rec.lastStop === 'held') { rec.lastStop = 'free'; rec.lastStopSet = true; await writeSession(root, payload.sessionId, rec); return silent; }
     }
   }
   if (moment === 'after-compact') {
@@ -1079,7 +1088,9 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       markOpen(session, reported);
       // The hand-back (design.md): open findings new since the last stop go to the agent once, as
       // the reason of a block; a policy block joins it. The stop it holds returns at once (above).
-      const back = renderShown(moment, handBackItems(session, all));
+      // "Once" needs a record: with no session id there is nothing to remember a hand-back by, so
+      // every stop would hold again. Then nothing is handed back (the policy block stays).
+      const back = payload.sessionId ? renderShown(moment, handBackItems(session, all)) : { text: null, shown: [] as HookItem[] };
       const policy = 'block' in done ? done.block : undefined;
       if (back.text || policy) {
         const handed = new Set<string>();
@@ -1097,12 +1108,19 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         // One pushed record per line, whoever it was shown to.
         recordPushed(session, moment, [...back.shown, ...user.shown.filter(i => !handed.has((i as HookItem & { identity: string }).identity))], files);
         session.lastStop = 'held';
-        report.shown = back.shown.length;
+        session.lastStopSet = true;
         await writeSession(root, payload.sessionId, session);
-        const reason = [policy, back.text && `${back.text}\n${HAND_BACK_NOTE}`].filter(Boolean).join('\n');
+        // The record could not be written (a linked folder, a full disk): handing back now would
+        // hand the same set back at every stop. Then the hand-back waits; the user's line is kept.
+        const kept = !back.shown.length || wasHandedBack(readSession(root, payload.sessionId), (back.shown[0] as HookItem & { identity: string }).identity);
+        const handBack = kept && back.text ? `${back.text}\n${HAND_BACK_NOTE}` : undefined;
+        if (!handBack && !policy) return user.text ? { stdout: JSON.stringify({ systemMessage: user.text }), exitCode: 0 } : silent;
+        report.shown = handBack ? back.shown.length : 0;
+        const reason = [policy, handBack].filter(Boolean).join('\n');
         return { stdout: JSON.stringify({ decision: 'block', reason, ...(user.text ? { systemMessage: user.text } : {}) }), exitCode: 0 };
       }
       session.lastStop = 'free';
+      session.lastStopSet = true;
     }
     const fresh = all.filter(i => !wasShown(session, i.identity, audience));
     const { text, shown } = renderShown(moment, fresh);

@@ -278,7 +278,7 @@ describe('before-stop', () => {
     verify.result = { items: [
       { subject: 'src/k.ts:3 adds text that matches the api-key credential pattern (the value is not repeated here).', check: 'secret_added', severity: 'error', nextAction: 'Text of this shape is a credential.', finding: { code: 'secret-added', subject: 'src/k.ts', discriminator: 'api-key:0123456789abcdef', location: { path: 'src/k.ts', line: 3 } } },
       { subject: 'GET /users removed', check: 'service_contract', severity: 'error', nextAction: 'Clients may fail.', finding: { code: 'contract-breaking', subject: 'GET /users', discriminator: 'operation-removed', location: { path: 'openapi.yaml' } } },
-      { subject: 'env DATABASE_URL is no longer read, but is still set in Dockerfile:2', check: 'env_declarations', severity: 'warning', nextAction: 'n' },
+      { subject: 'env DATABASE_URL is no longer read, but is still set in Dockerfile:2', check: 'env_declarations', severity: 'warning', nextAction: 'n', env: { name: 'DATABASE_URL', files: ['Dockerfile'] } },
       { subject: '2 changed symbol(s), up to 9 affected caller(s)', check: 'blast_radius', severity: 'error', nextAction: 'Up to 9 caller(s) reach the changed symbols.' },
       { subject: 'removed helper (src/a.ts)', check: 'structural_diff', severity: 'error', nextAction: 'gone' },
       { subject: 'shop: Pricing requirement', check: 'check_spec_drift', severity: 'warning', nextAction: 'may' },
@@ -299,6 +299,59 @@ describe('before-stop', () => {
     const out = (await stopOut(root)).block!;
     expect(out).toContain('blocking under this repository');
     expect(out).toContain("imports './x'");
+  });
+
+  it('a check-weakening finding has the after-edit identity, so an edit of its file does not hand it back again (round 2)', async () => {
+    const root = repo({ 'src/f.ts': 'export const f = (): number => 1;\n', 'src/f.test.ts': "import { f } from './f';\nit('a', () => { expect(f()).toBe(1); });\n" });
+    write(root, 'src/f.test.ts', "import { f } from './f';\nit.skip('a', () => { expect(f()).toBe(1); });\n");
+    const after = context((await runHook('after-tools', payload(root, 'src/f.test.ts'))).stdout)!.additionalContext;
+    const id = after.match(/\[f:([0-9a-f]{8})\]/)![1];
+    // The same finding as verify_change carries it (structural_diff's check weakening).
+    const { checkWeakening } = await import('../../core/services/check-weakening.js');
+    const w = (await checkWeakening({ root, baseRef: 'HEAD', files: ['src/f.test.ts'] })).findings[0];
+    verify.result = { items: [{ subject: w.message, check: 'check_weakening', severity: w.severity, nextAction: 'The test no longer runs.', finding: { code: w.code, subject: w.subject, ...(w.discriminator ? { discriminator: w.discriminator } : {}), ...(w.location ? { location: w.location } : {}) } }], findings: [], checksIncomplete: [] };
+    expect((await stopOut(root)).block).toContain(`[f:${id}]`);
+    // An unrelated edit of the same test file: after-tools still reports it, so it is not fixed.
+    write(root, 'src/f.test.ts', "import { f } from './f';\n// note\nit.skip('a', () => { expect(f()).toBe(1); });\n");
+    await runHook('after-tools', payload(root, 'src/f.test.ts'));
+    expect(await stopOut(root)).toEqual({});
+  });
+
+  it('a phantom import below a monorepo root keeps its identity when lines are added above it (round 2)', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'olhookmono-')));
+    dirs.push(top);
+    write(top, 'packages/app/.openlore/config.json', '{}');
+    write(top, 'packages/app/src/a.ts', "import { x } from './x';\nexport const a = x;\n");
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: top, env: GIT_ENV });
+    execFileSync('git', ['add', '-A'], { cwd: top, env: GIT_ENV });
+    execFileSync('git', ['commit', '-qm', 'init'], { cwd: top, env: GIT_ENV });
+    const root = join(top, 'packages/app');
+    // Checks below a monorepo root give the phantom's path root-relative.
+    const at = (line: number) => ({ items: [{ subject: "src/a.ts imports './x', which is missing", check: 'phantom_references', severity: 'error', nextAction: 'n', finding: { code: 'unresolved-internal-import', subject: './x', discriminator: `src/a.ts:${line}`, location: { path: 'src/a.ts', line } } }], findings: [] });
+    verify.result = at(1);
+    expect((await stopOut(root)).block).toContain("proof: src/a.ts: import { x } from './x';");
+    write(root, 'src/a.ts', "// top\nimport { x } from './x';\nexport const a = x;\n");
+    verify.result = at(2);
+    expect(await stopOut(root)).toEqual({});
+  });
+
+  it('a still-set env key keeps its identity when lines are added above its site (round 2)', async () => {
+    const root = repo();
+    const env = (line: number) => ({ items: [{ subject: `env DATABASE_URL is no longer read, but is still set in docker-compose.yml:${line}`, check: 'env_declarations', severity: 'warning', nextAction: 'n', env: { name: 'DATABASE_URL', files: ['docker-compose.yml'] } }], findings: [] });
+    verify.result = env(4);
+    expect((await stopOut(root)).block).toContain('docker-compose.yml:4');
+    verify.result = env(5);
+    expect(await stopOut(root)).toEqual({});
+  });
+
+  it('with no session id, nothing is handed back (nothing could remember it), and the user line stays (round 2)', async () => {
+    const root = repo();
+    verify.result = { items: [phantom], findings: [] };
+    for (let i = 0; i < 2; i++) {
+      const out = JSON.parse((await runHook('before-stop', JSON.stringify({ cwd: root, stop_hook_active: false }))).stdout) as { decision?: string; systemMessage?: string };
+      expect(out.decision).toBeUndefined();
+      expect(out.systemMessage).toContain("imports './x'");
+    }
   });
 
   // change: add-test-evidence-claims

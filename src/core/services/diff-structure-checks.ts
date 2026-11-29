@@ -37,6 +37,8 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_SCANNED_LINE = 4096;
 /** Cycles reported; the rest are counted. */
 const MAX_CYCLES = 20;
+/** Candidate cycles confirmed against the files' contents; past it they are not assessed. */
+const MAX_CYCLE_CANDIDATES = 40;
 
 type Adjacency = Map<string, Map<string, { typeOnly: boolean }>>;
 
@@ -55,6 +57,10 @@ export interface ImportEdgeDelta {
   nodes: string[];
   /** Changed code files whose imports could not be compared, with the reason. */
   notAssessed: Array<{ file: string; reason: string }>;
+  /** A file's runtime and type imports parsed from its working-tree content (undefined: unread). */
+  headImports?: (rel: string) => Promise<Map<string, boolean> | undefined>;
+  /** Files' imports parsed from their base content, by working-tree name (null: absent at the base). */
+  baseImports?: (rels: readonly string[]) => Promise<Array<Map<string, boolean> | null | undefined>>;
 }
 
 const slash = (p: string) => p.replace(/\\/g, '/');
@@ -68,6 +74,21 @@ function addEdge(adj: Adjacency, from: string, to: string, typeOnly: boolean): v
 }
 
 /**
+ * Blobs of root-relative paths at `commit`. `rev:path` is read from the repository top, so each
+ * path is given as `./path` (relative to the root, which may sit below a monorepo top).
+ */
+export async function baseBlobs(root: string, commit: string, paths: readonly string[]): Promise<Map<string, string>> {
+  const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
+  const dotted = paths.map(p => `./${p}`);
+  let blobs: Map<string, string>;
+  try { blobs = await readBlobsAtRef(root, commit, dotted); } catch { blobs = await readBlobsPerFile(root, commit, dotted).catch(() => new Map()); }
+  return new Map([...blobs].map(([k, v]) => [k.replace(/^\.\//, ''), v]));
+}
+
+/** Added files read to find a move: past it, an added file is not paired. */
+const MAX_MOVE_CANDIDATES = 200;
+
+/**
  * Pair each file the diff deletes with a file it adds that has the same content (a move git did
  * not record as a rename: `mv` without `git add`). Returns new path → base path.
  */
@@ -76,13 +97,11 @@ async function contentMoves(root: string, baseCommit: string, files: readonly Di
   const added = files.filter(f => f.status === 'added').map(f => f.path);
   const moves = new Map<string, string>();
   if (!deleted.length || !added.length) return moves;
-  const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
   const { readFileConfined } = await import('../../utils/path-confinement.js');
-  let blobs: Map<string, string>;
-  try { blobs = await readBlobsAtRef(root, baseCommit, deleted); } catch { blobs = await readBlobsPerFile(root, baseCommit, deleted).catch(() => new Map()); }
+  const blobs = await baseBlobs(root, baseCommit, deleted.slice(0, MAX_MOVE_CANDIDATES));
   const byText = new Map<string, string[]>();
   for (const [path, text] of blobs) (byText.get(text) ?? byText.set(text, []).get(text)!).push(path);
-  for (const a of added) {
+  for (const a of added.slice(0, MAX_MOVE_CANDIDATES)) {
     const text = await readFileConfined(root, a, MAX_FILE_BYTES).catch(() => undefined);
     const from = text === undefined ? undefined : byText.get(text);
     // Only an unambiguous pair: one deleted file with exactly this content.
@@ -106,7 +125,6 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
   const { ImportExportParser } = await import('../analyzer/import-parser.js');
   const { computeFileImportEdges } = await import('../analyzer/dependency-graph.js');
   const { readFileConfined } = await import('../../utils/path-confinement.js');
-  const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
   const { detectLanguage } = await import('../analyzer/signature-extractor.js');
   const parser = new ImportExportParser();
   const canonRoot = await realpath(root).catch(() => root);
@@ -170,8 +188,7 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
 
   // Base blobs of the changed files that existed there (at their base path).
   const basePaths = parsed.filter(f => f.status !== 'added').map(f => f.oldPath ?? f.path);
-  let blobs: Map<string, string>;
-  try { blobs = await readBlobsAtRef(root, baseCommit, basePaths); } catch { blobs = await readBlobsPerFile(root, baseCommit, basePaths).catch(() => new Map()); }
+  const blobs = await baseBlobs(root, baseCommit, basePaths);
 
   const headEdges = new Map<string, Array<{ to: string; typeOnly: boolean }>>();
   /** Per working-tree path: the base file's targets, mapped through the renames. */
@@ -211,6 +228,9 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
     const fromBase = relOf.get(e.source);
     const toBase = relOf.get(e.target);
     if (!fromBase || !toBase) continue;
+    // An importer the diff did not change still names the old path of a file the diff moved, so
+    // that import no longer resolves: the edge is gone, not moved.
+    if (renamed.has(toBase) && !comparable.has(toHead(fromBase))) continue;
     const from = toHead(fromBase);
     const to = toHead(toBase);
     if (comparable.has(from) || ambiguous.has(from) || !headNodes.has(from) || !headNodes.has(to)) continue;
@@ -236,7 +256,48 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
     }
   }
   const order = (a: { from: string; to: string }, b: { from: string; to: string }) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
-  return { head, added: [...unique.values()].sort(order), runtimeAdded: runtimeAdded.sort(order), nodes: [...headNodes].sort(), notAssessed };
+
+  // Exact readers for a reported cycle: a file's runtime imports parsed from its own content, in the
+  // working tree or at the base, never from the index (which may be older than either).
+  const toMap = (edges: Array<{ to: string; typeOnly: boolean }>) => {
+    const m = new Map<string, boolean>();
+    for (const e of edges) m.set(e.to, (m.get(e.to) ?? true) && e.typeOnly);
+    return m;
+  };
+  const headCache = new Map<string, Promise<Map<string, boolean> | undefined>>();
+  const headImports = (rel: string) => {
+    let p = headCache.get(rel);
+    if (!p) {
+      p = (async () => {
+        const known = headEdges.get(rel);
+        if (known) return toMap(known);
+        const text = await readFileConfined(root, rel, MAX_FILE_BYTES).catch(() => undefined);
+        if (text === undefined) return undefined;
+        const edges = await edgesOf(rel, text, headSet);
+        return typeof edges === 'string' ? undefined : toMap(edges);
+      })();
+      headCache.set(rel, p);
+    }
+    return p;
+  };
+  const baseOf = new Map([...renamed].map(([b, h]) => [h, b]));
+  const baseCache = new Map<string, Map<string, boolean> | null | undefined>();
+  /** At the base, by working-tree name: null when the file did not exist there; undefined when unread. */
+  const baseImports = async (rels: readonly string[]) => {
+    const todo = rels.filter(r => !baseCache.has(r));
+    const paths = todo.map(r => baseOf.get(r) ?? r);
+    const present = todo.filter((_, i) => baseTree.has(abs(paths[i])));
+    for (const r of todo) if (!present.includes(r)) baseCache.set(r, null);
+    const texts = await baseBlobs(root, baseCommit, present.map(r => baseOf.get(r) ?? r));
+    for (const r of present) {
+      const bp = baseOf.get(r) ?? r;
+      const text = texts.get(bp);
+      const edges = text === undefined ? 'unread' : await edgesOf(bp, text, baseSet, q => baseTree.has(q));
+      baseCache.set(r, typeof edges === 'string' ? undefined : new Map([...toMap(edges)].map(([t, ty]) => [toHead(t), ty])));
+    }
+    return rels.map(r => baseCache.get(r));
+  };
+  return { head, added: [...unique.values()].sort(order), runtimeAdded: runtimeAdded.sort(order), nodes: [...headNodes].sort(), notAssessed, headImports, baseImports };
 }
 
 /** The edge-rule kinds a single added edge can break. */
@@ -356,7 +417,7 @@ export function introducedCycles(delta: ImportEdgeDelta): { findings: Governance
     if (!cycles.has(key)) cycles.set(key, rotated);
   }
   const all = [...cycles.values()].sort((a, b) => a.length - b.length || a.join('\0').localeCompare(b.join('\0')));
-  const findings: GovernanceFinding[] = all.slice(0, MAX_CYCLES).map(c => ({
+  const findings: GovernanceFinding[] = all.slice(0, MAX_CYCLE_CANDIDATES).map(c => ({
     code: 'cycle-introduced',
     severity: 'warning',
     source: 'diff-structure',
@@ -365,7 +426,73 @@ export function introducedCycles(delta: ImportEdgeDelta): { findings: Governance
     message: `This diff closes an import cycle: ${c.join(' → ')}.`,
     location: { path: c[0] },
   }));
-  return { findings, omitted: Math.max(0, all.length - MAX_CYCLES) };
+  return { findings, omitted: Math.max(0, all.length - MAX_CYCLE_CANDIDATES) };
+}
+
+/** Base files parsed to prove one cycle new; past it, the cycle is not assessed. */
+const MAX_BASE_REACH = 1500;
+
+/**
+ * Keep only the cycles that are exact and new. Exact: every edge of the cycle is a runtime import in
+ * the file's working-tree content (the index may be older than the working tree). New: at the base,
+ * one of its files did not exist, or its files could not all reach each other by runtime imports
+ * parsed from their base content (otherwise they already formed a cycle there). A cycle that cannot
+ * be decided within the read budget is counted as not assessed, never reported.
+ */
+export async function confirmCycles(delta: ImportEdgeDelta, found: { findings: GovernanceFinding[]; omitted: number }): Promise<{ findings: GovernanceFinding[]; omitted: number; unassessed: number }> {
+  if (!delta.headImports || !delta.baseImports) return { ...found, unassessed: 0 };
+  // Candidates past the candidate cap were never confirmed: they are not assessed, not "more cycles".
+  const confirmed: GovernanceFinding[] = [];
+  let unassessed = 0;
+  /** Whether `from` reaches `to` at the base by runtime imports; undefined past the budget or unread. */
+  const reachesAtBase = async (from: string, to: string): Promise<boolean | undefined> => {
+    const seen = new Set([from]);
+    let frontier = [from];
+    while (frontier.length) {
+      if (seen.size > MAX_BASE_REACH) return undefined;
+      const maps = await delta.baseImports!(frontier);
+      const next: string[] = [];
+      for (const m of maps) {
+        if (m === undefined) return undefined;
+        if (m === null) continue;
+        for (const [t, typeOnly] of m) {
+          if (typeOnly || seen.has(t)) continue;
+          if (t === to) return true;
+          seen.add(t);
+          next.push(t);
+        }
+      }
+      frontier = next.sort();
+    }
+    return false;
+  };
+  for (const f of found.findings) {
+    const cycle = (f.discriminator ?? '').split('→');
+    let exact = true;
+    let decided = true;
+    for (let i = 0; i + 1 < cycle.length; i++) {
+      const m = await delta.headImports(cycle[i]);
+      if (!m) { decided = false; break; }
+      if (m.get(cycle[i + 1]) !== false) { exact = false; break; }
+    }
+    if (!decided) { unassessed++; continue; }
+    if (!exact) continue;
+    const nodes = [...new Set(cycle)];
+    const atBase = await delta.baseImports(nodes);
+    if (atBase.some(m => m === undefined)) { unassessed++; continue; }
+    if (atBase.some(m => m === null)) { confirmed.push(f); continue; }
+    // One base cycle held them all when the first reaches every other and every other reaches it.
+    let wasCycle: boolean | undefined = true;
+    for (const n of nodes.slice(1)) {
+      const there = await reachesAtBase(nodes[0], n);
+      const back = there ? await reachesAtBase(n, nodes[0]) : there;
+      if (there === undefined || back === undefined) { wasCycle = undefined; break; }
+      if (!there || !back) { wasCycle = false; break; }
+    }
+    if (wasCycle === undefined) { unassessed++; continue; }
+    if (!wasCycle) confirmed.push(f);
+  }
+  return { findings: confirmed.slice(0, MAX_CYCLES), omitted: Math.max(0, confirmed.length - MAX_CYCLES), unassessed: unassessed + found.omitted };
 }
 
 /** Added lines of each changed file, and the files whose lines could not be read. */
@@ -377,20 +504,40 @@ export interface AddedLines {
 /**
  * `secret-added`: a self-identifying credential on a line the diff adds. Test files are not
  * scanned (their fixtures hold example keys); what is skipped is disclosed and makes the answer
- * `partial`. The subject is the file and the discriminator the kind and a hash of the line, so the
- * finding keeps one identity when lines are added above it; the value is never in the finding.
+ * `partial`. A credential whose text the base version of the file (or a file the diff deletes)
+ * already holds is not new: an edited line keeps its old key. A private-key opening line counts only
+ * when key material follows it. The subject is the file and the discriminator the kind and a hash of
+ * the line, so the finding keeps one identity when lines are added above it; the value is never in
+ * the finding.
  */
-export function addedSecrets(added: AddedLines, isTest: (file: string) => boolean): { findings: GovernanceFinding[]; boundaries: string[]; partial?: true } {
+export async function addedSecrets(
+  added: AddedLines,
+  isTest: (file: string) => boolean,
+  priorText: (file: string) => Promise<string | undefined> = async () => '',
+): Promise<{ findings: GovernanceFinding[]; boundaries: string[]; partial?: true }> {
   const findings: GovernanceFinding[] = [];
   const boundaries: string[] = [];
   let testFiles = 0;
   let longLines = 0;
+  let unreadPrior = 0;
   for (const [file, lines] of [...added.lines].sort((a, b) => a[0].localeCompare(b[0]))) {
     if (!lines.length) continue;
     if (isTest(file)) { testFiles++; continue; }
-    for (const { line, text } of lines) {
+    let prior: string | undefined | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const { line, text } = lines[i];
       if (text.length > MAX_SCANNED_LINE) { longLines++; continue; }
-      const kinds = [...new Set(detectSelfIdentifyingSecrets(text).map(d => d.kind))];
+      const hits = detectSelfIdentifyingSecrets(text).filter(d => {
+        if (d.kind !== 'private-key') return true;
+        // Key material on the next line: base64, or a PEM header field.
+        const next = lines[i + 1];
+        return !!next && next.line === line + 1 && /^(?:[A-Za-z0-9+/=]{16,}|Proc-Type:|Comment:)/.test(next.text.trim());
+      });
+      if (!hits.length) continue;
+      if (prior === null) prior = await priorText(file).catch(() => undefined);
+      const fresh = hits.filter(d => !(prior && prior.includes(text.slice(d.index, d.index + d.length))));
+      if (prior === undefined && hits.length) unreadPrior++;
+      const kinds = [...new Set(fresh.map(d => d.kind))];
       if (!kinds.length) continue;
       const lineHash = createHash('sha256').update(text.trim()).digest('hex').slice(0, 16);
       for (const kind of kinds) {
@@ -409,6 +556,7 @@ export function addedSecrets(added: AddedLines, isTest: (file: string) => boolea
   if (testFiles) boundaries.push(`Added lines in ${testFiles} test file(s) were not scanned for credentials.`);
   if (longLines) boundaries.push(`${longLines} added line(s) over ${MAX_SCANNED_LINE} characters were not scanned for credentials.`);
   if (added.notRead.length) boundaries.push(`The added lines of ${added.notRead.length} changed file(s) were not read (${added.notRead.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${added.notRead.length > 3 ? '; …' : ''}), so they were not scanned for credentials.`);
+  if (unreadPrior) boundaries.push(`The base version of ${unreadPrior} file(s) with a credential pattern could not be read, so whether the credential was already there is not known; it is reported.`);
   const partial = testFiles > 0 || longLines > 0 || added.notRead.length > 0;
   return { findings, boundaries, ...(partial ? { partial: true as const } : {}) };
 }
@@ -460,8 +608,8 @@ export function parseAddedLines(diff: string): { lines: Map<string, Array<{ line
       continue;
     }
     if (raw.startsWith('Binary files ')) {
-      const m = / and (?:"?b\/)(.+?)"? differ$/.exec(raw);
-      if (m) binary.push(unquoteGitPath(m[1]));
+      const m = / and (b\/.+|"b\/.+") differ$/.exec(raw);
+      if (m) binary.push(unquoteGitPath(m[1]).replace(/^b\//, ''));
       continue;
     }
     const h = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
@@ -493,7 +641,8 @@ export async function addedLineText(root: string, baseCommit: string, files: rea
     const { gitPathArgs } = await import('../../utils/git-args.js');
     // The base side of every pair: the old path of a rename, and the deleted files a rename may
     // come from, so git pairs them.
-    const paths = [...new Set([...kept.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]), ...deleted])];
+    // Bounded: a diff that deletes thousands of files must not overflow the argument list.
+    const paths = [...new Set([...kept.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]), ...deleted.slice(0, MAX_PARSED_FILES)])];
     // Fixed output whatever the user's git config: prefixes, unquoted paths (gitPathArgs), no external diff.
     const args = gitPathArgs('diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '-M',
       '--src-prefix=a/', '--dst-prefix=b/', '--relative', baseCommit, '--', ...paths);
@@ -506,9 +655,7 @@ export async function addedLineText(root: string, baseCommit: string, files: rea
   // Lines of the files the diff deletes: a line an untracked file shares with one is moved, not new.
   let deletedLines = new Set<string>();
   if (deleted.length && untracked.length) {
-    const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
-    let blobs: Map<string, string>;
-    try { blobs = await readBlobsAtRef(root, baseCommit, deleted); } catch { blobs = await readBlobsPerFile(root, baseCommit, deleted).catch(() => new Map()); }
+    const blobs = await baseBlobs(root, baseCommit, deleted.slice(0, MAX_PARSED_FILES));
     deletedLines = new Set([...blobs.values()].flatMap(t => t.split(/\r?\n/).map(l => l.trim()).filter(Boolean)));
   }
   const { readFileConfined } = await import('../../utils/path-confinement.js');

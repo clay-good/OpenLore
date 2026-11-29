@@ -35,7 +35,7 @@ import { guardDiff, type DiffGuardResult } from '../generated-file-guard.js';
 import { checkPhantomReferences, type PhantomReferenceResult } from '../phantom-references.js';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type ClassifiedFinding, type EnforcementPolicy, type GovernanceFinding } from './enforcement-policy.js';
-import { addedLineText, addedSecrets, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
+import { addedLineText, addedSecrets, confirmCycles, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
 
 type Severity = 'critical' | 'error' | 'warning' | 'info';
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, error: 1, warning: 2, info: 3 };
@@ -55,6 +55,8 @@ export interface ReceiptItem {
   finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } };
   /** A breaking export's in-repository consumer files (at most 20). */
   consumers?: string[];
+  /** A still-set env key: its name and the files that set it (its identity holds when lines move). */
+  env?: { name: string; files: string[] };
 }
 
 export interface VerifyChangeInput {
@@ -151,6 +153,7 @@ interface StructuralDiffShape {
     notAssessed?: Array<{ file: string; shapes: string[]; reason: string }>;
     silenced?: Array<{ code: string; subject: string }>;
     boundaries?: string[];
+    incomplete?: string[];
     error?: string;
   };
   error?: string;
@@ -352,6 +355,7 @@ export function projectVerifyReceipt(
       subject: `env ${e.name} is no longer read, but is still set in ${filesText(sites)}`,
       check: 'env_declarations',
       severity: 'warning',
+      env: { name: e.name, files: [...new Set(e.sites.map(x => x.file))].sort() },
       nextAction: `No code in the working tree reads ${e.name}; ${[...new Set(e.sites.map(x => x.ecosystem))].join(', ')} still set${e.sites.length === 1 ? 's' : ''} it.`,
     });
   }
@@ -506,7 +510,7 @@ export function projectVerifyReceipt(
   const incomplete = (x: unknown) => !x || (typeof x === 'object' && ('error' in (x as object) || (x as { partial?: boolean }).partial === true));
   const checksIncomplete = [
     ...(sd.error ? ['structural_diff'] : []),
-    ...(!weakening || weakening.error || (weakening.notAssessed?.length ?? 0) > 0 ? ['check_weakening'] : []),
+    ...(!weakening || weakening.error || (weakening.notAssessed?.length ?? 0) > 0 || (weakening.incomplete?.length ?? 0) > 0 ? ['check_weakening'] : []),
     ...(incomplete(guard) ? ['generated_file_guard'] : []),
     ...(incomplete(references) || (refsOk?.notAssessed.length ?? 0) > 0 ? ['phantom_references'] : []),
     ...(incomplete(payload) || (payload && !('error' in payload) && payload.notAssessed > 0) ? ['contract_payload'] : []),
@@ -621,6 +625,32 @@ async function beyondIndex(root: string): Promise<string[]> {
   return [...new Set([...String(stdout).split('\0').filter(Boolean), ...flagged, ...await untrackedFiles(root, true)])];
 }
 
+/**
+ * The files the diff from `base` to the working tree changes under the root, root-relative: `git
+ * diff --name-status -M --relative`, every status (a type change too). Throws on a git failure.
+ */
+async function changedSince(root: string, base: string): Promise<DiffFile[]> {
+  const { execFileGit } = await import('../../../utils/git-exec.js');
+  const { gitPathArgs } = await import('../../../utils/git-args.js');
+  const { stdout } = await execFileGit('git', gitPathArgs('diff', '-z', '--name-status', '-M', '--relative', '--no-ext-diff', '--ignore-submodules=none', base), { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+  const parts = String(stdout).split('\0');
+  const out: DiffFile[] = [];
+  for (let i = 0; i + 1 < parts.length;) {
+    const st = parts[i];
+    if (!st) { i++; continue; }
+    if (st.startsWith('R') || st.startsWith('C')) {
+      const [from, to] = [parts[i + 1], parts[i + 2]];
+      out.push(st.startsWith('R') ? { path: to, status: 'renamed', oldPath: from } : { path: to, status: 'added' });
+      i += 3;
+      continue;
+    }
+    const status = st === 'D' ? 'deleted' : st === 'A' ? 'added' : 'modified';
+    out.push({ path: parts[i + 1], status });
+    i += 2;
+  }
+  return out;
+}
+
 /** The raw service-contract result fields verify_change reads. */
 export interface ContractRaw {
   error?: string; findings?: GovernanceFinding[]; findingsOmitted?: number;
@@ -678,21 +708,25 @@ export async function handleVerifyChange(
   const root = await validateDirectory(input.directory);
   // The slow certificates start beside blast_radius, on the base it will resolve (the same
   // resolver); if it resolves another one they are run again on that one.
-  const { getChangedFiles, getRepoPrefix, reframeRepoPath, resolveBaseRefDisclosed } = await import('../../drift/git-diff.js');
+  const { resolveBaseRefDisclosed } = await import('../../drift/git-diff.js');
+  // Started now; their time limit starts only once blast_radius is done, so the work they share the
+  // machine with does not count against them.
+  const settle = <T,>(p: Promise<T>) => p.catch((err: unknown) => ({ error: err instanceof Error ? err.message.split('\n')[0] : String(err) }));
   const startCertificates = (base: string) => ({
     base,
-    surface: bounded('the public-surface check', async () => {
+    surface: settle((async () => {
       const { computeCertifyPublicSurface } = await import('./public-surface.js');
       return await computeCertifyPublicSurface({ directory: root, baseRef: base, allowBaseFallback: true }) as SurfaceRaw;
-    }),
-    contract: bounded('the service-contract check', async () => {
+    })()),
+    contract: settle((async () => {
       const { handleCertifyServiceContract } = await import('./service-contract.js');
       // The maximum cap, so a repository-wide parity list cannot push this diff's breaks out.
       return await handleCertifyServiceContract({ directory: root, baseRef: base, allowBaseFallback: true, maxResults: 1000 }) as ContractRaw;
-    }),
+    })()),
   });
   const early = await resolveBaseRefDisclosed(root, input.baseRef && input.baseRef.length > 0 ? input.baseRef : 'HEAD').then(r => startCertificates(r.resolved)).catch(() => undefined);
-  const structural = bounded('structural_diff', () => handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef }) as Promise<StructuralDiffShape>);
+  // Unbounded, as before this change: its removed and re-signed functions are the receipt's core.
+  const structural = settle(handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef }) as Promise<StructuralDiffShape>);
   // The guard runs inside blast_radius on the same diff read; its result is reused, not recomputed.
   let shared: DiffGuardResult | undefined;
   let sharedRefs: PhantomReferenceResult | undefined;
@@ -704,35 +738,36 @@ export async function handleVerifyChange(
     return { tool: 'verify_change', posture: 'advisory', error: briefing.error };
   }
   const b = briefing as BlastRadiusBriefing;
-  const certificates = early && early.base === b.resolvedBaseRef ? early : startCertificates(b.resolvedBaseRef);
+  const started = early && early.base === b.resolvedBaseRef ? early : startCertificates(b.resolvedBaseRef);
+  const certificates = {
+    surface: bounded('the public-surface check', () => started.surface),
+    contract: bounded('the service-contract check', () => started.contract),
+  };
   // The changed files, root-relative; a file not yet added to git is all new (the agent often stops
   // before `git add`).
-  const diffFiles: DiffFile[] = [];
-  let untracked: string[] = [];
-  let diffError: string | undefined;
-  try {
-    const prefix = (await getRepoPrefix(root)) ?? '';
-    const diff = await getChangedFiles({ rootPath: root, baseRef: b.resolvedBaseRef, includeUnstaged: true });
-    for (const f of diff.files) {
-      const path = reframeRepoPath(f.path, prefix);
-      if (path === null) continue;
-      const oldPath = f.oldPath ? reframeRepoPath(f.oldPath, prefix) : null;
-      diffFiles.push({ path, status: f.status, ...(oldPath ? { oldPath } : {}) });
-    }
-    untracked = await untrackedFiles(root, true);
-    const seen = new Set(diffFiles.map(f => f.path));
-    for (const u of untracked) if (!seen.has(u)) diffFiles.push({ path: u, status: 'added' });
-  } catch (err) {
-    diffError = err instanceof Error ? err.message.split('\n')[0] : String(err);
-  }
-  const tracked = diffFiles.filter(f => f.status !== 'deleted' && !untracked.includes(f.path)).map(f => f.path);
-  const changedPaths = new Set(diffFiles.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]));
   // The commit the diff is taken from (the merge-base): every added line and edge is against it.
   let baseCommit = b.resolvedBaseRef;
   try {
     const { execFileGit } = await import('../../../utils/git-exec.js');
     baseCommit = String((await execFileGit('git', ['merge-base', b.resolvedBaseRef, 'HEAD'], { cwd: root })).stdout).trim() || b.resolvedBaseRef;
   } catch { /* unrelated histories or no HEAD: the base tip */ }
+  // Every file this diff changes under the root (lockfiles, binaries, and type changes included),
+  // root-relative, from the merge-base to the working tree, plus files not yet added to git. A git
+  // failure is an error the checks report, never an empty diff.
+  const diffFiles: DiffFile[] = [];
+  let untracked: string[] = [];
+  let diffError: string | undefined;
+  try {
+    diffFiles.push(...await changedSince(root, baseCommit));
+    untracked = await untrackedFiles(root, true);
+    const seen = new Set(diffFiles.map(f => f.path));
+    for (const u of untracked) if (!seen.has(u)) diffFiles.push({ path: u, status: 'added' });
+  } catch (err) {
+    diffError = err instanceof Error ? err.message.split('\n')[0] : String(err);
+  }
+  const untrackedSet = new Set(untracked);
+  const tracked = diffFiles.filter(f => f.status !== 'deleted' && !untrackedSet.has(f.path)).map(f => f.path);
+  const changedPaths = new Set(diffFiles.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]));
 
   const added = diffError ? { error: diffError } : await addedLineText(root, baseCommit, diffFiles, untracked).catch((err: unknown) => ({ error: err instanceof Error ? err.message.split('\n')[0] : String(err) }));
   const noDiff = (what: string) => ({ error: `${what}: the changed files could not be listed (${diffError ?? 'unknown'})` });
@@ -813,8 +848,10 @@ export async function handleVerifyChange(
       const notAssessed = delta.notAssessed.length
         ? [`Imports of ${delta.notAssessed.length} changed file(s) were not compared (${delta.notAssessed.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${delta.notAssessed.length > 3 ? '; …' : ''}), so an import cycle they close is not assessed.`]
         : [];
-      const c = introducedCycles(delta);
-      return { architecture, cycles: { ...c, boundaries: notAssessed, ...(notAssessed.length || c.omitted ? { partial: true as const } : {}) } };
+      const c = await bounded('the import-cycle check', () => confirmCycles(delta, introducedCycles(delta)));
+      if ('error' in c) return { architecture, cycles: c };
+      const boundaries = [...notAssessed, ...(c.unassessed ? [`${c.unassessed} import cycle(s) this diff may close could not be confirmed from the files' contents within the read budget, so they are not reported.`] : [])];
+      return { architecture, cycles: { findings: c.findings, omitted: c.omitted, boundaries, ...(notAssessed.length || c.omitted || c.unassessed ? { partial: true as const } : {}) } };
     })(),
   ]);
   const sd: StructuralDiffShape = sdRaw;
@@ -823,7 +860,18 @@ export async function handleVerifyChange(
   if ('error' in added) secrets = { error: `the added lines could not be read (${added.error})` };
   else {
     const { isTestFile } = await import('../../analyzer/test-file.js');
-    secrets = addedSecrets(added, isTestFile);
+    const { baseBlobs } = await import('../diff-structure-checks.js');
+    // What the base already held: the file at its base path, and every file the diff deletes.
+    const deleted = diffFiles.filter(f => f.status === 'deleted').map(f => f.path);
+    let deletedText: Promise<string> | undefined;
+    const priorText = async (file: string): Promise<string | undefined> => {
+      const f = diffFiles.find(x => x.path === file);
+      deletedText ??= baseBlobs(root, baseCommit, deleted.slice(0, 500)).then(m => [...m.values()].join('\n'));
+      const own = f && f.status !== 'added' ? (await baseBlobs(root, baseCommit, [f.oldPath ?? f.path])).get(f.oldPath ?? f.path) : '';
+      if (own === undefined) return undefined;
+      return `${own}\n${await deletedText}`;
+    };
+    secrets = await addedSecrets(added, isTestFile, priorText);
   }
 
   const receipt = projectVerifyReceipt(b, sd, guard, policy, references, payload, {

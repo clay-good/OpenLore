@@ -393,7 +393,7 @@ stop, once, each with its proof and one action, and holds the stop that one time
 |---|---|
 | No open finding to hand back, or each one was handed back before in this session | nothing for the agent; your line, as before |
 | Open findings not handed back before | `decision: "block"` once; the reason lists them, each with its proof and action; your line rides with it (`systemMessage`) |
-| `stop_hook_active` is true (the stop it held) | nothing: never a second block, and its lines were already given |
+| `stop_hook_active` is true (the stop it held) | nothing: never a second block; what the agent changed after the hold is stated at the next stop |
 | `hooks.before-stop: false` | nothing |
 
 Only exact findings are handed back: a registered finding (a broken export, a contract break, a
@@ -401,9 +401,12 @@ phantom import, a weakened test, a generated file edited by hand, a changed symb
 on, a new architecture violation, an added credential, a new import cycle) or an env key still set
 in infrastructure. The risk summary, removed or re-signed functions (the receipt does not check
 their callers), spec drift, an unproven export, the test-run line, the impact certificate, and
-disclosures stay your line. A finding keeps its identity when lines are added above it (a
-credential's identity is a hash of its line, never the line). A finding handed back and then fixed
-is new again if it comes back. The agent may stop on its next attempt without fixing anything: this
+disclosures stay your line. A finding keeps its identity when lines are added above it: a phantom
+import or a request body by the text of its line, a credential by a hash of its line (never the
+line), a still-set env key by its name and the files that set it, every other finding by its
+check's own discriminator (the after-edit hook uses the same identity). A finding handed back and
+then fixed is new again if it comes back. Without a session id nothing is handed back, because
+nothing could remember it. The agent may stop on its next attempt without fixing anything: this
 is a hand-back, not enforcement. A credential pattern added to source (`secret-added`) and a broken
 service contract (`contract-breaking`) say `raise`: only a person can accept them, so they belong
 in the agent's final message or the pull-request body. A policy block and a hand-back on the same

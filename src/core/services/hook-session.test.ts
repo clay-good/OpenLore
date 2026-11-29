@@ -671,3 +671,24 @@ describe('hand-backs at stop (change: add-verification-feedback-loop, task 4.2)'
     expect(wasHandedBack(r, id('x'))).toBe(true);
   });
 });
+
+describe('lastStop (review round 2)', () => {
+  it('only a stop sets it: a writer that read an older value does not restore it', async () => {
+    const root = fresh();
+    const held: SessionRecord = { keys: new Set(), findings: {}, lastStop: 'held', lastStopSet: true };
+    await writeSession(root, 's1', held);
+    // A hook (say after-tools) reads the record while it says held...
+    const stale = readSession(root, 's1');
+    expect(stale.lastStop).toBe('held');
+    // ...the next stop sets free...
+    const stop = readSession(root, 's1');
+    stop.lastStop = 'free';
+    stop.lastStopSet = true;
+    await writeSession(root, 's1', stop);
+    // ...and the older reader writes last.
+    stale.keys.add('k');
+    await writeSession(root, 's1', stale);
+    expect(readSession(root, 's1').lastStop).toBe('free');
+    expect(readSession(root, 's1').keys.has('k')).toBe(true);
+  });
+});

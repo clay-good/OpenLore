@@ -52,23 +52,23 @@ describe('introducedCycles (cycle-introduced)', () => {
     expect(introducedCycles(delta({ 'src/a.ts': [['src/b.ts', 'type']], 'src/b.ts': ['src/a.ts'] }, [['src/b.ts', 'src/a.ts']])).findings).toEqual([]);
   });
 
-  it('caps the list and counts the rest', () => {
+  it('caps the candidates and counts the rest', () => {
     const head: Record<string, string[]> = {};
     const added: Array<[string, string]> = [];
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 45; i++) {
       head[`m${i}/a.ts`] = [`m${i}/b.ts`];
       head[`m${i}/b.ts`] = [`m${i}/a.ts`];
       added.push([`m${i}/b.ts`, `m${i}/a.ts`]);
     }
     const r = introducedCycles(delta(head, added));
-    expect(r.findings).toHaveLength(20);
+    expect(r.findings).toHaveLength(40);
     expect(r.omitted).toBe(5);
   });
 });
 
 describe('detectSelfIdentifyingSecrets', () => {
   const gh = ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
-  const anthropic = ['sk', '-ant-', 'api03-abcdefghijklmnopqrstuv'].join('');
+  const anthropic = ['sk', '-ant-', 'api03-Ab3dEf9hIjKl2nOpQr7tUv'].join('');
 
   it('finds a provider key by its shape, once, and never returns its text', () => {
     const found = detectSelfIdentifyingSecrets(`const a = '${gh}'; const b = "${anthropic}";`);
@@ -103,12 +103,37 @@ describe('detectSelfIdentifyingSecrets', () => {
 describe('addedSecrets (secret-added)', () => {
   const key = ['gh', 'p_', 'Zq7RtY2vX9mK4pL8nB3cD6fG1hJ5kW0sA2eU'].join('');
 
-  it('names file, line, and kind, never the value; skips test files and says so', () => {
+  it('a credential the base already held is not new when its line is edited (round 2)', async () => {
+    const added = { lines: new Map([['src/a.ts', [{ line: 1, text: `const k = "${key}"; // legacy` }]]]), notRead: [] };
+    expect((await addedSecrets(added, () => false, async () => `const k = "${key}";\n`)).findings).toEqual([]);
+    // Another key on that line is new.
+    expect((await addedSecrets(added, () => false, async () => 'const k = "";\n')).findings).toHaveLength(1);
+    // The base could not be read: reported, and said.
+    const unread = await addedSecrets(added, () => false, async () => undefined);
+    expect(unread.findings).toHaveLength(1);
+    expect(unread.boundaries.join(' ')).toContain('could not be read, so whether the credential was already there is not known');
+  });
+
+  it('a private-key opening line counts only with key material after it (round 2)', async () => {
+    const header = '-----BEGIN RSA PRIVATE KEY-----';
+    const code = { lines: new Map([['src/pem.ts', [{ line: 4, text: `if (pem.startsWith('${header}')) return true;` }]]]), notRead: [] };
+    expect((await addedSecrets(code, () => false)).findings).toEqual([]);
+    const block = { lines: new Map([['keys/id_rsa', [{ line: 1, text: header }, { line: 2, text: 'MIIEowIBAAKCAQEA0vx7agoebGcQSuuPiLJXZpt' }]]]), notRead: [] };
+    expect((await addedSecrets(block, () => false)).findings.map(f => f.discriminator?.split(':')[0])).toEqual(['private-key']);
+  });
+
+  it('documented examples and date slugs are not keys (round 2)', async () => {
+    for (const text of ['AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE', "const rollout = 'sk-2024-11-28-migration-v2-rollout';"]) {
+      expect((await addedSecrets({ lines: new Map([['README.md', [{ line: 1, text }]]]), notRead: [] }, () => false)).findings, text).toEqual([]);
+    }
+  });
+
+  it('names file, line, and kind, never the value; skips test files and says so', async () => {
     const added = new Map([
       ['src/k.ts', [{ line: 1, text: 'export const x = 1;' }, { line: 2, text: `export const t = '${key}';` }]],
       ['src/k.test.ts', [{ line: 4, text: `const fixture = '${key}';` }]],
     ]);
-    const r = addedSecrets({ lines: added, notRead: [] }, f => f.endsWith('.test.ts'));
+    const r = await addedSecrets({ lines: added, notRead: [] }, f => f.endsWith('.test.ts'));
     expect(r.findings.map(f => [f.code, f.subject, f.discriminator?.split(':')[0], f.location])).toEqual([['secret-added', 'src/k.ts', 'api-key', { path: 'src/k.ts', line: 2 }]]);
     expect(r.findings[0].message).toBe('src/k.ts:2 adds text that matches the api-key credential pattern (the value is not repeated here).');
     expect(r.partial).toBe(true);
@@ -116,8 +141,8 @@ describe('addedSecrets (secret-added)', () => {
     expect(r.boundaries).toEqual(['Added lines in 1 test file(s) were not scanned for credentials.']);
   });
 
-  it('a line too long to scan is disclosed, not read as clean', () => {
-    const r = addedSecrets({ lines: new Map([['dist/app.js', [{ line: 1, text: 'x'.repeat(5000) }]]]), notRead: [] }, () => false);
+  it('a line too long to scan is disclosed, not read as clean', async () => {
+    const r = await addedSecrets({ lines: new Map([['dist/app.js', [{ line: 1, text: 'x'.repeat(5000) }]]]), notRead: [] }, () => false);
     expect(r.findings).toEqual([]);
     expect(r.boundaries[0]).toContain('1 added line(s) over 4096 characters were not scanned');
   });

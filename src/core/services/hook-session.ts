@@ -128,6 +128,8 @@ export interface SessionRecord {
   testsStated?: string[];
   /** Whether the last stop was held by the hand-back (change: add-verification-feedback-loop). */
   lastStop?: 'held' | 'free';
+  /** Not stored: this writer set `lastStop` (only a stop does); any other writer keeps the record's. */
+  lastStopSet?: boolean;
 }
 
 /** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
@@ -636,7 +638,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
-      ...((rec.lastStop ?? now.lastStop) ? { lastStop: rec.lastStop ?? now.lastStop } : {}),
+      ...((rec.lastStopSet ? rec.lastStop : now.lastStop) ? { lastStop: rec.lastStopSet ? rec.lastStop : now.lastStop } : {}),
     }));
     await writeLastSession(root, sessionId, head);
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;

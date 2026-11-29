@@ -468,6 +468,7 @@ async function checkWeakeningBlock(absDir: string, input: StructuralDiffInput, c
       ...(gate.off.length ? { silenced: gate.off.map(f => ({ code: f.code, subject: f.subject })) } : {}),
       ...(result.notAssessed.length ? { notAssessed: result.notAssessed } : {}),
       ...(result.boundaries.length ? { boundaries: result.boundaries } : {}),
+      ...(result.incomplete?.length ? { incomplete: result.incomplete } : {}),
     };
   } catch (err) {
     return { error: `Check weakening was not assessed: ${err instanceof Error ? err.message : String(err)}` };
