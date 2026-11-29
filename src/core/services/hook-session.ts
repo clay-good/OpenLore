@@ -85,6 +85,11 @@ export interface ShownFinding {
    * Unset is not assessed. `decided` is joined from decisions when `openlore status` runs.
    */
   state?: FindingState;
+  /**
+   * When the before-stop hook last handed it back to the agent (change:
+   * add-verification-feedback-loop, group 4). Unset: never handed back.
+   */
+  handedBackAt?: string;
 }
 
 export type FindingState = 'fixed' | 'open';
@@ -464,6 +469,7 @@ function readFindings(v: unknown): Record<string, ShownFinding> {
       ...(typeof r.check === 'string' ? { check: r.check } : {}),
       ...(typeof r.file === 'string' ? { file: r.file } : {}),
       ...(r.state === 'fixed' || r.state === 'open' ? { state: r.state } : {}),
+      ...(typeof r.handedBackAt === 'string' && Number.isFinite(Date.parse(r.handedBackAt)) ? { handedBackAt: r.handedBackAt } : {}),
     };
   }
   return out;
@@ -518,6 +524,46 @@ export function markShown(rec: SessionRecord, identity: string, f: { code: strin
 }
 
 /**
+ * Whether this finding was handed back to the agent at a stop in this session and has not been
+ * fixed since. A finding that came back after it was marked fixed is new again (the `wasShown` rule).
+ */
+export function wasHandedBack(rec: SessionRecord, identity: string): boolean {
+  const f = rec.findings[identity];
+  return !!f?.handedBackAt && f.state !== 'fixed';
+}
+
+/** Record that a stop handed this finding back to the agent (it is shown to the agent, and open). */
+export function markHandedBack(rec: SessionRecord, identity: string, f: { code: string; subject: string; check?: string; file?: string }, at = new Date()): void {
+  markShown(rec, identity, f, 'before-stop', 'agent');
+  const shown = rec.findings[identity];
+  shown.handedBackAt = at.toISOString();
+  shown.state = 'open';
+}
+
+/**
+ * At a stop whose receipt ran every check in `settled` to completion: a finding handed back before,
+ * produced by one of those checks, and no longer reported is fixed. A check that did not finish
+ * proves nothing, so its findings keep their state.
+ */
+export function markSettledAtStop(rec: SessionRecord, settled: ReadonlySet<string>, reported: ReadonlySet<string>): number {
+  let n = 0;
+  for (const [identity, f] of Object.entries(rec.findings)) {
+    if (f.handedBackAt && f.state !== 'fixed' && f.check && settled.has(f.check) && !reported.has(identity)) { f.state = 'fixed'; n++; }
+  }
+  return n;
+}
+
+/** What became of a handed-back finding: fixed, decided (a decision cites its id `f:1a2b3c4d`), or still open. */
+export type HandBackOutcome = 'fixed' | 'decided' | 'open';
+
+export function handBackOutcome(identity: string, f: ShownFinding, decisionText: string): HandBackOutcome | undefined {
+  if (!f.handedBackAt) return undefined;
+  if (f.state === 'fixed') return 'fixed';
+  if (decisionText.includes(`f:${identity.slice(0, 8)}`)) return 'decided';
+  return 'open';
+}
+
+/**
  * After `check` ran to completion on `files` (root-relative) following an agent edit: every finding
  * it showed earlier on one of those files that it did not report now (`reported` identities) is
  * fixed. A check that failed or timed out must not call this: it proves nothing.
@@ -561,7 +607,9 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       // This hook read the record when it started, so its view of the finding (state included) is
       // the newer one; the audiences are the union. A state a parallel hook set meanwhile can be
       // lost, which reads as not assessed, never as a false "fixed".
-      findings[identity] = prior ? { ...f, audiences: [...new Set([...prior.audiences, ...f.audiences])] } : f;
+      // A hand-back a parallel hook recorded is kept: this hook may have read the record before it.
+      const handedBackAt = [f.handedBackAt, prior?.handedBackAt].filter((x): x is string => !!x).sort().at(-1);
+      findings[identity] = prior ? { ...f, audiences: [...new Set([...prior.audiences, ...f.audiences])], ...(handedBackAt ? { handedBackAt } : {}) } : f;
     }
     const kept = Object.entries(findings).slice(-MAX_FINDINGS);
     // Pushed lines: the union; a line either hook saw followed is used, at its first use.

@@ -373,7 +373,7 @@ event's `additionalContext` — or nothing, when there is nothing new.
 | `after-read` | `PostToolUse` on `Read` (repository install only, and only from a built install: an `npx` form would pay the whole CLI start on every read, so it wires no read hook) | the first time in a session the agent reads a file: at most six lines from the index, each with its proof — the symbols with the most callers in other files (resolved call edges, a lower bound: test files and unresolved calls are not counted; "not assessed" when a caller file changed since the index), the accepted decisions and memories anchored to it that `recall` would serve as authoritative (the others are only counted), its HTTP routes with their indexed in-repo callers, and its symbols used from other packages. A file that changed since the index was built (or sits in its stale region, or cannot be read) gets a line saying so and only the decision and memory lines. A file with indexed routes that may have changed after the last full build gets "not assessed" for them: only a full build records routes and test links (`openlore analyze --reanalyze` when the cache says it is up to date). Repository names that are not one short printable token (a path with spaces, a route with prose) are counted, not printed. A symbol an OpenLore tool served in this worktree since the session's record started is left out. A repeat read prints nothing and does not load the CLI or the graph: a small entry beside it (`dist/cli/hook-read.js`) reads the session record and the config |
 | `before-edit` | `PreToolUse` on `Edit\|Write\|MultiEdit\|NotebookEdit` | for a file not read or edited before in the session, the same first-touch briefing as `after-read` (Claude Code only), plus the test files that assert on its symbols (or that no test the index links does); a file already read gets, at its first edit, only that tests line; the target is a generated file (its source and regenerate command), vendored code, or a lockfile; an import or symbol the pending `Write`/`Edit`/`MultiEdit` text would add that does not resolve ([phantom references](phantom-references.md), graded in memory before the write) |
 | `after-tools` | `PostToolUse`, same tools and `Bash`; `PostToolUseFailure` on `Bash` (a failing command) | a shell command is counted, and a test run is recorded (below); an edit is recorded for the [session ledger](session-ledger.md), which can then name background changes; new ledger facts; for the edited file: [check weakening](check-weakening.md), [phantom references](phantom-references.md), and [generated files](generated-files.md); a live peer on the [board](mcp-tools.md) that changed a symbol this worktree declared reading (`declare_footprint` `readSet`) or that `orient`/`recall` served here in the last 30 minutes |
-| `before-stop` | `Stop` | the `verify_change` receipt for the session's diff, the certificates below, and the symbols edited after the last test run with the tests that reach them, shown to **you** (a `systemMessage`): context for the agent at `Stop` would make it keep working |
+| `before-stop` | `Stop` | the `verify_change` receipt for the session's diff, the impact certificate below, and the symbols edited after the last test run with the tests that reach them. Open findings new since the last stop are **handed back** to the agent once (below); the rest is shown to **you** (a `systemMessage`) |
 | `after-compact` | `SessionStart` (matcher `compact`) | the [handoff briefing](mcp-tools.md) of the in-flight change, so the agent resumes from computed state, not only the compaction summary (stated after every compaction) |
 | `before-subagent` | `PreToolUse` on `Agent\|Task` | nothing: it queues the sub-agent's task (credentials redacted, kept in `.openlore/session-ledger/` for at most 2 minutes), because `SubagentStart` does not carry it; nothing is stored when `subagent-start` or `contextInjection` is off |
 | `subagent-start` | `SubagentStart` | the sub-agent itself gets the task-scoped `orient` briefing for its own task, when that task is the only one queued for its session and agent type (two parallel calls of one type, or a sub-agent no `Agent` call started, get no task briefing rather than a wrong one), and the live peers of other worktrees on the board (`declare_footprint`) |
@@ -385,16 +385,30 @@ trade-off the agent may take and record with `openlore decisions record`), or `r
 can accept it). A finding with no proof is not printed. A note about what was not observed (no
 shell command reached the hook, so test runs are not stated) carries no action.
 
-**Certificates at stop.** `before-stop` also runs three certificates beside `verify_change`, each
-only when the session's diff can give it something to find, each with its own 10 s limit and at
-most 3 lines. One that fails or runs out of time prints nothing. A symbol `verify_change` already
-names is not repeated.
+**The hand-back at stop.** At `Stop`, Claude Code gives the agent text only as the reason of a
+`block` decision. So `before-stop` hands the agent the open findings that are new since the last
+stop, once, each with its proof and one action, and holds the stop that one time:
 
-| Certificate | Runs when the diff | States |
-|---|---|---|
-| `certify_public_surface` | touches a `.ts`, `.tsx`, `.js`, `.jsx` or `.py` file | each exported symbol it breaks, and the files that use it (`decide`) |
-| `certify_service_contract` | touches an OpenAPI, protobuf or GraphQL file | each breaking or dangerous contract change, and its in-repository call sites (`decide`) |
-| `change_impact_certificate` | — and `impactCertificate.surfaces` is set in `.openlore/config.json` | each path the change newly opens into a declared surface, never persisted (`raise`) |
+| Case | What `before-stop` prints |
+|---|---|
+| No open finding, or each one was handed back before in this session | nothing for the agent; your line, as before |
+| Open findings not handed back before, on a stop it did not hold | `decision: "block"` once; the reason lists them, each with its proof and action |
+| `stop_hook_active` is true (the stop it held) | never a block; your line only |
+| `hooks.before-stop: false` | nothing |
+
+A finding handed back and then fixed is new again if it comes back. The agent may stop on its next
+attempt without fixing anything: this is a hand-back, not enforcement. The risk summary
+(`blast_radius`) and disclosures are not handed back. A credential pattern added to source
+(`secret-added`) and a broken service contract (`contract-breaking`) say `raise`: only a person
+can accept them, so they belong in the agent's final message or the pull-request body.
+
+**Public surface and contracts at stop.** The `verify_change` receipt now names breaking exports
+with their consumers, contract breaks, env keys still set in infrastructure, new architecture
+violations, added credentials, and new import cycles (see [MCP tools](mcp-tools.md)). Beside it,
+`before-stop` runs `change_impact_certificate` when `impactCertificate.surfaces` is set in
+`.openlore/config.json`, with its own 10 s limit and at most 3 lines: each path the change newly
+opens into a declared surface, never persisted (`raise`). One that fails or runs out of time
+prints nothing.
 
 **Codex.** A repository install also writes four of these moments into `.codex/hooks.json` (Codex's
 hooks follow the same protocol): `before-edit` on `PreToolUse` and `after-tools` on `PostToolUse`
@@ -422,8 +436,8 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   `session_id`; without one, nothing is deduplicated), and is printed with its id, such as
   `[f:1a2b3c4d]`. Its identity is its code, its subject, and its proof: the text of the line it
   cites, without the line number, so lines added above it do not repeat it, while a change to that
-  line does. The `before-stop` receipt is yours, not the agent's, so it lists each finding once
-  more, for you. A fact cut by the size budget is stated on a later call. The prompt-submitted
+  line does. Apart from what it hands back, the `before-stop` receipt is yours, so it lists each
+  finding once more, for you. A fact cut by the size budget is stated on a later call. The prompt-submitted
   moment states its no-index line and its build note once per session too.
 - **Found from a subdirectory.** The hook uses the nearest directory at or above the session's
   working directory whose `.openlore/` holds a `config.json` or an `analysis/`. The walk stops at
@@ -461,10 +475,10 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   the same way: exit 0, nothing printed. The prompt-submitted moment (`openlore orient --inject`,
   [above](#task-scoped-context-injection)) follows the same rule, with its own off switch,
   `hooks.prompt-submitted`.
-- **Advisory.** Hooks exit 0 and never block, with one exception: when your enforcement policy
-  (see [pre-commit hooks](#pre-commit-hooks)) makes a finding code `blocking`, the `before-stop`
-  hook blocks the stop and lists those findings for the agent. It does not block twice
-  in a row.
+- **Advisory.** Hooks exit 0 and never block, with two exceptions at `before-stop`, which never
+  blocks twice in a row: the hand-back above, and when your enforcement policy (see
+  [pre-commit hooks](#pre-commit-hooks)) makes a finding code `blocking`, it blocks the stop and
+  lists those findings for the agent.
 - **User scope too.** `openlore install --scope user` wires the moments for every repository and
   worktree. Each command first checks for `.openlore/` in the project and exits before Node starts
   when there is none, so a repository that does not use OpenLore pays nothing. Where a repository

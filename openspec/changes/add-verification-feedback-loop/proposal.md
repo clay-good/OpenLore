@@ -1,6 +1,6 @@
 # Finish the verify_change receipt: every diff check in one place, before and after the edit
 
-> Priority: P1 for group 4 (the hand-back at stop) and the fold-ins; P2 for the new findings and the speculative patch · Partly built (the `verify_change` tool and its before-stop hook shipped)
+> Priority: P1 for group 4 (the hand-back at stop) and the fold-ins; P2 for the new findings · Built (the speculative `patch` input is cut)
 > Reaches the agent through: `verify_change`; the before-stop hook moment
 > Why it helps the agent: one receipt names every break the diff causes, with proof, at the moment the agent can still fix it.
 
@@ -45,7 +45,7 @@ Receipt shape and inputs:
   working tree.
 - **Bad base.** Decide and record whether an explicitly requested base that does not resolve is
   fatal or stays a disclosed fallback (today: disclosed fallback through `baseRefFallback`).
-- **Speculative `patch` input.** An optional unified diff applied in memory to the working-tree
+- **Speculative `patch` input (cut; see below).** An optional unified diff applied in memory to the working-tree
   files. The tool builds the graph through the hash-keyed Pass-1 cache and returns the same receipt,
   marked `speculative: true` with the patched files. It never writes to disk. A hunk that does not
   apply, a path outside the include patterns, or a patch over the file cap fails with the reason.
@@ -70,7 +70,8 @@ or records a decision (ADR-0038, item 4). The design is in `design.md`.
   TypeScript, JavaScript, and Python only). A check that fails is a boundary, never "no findings".
 - The receipt is capped at 25 items; the omitted count is disclosed.
 - `secret-added` uses OpenLore's own patterns; it misses what they miss.
-- A speculative patch is graded against the current index; index staleness is disclosed as today.
+- `staged` is graded only when the working tree matches the index (every check reads the working
+  tree); otherwise the call fails naming the files.
 
 ## Depends on
 
@@ -82,3 +83,6 @@ Shipped code only: `verify-change.ts`, `public-surface.ts`, `service-contract.ts
 - `openlore verify-change [--base] [--staged] [--json]` CLI command: a new surface; the MCP tool and the before-stop hook already deliver the receipt.
 - Opt-in pre-landing (pre-commit) gate hook, and `openlore enforce` running `verify_change`: a new surface; the before-stop hook already blocks under `enforcement.policy`.
 - CLI and gate-hook tests: they follow the two cut surfaces.
+- Speculative `patch` input (task 3.3): every composed check reads the working tree and git, so a
+  patch graded in memory needs a second read path through each check and the Pass-1 build; a
+  temporary copy on disk breaks "never writes to disk".

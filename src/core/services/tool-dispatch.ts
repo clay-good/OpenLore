@@ -361,8 +361,8 @@ async function dispatchToolImpl(
         peerFootprints?: import('./mcp-handlers/footprint-escape.js').DeclaredFootprintInput[] };
     return handleStructuralDiff({ directory, baseRef, headRef, maxResults, files, declaredFootprint, peerFootprints });
   } else if (name === 'verify_change') {
-    const { directory, baseRef } = args as { directory: string; baseRef?: string };
-    return handleVerifyChange({ directory, baseRef });
+    const { directory, baseRef, staged } = args as { directory: string; baseRef?: string; staged?: boolean };
+    return handleVerifyChange({ directory, baseRef, ...(staged === true ? { staged: true } : {}) });
   } else if (name === 'get_change_coupling') {
     const { directory, file, limit } = args as { directory: string; file?: string; limit?: number };
     return handleGetChangeCoupling({ directory, file, limit });

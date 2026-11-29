@@ -17,6 +17,13 @@
  * advisory, read-only, offline, and grader-not-author:
  * it names the tests to run and the breaks to fix; it never runs the tests or edits a file.
  *
+ * It also folds in, each scoped to this diff (change: add-verification-feedback-loop): breaking and
+ * unprovable exports with their in-repo consumers (`certify_public_surface`), contract breaks and
+ * parity gaps in the files the diff changes (`certify_service_contract`), env keys the diff stops
+ * reading that infrastructure still sets (`blast_radius` envDeclarations), import edges the diff
+ * adds that break a declared architecture rule, `secret-added`, and `cycle-introduced`
+ * (`diff-structure-checks.ts`). Each `nextAction` states a fact, never an order.
+ *
  * NoRedundantConclusions: each component still answers its own question. verify_change only
  * assembles their answers for one diff into one next-action list.
  */
@@ -28,6 +35,7 @@ import { guardDiff, type DiffGuardResult } from '../generated-file-guard.js';
 import { checkPhantomReferences, type PhantomReferenceResult } from '../phantom-references.js';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type ClassifiedFinding, type EnforcementPolicy, type GovernanceFinding } from './enforcement-policy.js';
+import { addedLineText, addedSecrets, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
 
 type Severity = 'critical' | 'error' | 'warning' | 'info';
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, error: 1, warning: 2, info: 3 };
@@ -41,24 +49,86 @@ export interface ReceiptItem {
   /** The component check that produced this item. */
   check: string;
   severity: Severity;
-  /** The single next action for the agent or human. */
+  /** The fact the next step rests on: the check, file, or consumers it names. Never an order. */
   nextAction: string;
+  /** The registered finding this item states, when it states one (its code, subject, and proof). */
+  finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } };
+  /** A breaking export's in-repository consumer files (at most 20). */
+  consumers?: string[];
 }
 
 export interface VerifyChangeInput {
   directory: string;
   baseRef?: string;
+  /**
+   * Grade the staged diff. Every composed check reads the working tree, so this is graded only
+   * when the working tree holds nothing beyond the index (no unstaged change, no untracked file);
+   * otherwise the call fails naming the files.
+   */
+  staged?: boolean;
+}
+
+/** The receipt's shape version: a field added or changed in meaning raises it. */
+export const VERIFY_CHANGE_SCHEMA_VERSION = 1;
+
+/** The facts of the checks folded in by add-verification-feedback-loop; each may have failed. */
+export interface ReceiptExtras {
+  publicSurface?: PublicSurfaceFacts | { error: string };
+  contract?: { findings: GovernanceFinding[]; boundaries: string[] } | { error: string };
+  architecture?: { findings: GovernanceFinding[]; boundaries: string[] } | { error: string };
+  secrets?: { findings: GovernanceFinding[]; boundaries: string[] } | { error: string };
+  cycles?: { findings: GovernanceFinding[]; omitted: number; boundaries: string[] } | { error: string };
+}
+
+/** What the public-surface diff found: its findings (after the accepted baseline) and its changes. */
+export interface PublicSurfaceFacts {
+  findings: GovernanceFinding[];
+  changes: Array<{ name: string; file: string; changeKind: string; class: string; reasons?: string[]; consumers?: Array<{ file: string; at?: string }>; rename?: { to: string; file: string } }>;
+  boundaries: string[];
 }
 
 const DEFAULT_ITEM_CAP = 25;
 
-/** The one next action for each phantom-reference code; the finding message carries the evidence. */
+/** The fact behind each phantom-reference code; the finding message carries the evidence. */
 const NEXT_ACTION_BY_CODE: Record<string, string> = {
-  'unresolved-internal-import': 'No file is at that path; create the module or correct the import.',
-  'unresolved-internal-symbol': 'The target does not export that name; export it there, or import a name it does export.',
-  'undeclared-dependency': 'No manifest declares that package; add it to the manifest, or use one that is declared.',
-  'unpinned-dependency': 'The lockfile does not pin it; run the package manager so the lockfile matches the manifest.',
+  'unresolved-internal-import': 'No file is at that path in the working tree.',
+  'unresolved-internal-symbol': 'The target module does not export that name.',
+  'undeclared-dependency': 'No manifest in scope declares that package.',
+  'unpinned-dependency': 'The lockfile beside the manifest does not pin that package, so a clean install does not have it.',
 };
+
+/** The fact behind each check-weakening code (the finding message names the test and the code it reached). */
+const WEAKENING_FACT: Record<string, string> = {
+  'test-removed': 'The test is gone, and no test with the same body appears under another name.',
+  'test-disabled': 'The test no longer runs.',
+  'assertions-reduced': 'The test checks less than it did at the base.',
+  'expected-value-changed': 'The expected value changed, and the code it checks did not.',
+  'suppression-added': 'A suppression now hides what the check reported there.',
+  'error-swallowed': 'The error is now discarded.',
+  'check-config-relaxed': 'The check config is less strict than at the base.',
+};
+
+const CONTRACT_FACT: Record<string, string> = {
+  'contract-breaking': 'Clients written for the base schema may fail against the new one; consumers outside this repository are not assessed.',
+  'contract-declared-unimplemented': 'The specification declares an operation that no indexed route handler serves.',
+  'contract-implemented-undeclared': 'A route handler serves an operation under a path the specification covers, and the specification does not declare it.',
+};
+
+/** Keep the findings an enforcement policy does not turn off, and say whether one blocks. */
+function gate(findings: readonly GovernanceFinding[] | undefined, policy?: EnforcementPolicy): { kept: ClassifiedFinding[]; gated: boolean } {
+  if (!findings?.length) return { kept: [], gated: false };
+  const g = classifyFindings(findings, policy);
+  return { kept: g.classified.filter(f => f.enforcementClass !== 'off'), gated: g.gated };
+}
+
+const findingRef = (f: GovernanceFinding): ReceiptItem['finding'] => ({
+  code: f.code, subject: f.subject,
+  ...(f.discriminator ? { discriminator: f.discriminator } : {}),
+  ...(f.location ? { location: f.location } : {}),
+});
+
+const filesText = (files: readonly string[]): string =>
+  `${files.slice(0, 3).join(', ')}${files.length > 3 ? ` and ${files.length - 3} more` : ''}`;
 
 interface StructuralDiffShape {
   summary?: { removedFunctions?: number; signatureChanges?: number; deprecatedCallsAdded?: number };
@@ -87,6 +157,7 @@ export function projectVerifyReceipt(
   policy?: EnforcementPolicy,
   references?: PhantomReferenceResult | { error: string },
   payload?: { findings: GovernanceFinding[]; boundaries: string[]; notAssessed: number } | { error: string },
+  extras: ReceiptExtras = {},
 ): Record<string, unknown> {
   const items: ReceiptItem[] = [];
   const boundaries: string[] = [...b.caveats];
@@ -98,8 +169,8 @@ export function projectVerifyReceipt(
       check: 'blast_radius',
       severity: RISK_TO_SEVERITY[b.impact.highestRiskLevel] ?? 'warning',
       nextAction: b.impact.layersCrossed.length
-        ? `Review callers across layers: ${b.impact.layersCrossed.join(', ')}.`
-        : 'Review the affected callers before landing.',
+        ? `The affected callers cross the layers ${b.impact.layersCrossed.join(', ')}.`
+        : `Up to ${b.impact.maxAffectedCallers} caller(s) reach the changed symbols.`,
     });
   }
   for (const hub of b.impact.hubsTouched.slice(0, 5)) {
@@ -107,8 +178,43 @@ export function projectVerifyReceipt(
       subject: `hub ${hub.symbol} (fan-in ${hub.fanIn})`,
       check: 'blast_radius',
       severity: 'warning',
-      nextAction: 'A high-fan-in hub changed; re-check its dependants.',
+      nextAction: `${hub.fanIn} caller(s) depend on this hub.`,
     });
+  }
+
+  // ── Breaking exports (certify_public_surface): the richer line for a removed or re-signed export ──
+  const surfaceOk = extras.publicSurface && !('error' in extras.publicSurface) ? extras.publicSurface : undefined;
+  if (extras.publicSurface && 'error' in extras.publicSurface) boundaries.push(`public-surface check unavailable: ${extras.publicSurface.error}`);
+  else if (surfaceOk) boundaries.push(...surfaceOk.boundaries);
+  const surfaceGate = gate(surfaceOk?.findings, policy);
+  /** `file::name` of every export with a kept finding: structural_diff's line for it is dropped. */
+  const surfaceNamed = new Set<string>();
+  {
+    const bySubject = new Map<string, ClassifiedFinding[]>();
+    for (const f of surfaceGate.kept) (bySubject.get(f.subject) ?? bySubject.set(f.subject, []).get(f.subject)!).push(f);
+    for (const [subject, fs] of bySubject) {
+      const change = surfaceOk!.changes.find(c => `${c.file}::${c.name}` === subject);
+      const top = [...fs].sort((a, z) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[z.severity])[0];
+      const name = change?.name ?? subject.slice(subject.lastIndexOf('::') + 2);
+      const file = change?.file ?? subject.slice(0, subject.lastIndexOf('::'));
+      surfaceNamed.add(`${file}::${name}`);
+      const consumers = [...new Set((change?.consumers ?? []).map(c => c.file))].sort();
+      // Where each consumer uses it: the calling function and its line when the index knows them.
+      const sites = [...new Set((change?.consumers ?? []).map(c => c.at ?? c.file))].sort();
+      const breaking = top.severity === 'error';
+      items.push({
+        subject: `exported ${name} (${file}) ${(change?.changeKind ?? 'changed').replace(/-/g, ' ')}${change?.rename ? ` to ${change.rename.to} (${change.rename.file})` : ''}: ${breaking ? 'breaks' : 'triggers'} ${fs.map(f => f.code).join(', ')}`,
+        check: 'public_surface',
+        severity: top.severity,
+        nextAction: !breaking
+          ? `Compatibility is not proven from the signatures${change?.reasons?.length ? ` (${change.reasons.slice(0, 2).join('; ')})` : ''}.`
+          : consumers.length
+            ? `Used in this repository by ${filesText(sites)}; consumers outside it are not assessed.`
+            : 'No file in this repository uses it; consumers outside it are not assessed.',
+        finding: findingRef(top),
+        ...(consumers.length ? { consumers: consumers.slice(0, 20) } : {}),
+      });
+    }
   }
 
   // ── Structural delta (structural_diff): removed / re-signed functions, deprecated calls ──
@@ -116,19 +222,21 @@ export function projectVerifyReceipt(
     boundaries.push(`structural_diff unavailable: ${sd.error}`);
   } else {
     for (const r of sd.removed ?? []) {
+      if (r.name && r.file && surfaceNamed.has(`${r.file}::${r.name}`)) continue;
       items.push({
         subject: `removed ${r.name ?? '?'}${r.file ? ` (${r.file})` : ''}`,
         check: 'structural_diff',
         severity: 'error',
-        nextAction: 'A function was removed; confirm no caller still references it.',
+        nextAction: 'The function is gone from the working tree; a caller that still names it breaks.',
       });
     }
     for (const s of sd.signatureChanged ?? []) {
+      if (s.name && s.file && surfaceNamed.has(`${s.file}::${s.name}`)) continue;
       items.push({
         subject: `signature changed: ${s.name ?? '?'}${s.file ? ` (${s.file})` : ''}`,
         check: 'structural_diff',
         severity: 'warning',
-        nextAction: 'A signature changed; re-check every call site.',
+        nextAction: 'Its call sites were written for the base signature.',
       });
     }
     for (const d of sd.deprecatedCalls?.added ?? []) {
@@ -136,15 +244,15 @@ export function projectVerifyReceipt(
         subject: `new call into deprecated ${d.calleeName ?? '?'} from ${d.callerName ?? '?'}`,
         check: 'structural_diff',
         severity: 'info',
-        nextAction: 'Avoid adding calls into deprecated code; use the documented replacement.',
+        nextAction: `${d.calleeName ?? 'The callee'} is marked deprecated; this diff adds a call to it.`,
       });
     }
   }
 
   // ── Generated files edited by hand (generated-file guard) ──
   // Classified by the operator's enforcement.policy; a code set to `off` is dropped entirely.
-  const guardGate = guard && !('error' in guard) && guard.findings.length ? classifyFindings(guard.findings, policy) : undefined;
-  const guardFindings: ClassifiedFinding[] = guardGate ? guardGate.classified.filter(f => f.enforcementClass !== 'off') : [];
+  const guardGate = gate(guard && !('error' in guard) ? guard.findings : undefined, policy);
+  const guardFindings = guardGate.kept;
   if (guard && 'error' in guard) boundaries.push(`generated-file guard unavailable: ${guard.error}`);
   else if (guard) boundaries.push(...guard.boundaries);
   const factsByFile = new Map((guard && !('error' in guard) ? guard.facts : []).map(f => [f.file, f]));
@@ -157,14 +265,15 @@ export function projectVerifyReceipt(
       check: 'generated_file_guard',
       severity: f.severity,
       nextAction: fact?.kind === 'lockfile'
-        ? 'A lockfile changed without its manifest; confirm the change came from the package manager.'
+        ? 'The lockfile changed and no manifest of its ecosystem did; a lockfile is normally written by its package manager.'
         : sources.length && fact?.sourceNotFound?.length !== sources.length
-          ? `Edit ${sources.join(', ')}${regen ? ` and regenerate with \`${regen}\`` : ' and regenerate'}; a hand edit here is lost on the next generator run.`
+          ? `Its source is ${sources.join(', ')}${regen ? `, regenerated with \`${regen}\`` : ''}; a hand edit here is lost on the next generator run.`
           : sources.length
-            ? `The header names ${sources.join(', ')}, which is not at that path; find that source, edit it, and regenerate${regen ? ` with \`${regen}\`` : ''}.`
+            ? `The header names ${sources.join(', ')} as its source, and no file is at that path${regen ? `; it is regenerated with \`${regen}\`` : ''}.`
             : regen
-              ? `The source is unknown; regenerate with \`${regen}\` instead of editing by hand, or confirm the hand edit survives it.`
-              : 'The source is unknown; confirm the hand edit survives the next generator run.',
+              ? `Its source is unknown; it is regenerated with \`${regen}\`, which may overwrite a hand edit.`
+              : 'Its source is unknown; the next generator run may overwrite a hand edit.',
+      finding: findingRef(f),
     });
   }
 
@@ -172,14 +281,15 @@ export function projectVerifyReceipt(
   const refsOk = references && !('error' in references) ? references : undefined;
   if (references && 'error' in references) boundaries.push(`reference check unavailable: ${references.error}`);
   else if (refsOk) boundaries.push(...refsOk.boundaries);
-  const refGate = refsOk && refsOk.findings.length ? classifyFindings(refsOk.findings, policy) : undefined;
-  const refFindings: ClassifiedFinding[] = refGate ? refGate.classified.filter(f => f.enforcementClass !== 'off') : [];
+  const refGate = gate(refsOk?.findings, policy);
+  const refFindings = refGate.kept;
   for (const f of refFindings) {
     items.push({
       subject: f.message,
       check: 'phantom_references',
       severity: f.severity,
-      nextAction: NEXT_ACTION_BY_CODE[f.code] ?? 'The reference resolves to nothing; correct it before landing.',
+      nextAction: NEXT_ACTION_BY_CODE[f.code] ?? 'The reference resolves to nothing in this repository.',
+      finding: findingRef(f),
     });
   }
   // A reference that could not be judged is said once, with its count — never read as resolved.
@@ -193,14 +303,92 @@ export function projectVerifyReceipt(
     boundaries.push(...payload.boundaries);
     if (payload.notAssessed) boundaries.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y' : 'ies'} in the changed files could not be read as a literal, so ${payload.notAssessed === 1 ? 'it was' : 'they were'} not checked.`);
   }
-  const payloadGate = payload && !('error' in payload) && payload.findings.length ? classifyFindings(payload.findings, policy) : undefined;
-  const payloadFindings: ClassifiedFinding[] = payloadGate ? payloadGate.classified.filter(f => f.enforcementClass !== 'off') : [];
+  const payloadGate = gate(payload && !('error' in payload) ? payload.findings : undefined, policy);
+  const payloadFindings = payloadGate.kept;
   for (const f of payloadFindings) {
     items.push({
       subject: f.message,
       check: 'contract_payload',
       severity: f.severity,
-      nextAction: 'Send the required property, or correct the specification.',
+      nextAction: 'The operation requires the property, and the request body at this call does not send it.',
+      finding: findingRef(f),
+    });
+  }
+
+  // ── Contract breaks and parity (certify_service_contract) ──
+  const contractOk = extras.contract && !('error' in extras.contract) ? extras.contract : undefined;
+  if (extras.contract && 'error' in extras.contract) boundaries.push(`service-contract check unavailable: ${extras.contract.error}`);
+  else if (contractOk) boundaries.push(...contractOk.boundaries);
+  const contractGate = gate(contractOk?.findings, policy);
+  for (const f of contractGate.kept) {
+    items.push({
+      subject: f.message,
+      check: 'service_contract',
+      severity: f.severity,
+      nextAction: CONTRACT_FACT[f.code] ?? 'The schema and the code that serves or calls it disagree.',
+      finding: findingRef(f),
+    });
+  }
+
+  // ── Env keys the diff stops reading that infrastructure still sets (add-iac-code-binding) ──
+  const stillSet = b.envDeclarations?.stillSet ?? [];
+  for (const e of stillSet) {
+    const sites = e.sites.map(x => `${x.file}:${x.line}`);
+    items.push({
+      subject: `env ${e.name} is no longer read, but is still set in ${filesText(sites)}`,
+      check: 'env_declarations',
+      severity: 'warning',
+      nextAction: `No code in the working tree reads ${e.name}; ${[...new Set(e.sites.map(x => x.ecosystem))].join(', ')} still set${e.sites.length === 1 ? 's' : ''} it.`,
+    });
+  }
+
+  // ── Architecture rules broken by an import edge the diff adds ──
+  const archOk = extras.architecture && !('error' in extras.architecture) ? extras.architecture : undefined;
+  if (extras.architecture && 'error' in extras.architecture) boundaries.push(`architecture check unavailable: ${extras.architecture.error}`);
+  else if (archOk) boundaries.push(...archOk.boundaries);
+  const archGate = gate(archOk?.findings, policy);
+  for (const f of archGate.kept) {
+    items.push({
+      subject: `${f.subject}: ${f.message}`,
+      check: 'architecture',
+      severity: f.severity,
+      nextAction: f.decision
+        ? `This diff adds the import; decision ${f.decision.id} (${f.decision.title}) declares the rule.`
+        : 'This diff adds the import; the rule is declared in .openlore/architecture.json.',
+      finding: findingRef(f),
+    });
+  }
+
+  // ── Credentials on added lines ──
+  const secretsOk = extras.secrets && !('error' in extras.secrets) ? extras.secrets : undefined;
+  if (extras.secrets && 'error' in extras.secrets) boundaries.push(`added-secret check unavailable: ${extras.secrets.error}`);
+  else if (secretsOk) boundaries.push(...secretsOk.boundaries);
+  const secretGate = gate(secretsOk?.findings, policy);
+  for (const f of secretGate.kept) {
+    items.push({
+      subject: f.message,
+      check: 'secret_added',
+      severity: f.severity,
+      nextAction: 'Text of this shape is a credential; once committed, it stays in the git history.',
+      finding: findingRef(f),
+    });
+  }
+
+  // ── Import cycles the diff closes ──
+  const cyclesOk = extras.cycles && !('error' in extras.cycles) ? extras.cycles : undefined;
+  if (extras.cycles && 'error' in extras.cycles) boundaries.push(`import-cycle check unavailable: ${extras.cycles.error}`);
+  else if (cyclesOk) {
+    boundaries.push(...cyclesOk.boundaries);
+    if (cyclesOk.omitted) boundaries.push(`${cyclesOk.omitted} further import cycle(s) closed by this diff are not listed.`);
+  }
+  const cycleGate = gate(cyclesOk?.findings, policy);
+  for (const f of cycleGate.kept) {
+    items.push({
+      subject: f.message,
+      check: 'import_cycles',
+      severity: f.severity,
+      nextAction: 'The cycle holds an import edge this diff adds, so it was not at the base.',
+      finding: findingRef(f),
     });
   }
 
@@ -208,11 +396,13 @@ export function projectVerifyReceipt(
   // Raised only when every related test's assertions were recognized: an unrecognized framework is a
   // gap this analysis states, never evidence that no assertion exists.
   const evidenceRaw: GovernanceFinding[] = [];
+  let evidencePartial = false;
   for (const e of b.changed.testEvidence ?? []) {
     if (e.strongestEvidence === null || e.strongestEvidence === 'asserts-on') continue;
     // `complete`: every linked test file was classified and recognized. Past a cap, an unreadable
     // file, or an unrecognized framework, the absence of an asserting test is not established.
     if (!(e.complete ?? e.allRecognized)) {
+      evidencePartial = true;
       boundaries.push(`Test evidence for ${e.symbol} is partial (a linked test file was past a cap, unreadable, or its assertions were not recognized), so whether a test asserts on it was not assessed.`);
       continue;
     }
@@ -228,14 +418,15 @@ export function projectVerifyReceipt(
       location: { path: e.file },
     });
   }
-  const evidenceGate = evidenceRaw.length ? classifyFindings(evidenceRaw, policy) : undefined;
-  const evidenceFindings: ClassifiedFinding[] = evidenceGate ? evidenceGate.classified.filter(f => f.enforcementClass !== 'off') : [];
+  const evidenceGate = gate(evidenceRaw, policy);
+  const evidenceFindings = evidenceGate.kept;
   for (const f of evidenceFindings) {
     items.push({
       subject: f.message,
       check: 'test_evidence',
       severity: f.severity,
-      nextAction: f.remediation ?? 'Write an assertion on its output, or record why not.',
+      nextAction: `No recognized test assertion uses the output of ${f.subject.replace(/ \([^)]*\)$/, '')}.`,
+      finding: findingRef(f),
     });
   }
 
@@ -260,7 +451,8 @@ export function projectVerifyReceipt(
       subject: f.message,
       check: 'check_weakening',
       severity: f.severity,
-      nextAction: f.remediation ?? 'Confirm the check change is intended.',
+      nextAction: WEAKENING_FACT[f.code] ?? 'A check is weaker than at the base.',
+      finding: findingRef(f),
     });
   }
 
@@ -270,7 +462,7 @@ export function projectVerifyReceipt(
       subject: s.domain ? `${s.domain}: ${s.message}` : s.message,
       check: 'check_spec_drift',
       severity: 'warning',
-      nextAction: 'A requirement may go stale; update the spec or re-check drift.',
+      nextAction: 'A requirement linked to the changed code may no longer describe it.',
     });
   }
 
@@ -291,9 +483,30 @@ export function projectVerifyReceipt(
     boundaries.push('The index is behind the working tree; this receipt is a lower bound until re-analyze.');
   }
 
+  /** A count, or null when its check did not run: not run is never "none". */
+  const counted = (ok: unknown, n: number): number | null => (ok ? n : null);
+  const extraFindings = [...surfaceGate.kept, ...contractGate.kept, ...archGate.kept, ...secretGate.kept, ...cycleGate.kept];
+  const allFindings = [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings, ...extraFindings];
+  // The checks whose answer is missing or partial: absence of an item from them proves nothing.
+  const failed = (x: unknown) => !x || (typeof x === 'object' && 'error' in (x as object));
+  const checksNotRun = [
+    ...(sd.error ? ['structural_diff'] : []),
+    ...(!weakening || weakening.error ? ['check_weakening'] : []),
+    ...(failed(guard) ? ['generated_file_guard'] : []),
+    ...(failed(references) || (refsOk?.notAssessed.length ?? 0) > 0 ? ['phantom_references'] : []),
+    ...(failed(payload) ? ['contract_payload'] : []),
+    ...(failed(extras.publicSurface) ? ['public_surface'] : []),
+    ...(failed(extras.contract) ? ['service_contract'] : []),
+    ...(failed(extras.architecture) ? ['architecture'] : []),
+    ...(failed(extras.secrets) ? ['secret_added'] : []),
+    ...(failed(extras.cycles) ? ['import_cycles'] : []),
+    ...(evidencePartial || b.tests.unavailable ? ['test_evidence'] : []),
+    ...(b.driftAssessment && !b.driftAssessment.complete ? ['check_spec_drift'] : []),
+  ];
   const highest = kept[0]?.severity ?? 'info';
   return {
     tool: 'verify_change',
+    schemaVersion: VERIFY_CHANGE_SCHEMA_VERSION,
     posture: 'advisory',
     baseRef: b.baseRef,
     resolvedBaseRef: b.resolvedBaseRef,
@@ -311,14 +524,24 @@ export function projectVerifyReceipt(
       changedSymbolsWithoutAssertingTest: evidenceFindings.length,
       // null: the check did not run (structural_diff or check weakening failed), not "nothing weakened".
       checksWeakened: weakening && !weakening.error ? weakeningFindings.length : null,
+      // The checks folded in by add-verification-feedback-loop; null when the check was not run.
+      exportsBreaking: counted(surfaceOk, surfaceGate.kept.filter(f => f.severity === 'error').length),
+      contractFindings: counted(contractOk, contractGate.kept.length),
+      envKeysStillSet: stillSet.length,
+      architectureViolationsAdded: counted(archOk, archGate.kept.length),
+      secretsAdded: counted(secretsOk, secretGate.kept.length),
+      cyclesIntroduced: counted(cyclesOk, cycleGate.kept.length),
     },
     items: kept,
+    // Named so a caller never reads a missing check as a clean one.
+    checksNotRun,
     ...(omitted > 0 ? { truncated: { omitted, note: 'Lower-severity items omitted; raise the cap to see them.' } } : {}),
     testsToRun,
     // Registered governance findings (GovernanceFinding shape) an enforcement policy can name.
-    ...(guardFindings.length || refFindings.length || weakeningFindings.length || payloadFindings.length || evidenceFindings.length ? {
-      findings: [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings],
-      gated: (guardGate?.gated ?? false) || (refGate?.gated ?? false) || (payloadGate?.gated ?? false) || (evidenceGate?.gated ?? false) || weakeningFindings.some(f => f.enforcementClass === 'blocking'),
+    ...(allFindings.length ? {
+      findings: allFindings,
+      gated: guardGate.gated || refGate.gated || payloadGate.gated || evidenceGate.gated || surfaceGate.gated || contractGate.gated
+        || archGate.gated || secretGate.gated || cycleGate.gated || weakeningFindings.some(f => f.enforcementClass === 'blocking'),
     } : {}),
     ...(weakening?.baseline ? { checkWeakeningBaseline: weakening.baseline } : {}),
     // The guard's disclosures can also reach blast_radius's caveats: say each once.
@@ -338,30 +561,6 @@ async function untrackedFiles(root: string): Promise<string[]> {
   } catch { return []; }
 }
 
-/** Per root-relative file, the line ranges (in the working tree) the diff against `base` added or changed. */
-async function addedLines(root: string, base: string, files: readonly string[]): Promise<Map<string, Array<[number, number]>>> {
-  const out = new Map<string, Array<[number, number]>>();
-  if (!files.length) return out;
-  try {
-    const { execFileGit } = await import('../../../utils/git-exec.js');
-    const { gitPathArgs } = await import('../../../utils/git-args.js');
-    // --relative: paths relative to the root, as the files are given.
-    const { stdout } = await execFileGit('git', gitPathArgs('diff', '-U0', '--no-color', '--relative', '--no-ext-diff', base, '--', ...files.slice(0, 500)), { cwd: root, maxBuffer: 64 * 1024 * 1024 });
-    let file: string | undefined;
-    for (const line of String(stdout).split('\n')) {
-      const f = /^\+\+\+ b\/(.+)$/.exec(line);
-      if (f) { file = f[1]; continue; }
-      const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (h && file) {
-        const start = Number(h[1]);
-        const count = h[2] === undefined ? 1 : Number(h[2]);
-        if (count > 0) (out.get(file) ?? out.set(file, []).get(file)!).push([start, start + count - 1]);
-      }
-    }
-  } catch { /* no ranges: nothing is attributed to the diff */ }
-  return out;
-}
-
 /** File paths the index knows, for the reference check's candidates; empty when it is unavailable. */
 async function corpusFiles(directory: string): Promise<string[]> {
   try {
@@ -373,6 +572,31 @@ async function corpusFiles(directory: string): Promise<string[]> {
   }
 }
 
+/** Each folded-in check's own limit: past it the check is a boundary, never "no findings". */
+export const EXTRA_CHECK_MS = 10_000;
+
+/** Run one folded-in check: its result, or `{ error }` when it throws or passes its limit. */
+async function bounded<T>(name: string, run: () => Promise<T>, ms = EXTRA_CHECK_MS): Promise<T | { error: string }> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<{ error: string }>(r => { timer = setTimeout(() => r({ error: `${name} did not finish within ${ms / 1000} s, so it was not assessed` }), ms); timer.unref?.(); });
+  try {
+    return await Promise.race([Promise.resolve().then(run).catch((err: unknown) => ({ error: err instanceof Error ? err.message.split('\n')[0] : String(err) })), limit]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * The staged diff is graded only when the working tree holds nothing beyond the index: then the
+ * working-tree diff every composed check reads IS the staged diff. Returns the files that differ.
+ */
+async function beyondIndex(root: string): Promise<string[]> {
+  const { execFileGit } = await import('../../../utils/git-exec.js');
+  const { gitPathArgs } = await import('../../../utils/git-args.js');
+  const { stdout } = await execFileGit('git', gitPathArgs('diff', '-z', '--name-only', '--relative', '--no-ext-diff'), { cwd: root });
+  return [...String(stdout).split('\0').filter(Boolean), ...await untrackedFiles(root)];
+}
+
 /**
  * Build the ordered verification receipt for a diff. Returns a conclusion-shaped object; a failed
  * blast-radius computation (e.g. an unresolvable base) is returned as an error, not a partial pass.
@@ -380,6 +604,20 @@ async function corpusFiles(directory: string): Promise<string[]> {
 export async function handleVerifyChange(
   input: VerifyChangeInput,
 ): Promise<Record<string, unknown>> {
+  if (input.staged) {
+    let extra: string[];
+    try {
+      extra = await beyondIndex(await validateDirectory(input.directory));
+    } catch (err) {
+      return { tool: 'verify_change', posture: 'advisory', error: `staged: the working tree could not be compared with the index (${err instanceof Error ? err.message.split('\n')[0] : String(err)})` };
+    }
+    if (extra.length) {
+      return {
+        tool: 'verify_change', posture: 'advisory',
+        error: `staged: ${extra.length} file(s) differ from the index (unstaged or untracked: ${filesText(extra)}). Every check reads the working tree, so the staged diff is graded only when the working tree matches the index; stage or set aside those changes, or omit staged.`,
+      };
+    }
+  }
   // The guard runs inside blast_radius on the same diff read; its result is reused, not recomputed.
   let shared: DiffGuardResult | undefined;
   let sharedRefs: PhantomReferenceResult | undefined;
@@ -391,48 +629,140 @@ export async function handleVerifyChange(
     return { tool: 'verify_change', posture: 'advisory', error: briefing.error };
   }
   const b = briefing as BlastRadiusBriefing;
-  let references: PhantomReferenceResult | { error: string };
+  const root = await validateDirectory(input.directory);
+  // The changed files, root-relative; a file not yet added to git is all new (the agent often stops
+  // before `git add`).
+  const { getChangedFiles, getRepoPrefix, reframeRepoPath } = await import('../../drift/git-diff.js');
+  const diffFiles: DiffFile[] = [];
+  let untracked: string[] = [];
+  let diffError: string | undefined;
   try {
-    references = sharedRefs ?? await checkPhantomReferences(
-      await validateDirectory(input.directory), b.resolvedBaseRef, undefined,
-      // The same corpus blast_radius passes, so candidate paths and the Go package check behave the
-      // same on this fallback path as on the shared one.
-      await corpusFiles(input.directory),
-    );
-  } catch (err) {
-    references = { error: err instanceof Error ? err.message : String(err) };
-  }
-  const sd = (await handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef })) as StructuralDiffShape;
-  // Best-effort like the other components: a failed guard is a boundary, never a failed receipt.
-  let guard: DiffGuardResult | { error: string };
-  try {
-    guard = shared ?? await guardDiff(await validateDirectory(input.directory), b.resolvedBaseRef);
-  } catch (err) {
-    guard = { error: err instanceof Error ? err.message : String(err) };
-  }
-  let policy: EnforcementPolicy | undefined;
-  try {
-    policy = effectivePolicy(await readOpenLoreConfig(await validateDirectory(input.directory)));
-  } catch {
-    policy = undefined; // an unreadable config is "no policy declared": source defaults apply
-  }
-  // Request bodies at call sites in the files the diff changes.
-  let payload: { findings: GovernanceFinding[]; boundaries: string[]; notAssessed: number } | { error: string };
-  try {
-    const root = await validateDirectory(input.directory);
-    const { getChangedFiles, getRepoPrefix, reframeRepoPath } = await import('../../drift/git-diff.js');
     const prefix = (await getRepoPrefix(root)) ?? '';
     const diff = await getChangedFiles({ rootPath: root, baseRef: b.resolvedBaseRef, includeUnstaged: true });
-    const tracked = diff.files.filter(f => f.status !== 'deleted').map(f => reframeRepoPath(f.path, prefix)).filter((f): f is string => f !== null);
-    // A file not yet added to git is all new (the agent often stops before `git add`).
-    const untracked = await untrackedFiles(root);
-    const added = await addedLines(root, b.resolvedBaseRef, tracked);
-    const { payloadFindingsForFiles } = await import('./service-contract.js');
-    // Only call sites on lines the diff added or changed: an older call in a touched file is not this change's.
-    payload = await payloadFindingsForFiles(root, [...new Set([...tracked, ...untracked])], (file, line) =>
-      untracked.includes(file) || (added.get(file)?.some(([from, to]) => line >= from && line <= to) ?? false));
+    for (const f of diff.files) {
+      const path = reframeRepoPath(f.path, prefix);
+      if (path === null) continue;
+      const oldPath = f.oldPath ? reframeRepoPath(f.oldPath, prefix) : null;
+      diffFiles.push({ path, status: f.status, ...(oldPath ? { oldPath } : {}) });
+    }
+    untracked = await untrackedFiles(root);
+    const seen = new Set(diffFiles.map(f => f.path));
+    for (const u of untracked) if (!seen.has(u)) diffFiles.push({ path: u, status: 'added' });
   } catch (err) {
-    payload = { error: err instanceof Error ? err.message : String(err) };
+    diffError = err instanceof Error ? err.message.split('\n')[0] : String(err);
   }
-  return projectVerifyReceipt(b, sd, guard, policy, references, payload);
+  const tracked = diffFiles.filter(f => f.status !== 'deleted' && !untracked.includes(f.path)).map(f => f.path);
+  const changedPaths = new Set(diffFiles.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]));
+  // The commit the diff is taken from (the merge-base), for the base side of the import edges.
+  let baseCommit = b.resolvedBaseRef;
+  try {
+    const { execFileGit } = await import('../../../utils/git-exec.js');
+    baseCommit = String((await execFileGit('git', ['merge-base', b.resolvedBaseRef, 'HEAD'], { cwd: root })).stdout).trim() || b.resolvedBaseRef;
+  } catch { /* unrelated histories or no HEAD: the base tip */ }
+
+  const added = diffError ? undefined : await addedLineText(root, b.resolvedBaseRef, tracked, untracked).catch(() => undefined);
+  const noDiff = (what: string) => ({ error: `${what}: the changed files could not be listed (${diffError ?? 'unknown'})` });
+
+  const [references, sd, guard, policy, payload, publicSurface, contract, structure] = await Promise.all([
+    (async (): Promise<PhantomReferenceResult | { error: string }> => {
+      try {
+        return sharedRefs ?? await checkPhantomReferences(
+          root, b.resolvedBaseRef, undefined,
+          // The same corpus blast_radius passes, so candidate paths and the Go package check behave the
+          // same on this fallback path as on the shared one.
+          await corpusFiles(input.directory),
+        );
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    })(),
+    handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef }) as Promise<StructuralDiffShape>,
+    // Best-effort like the other components: a failed guard is a boundary, never a failed receipt.
+    (async (): Promise<DiffGuardResult | { error: string }> => {
+      try { return shared ?? await guardDiff(root, b.resolvedBaseRef); } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
+    })(),
+    // An unreadable config is "no policy declared": source defaults apply.
+    readOpenLoreConfig(root).then(c => effectivePolicy(c)).catch(() => undefined) as Promise<EnforcementPolicy | undefined>,
+    // Request bodies at call sites on lines the diff added or changed: an older call in a touched
+    // file is not this change's.
+    (async (): Promise<{ findings: GovernanceFinding[]; boundaries: string[]; notAssessed: number } | { error: string }> => {
+      if (diffError || !added) return noDiff('request-body check');
+      try {
+        const { payloadFindingsForFiles } = await import('./service-contract.js');
+        const lines = new Map([...added].map(([f, ls]) => [f, new Set(ls.map(l => l.line))]));
+        return await payloadFindingsForFiles(root, [...new Set([...tracked, ...untracked])], (file, line) => lines.get(file)?.has(line) ?? false);
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    })(),
+    bounded('the public-surface check', async (): Promise<PublicSurfaceFacts | { error: string }> => {
+      const { computeCertifyPublicSurface } = await import('./public-surface.js');
+      // The receipt's base already resolved (with its fallback disclosed once, above).
+      const r = await computeCertifyPublicSurface({ directory: root, baseRef: b.resolvedBaseRef, allowBaseFallback: true }) as {
+        error?: string; findings?: GovernanceFinding[]; changes?: PublicSurfaceFacts['changes']; breaking?: PublicSurfaceFacts['changes'];
+        summary?: { potentiallyBreaking?: number }; suggestedBumpWithheld?: string;
+      };
+      if (r.error) return { error: r.error };
+      // A calling function's line, from the index, for a consumer file this diff does not change
+      // (in a changed file the indexed line may have moved).
+      const lineOf = new Map<string, number>();
+      try {
+        const ctx = await readCachedContext(root);
+        for (const n of (ctx?.callGraph?.nodes ?? []) as Array<{ id?: string; startLine?: number }>) if (n.id && n.startLine) lineOf.set(n.id, n.startLine);
+      } catch { /* no lines: files only */ }
+      const located = (cs: Array<{ id?: string; name?: string; file: string; via?: string }> | undefined) => cs?.map(c => {
+        const line = c.via === 'call' && c.id && !changedPaths.has(c.file) ? lineOf.get(c.id) : undefined;
+        return { file: c.file, ...(line ? { at: `${c.file}:${line} (${c.name})` } : {}) };
+      });
+      const consumersOf = new Map((r.breaking ?? []).map(c => [`${c.file}::${c.name}`, located(c.consumers as Array<{ id?: string; name?: string; file: string; via?: string }> | undefined)]));
+      return {
+        findings: r.findings ?? [],
+        changes: (r.changes ?? []).map(c => ({ ...c, consumers: consumersOf.get(`${c.file}::${c.name}`) ?? c.consumers })),
+        boundaries: r.suggestedBumpWithheld && /not (?:assessed|classif)/i.test(r.suggestedBumpWithheld) ? [`Public surface: ${r.suggestedBumpWithheld}.`] : [],
+      };
+    }),
+    bounded('the service-contract check', async () => {
+      const { handleCertifyServiceContract } = await import('./service-contract.js');
+      const r = await handleCertifyServiceContract({ directory: root, baseRef: b.resolvedBaseRef, allowBaseFallback: true }) as {
+        error?: string; findings?: GovernanceFinding[]; findingsOmitted?: number; notAssessed?: Array<{ file: string; reason: string }>; notAssessedOmitted?: number;
+      };
+      if (r.error) return { error: r.error };
+      // Breaking verdicts are already against the merge-base; a parity gap is this diff's only where
+      // the diff changes the file it is located in. Request bodies are checked above, on added lines.
+      const findings = (r.findings ?? []).filter(f => f.code === 'contract-breaking'
+        || ((f.code === 'contract-declared-unimplemented' || f.code === 'contract-implemented-undeclared') && !!f.location && changedPaths.has(f.location.path)));
+      const boundaries: string[] = [];
+      const unread = (r.notAssessed?.length ?? 0) + (r.notAssessedOmitted ?? 0);
+      if (unread) boundaries.push(`${unread} specification file(s) or element(s) were not assessed by the service-contract check (${r.notAssessed!.slice(0, 3).map(n => n.file).join(', ')}${unread > 3 ? ', …' : ''}).`);
+      if (r.findingsOmitted) boundaries.push(`The service-contract check listed its findings up to a cap; ${r.findingsOmitted} were not read.`);
+      if (findings.some(f => f.code !== 'contract-breaking')) boundaries.push('Contract parity gaps are listed only in the files this diff changes.');
+      return { findings, boundaries };
+    }),
+    // Architecture and cycles share one import-edge delta.
+    (async (): Promise<{ architecture: ReceiptExtras['architecture']; cycles: ReceiptExtras['cycles'] }> => {
+      if (diffError) return { architecture: noDiff('architecture check'), cycles: noDiff('import-cycle check') };
+      const computed = await bounded('the import-edge comparison', () => importEdgeDelta(root, baseCommit, diffFiles));
+      const delta = computed ?? { error: 'the index has no dependency graph (run `openlore analyze`)' };
+      // Inert when no rule is declared, whatever the delta.
+      const architecture = await bounded('the architecture check', () => newArchitectureViolations(root, delta));
+      if ('error' in delta) return { architecture, cycles: delta };
+      const notAssessed = delta.notAssessed.length
+        ? [`Imports of ${delta.notAssessed.length} changed file(s) were not compared (${delta.notAssessed.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${delta.notAssessed.length > 3 ? '; …' : ''}), so an import cycle they close is not assessed.`]
+        : [];
+      return { architecture, cycles: { ...introducedCycles(delta), boundaries: notAssessed } };
+    })(),
+  ]);
+
+  let secrets: ReceiptExtras['secrets'];
+  if (diffError) secrets = noDiff('added-secret check');
+  else if (!added) secrets = { error: 'the added lines could not be read' };
+  else {
+    const { isTestFile } = await import('../../analyzer/test-file.js');
+    secrets = addedSecrets(added, isTestFile);
+  }
+
+  const receipt = projectVerifyReceipt(b, sd, guard, policy, references, payload, {
+    publicSurface, contract, architecture: structure.architecture, cycles: structure.cycles, secrets,
+  });
+  return input.staged ? { ...receipt, staged: true } : receipt;
 }

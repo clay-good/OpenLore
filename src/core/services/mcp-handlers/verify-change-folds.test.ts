@@ -1,0 +1,212 @@
+/**
+ * verify_change on a real analyzed repository (change: add-verification-feedback-loop): the folded-in
+ * checks and the diff-scoped findings, each proven against the base so a fact already there is not
+ * reported, and the working tree left byte-identical.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { execFileGitSync } from '../../../utils/git-exec.js';
+import { removeFixture } from '../file-briefing-fixture.js';
+import { handleVerifyChange } from './verify-change.js';
+
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
+const git = (root: string, ...args: string[]) => String(execFileGitSync('git', args, { cwd: root, env: GIT_ENV }));
+const write = (root: string, rel: string, text: string) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
+
+const SPEC = `openapi: 3.0.3
+info: {title: Orders, version: '1'}
+servers: [{url: 'https://api.example.com/v1'}]
+paths:
+  /orders/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {description: ok}}
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+`;
+
+/** The base: one of each fact the receipt must NOT report (a base violation, a base cycle). */
+const BASE: Record<string, string> = {
+  'package.json': JSON.stringify({ name: 'vc-fixture', private: true, type: 'module' }),
+  'tsconfig.json': JSON.stringify({ compilerOptions: { module: 'nodenext', strict: true } }),
+  'src/pricing.ts': 'export function price(amount: number | string): number {\n  return Number(amount);\n}\n',
+  'src/shop.ts': "import { price } from './pricing.js';\n\nexport function total(): number {\n  return price(2);\n}\n",
+  'src/db.ts': "export function dbUrl(): string {\n  return process.env.DATABASE_URL ?? '';\n}\n",
+  'Dockerfile': 'FROM node:22\nENV DATABASE_URL=postgres://db\n',
+  'src/cli/run.ts': 'export function run(): number {\n  return 1;\n}\n',
+  'src/core/old.ts': "import { run } from '../cli/run.js';\n\nexport const old = run();\n",
+  'src/core/fresh.ts': 'export const fresh = 1;\n',
+  'src/a.ts': "import { b } from './b.js';\n\nexport const a = (): number => b();\n",
+  'src/b.ts': 'export const b = (): number => 1;\n',
+  'src/c.ts': "import { d } from './d.js';\n\nexport const c = (): number => d();\n",
+  'src/d.ts': "import { c } from './c.js';\n\nexport const d = (): number => c();\n",
+  'api/openapi.yaml': SPEC,
+  'src/client.ts': "export const drop = (id: string) => fetch(`/v1/orders/${id}`, { method: 'DELETE' });\n",
+};
+
+// Built from parts so this source holds no key-shaped literal.
+const KEY = ['gh', 'p_', 'Zq7RtY2vX9mK4pL8nB3cD6fG1hJ5kW0sA2eU'].join('');
+
+type Receipt = {
+  error?: string;
+  schemaVersion?: number;
+  items: Array<{ subject: string; check: string; severity: string; nextAction: string; finding?: { code: string; subject: string }; consumers?: string[] }>;
+  findings?: Array<{ code: string; subject: string; message: string }>;
+  summary: Record<string, unknown>;
+  boundaries: string[];
+  checksNotRun: string[];
+  staged?: boolean;
+};
+
+let root: string;
+
+/** Hash every file under the root except git's and OpenLore's own state. */
+function snapshot(dir: string): string {
+  const h = createHash('sha256');
+  const walk = (rel: string) => {
+    for (const name of readdirSync(join(dir, rel)).sort()) {
+      const r = rel ? `${rel}/${name}` : name;
+      if (r === '.git' || r === '.openlore') continue;
+      const st = statSync(join(dir, r));
+      if (st.isDirectory()) walk(r);
+      else h.update(r).update('\0').update(readFileSync(join(dir, r))).update('\0');
+    }
+  };
+  walk('');
+  return h.digest('hex');
+}
+
+beforeAll(async () => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'olvc-')));
+  const before = new Date(Date.now() - 60_000);
+  for (const [rel, text] of Object.entries(BASE)) { write(root, rel, text); utimesSync(join(root, rel), before, before); }
+  git(root, 'init', '-q', '-b', 'main');
+  const { openloreInit } = await import('../../../api/init.js');
+  const { openloreAnalyze } = await import('../../../api/analyze.js');
+  const { withLoggerOptions } = await import('../../../utils/logger.js');
+  await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: root }));
+  write(root, '.openlore/architecture.json', JSON.stringify({ forbidden: [{ from: 'src/core', to: 'src/cli', reason: 'core must not import cli' }] }));
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'base');
+  await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: root }));
+
+  // The diff: one fact of each kind.
+  write(root, 'src/pricing.ts', 'export function price(amount: number): number {\n  return Number(amount);\n}\n');
+  write(root, 'src/db.ts', "export function dbUrl(): string {\n  return process.env.DB_URL ?? '';\n}\n");
+  write(root, 'src/core/fresh.ts', "import { run } from '../cli/run.js';\n\nexport const fresh = run();\n");
+  write(root, 'src/b.ts', "import { a } from './a.js';\n\nexport const b = (): number => (a ? 1 : 0);\n");
+  write(root, 'src/keys.ts', `export const token = '${KEY}';\n`);
+  write(root, 'api/openapi.yaml', SPEC.replace(/ {4}delete:\n(?: {6}.*\n)+/, ''));
+}, 240_000);
+
+afterAll(() => { if (root) removeFixture(root); });
+
+describe('verify_change folds in every diff check (add-verification-feedback-loop)', () => {
+  let r: Receipt;
+  let before: string;
+  beforeAll(async () => {
+    before = snapshot(root);
+    r = await handleVerifyChange({ directory: root }) as unknown as Receipt;
+  }, 120_000);
+
+  it('returns a versioned receipt with every check run', () => {
+    expect(r.error).toBeUndefined();
+    expect(r.schemaVersion).toBe(1);
+    // The fixture has no spec corpus, so spec drift is the one check not assessed, and it says so.
+    expect(r.checksNotRun).toEqual(['check_spec_drift']);
+    if (process.env.VC_DUMP) writeFileSync(process.env.VC_DUMP, JSON.stringify(r, null, 1));
+  });
+
+  it('1.1 a narrowed export is an item with its rule code and its consumer', () => {
+    const item = r.items.find(i => i.check === 'public_surface' && i.subject.includes('price'));
+    expect(item, JSON.stringify(r.items, null, 1)).toBeDefined();
+    expect(item!.severity).toBe('error');
+    expect(item!.subject).toMatch(/exported price \(src\/pricing\.ts\) signature: breaks .*param-type-narrowed/);
+    // The calling function and its line, from the index (src/shop.ts is not in the diff).
+    expect(item!.nextAction).toBe('Used in this repository by src/shop.ts:3 (total); consumers outside it are not assessed.');
+    expect(item!.consumers).toEqual(['src/shop.ts']);
+    // One line for the export: structural_diff's re-signed line for it is not repeated.
+    expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
+  });
+
+  it('1.2 a removed declared operation with an in-repo caller is a contract break', () => {
+    const item = r.items.find(i => i.check === 'service_contract');
+    expect(item?.finding?.code).toBe('contract-breaking');
+    expect(item!.subject).toContain('DELETE /v1/orders/{id}');
+    expect(item!.subject).toContain('src/client.ts:1');
+  });
+
+  it('1.3 a removed env read still set in a Dockerfile is one item with the Dockerfile line', () => {
+    const items = r.items.filter(i => i.check === 'env_declarations');
+    expect(items.map(i => i.subject)).toEqual(['env DATABASE_URL is no longer read, but is still set in Dockerfile:2']);
+  });
+
+  it('2.1 only the architecture violation the diff adds is reported', () => {
+    const arch = r.items.filter(i => i.check === 'architecture');
+    expect(arch.map(i => i.finding?.subject)).toEqual(['src/core/fresh.ts → src/cli/run.ts']);
+    expect(JSON.stringify(r.items)).not.toContain('src/core/old.ts');
+  });
+
+  it('2.2 a pasted key is a secret-added finding with file and line, and the key is in no output', () => {
+    const f = r.findings?.filter(x => x.code === 'secret-added') ?? [];
+    expect(f.map(x => x.subject)).toEqual(['src/keys.ts:1']);
+    expect(f[0].message).toContain('api-key');
+    expect(JSON.stringify(r)).not.toContain(KEY);
+    expect(JSON.stringify(r)).not.toContain(KEY.slice(4, 20));
+  });
+
+  it('2.2 only the new import cycle is reported, a base cycle is not', () => {
+    const cycles = r.findings?.filter(x => x.code === 'cycle-introduced').map(x => x.subject);
+    expect(cycles).toEqual(['src/a.ts → src/b.ts → src/a.ts']);
+  });
+
+  it('3.1 no nextAction is an order', () => {
+    const IMPERATIVE = /^(?:review|confirm|avoid|edit|find|regenerate|send|update|write|run|re-check|recheck|create|correct|add|export|use|fix|keep|restore|remove|check|make|re-enable|record|move|rename|delete|ensure|consider|verify)\b/i;
+    expect(r.items.length).toBeGreaterThan(5);
+    for (const i of r.items) expect(i.nextAction, `${i.check}: ${i.nextAction}`).not.toMatch(IMPERATIVE);
+  });
+
+  it('grades without writing: the working tree is byte-identical', () => {
+    expect(snapshot(root)).toBe(before);
+  });
+});
+
+describe('verify_change staged input (task 3.2)', () => {
+  it('grades a staged-only change, and refuses when the working tree holds more than the index', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'olvcs-')));
+    try {
+      write(dir, 'package.json', JSON.stringify({ name: 's', private: true, type: 'module' }));
+      write(dir, 'src/x.ts', "export function x(): number {\n  return 1;\n}\n");
+      write(dir, 'src/y.ts', "import { x } from './x.js';\n\nexport const y = x();\n");
+      git(dir, 'init', '-q', '-b', 'main');
+      const { openloreInit } = await import('../../../api/init.js');
+      const { openloreAnalyze } = await import('../../../api/analyze.js');
+      const { withLoggerOptions } = await import('../../../utils/logger.js');
+      await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: dir }));
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'base');
+      await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: dir }));
+      // The index is written under .openlore: keep it out of "beyond the index".
+      write(dir, '.git/info/exclude', '.openlore/\n');
+
+      write(dir, 'src/x.ts', "export function x(n: number): number {\n  return n;\n}\n");
+      git(dir, 'add', 'src/x.ts');
+      const staged = await handleVerifyChange({ directory: dir, staged: true }) as unknown as Receipt;
+      expect(staged.error).toBeUndefined();
+      expect(staged.staged).toBe(true);
+      expect(staged.items.some(i => i.subject.includes('x'))).toBe(true);
+
+      write(dir, 'src/y.ts', "import { x } from './x.js';\n\nexport const y = x(2);\n");
+      write(dir, 'notes.txt', 'n\n');
+      const refused = await handleVerifyChange({ directory: dir, staged: true }) as unknown as Receipt;
+      expect(refused.error).toMatch(/^staged: 2 file\(s\) differ from the index \(unstaged or untracked: src\/y\.ts, notes\.txt\)/);
+      expect(refused.items).toBeUndefined();
+    } finally {
+      removeFixture(dir);
+    }
+  }, 240_000);
+});

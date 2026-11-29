@@ -47,6 +47,12 @@ interface SecretPattern {
   pattern: RegExp;
   kind: SecretKind;
   replacement?: string;
+  /**
+   * The match is a credential by its own shape (a provider prefix, a key block, a signed token),
+   * not by the name beside it. Only these are used to find a credential added to source
+   * (`detectSelfIdentifyingSecrets`): a name-based pattern matches `token = this.token` in code.
+   */
+  selfIdentifying?: true;
 }
 
 /** Fixed, deterministic credential patterns, ordered broadest-first to avoid double counting. */
@@ -60,7 +66,7 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
     replacement: '$1$2$MARKER$2',
   },
   { pattern: /Bearer\s+\S{10,}/gi, kind: 'authorization', replacement: 'Bearer $MARKER' },
-  { pattern: /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, kind: 'private-key' },
+  { pattern: /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, kind: 'private-key', selfIdentifying: true },
   { pattern: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s:/]+:[^\s@/]+@[^\s'"`]+/gi, kind: 'connection-string' },
   // Any OTHER scheme carrying `user:pass@` — the enumeration above covers the databases
   // we expected, but the credential is in the same place whatever the scheme is, and
@@ -73,8 +79,8 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
   // member chain (`a.a.a.a…`), i.e. what real source code looks like. Measured 16,620 ms
   // on 100 KB; bounded, 11 ms, with identical matches.
   { pattern: /\b[a-z][a-z0-9+.-]{0,40}:\/\/[^\s:/@]+:[^\s@/]+@[^\s'"`]+/gi, kind: 'connection-string' },
-  { pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, kind: 'jwt' },
-  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, kind: 'cloud-credential' },
+  { pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, kind: 'jwt', selfIdentifying: true },
+  { pattern: /\bAKIA[0-9A-Z]{16}\b/g, kind: 'cloud-credential', selfIdentifying: true },
   {
     pattern: /((?:AWS_SECRET_ACCESS_KEY|aws_secret_access_key|awsSecretAccessKey|secretAccessKey)\s*[=:]\s*)["']?[A-Za-z0-9/+=]{40}["']?/gi,
     kind: 'cloud-credential',
@@ -95,15 +101,43 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
     kind: 'secret-field',
     replacement: '$1$MARKER',
   },
-  { pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})\b/g, kind: 'api-key' },
-  { pattern: /sk-ant-[A-Za-z0-9\-_]{10,}/g, kind: 'api-key' },
-  { pattern: /sk-[A-Za-z0-9\-_]{20,}/g, kind: 'api-key' },
+  { pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})\b/g, kind: 'api-key', selfIdentifying: true },
+  { pattern: /sk-ant-[A-Za-z0-9\-_]{10,}/g, kind: 'api-key', selfIdentifying: true },
+  { pattern: /sk-[A-Za-z0-9\-_]{20,}/g, kind: 'api-key', selfIdentifying: true },
   // Google API keys are self-identifying by prefix, so they can be caught free-standing
   // (e.g. embedded in a URL that has already been reshaped by a proxy).
-  { pattern: /AIza[0-9A-Za-z\-_]{35}/g, kind: 'api-key' },
+  { pattern: /AIza[0-9A-Za-z\-_]{35}/g, kind: 'api-key', selfIdentifying: true },
   // Google-style `?key=...` in a provider URL (e.g. Gemini generateContent).
   { pattern: /([?&]key=)[A-Za-z0-9\-_]{8,}/gi, kind: 'api-key', replacement: '$1$MARKER' },
 ];
+
+/** A credential found in a text by its own shape: where it starts, and its kind. Never its value. */
+export interface DetectedSecret { index: number; kind: SecretKind }
+
+/**
+ * The self-identifying credential patterns of this module (provider-prefixed keys, private-key
+ * blocks, signed tokens, AWS access key ids) found in `text`, in order. A match must start a token
+ * (the character before it is not a letter, digit, `_` or `-`), so `risk-assessment-…` is not an
+ * `sk-` key. Name-based patterns (`password = …`) are never used: in source code they match
+ * variables, not values. Returns positions and kinds only, never the matched text.
+ */
+export function detectSelfIdentifyingSecrets(text: string): DetectedSecret[] {
+  const out: DetectedSecret[] = [];
+  const taken: Array<[number, number]> = [];
+  for (const { pattern, kind, selfIdentifying } of SECRET_VALUE_PATTERNS) {
+    if (!selfIdentifying) continue;
+    for (const m of text.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`))) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      if (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1])) continue;
+      // Broadest pattern first: `sk-ant-…` is one key, not also an `sk-` key.
+      if (taken.some(([a, b]) => start < b && end > a)) continue;
+      taken.push([start, end]);
+      out.push({ index: start, kind });
+    }
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
 
 /** True when an object key name denotes a credential (either naming convention). */
 function isSecretKeyName(key: string): boolean {

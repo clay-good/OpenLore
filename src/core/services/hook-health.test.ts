@@ -125,6 +125,25 @@ describe('readFindingOutcomes (task 7.2)', () => {
     expect(o.fixed + o.decided + o.open + o.notAssessed).toBe(o.total);
   });
 
+  it('counts the findings handed back at stop by outcome: fixed, decided, still open', async () => {
+    const root = fresh();
+    const back = (state?: string) => ({ ...f(state), moment: 'before-stop', handedBackAt: '2026-11-28T10:00:00.000Z' });
+    writeRecord(root, 'one', { [ids[0]]: back('fixed'), [ids[1]]: back('open'), [ids[2]]: back('open'), [ids[3]]: f('open') });
+    const { saveDecisionStore } = await import('../decisions/store.js');
+    await saveDecisionStore(root, {
+      version: '1', sessionId: 's', updatedAt: new Date().toISOString(),
+      decisions: [{ id: 'dec00002', status: 'approved', title: 'Keep the cycle', rationale: `Accepted as f:${ids[2].slice(0, 8)}.`, consequences: '', proposedRequirement: null, affectedDomains: [], affectedFiles: [] } as never],
+    });
+    const o = await readFindingOutcomes(root);
+    expect(o.handedBack).toEqual({ total: 3, fixed: 1, decided: 1, open: 1 });
+    // Not handed back: counted among all findings only.
+    expect(o.total).toBe(4);
+    // No hand-back recorded: no hand-back counts.
+    const plain = fresh();
+    writeRecord(plain, 'one', { [ids[0]]: f('open') });
+    expect((await readFindingOutcomes(plain)).handedBack).toBeUndefined();
+  });
+
   it('a once-per-session notice is not a finding, even when marked fixed', async () => {
     const root = fresh();
     const notice = (state?: string) => ({ ...f(state), code: 'notice', subject: 'slim-digest' });

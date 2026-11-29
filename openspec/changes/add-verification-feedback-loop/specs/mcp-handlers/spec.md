@@ -55,7 +55,8 @@ severity and capped, with the omitted count stated.
 (`certify_public_surface`), contract breaks and parity verdicts (`certify_service_contract`), env
 keys the diff stops reading that an IaC site still sets, new architecture-rule violations,
 `secret-added`, and `cycle-introduced`. Each `nextAction` SHALL state a fact, not an order, and the
-receipt SHALL carry a `schemaVersion` field.
+receipt SHALL carry a `schemaVersion` field. A folded-in check that fails or passes its time limit
+SHALL be a boundary and SHALL be named in `checksNotRun`, never read as "no findings".
 
 #### Scenario: Only a new violation is reported
 
@@ -71,6 +72,19 @@ receipt SHALL carry a `schemaVersion` field.
 - **THEN** a registered advisory `secret-added` finding names the file, line, and pattern class, and
   no output contains the key
 
+#### Scenario: A narrowed export names its consumers
+
+- **GIVEN** a diff that narrows a parameter type of an exported function another file calls
+- **WHEN** `verify_change` runs
+- **THEN** one item names the export, its rule code, and the consumer file, and it ranks above spec
+  drift
+
+#### Scenario: An env key still set is named with its line
+
+- **GIVEN** a diff that stops reading an env var that a Dockerfile still sets
+- **WHEN** `verify_change` runs
+- **THEN** one item names the env var and the Dockerfile line
+
 #### Scenario: Only a new import cycle is reported
 
 - **GIVEN** a base where `a.ts` imports `b.ts`, and a diff that makes `b.ts` import `a.ts`
@@ -78,23 +92,20 @@ receipt SHALL carry a `schemaVersion` field.
 - **THEN** a registered advisory `cycle-introduced` finding names `a.ts` → `b.ts` → `a.ts`, and
   cycles present at the base are not reported
 
-### Requirement: SpeculativePatchIsGradedInMemory
+### Requirement: StagedDiffIsGradedOnlyWhenExact
 
-`verify_change` SHALL accept an optional `patch` (a unified diff over working-tree files), apply it
-in memory, and return the receipt it would return had the edit been written, marked
-`speculative: true` with the patched files. It SHALL NOT write any file or keep the patched graph. A
-hunk that does not apply, a path outside the include patterns, or a patch over the file cap SHALL
-fail with the reason.
+`verify_change` SHALL accept an optional `staged` input. Because every composed check reads the
+working tree, it SHALL grade the staged diff only when the working tree holds nothing beyond the
+index, and SHALL otherwise fail naming the files that differ, returning no items.
 
-#### Scenario: A proposed edit is graded before it is written
+#### Scenario: A staged-only change is graded
 
-- **GIVEN** a patch that removes a function two other functions call
-- **WHEN** `verify_change` runs with that patch
-- **THEN** the receipt names the removed function, is marked `speculative: true`, and the working
-  tree is byte-identical before and after the call
+- **GIVEN** a change that is staged, and no unstaged or untracked file
+- **WHEN** `verify_change` runs with `staged: true`
+- **THEN** the receipt grades that change and is marked `staged: true`
 
-#### Scenario: A patch that does not apply is not graded
+#### Scenario: More than the index is refused
 
-- **GIVEN** a patch whose second hunk does not match the current file
-- **WHEN** `verify_change` runs with that patch
-- **THEN** the verification fails naming the file and the hunk, and returns no items
+- **GIVEN** a staged change, plus an unstaged edit and an untracked file
+- **WHEN** `verify_change` runs with `staged: true`
+- **THEN** it fails naming both files, and returns no items

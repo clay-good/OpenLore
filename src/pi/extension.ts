@@ -1381,10 +1381,11 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'verify_change',
     label: 'openlore verify_change',
-    description: 'Before landing a change, get ONE severity-ranked checklist of what it breaks and what to re-run: each item names its subject, the check that found it, a severity, and the single next action, plus the tests to run. Composes blast_radius and structural_diff; advisory, runs nothing and edits nothing.',
+    description: 'Before landing a change, get ONE severity-ranked checklist of what it breaks and what to re-run: each item names its subject, the check that found it, a severity, and the fact behind it, plus the tests to run. Covers breaking exports, contract breaks, env keys still set, new architecture violations, added credentials, and new import cycles. Advisory, runs nothing and edits nothing.',
     guideline: 'Right before you commit or finish a change, call openlore_verify_change to get a single ordered action list — the breaks to fix and the tests to run — distilled from the diff. With no arguments it uses your uncommitted changes (diff vs HEAD). It is a grader, not an author: act on the list; it runs and edits nothing. Its sibling blast_radius returns the fuller structured briefing.',
     parameters: Type.Object({
       baseRef: Type.Optional(Type.String({ description: 'Git ref to diff the working tree against (e.g. "HEAD", "main"). Optional — defaults to HEAD (uncommitted changes).' })),
+      staged: Type.Optional(Type.Boolean({ description: 'Grade the staged diff. Fails, naming the files, when the working tree has unstaged or untracked changes.' })),
     }),
   },
   {

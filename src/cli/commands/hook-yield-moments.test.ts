@@ -63,18 +63,18 @@ describe('after-compact', () => {
 
 describe('before-stop', () => {
   function mockStop(prefix: string, surface: { file: string; consumers: string[] }, contract?: { changed: string; location: string }): void {
-    vi.doMock('../../core/services/mcp-handlers/verify-change.js', () => ({ handleVerifyChange: async () => ({ items: [], findings: [] }) }));
+    // The real receipt's shape: public-surface names its file by repository path, its consumers and
+    // the service-contract location root-relative.
+    vi.doMock('../../core/services/mcp-handlers/verify-change.js', () => ({ handleVerifyChange: async () => ({ items: [
+      { subject: `exported f (${surface.file}) removed: breaks export-removed`, check: 'public_surface', severity: 'error', nextAction: 'Used in this repository.',
+        finding: { code: 'export-removed', subject: `${surface.file}::f`, discriminator: 'was f()', location: { path: surface.file } }, consumers: surface.consumers },
+      ...(contract ? [{ subject: 'operation GET /items removed', check: 'service_contract', severity: 'error', nextAction: 'Clients may fail.',
+        finding: { code: 'contract-breaking', subject: 'GET /items', discriminator: 'removed', location: { path: contract.location } } }] : []),
+    ], findings: [] }) }));
     vi.doMock('../../core/drift/git-diff.js', async (orig) => ({
       ...(await orig<typeof import('../../core/drift/git-diff.js')>()),
       getRepoPrefix: async () => prefix,
       getChangedFiles: async () => ({ files: [{ path: surface.file }, ...(contract ? [{ path: contract.changed }] : [])] }),
-    }));
-    // The real handler's shape: the location is root-relative (it reads `join(root, file)`).
-    vi.doMock('../../core/services/mcp-handlers/service-contract.js', () => ({
-      handleCertifyServiceContract: async () => ({ findings: contract ? [{ code: 'contract-breaking', severity: 'error', subject: 'GET /items', discriminator: 'removed', message: 'operation GET /items removed', location: { path: contract.location } }] : [] }),
-    }));
-    vi.doMock('../../core/services/mcp-handlers/public-surface.js', () => ({
-      handleCertifyPublicSurface: async () => ({ breaking: [{ class: 'breaking', name: 'f', file: surface.file, changeKind: 'removed', ruleCodes: ['export-removed'], consumers: surface.consumers.map(file => ({ file })) }] }),
     }));
     vi.doMock('../../core/services/test-run-ledger.js', async (orig) => ({
       ...(await orig<typeof import('../../core/services/test-run-ledger.js')>()),
@@ -93,9 +93,10 @@ describe('before-stop', () => {
     mockStop('', { file: 'src/f.ts', consumers: ['src/g.ts'] });
     const root = repo();
     const { runHook } = await import('./hook.js');
-    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { systemMessage: string };
-    expect(out.systemMessage).toContain('Tests that reach them: src/f.test.ts › a');
-    expect(out.systemMessage).toContain('exported f (src/f.ts) removed');
+    // Handed back to the agent: new findings at the first stop.
+    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string };
+    expect(out.reason).toContain('Tests that reach them: src/f.test.ts › a');
+    expect(out.reason).toContain('exported f (src/f.ts) removed');
     const lines = await pushed(root);
     expect(lines).toEqual(expect.arrayContaining([
       expect.objectContaining({ moment: 'before-stop', kind: 'test-runs', tests: ['src/f.test.ts'], files: [] }),
@@ -109,8 +110,8 @@ describe('before-stop', () => {
     mockStop('packages/app/', { file: 'packages/app/src/f.ts', consumers: ['src/g.ts'] }, { changed: 'packages/app/openapi.yaml', location: 'openapi.yaml' });
     const root = repo();
     const { runHook } = await import('./hook.js');
-    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { systemMessage: string };
-    expect(out.systemMessage).toContain('operation GET /items removed');
+    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string };
+    expect(out.reason).toContain('operation GET /items removed');
     const lines = await pushed(root);
     expect(lines.find(l => l.kind === 'public-surface')).toMatchObject({ files: ['src/f.ts', 'src/g.ts'], symbols: [{ name: 'f', file: 'src/f.ts' }] });
     expect(lines.find(l => l.kind === 'service-contract')).toMatchObject({ moment: 'before-stop', files: ['openapi.yaml'] });

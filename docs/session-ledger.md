@@ -85,10 +85,14 @@ What happened to a finding the hooks showed, as `openlore status` counts it:
 
 | State | Rule |
 |-------|------|
-| `fixed` | after an agent edit to its file, the same check ran to completion on that file and did not report it |
+| `fixed` | after an agent edit to its file, the same check ran to completion on that file and did not report it; or, for a finding handed back at stop, a later stop's receipt ran its check to completion, was not cut by its cap, and did not report it |
 | `decided` | a decision's title, rationale, or consequences cites its id (`f:1a2b3c4d`); joined when `openlore status` runs |
 | `open` | the session's stop receipt still reported it |
 | `not assessed` | none of the above: the check did not run again |
+
+A finding the before-stop hook handed back to the agent records when (`handedBackAt`).
+`openlore status` also counts those alone, as fixed, decided, or still open (`hookOutcomes.handedBack`
+in `--json`), so you can see whether a hand-back was acted on.
 
 Limits: without a harness `session_id` nothing is recorded per session. A check that failed or timed
 out proves nothing, so the finding stays not assessed. A decision that does not cite the id is not
@@ -128,8 +132,8 @@ counted as not followed. A serve is matched through the worktree's lease tokens,
 `recall` from another session in the same worktree (or `openlore orient` in a terminal there)
 counts too. A shell
 command that only names a test path (`git add src/f.test.ts`) counts like one that runs it. The
-`before-stop` receipt is shown to you, not to the agent, so its lines measure what was done after
-you saw it. Only the kinds above are recorded: the prompt briefing's call-neighbour, team-memory,
+`before-stop` lines measure what was done after the stop: a line handed back to the agent, or one
+shown to you. Only the kinds above are recorded: the prompt briefing's call-neighbour, team-memory,
 and spec-domain lines, the stop receipt's other items (`structural_diff`, `blast_radius`, and the
 rest), and the handoff's open-change and in-scope lines are not. A line that names nothing (a notice, the slim
 digest, a disclosure) is not recorded either, and neither is the `subagent-start` briefing: Claude Code

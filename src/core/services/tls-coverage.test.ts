@@ -51,7 +51,7 @@ const EXEMPT: { file: string; line: number; why: string }[] = [
   { file: 'src/api/health.ts', line: 115, why: 'loopback http:// watcher-state probe of an announced daemon' },
   { file: 'src/pi/extension.ts', line: 777, why: 'loopback http:// health probe' },
   { file: 'src/pi/extension.ts', line: 1117, why: 'loopback http:// daemon call' },
-  { file: 'src/pi/extension.ts', line: 2577, why: 'loopback http:// health probe' },
+  { file: 'src/pi/extension.ts', line: 2578, why: 'loopback http:// health probe' },
   {
     file: 'src/pi/extension.ts',
     line: 346,

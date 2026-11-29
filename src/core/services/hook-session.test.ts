@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import {
   HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, LAST_SESSION_FILE, deliveredDir, previousSessionHead, previousSessionMark, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
   armWait, awaitsEdit, markBriefed, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasBriefed, wasShown, writeSession,
+  handBackOutcome, markFixed, markHandedBack, markSettledAtStop, wasHandedBack,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -617,5 +618,56 @@ describe('the previous session\'s last commit (change: add-session-catch-up-brie
     mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
     symlinkSync(elsewhere, join(root, '.openlore', 'session-ledger', 'hook-delivered'));
     expect(previousSessionHead(root, 's2')).toBeUndefined();
+  });
+});
+
+describe('hand-backs at stop (change: add-verification-feedback-loop, task 4.2)', () => {
+  const id = (n: string) => findingIdentity('cycle-introduced', n).identity;
+  const meta = (n: string) => ({ code: 'cycle-introduced', subject: n, check: 'import_cycles', file: 'src/a.ts' });
+
+  it('records the hand-back, and round-trips it through the session file', async () => {
+    const root = fresh();
+    const r = rec([]);
+    markHandedBack(r, id('x'), meta('x'), new Date('2026-11-28T10:00:00Z'));
+    expect(wasHandedBack(r, id('x'))).toBe(true);
+    expect(wasHandedBack(r, id('y'))).toBe(false);
+    expect(r.findings[id('x')]).toMatchObject({ moment: 'before-stop', audiences: ['agent'], state: 'open', handedBackAt: '2026-11-28T10:00:00.000Z' });
+    await writeSession(root, 's1', r);
+    expect(readSession(root, 's1').findings[id('x')].handedBackAt).toBe('2026-11-28T10:00:00.000Z');
+  });
+
+  it('a parallel write without the hand-back does not erase it', async () => {
+    const root = fresh();
+    const a = rec([]);
+    markHandedBack(a, id('x'), meta('x'));
+    await writeSession(root, 's1', a);
+    // Another hook read the record before the hand-back and writes the finding without it.
+    const b = rec([]);
+    markShown(b, id('x'), meta('x'), 'after-tools', 'agent');
+    await writeSession(root, 's1', b);
+    expect(wasHandedBack(readSession(root, 's1'), id('x'))).toBe(true);
+  });
+
+  it('outcomes: fixed once a completed check no longer reports it, decided when a decision cites its id, else open', () => {
+    const r = rec([]);
+    for (const n of ['fixed', 'decided', 'open', 'unsettled']) markHandedBack(r, id(n), { ...meta(n), check: n === 'unsettled' ? 'architecture' : 'import_cycles' });
+    // The stop's receipt still reports `decided` and `open`; `unsettled`'s check did not run.
+    const n = markSettledAtStop(r, new Set(['import_cycles']), new Set([id('decided'), id('open')]));
+    expect(n).toBe(1);
+    const text = `Accepted as f:${id('decided').slice(0, 8)}.`;
+    expect(['fixed', 'decided', 'open', 'unsettled'].map(k => handBackOutcome(id(k), r.findings[id(k)], text))).toEqual(['fixed', 'decided', 'open', 'open']);
+    // A finding never handed back has no hand-back outcome.
+    markShown(r, id('shown'), meta('shown'), 'after-tools', 'agent');
+    expect(handBackOutcome(id('shown'), r.findings[id('shown')], text)).toBeUndefined();
+  });
+
+  it('a fixed finding that comes back is handed back again', () => {
+    const r = rec([]);
+    markHandedBack(r, id('x'), meta('x'));
+    markFixed(r, 'import_cycles', ['src/a.ts'], new Set());
+    expect(wasHandedBack(r, id('x'))).toBe(false);
+    markHandedBack(r, id('x'), meta('x'));
+    expect(r.findings[id('x')].state).toBe('open');
+    expect(wasHandedBack(r, id('x'))).toBe(true);
   });
 });
