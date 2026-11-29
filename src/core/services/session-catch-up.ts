@@ -15,6 +15,7 @@ import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, rea
 import { join } from 'node:path';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { gitPathArgs } from '../../utils/git-args.js';
 import type { SessionMark } from './hook-session.js';
 import { frameServedContent, type ServedContentProvenance } from './served-content.js';
 
@@ -57,7 +58,7 @@ async function gitStatus(root: string, args: string[]): Promise<number | undefin
 
 /** Root-relative paths of a `git diff --name-only --relative` (NUL-separated). */
 async function changedPaths(root: string, args: string[]): Promise<Set<string>> {
-  const out = await git(root, ['diff', '--name-only', '--relative', '-z', '--no-renames', ...args]);
+  const out = await git(root, gitPathArgs('diff', '--name-only', '--relative', '-z', '--no-renames', ...args));
   return new Set(out.split('\0').filter(Boolean));
 }
 

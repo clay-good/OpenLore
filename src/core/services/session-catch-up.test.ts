@@ -97,6 +97,12 @@ describe('renderCatchUp', () => {
     expect(stubs.briefing).toHaveBeenCalledWith(expect.objectContaining({ directory: root, baseRef: base }));
   });
 
+  it('matches a changed file whose path is not ASCII', async () => {
+    commitFile('src/naïve.ts', 'export function hub() {}\n');
+    briefed(base, [{ name: 'hub', file: 'src/naïve.ts', tier: 'hub-change' }]);
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/naïve.ts).');
+  });
+
   it('prints nothing when only ordinary changes happened', async () => {
     commitFile('src/leaf.ts', 'export function leaf() { return 2; }\n');
     briefed(base, [{ name: 'leaf', file: 'src/leaf.ts', tier: 'ordinary-change' }]);
