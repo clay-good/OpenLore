@@ -35,6 +35,9 @@ They intentionally do not move with the current schema.
   `configurationAssistant.reviewMode`, with `openspecPath` set to `docs`.
 - `3.8.0-default.json` captures the unchanged default configuration factory shape for v3.8.0 and
   schema 1.2.0 (the release added test-evidence claims and spec-path fixes, not config behavior).
+- `3.9.0-default.json` captures the unchanged default configuration factory shape for v3.9.0 and
+  schema 1.2.0. `3.9.0-customized.json` captures the `hooks.after-read` key v3.9.0 adds, set to
+  `false` to turn off the first-read briefing.
 
 For each release, add at least one `<package-version>-*.json` fixture before changing the package
 version. Include both a factory-default shape and a realistic customized shape when the release
