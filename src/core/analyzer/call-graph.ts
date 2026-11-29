@@ -2298,6 +2298,16 @@ const NAME_ONLY_SCOPED_FAMILY: ReadonlyMap<string, string> = new Map([
   ['TypeScript', 'js'], ['JavaScript', 'js'], ['Python', 'py'],
 ]);
 
+/**
+ * Whether a resolved callee stays in a dynamic-language caller's family. An import of a directory
+ * that also holds Rust (importing `f` from the `native` crate directory) names the module the binding tool
+ * generates, never the Rust source beside it: only the binding join crosses that boundary.
+ */
+function inCallerFamily(caller: { language: string }, callee: { language: string }): boolean {
+  const family = NAME_ONLY_SCOPED_FAMILY.get(caller.language);
+  return family === undefined || family === NAME_ONLY_SCOPED_FAMILY.get(callee.language);
+}
+
 /** A query match as the FFI collectors read it (native and WASM nodes both satisfy it). */
 interface FfiMatch { captures: Array<{ name: string; node: { type: string; text: string; startPosition: { row: number }; namedChildren: Array<{ type: string; text: string }> } }> }
 
@@ -6496,7 +6506,7 @@ export class CallGraphBuilder {
         const ctors = trie.findByQualifiedName(raw.calleeName, 'constructor');
         const sameFile = ctors.filter(n => n.filePath === callerNode.filePath);
         const importedFile = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
-        const imported = importedFile ? ctors.filter(n => matchesImportedTarget(n.filePath, importedFile)) : [];
+        const imported = importedFile ? ctors.filter(n => matchesImportedTarget(n.filePath, importedFile) && inCallerFamily(callerNode, n)) : [];
         if (sameFile.length === 1) { calleeNode = sameFile[0]; confidence = 'same_file'; }
         else if (sameFile.length === 0 && imported.length === 1) { calleeNode = imported[0]; confidence = 'import'; }
         if (!calleeNode) continue;
@@ -6686,7 +6696,7 @@ export class CallGraphBuilder {
               : undefined)
             : undefined;
           const candidates = importedCandidates.filter(n =>
-            matchesImportedTarget(n.filePath, importedFile) &&
+            matchesImportedTarget(n.filePath, importedFile) && inCallerFamily(callerNode, n) &&
             (!goPackage || callImportMap.get(n.filePath)?.get(PACKAGE_SCOPE_NAME) === goPackage) &&
             // Go's package-scope binding is only for siblings. Same-file calls must continue to
             // the established `same_file` tier below.
@@ -6715,7 +6725,7 @@ export class CallGraphBuilder {
         if (inits.length > 0) {
           const sameFile = inits.filter(n => n.filePath === callerNode.filePath);
           const importedFile = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
-          const imported = importedFile ? inits.filter(n => matchesImportedTarget(n.filePath, importedFile)) : [];
+          const imported = importedFile ? inits.filter(n => matchesImportedTarget(n.filePath, importedFile) && inCallerFamily(callerNode, n)) : [];
           if (sameFile.length === 1) { calleeNode = sameFile[0]; confidence = 'same_file'; }
           else if (sameFile.length === 0 && imported.length === 1) { calleeNode = imported[0]; confidence = 'import'; }
           // An absolute in-project import records no binding (see buildBaseImportMap), which is
@@ -6746,7 +6756,7 @@ export class CallGraphBuilder {
         // name alone: crossing a language takes a binding, which the cross-language join decides
         // with import evidence (change: add-ffi-boundary-edges). Binding it here would guess.
         const candidates = trie.findBySimpleName(raw.calleeName)
-          .filter(c => !NAME_ONLY_SCOPED_FAMILY.has(callerNode.language) || NAME_ONLY_SCOPED_FAMILY.get(callerNode.language) === NAME_ONLY_SCOPED_FAMILY.get(c.language));
+          .filter(c => inCallerFamily(callerNode, c));
         if (candidates.length === 0) {
           // A synthesized super(...) edge whose parent class is not in the
           // analyzed code (e.g. `extends RuntimeException`) is dropped rather
@@ -6835,28 +6845,35 @@ export class CallGraphBuilder {
           ...ffiByFile.entries(),
         ]);
         // Names each caller file imports under their own name (`import { f }`, `from m import f`).
-        const ownNamesByFile = new Map<string, Set<string>>();
-        const ownNames = (file: string): Set<string> => {
-          let own = ownNamesByFile.get(file);
-          if (own) return own;
-          own = new Set<string>();
+        // A name more than one import binds (`from numpy import add` in one function, `from native
+        // import add` in another) is never evidence: the import map keeps one of them.
+        const ownNamesByFile = new Map<string, { own: Set<string>; bound: Map<string, number> }>();
+        const ownNames = (file: string): { own: Set<string>; bound: Map<string, number> } => {
+          let r = ownNamesByFile.get(file);
+          if (r) return r;
+          r = { own: new Set<string>(), bound: new Map<string, number>() };
           const content = fileContents.get(file);
           if (content !== undefined) {
             const py = /\.pyi?$/.test(file);
             if (py || /\.[cm]?[jt]sx?$/.test(file)) {
               for (const imp of py ? parsePythonImports(content) : parseJSImports(content)) {
                 const sources = new Set(imp.importedSourceNames ?? []);
-                for (const n of imp.importedNames) if (sources.has(n)) own.add(n);
+                for (const n of imp.importedNames) {
+                  r.bound.set(n, (r.bound.get(n) ?? 0) + 1);
+                  if (sources.has(n)) r.own.add(n);
+                }
               }
             }
           }
-          ownNamesByFile.set(file, own);
-          return own;
+          ownNamesByFile.set(file, r);
+          return r;
         };
         const importOf = (callerFile: string, name: string, form: 'named' | 'namespace'): FfiImportEvidence | undefined => {
           const fileImports = callImportMap.get(callerFile);
           if (!fileImports) return undefined;
-          const own = ownNames(callerFile).has(name);
+          const names = ownNames(callerFile);
+          if ((names.bound.get(name) ?? 0) > 1) return undefined;
+          const own = names.own.has(name);
           if (form === 'named' && (!own || reExportedNames.has(`${callerFile}\0${name}`))) return undefined;
           if (form === 'namespace' && own) return undefined;
           const path = fileImports.get(name);

@@ -122,6 +122,35 @@ describe('find_dead_code across a binding', () => {
   });
 });
 
+describe('analyze_impact across a binding (review round 4)', () => {
+  it('a bound seed makes the upstream count a lower bound, as a declared crossing', async () => {
+    const { EdgeStore } = await import('../edge-store.js');
+    const { writeEdgesToSQLite } = await import('../../analyzer/artifact-generator.js');
+    const { handleAnalyzeImpact } = await import('./graph.js');
+    const serve = async (withSidecar: boolean) => {
+      await index([LIB, APP], !withSidecar);
+      const r = await new CallGraphBuilder().build([LIB, APP]);
+      const db = EdgeStore.dbPath(join(root, '.openlore', 'analysis'));
+      await rm(db, { force: true });
+      await writeEdgesToSQLite(serializeCallGraph(r), db, root);
+      const edgeStore = EdgeStore.open(db);
+      vi.mocked(readCachedContext).mockResolvedValue({ callGraph: serializeCallGraph(r), edgeStore } as never);
+      try {
+        return await handleAnalyzeImpact(root, 'exported_only', 2) as { confidenceBoundary: { complete: boolean; knownUnknowable?: Array<{ kind: string; detail: string }> } };
+      } finally {
+        edgeStore.close();
+      }
+    };
+    const withIndex = await serve(true);
+    expect(withIndex.confidenceBoundary.complete).toBe(false);
+    expect(withIndex.confidenceBoundary.knownUnknowable?.find(k => k.kind === 'ffi-boundary')?.detail)
+      .toContain('symbol(s) in this impact set are cross-language bindings ("exported_only" (ffi-napi))');
+    // Without the binding index there is no such crossing: the index is what adds it.
+    const without = await serve(false);
+    expect(without.confidenceBoundary.knownUnknowable?.some(k => k.kind === 'ffi-boundary') ?? false).toBe(false);
+  });
+});
+
 describe('the crossing a change carries', () => {
   it('names the changed bound symbols and the computed-name sites that may reach exported ones', async () => {
     const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\n' };

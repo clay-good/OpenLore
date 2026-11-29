@@ -103,6 +103,7 @@ export function ffiCrossingForSet(
   noun = 'changed symbol(s)',
 ): KnownUnknowableCrossing | undefined {
   if (!index) return undefined;
+  symbols = [...new Map(symbols.map(s => [s.id, s])).values()];
   const bound = symbols.filter(s => index.boundById.has(s.id));
   const reachable = index.unresolved.length ? symbols.filter(s => !index.boundById.has(s.id) && abiReachable(index, s)) : [];
   if (!bound.length && !reachable.length) return undefined;

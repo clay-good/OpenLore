@@ -356,6 +356,10 @@ export async function runShardScopedAnalysis(args: {
       // with no binding file predates it: then nothing joins, so no partial set binds an ambiguous name.
       const { loadFfiSidecar, saveFfiSidecar } = await import('./ffi-sidecar.js');
       const ffiSidecar = await loadFfiSidecar(outputPath);
+      // The facts as indexed, for the before/after comparison; a selected file that is gone (deleted,
+      // or moved out of the shard) has no binding any more, so no build may join to it.
+      const ffiBefore = new Map(ffiSidecar.facts);
+      for (const file of selectedFileSet) if (!currentSelectedFiles.has(file)) ffiSidecar.facts.delete(file);
       const ffiOptions = { ffiFacts: ffiSidecar.facts, ffiJoin: ffiSidecar.present };
       const seedNodes = oldNodes.filter(node => !selectedOldIds.has(node.id));
       const first = await graphInput(rootPath, [...currentSelectedFiles]);
@@ -371,7 +375,7 @@ export async function runShardScopedAnalysis(args: {
         name => oldNameCounts.get(name) !== newNameCounts.get(name),
       ));
       // A bound name the selected files declare differently now: its callers outside them re-resolve.
-      const boundBefore = new Set([...ffiSidecar.facts].filter(([file]) => selectedFileSet.has(file)).flatMap(([, f]) => f.bindings.map(b => b.boundName)));
+      const boundBefore = new Set([...ffiBefore].filter(([file]) => selectedFileSet.has(file)).flatMap(([, f]) => f.bindings.map(b => b.boundName)));
       const boundAfter = new Set([...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings.map(b => b.boundName)));
       for (const name of [...boundBefore, ...boundAfter]) if (boundBefore.has(name) !== boundAfter.has(name)) changedNames.add(name);
       // Any other change to what a selected file feeds the join (a renamed class or `#[pymodule]`, a
@@ -381,11 +385,11 @@ export async function runShardScopedAnalysis(args: {
       {
         const { ffiJoinSignature, isGeneratedDeclarationFile, crateOf } = await import('./ffi-bindings.js');
         const changedCrates = new Set<string>();
-        for (const file of new Set([...selectedFileSet].filter(f => ffiSidecar.facts.has(f) || firstGraph.ffiByFile?.has(f)))) {
-          if (ffiJoinSignature(ffiSidecar.facts.get(file)) !== ffiJoinSignature(firstGraph.ffiByFile?.get(file))) changedCrates.add(crateOf(file));
+        for (const file of new Set([...selectedFileSet].filter(f => ffiBefore.has(f) || firstGraph.ffiByFile?.has(f)))) {
+          if (ffiJoinSignature(ffiBefore.get(file)) !== ffiJoinSignature(firstGraph.ffiByFile?.get(file))) changedCrates.add(crateOf(file));
         }
         if (changedCrates.size) {
-          const all = [...ffiSidecar.facts.values(), ...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings)
+          const all = [...ffiBefore.values(), ...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings)
             .filter(b => changedCrates.has(b.crate) && !b.moduleEntry);
           for (const b of all) {
             changedNames.add(b.boundName);

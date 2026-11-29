@@ -390,10 +390,16 @@ function inCrateOf(file: string, crate: string): string | undefined {
   return crate === '' ? v : v === crate ? '' : v.startsWith(`${crate}/`) ? v.slice(crate.length + 1) : undefined;
 }
 
-/** Whether `file` is a type file a binding tool generates for `crate` (napi-rs `index.d.ts`, wasm-pack `pkg/*.d.ts`). */
-export function isGeneratedDeclarationFile(file: string, crate: string): boolean {
+/**
+ * Whether `file` is a type file a binding tool generates for `crate`: napi-rs `index.d.ts`,
+ * wasm-pack `pkg/*.d.ts`. With `kind`, only that tool's file; without, either.
+ */
+export function isGeneratedDeclarationFile(file: string, crate: string, kind?: FfiBindingKind): boolean {
   const rel = inCrateOf(file, crate);
-  return rel !== undefined && (rel === 'index.d.ts' || (rel.startsWith('pkg/') && rel.endsWith('.d.ts')));
+  if (rel === undefined) return false;
+  const napi = rel === 'index.d.ts';
+  const wasm = rel.startsWith('pkg/') && rel.endsWith('.d.ts');
+  return kind === 'napi' ? napi : kind === 'wasm-bindgen' ? wasm : napi || wasm;
 }
 
 /**
@@ -415,7 +421,7 @@ export function ffiJoinSignature(facts: FileFfiFacts | undefined): string {
  */
 function generatedDeclarationOf(node: FfiJoinNode, b: FfiBindingFact): boolean {
   if ((b.kind !== 'napi' && b.kind !== 'wasm-bindgen') || node.isExternal || !node.filePath) return false;
-  if (!isGeneratedDeclarationFile(node.filePath, b.crate)) return false;
+  if (!isGeneratedDeclarationFile(node.filePath, b.crate, b.kind)) return false;
   const name = node.name.includes('.') ? node.name.slice(node.name.lastIndexOf('.') + 1) : node.name;
   if (name !== b.boundName) return false;
   return b.member ? node.className === b.className : !node.className;

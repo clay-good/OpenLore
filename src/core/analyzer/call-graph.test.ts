@@ -2563,6 +2563,27 @@ describe('a binding joins only a call that names it as itself (change: add-ffi-b
       .toEqual(['app.py::run>py/src/lib.rs::reset']);
   });
 
+  it('a name the file imports more than once is no evidence (review round 4)', async () => {
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'def go():\n    from numpy import add\n    return add(1, 2)\n\ndef h():\n    from native import add\n    return add(2)\n' }])).toEqual([]);
+    expect(await ffi([RUST, { path: 'src/app.js', language: 'JavaScript', content: "function a() { const { addNumbers } = require('mathlib'); return addNumbers(); }\nfunction b() { const { addNumbers } = require('../native'); return addNumbers(); }\nmodule.exports = { a, b };\n" }])).toEqual([]);
+  });
+
+  it('a .d.ts counts only for the tool that generates it (review round 4)', async () => {
+    const WASM = { path: 'native/src/lib.rs', language: 'Rust', content: '#[wasm_bindgen(js_name = "addNumbers")]\npub fn add_numbers(a: i32) -> i32 { a }\n' };
+    const DTS = { path: 'native/index.d.ts', language: 'TypeScript', content: 'export declare function addNumbers(a: number): number\n' };
+    const APP = { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from '../native/index';\nexport function run() { return addNumbers(1); }\n" };
+    expect(await ffi([WASM, DTS, APP])).toEqual([]);
+    expect(await ffi([WASM, { ...DTS, path: 'native/pkg/native.d.ts' }, { ...APP, content: APP.content.replace('../native/index', '../native/pkg/native') }]))
+      .toEqual(['src/app.ts::run>native/src/lib.rs::add_numbers']);
+  });
+
+  it('an import of the crate directory never resolves into the Rust source beside it (review round 4)', async () => {
+    const LIB = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi(js_name = "compute")]\npub fn compute_impl() -> i32 { 1 }\npub fn compute() -> i32 { 2 }\n' };
+    const r = await new CallGraphBuilder().build([LIB, { path: 'src/app.ts', language: 'TypeScript', content: "import { compute } from '../native';\nexport function go() { return compute(); }\n" }]);
+    expect(r.edges.filter(e => e.callerId === 'src/app.ts::go' && !e.calleeId.startsWith('external::')).map(e => `${e.calleeId}:${e.synthesizedBy ?? e.confidence}`))
+      .toEqual(['native/src/lib.rs::compute_impl:ffi-napi']);
+  });
+
   it('a call bound to the generated .d.ts by name alone does not join', async () => {
     const DTS = { path: 'native/index.d.ts', language: 'TypeScript', content: 'export declare function addNumbers(a: number): number\n' };
     expect(await ffi([RUST, DTS, { path: 'src/app.ts', language: 'TypeScript', content: 'export function run() { return addNumbers(1); }\n' }])).toEqual([]);
