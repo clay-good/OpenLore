@@ -38,12 +38,13 @@ describe('watcher log-template lane', () => {
 
     // A save of the same text does not rewrite the index. Any edit does: the entry is bound to the
     // file's hash, so even a comment changes it.
+    // bigint: a number loses an NTFS file id's low bits, so two new files could compare equal.
     const { statSync } = await import('node:fs');
-    const before = statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino;
+    const before = statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES), { bigint: true }).ino;
     await splice(watcher, [{ rel: 'src/b.ts', content: B }]);
-    expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino, 'unchanged entry: no atomic rewrite').toBe(before);
+    expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES), { bigint: true }).ino, 'unchanged entry: no atomic rewrite').toBe(before);
     await splice(watcher, [{ rel: 'src/b.ts', content: B + '\n// a comment\n' }]);
-    expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES)).ino, 'changed entry: rewritten').not.toBe(before);
+    expect(statSync(join(outputPath, ARTIFACT_LOG_TEMPLATES), { bigint: true }).ino, 'changed entry: rewritten').not.toBe(before);
 
     await splice(watcher, [], ['src/a.ts']);
     expect(read(outputPath).files.map(f => f.file)).toEqual(['src/b.ts']);
