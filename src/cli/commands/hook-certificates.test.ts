@@ -1,7 +1,8 @@
 /**
  * The before-stop certificates (change: reframe-governance-as-agent-evidence, group 3): each source
  * starts only when the session diff can give it something to find, adds at most 3 items, and adds
- * nothing when it errors or passes its limit.
+ * nothing when it errors or passes its limit. The public-surface and service-contract verdicts moved
+ * into the verify_change receipt (change: add-verification-feedback-loop).
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,7 @@ vi.mock('../../core/services/mcp-handlers/service-contract.js', () => ({ handleC
 vi.mock('../../core/services/mcp-handlers/impact-certificate.js', () => ({ handleChangeImpactCertificate: h.impact }));
 
 import { runHook, certificateSlice } from './hook.js';
+import { readSession } from '../../core/services/hook-session.js';
 
 const dirs: string[] = [];
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
@@ -39,18 +41,18 @@ function repo(files: Record<string, string>): string {
   execFileSync('git', ['commit', '-qm', 'init'], { cwd: root, env: GIT_ENV });
   return root;
 }
+/** What the stop said: the hand-back reason to the agent, or the user's line. */
 const stop = async (root: string): Promise<string> => {
   const out = (await runHook('before-stop', JSON.stringify({ session_id: 's1', cwd: root }))).stdout;
-  return out ? (JSON.parse(out) as { systemMessage?: string }).systemMessage ?? '' : '';
+  if (!out) return '';
+  const o = JSON.parse(out) as { reason?: string; systemMessage?: string };
+  return o.reason ?? o.systemMessage ?? '';
 };
 /** The fields every `.openlore/config.json` needs to validate (what `openlore init` writes). */
 const BASE_CONFIG = {
   version: '1.2.0', projectType: 'nodejs', openspecPath: './openspec',
   analysis: { maxFiles: 1000, includePatterns: [], excludePatterns: [] },
   generation: { model: 'x', domains: 'auto' }, createdAt: '2026-11-15T00:00:00.000Z', lastRun: null,
-};
-const REMOVED = {
-  breaking: [{ class: 'breaking', name: 'helper', file: 'src/a.ts', changeKind: 'removed', ruleCodes: ['export-removed'], consumers: [{ file: 'src/b.ts' }] }],
 };
 
 beforeEach(() => {
@@ -75,45 +77,27 @@ describe('certificateSlice', () => {
 });
 
 describe('before-stop certificates', () => {
-  it('public surface: a removed export with one consumer is one line; a Markdown-only diff never calls it', async () => {
-    const root = repo({ 'src/a.ts': 'export function helper() {}\n', 'src/b.ts': "import { helper } from './a';\nhelper();\n" });
-    write(root, 'README.md', '# changed\n');
-    expect(await stop(root)).toBe('');
-    expect(h.surface).not.toHaveBeenCalled();
-
+  it('public surface and service contract are verify_change items: the hook never runs them itself', async () => {
+    const root = repo({ 'src/a.ts': 'export function helper() {}\n', 'openapi.yaml': 'openapi: 3.0.0\n' });
     write(root, 'src/a.ts', 'function helper() {}\n');
-    h.surface.mockResolvedValue(REMOVED);
-    const text = await stop(root);
-    expect(h.surface).toHaveBeenCalledWith(expect.objectContaining({ directory: root }));
-    expect(text).toContain('exported helper (src/a.ts) removed: breaks export-removed; used by src/b.ts');
-    expect(text.match(/exported helper/g)).toHaveLength(1);
-  });
-
-  it('public surface: a symbol verify_change already names as removed is not said twice', async () => {
-    const root = repo({ 'src/a.ts': 'export function helper() {}\n' });
-    write(root, 'src/a.ts', '\n');
-    h.verify = { items: [{ subject: 'removed helper (src/a.ts)', check: 'structural_diff', severity: 'error', nextAction: 'A function was removed; confirm no caller still references it.' }], findings: [] };
-    h.surface.mockResolvedValue(REMOVED);
-    const text = await stop(root);
-    expect(text).toContain('removed helper (src/a.ts)');
-    expect(text).not.toContain('exported helper');
-  });
-
-  it('service contract: called for a changed spec file only, and emits only contract-breaking findings', async () => {
-    const root = repo({ 'openapi.yaml': 'openapi: 3.0.0\n', 'src/a.ts': 'export const a = 1;\n' });
-    write(root, 'src/a.ts', 'export const a = 2;\n');
-    await stop(root);
-    expect(h.contract).not.toHaveBeenCalled();
-
     write(root, 'openapi.yaml', 'openapi: 3.0.1\n');
-    h.contract.mockResolvedValue({ findings: [
-      { code: 'contract-breaking', severity: 'error', subject: 'GET /users', discriminator: 'operation-removed', message: 'operation removed (operation-removed, breaking); called from src/api.ts:3.', location: { path: 'openapi.yaml' } },
-      { code: 'contract-declared-unimplemented', severity: 'warning', subject: 'GET /x', message: 'declared, not implemented' },
-    ] });
+    h.verify = { items: [
+      { subject: 'exported helper (src/a.ts) removed: breaks export-removed', check: 'public_surface', severity: 'error', nextAction: 'Used in this repository by src/b.ts; consumers outside it are not assessed.',
+        finding: { code: 'export-removed', subject: 'src/a.ts::helper', discriminator: 'was helper()', location: { path: 'src/a.ts' } }, consumers: ['src/b.ts'] },
+      { subject: 'operation removed (operation-removed, breaking); called from src/api.ts:3.', check: 'service_contract', severity: 'error', nextAction: 'Clients written for the base schema may fail.',
+        finding: { code: 'contract-breaking', subject: 'GET /users', discriminator: 'operation-removed', location: { path: 'openapi.yaml', line: 4 } } },
+    ], findings: [] };
     const text = await stop(root);
-    expect(h.contract).toHaveBeenCalled();
-    expect(text).toContain('GET /users: operation removed (operation-removed, breaking); called from src/api.ts:3.');
-    expect(text).not.toContain('declared, not implemented');
+    expect(h.surface).not.toHaveBeenCalled();
+    expect(h.contract).not.toHaveBeenCalled();
+    expect(text).toMatch(/exported helper \(src\/a\.ts\) removed: breaks export-removed.*used in this repository by src\/b\.ts/i);
+    expect(text).toMatch(/operation removed .*action: raise/);
+    // Recorded for evidence yield: the export's file and its consumer; the contract's file.
+    const pushed = Object.values(readSession(root, 's1').pushed ?? {});
+    expect(pushed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'public-surface', files: ['src/a.ts', 'src/b.ts'], symbols: [{ name: 'helper', file: 'src/a.ts' }] }),
+      expect.objectContaining({ kind: 'service-contract', files: ['openapi.yaml'] }),
+    ]));
   });
 
   it('impact certificate: called only with declared surfaces, never persisting, and names the opened path', async () => {

@@ -401,6 +401,20 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'A symbol the diff changed has tests in a recognized framework, and none of them asserts on its output: they only call it or reach it. Never raised when a related test\'s assertions were not recognized.',
     remediation: '{subject} has no test that asserts on its output; write the assertion, or record why not.',
   },
+  // ── diff-scoped structure checks (change: add-verification-feedback-loop) ──
+  // Returned by verify_change (so on the before-stop receipt); `openlore enforce` does not collect them.
+  'secret-added': {
+    defaultClass: 'advisory',
+    source: 'diff-structure',
+    description: 'A line the diff adds matches a self-identifying credential pattern of OpenLore\'s secret redaction (a provider-prefixed API key, a private-key block, a signed JWT, an AWS access key id). The finding names the file, line, and pattern kind, never the value. Test files are not scanned. A safety net, not a secret scanner: it misses what these patterns miss.',
+    remediation: 'A credential pattern was added at {subject}; remove it from the source and rotate it if it is real.',
+  },
+  'cycle-introduced': {
+    defaultClass: 'advisory',
+    source: 'diff-structure',
+    description: 'The diff adds a runtime import edge that closes an import cycle: the cycle holds an edge the base did not have, so it did not exist at the base. Type-only imports close no cycle. A cycle already at the base is never reported.',
+    remediation: 'Import cycle {subject} is new in this diff; break one of its edges.',
+  },
   // ── check weakening (add-check-weakening-findings) ──
   // Returned by structural_diff and verify_change, listed by `openlore review`; `openlore enforce` does not collect them.
   'test-removed': {

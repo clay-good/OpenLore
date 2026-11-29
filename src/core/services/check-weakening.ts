@@ -72,6 +72,12 @@ export interface CheckWeakeningResult {
   findings: CheckWeakeningFinding[];
   notAssessed: NotAssessed[];
   boundaries: string[];
+  /**
+   * What this run did not fully assess (a cap, a git failure, the changed symbols not computed),
+   * so a missing finding is not proof of none (change: add-verification-feedback-loop). Absent when
+   * the run was complete.
+   */
+  incomplete?: string[];
 }
 
 /** One changed file: its text at the baseline and in the new state (`null` when absent there). */
@@ -1026,7 +1032,7 @@ export async function detectWeakeningShapes(
   files: readonly WeakeningFile[],
   reach: ReachIndex | undefined,
   changedIds: ReadonlySet<string> | undefined,
-): Promise<{ findings: CheckWeakeningFinding[]; notAssessed: NotAssessed[]; boundaries: string[] }> {
+): Promise<{ findings: CheckWeakeningFinding[]; notAssessed: NotAssessed[]; boundaries: string[]; capped: number }> {
   const findings: CheckWeakeningFinding[] = [];
   const notAssessed: NotAssessed[] = [];
   const boundaries: string[] = [];
@@ -1183,7 +1189,7 @@ export async function detectWeakeningShapes(
   if (noReach.length && reach) {
     boundaries.push(`Test findings in ${noReach.slice(0, 5).map(emittedText).join(', ')}${noReach.length > 5 ? ', …' : ''} name no production symbol: the index records none that ${noReach.length > 1 ? 'these test files reach' : 'this test file reaches'}.`);
   }
-  return { findings, notAssessed, boundaries };
+  return { findings, notAssessed, boundaries, capped };
 }
 
 function testShapes(
@@ -1467,6 +1473,7 @@ export async function checkWeakening(input: {
   files?: readonly string[];
 }): Promise<CheckWeakeningResult> {
   const boundaries: string[] = [];
+  const incomplete: string[] = [];
   const baseline = await resolveWeakeningBaseline(input.root, input.baseRef, input.headRef);
   if (baseline.note) boundaries.push(baseline.note);
   const entries: Array<{ path: string; oldPath?: string; status: ChangedFile['status'] }> = [];
@@ -1494,7 +1501,7 @@ export async function checkWeakening(input: {
     relevant = inScope
       .filter(e => checkConfigKind(e.path) || detectLanguage(e.path) !== 'unknown')
       .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    if (relevant.length > MAX_FILES) boundaries.push(`Check weakening read the first ${MAX_FILES} of ${relevant.length} changed files.`);
+    if (relevant.length > MAX_FILES) { boundaries.push(`Check weakening read the first ${MAX_FILES} of ${relevant.length} changed files.`); incomplete.push('file cap'); }
     const read = [...relevant.slice(0, MAX_FILES), ...(policy ? [policy] : [])];
     const wanted: Array<{ ref: string; path: string }> = [];
     for (const e of read) {
@@ -1556,7 +1563,7 @@ export async function checkWeakening(input: {
     }
   } catch (err) {
     return { baseline: { ref: baseline.ref, commit: baseline.commit }, findings: [], notAssessed: [],
-      boundaries: [...boundaries, `Check weakening was not assessed: git failed (${emittedText(err instanceof Error ? err.message : String(err))}).`] };
+      boundaries: [...boundaries, `Check weakening was not assessed: git failed (${emittedText(err instanceof Error ? err.message : String(err))}).`], incomplete: [...incomplete, 'git failed'] };
   }
 
   // Production symbols this change modifies, at symbol granularity where the index allows.
@@ -1572,6 +1579,7 @@ export async function checkWeakening(input: {
       changedIds = new Set(narrowed.seeds.filter(s => !narrowed.unchangedSeedIds?.has(s.id)).map(s => s.id));
     } catch {
       boundaries.push('The changed production symbols could not be computed, so expected-value-changed was not assessed.');
+      incomplete.push('changed symbols not computed');
     }
   } else {
     boundaries.push('No index is available, so test findings do not name the symbols they reach and expected-value-changed was not assessed.');
@@ -1581,10 +1589,12 @@ export async function checkWeakening(input: {
   if (detected.findings.some(f => f.reaches)) {
     boundaries.push('A test\'s reach is read from the index per test file (its tested_by edges and their call closure), not per test case, and reflects the last analysis.');
   }
+  if (detected.capped) incomplete.push('per-file finding cap');
   return {
     baseline: { ref: baseline.ref, commit: baseline.commit },
     findings: [...extra, ...detected.findings],
     notAssessed: detected.notAssessed,
     boundaries: [...boundaries, ...detected.boundaries],
+    ...(incomplete.length ? { incomplete } : {}),
   };
 }

@@ -644,9 +644,13 @@ async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCa
   };
 }
 
-async function changedSourceFiles(absDir: string, base: string): Promise<{ files: Array<{ path: string; oldPath?: string; status: string }>; unassessedCodeFiles: number }> {
-  const { getChangedFiles } = await import('../../drift/git-diff.js');
+async function changedSourceFiles(absDir: string, base: string): Promise<{ files: Array<{ path: string; oldPath?: string; status: string; headPath: string }>; unassessedCodeFiles: number; prefix: string }> {
+  const { getChangedFiles, getRepoPrefix } = await import('../../drift/git-diff.js');
   const diff = await getChangedFiles({ rootPath: absDir, baseRef: base, includeUnstaged: true });
+  // Diff paths are the repository's; below a monorepo root the working-tree file is read without
+  // the root's prefix (read with it, it is not found and every export reads as removed).
+  const prefix = (await getRepoPrefix(absDir).catch(() => null)) ?? '';
+  const underRoot = (p: string) => (prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   // A test file is not part of the public API surface — exclude it (it also tends to embed
   // `export …` strings in fixtures that would otherwise read as phantom contract symbols).
   const eligible = (p: string): boolean => SOURCE_RE.test(p) && !isTestFile(p);
@@ -656,16 +660,16 @@ async function changedSourceFiles(absDir: string, base: string): Promise<{ files
   for (const f of diff.files) { noteUnassessed(f.path); if (f.oldPath) noteUnassessed(f.oldPath); }
   const out = diff.files
     .filter((f) => eligible(f.path))
-    .map((f) => ({ path: f.path, status: f.status as string, ...(f.oldPath ? { oldPath: f.oldPath } : {}) }));
+    .map((f) => ({ path: f.path, status: f.status as string, headPath: underRoot(f.path), ...(f.oldPath ? { oldPath: f.oldPath } : {}) }));
   const seen = new Set(out.map((c) => c.path));
   try {
     const { stdout } = await execFileAsync('git', gitPathArgs('ls-files', '--others', '--exclude-standard'), { cwd: absDir, maxBuffer: 16 * 1024 * 1024 });
     for (const path of stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
-      if (eligible(path) && !seen.has(path)) { seen.add(path); out.push({ path, status: 'added' }); }
+      if (eligible(path) && !seen.has(path)) { seen.add(path); out.push({ path, status: 'added', headPath: path }); }
       noteUnassessed(path);
     }
   } catch { /* best-effort */ }
-  return { files: out, unassessedCodeFiles: unassessed.size };
+  return { files: out, unassessedCodeFiles: unassessed.size, prefix };
 }
 
 async function diffSurface(
@@ -687,7 +691,7 @@ async function diffSurface(
   const resolvedBase = base.resolved;
   const oldRef = await mergeBase(absDir, resolvedBase);
 
-  const { files: changed, unassessedCodeFiles } = await changedSourceFiles(absDir, resolvedBase);
+  const { files: changed, unassessedCodeFiles, prefix: rootPrefix } = await changedSourceFiles(absDir, resolvedBase);
   // Read base + head content for every changed file.
   const baseFiles: Array<{ path: string; content: string; language: string }> = [];
   const headFiles: Array<{ path: string; content: string; language: string }> = [];
@@ -697,7 +701,7 @@ async function diffSurface(
     // guarantees no escape, and this file's contents reach the caller as signatures).
     const headContent = f.status === 'deleted'
       ? ''
-      : await readFileConfined(absDir, f.path).catch(() => '');
+      : await readFileConfined(absDir, f.headPath).catch(() => '');
     const baseContent = await fileAtRef(absDir, oldRef, f.oldPath ?? f.path);
     if (headContent) headFiles.push({ path: f.path, content: headContent, language: detectLanguage(f.path) });
     if (baseContent) baseFiles.push({ path: f.oldPath ?? f.path, content: baseContent, language: detectLanguage(f.oldPath ?? f.path) });
@@ -708,7 +712,7 @@ async function diffSurface(
   for (const f of changed) if (f.oldPath) headPathOf.set(f.oldPath, f.path);
 
   const importersOf = await loadImporterLookup(absDir);
-  const { extraCrossings, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf);
+  const { extraCrossings, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix);
 
   // Consumer census: in-repo always; indexed sibling repos too under federation scope.
   const fedScope = resolveFederationScope(absDir, federation);
@@ -888,6 +892,11 @@ export async function assembleSurfaceDiff(
   unassessedCodeFiles = 0,
   /** Files importing a symbol, for the consumer census (see {@link resolveConsumers}). */
   importersOf?: ImporterLookup,
+  /**
+   * Where the analyzed root sits in the repository (`packages/app/`). The changes name files by
+   * repository path; the index keys symbols and importers by root path, so the census strips it.
+   */
+  rootPrefix = '',
 ): Promise<{
   overall: ChangeClass;
   summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; breakingConsumed: number; breakingUnconsumedInIndex: number };
@@ -1060,7 +1069,8 @@ export async function assembleSurfaceDiff(
     .filter((c) => c.class === 'breaking')
     .map((c) => {
       // An index built at the base keys the symbol by its OLD path when the defining file was renamed.
-      const files = [...new Set([c.file, oldPathOf.get(c.file) ?? c.file, ...(c.rename ? [c.rename.file] : [])])];
+      const underRoot = (f: string) => (rootPrefix && f.startsWith(rootPrefix) ? f.slice(rootPrefix.length) : f);
+      const files = [...new Set([c.file, oldPathOf.get(c.file) ?? c.file, ...(c.rename ? [c.rename.file] : [])].map(underRoot))];
       // The old name no longer exists at HEAD for a removal or a rename, so an index built after the
       // change keeps its callers only as unresolved calls to that name.
       const gone = c.changeKind === 'removed' || c.changeKind === 'renamed';

@@ -41,7 +41,10 @@ const failedShell = (root: string, command: string) =>
   runHook('after-tools', JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command }, error: 'Exit code 2\nFAIL src/config.test.ts' }));
 const stop = async (root: string) => {
   const out = (await runHook('before-stop', JSON.stringify({ session_id: 's1', cwd: root }), { timeoutMs: 45_000 })).stdout;
-  return out ? (JSON.parse(out) as { systemMessage?: string }).systemMessage ?? '' : '';
+  // What the stop said: the hand-back to the agent (a block reason), or the user's line.
+  if (!out) return '';
+  const o = JSON.parse(out) as { reason?: string; systemMessage?: string };
+  return o.reason ?? o.systemMessage ?? '';
 };
 
 describe('isTestCommand', () => {

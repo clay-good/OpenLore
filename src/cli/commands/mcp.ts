@@ -651,21 +651,21 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'verify_change',
     description:
-      'USE THIS WHEN: you just made a change and want ONE actionable checklist before landing — ' +
-      '"what did I break and what must I re-run?". Flattens the diff-based signals into one ' +
-      'severity-ranked receipt — each item names its subject, the check that produced it, a ' +
-      'severity, and the single next action — plus the tests to run. Composes blast_radius (which ' +
-      'already folds in select_tests and spec/memory/decision drift) and structural_diff ' +
-      '(removed/re-signed functions, new calls into deprecated code); no LLM, no new analysis. ' +
-      'Advisory and grader-not-author: it names what to fix and run, but runs and edits nothing. ' +
-      'Its sibling blast_radius returns the full structured briefing; this is the flattened ' +
-      'next-action list for a propose-verify-correct loop. Run analyze_codebase first.',
+      'USE THIS WHEN: you just made a change and want ONE checklist before landing — "what did I ' +
+      'break and what must I re-run?". One severity-ranked receipt of what the diff adds, each item ' +
+      'with its subject, check, severity, and the fact behind it, plus the tests to run: removed or ' +
+      're-signed functions, breaking exports and their consumers, contract breaks, env keys still ' +
+      'set in infrastructure, new architecture violations, added credentials, new import cycles, ' +
+      'weakened checks, phantom imports, spec drift. Composes blast_radius and structural_diff; no ' +
+      'LLM. Advisory: it runs and edits nothing. Its sibling blast_radius returns the full briefing. ' +
+      'Run analyze_codebase first.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         directory: { type: 'string', description: DIR_DESC },
         baseRef: { type: 'string', description: 'Git ref to diff the working tree against (e.g. "HEAD", "main"). Default HEAD (uncommitted changes).' },
+        staged: { type: 'boolean', description: 'Grade the staged diff. Fails, naming the files, when the working tree has unstaged or untracked changes.' },
       },
     },
   },

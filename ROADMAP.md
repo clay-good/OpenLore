@@ -58,7 +58,7 @@ trusts the answer.
 | 4 | `add-pushed-evidence-yield` (shipped; [archived](openspec/changes/archive/2026-11-28-add-pushed-evidence-yield)) | We see which pushed lines the agent uses, so dead weight is cut | — |
 | 5 | `add-first-touch-file-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-first-touch-file-briefing)) | The first read of a file shows its callers elsewhere, its decisions, and its contracts; its first edit shows its tests | — |
 | 6 | `add-session-catch-up-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-session-catch-up-briefing)) | A new session starts with what changed since the last one, only when it matters | — |
-| 7 | [`add-verification-feedback-loop`](openspec/changes/add-verification-feedback-loop) group 4 and fold-ins | New breaks are handed back to the agent at stop, once, with proof; breaking exports, contract breaks, and still-set env keys join the receipt | — |
+| 7 | `add-verification-feedback-loop` (shipped; [archived](openspec/changes/archive/2026-11-28-add-verification-feedback-loop)) | New breaks are handed back to the agent at stop, once, with proof; breaking exports, contract breaks, still-set env keys, new architecture violations, added credentials, and new import cycles join the receipt | — |
 | 8 | [`add-log-anchor-conclusions`](openspec/changes/add-log-anchor-conclusions) | A failed command's error points at the line that emitted it | — |
 | 9 | [`ship-claude-code-plugin`](openspec/changes/ship-claude-code-plugin) (finish) | One install, no setup: a week of daily use on three OS, the `doctor` double-wiring check, the directory submission | — |
 
@@ -66,7 +66,6 @@ trusts the answer.
 
 | Change | What it does for the agent |
 |--------|----------------------------|
-| [`add-verification-feedback-loop`](openspec/changes/add-verification-feedback-loop) new findings and `patch` input | New architecture violations, added secrets, and new import cycles; grading an edit before it is written |
 | [`curate-product-surface`](openspec/changes/curate-product-surface) | No stale skill is offered to the agent; fewer docs and a short README for people |
 | [`spec-framework-neutrality`](openspec/changes/spec-framework-neutrality) groups 6-11 | Written intent from ADR folders first, then Spec Kit, BMAD, plain requirements, and tests |
 
@@ -117,6 +116,7 @@ path's `tasks.md`.
 | `add-merge-semantic-certificate` tasks: retained edges; diff-union build scoping; CLI | New surface or low value for the agent loop | `0dd75dbef` |
 | `add-fleet-coordination-arc` tasks: `carried` state and invalidating commit; live arc execution; CLI; lease test for both | No tool records a verdict yet, so these add surface with no user | `0dd75dbef` |
 | `add-verification-feedback-loop` tasks: `openlore verify-change` CLI; pre-commit gate; their tests | New surfaces; the MCP tool and the before-stop hook already deliver the receipt | `0dd75dbef` |
+| `add-verification-feedback-loop` task 3.3: the speculative `patch` input | Every composed check reads the working tree and git, so grading a patch in memory needs a second read path through each check and the Pass-1 build; a temporary copy on disk breaks "never writes to disk" | `0c893811a` |
 | `spec-framework-neutrality` task: Kiro adapter | The owner named OpenSpec, Spec Kit and BMAD; add Kiro when a user asks | `63001d670` |
 | `add-effect-purity-inference` | A new analysis engine (effects, shared state across `await`); too large and too imprecise to meet the trust bar (ADR-0038) | `e6d63d915` |
 | `add-pushed-evidence-yield` task: record `subagent-start` lines | Claude Code does not document that a sub-agent's tool calls carry the parent's `session_id`, so their use cannot be matched exactly | `75261e58f` |

@@ -312,6 +312,8 @@ The governable finding codes (the **finding-code catalogue** — every code defa
 | `undeclared-dependency` | phantom-references | advisory | A diff adds an import of an external package no manifest in scope declares, and that is not the standard library. An ecosystem with no readable manifest is disclosed instead. |
 | `unpinned-dependency` | phantom-references | advisory | A diff adds an import of a package its changed manifest declares but the lockfile beside it does not pin. An absent or unparseable lockfile yields no finding. |
 | `generated-file-edited` | generated-file-guard | advisory | A diff edits a generated or vendored file without its source or the config entry that regenerates it, or changes a lockfile without its manifest. A newly added generated file does not fire it. `verify_change` returns these in `findings`, classified by this policy; `openlore enforce` does not collect it. See [generated files](generated-files.md). |
+| `secret-added` | diff-structure | advisory | A line the diff adds matches a self-identifying credential pattern of OpenLore's secret redaction (a provider-prefixed API key, a private-key block, a signed JWT, an AWS access key id). Names file, line, and kind, never the value; test files are not scanned. `verify_change` (and so the before-stop receipt) returns it; `openlore enforce` does not collect it. |
+| `cycle-introduced` | diff-structure | advisory | The diff adds a runtime import edge that closes an import cycle, so the cycle was not at the base; type-only imports close none. `verify_change` returns it; `openlore enforce` does not collect it. |
 | `changed-symbol-no-asserting-test` | test-evidence | advisory | A symbol the diff changed has tests in a recognized framework, and none asserts on its output (they only call or reach it). Never raised when a related test's assertions were not recognized. `verify_change` (and so the before-stop receipt) returns it; `openlore enforce` does not collect it. |
 | `test-removed` | check-weakening | advisory | A test case or test file present at the baseline (the merge-base) is gone; a case renamed with the same body does not fire it. `structural_diff` and `verify_change` return it, classified by this policy; `openlore enforce` does not collect it. See [check weakening](check-weakening.md). |
 | `test-disabled` | check-weakening | advisory | A skip marker (`it.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`) or a focus marker (`.only`, `fit`) was added to a test. `structural_diff` and `verify_change` return it, classified by this policy; `openlore enforce` does not collect it. See [check weakening](check-weakening.md). |
@@ -361,14 +363,14 @@ limit passes, the store or index is unreadable) also prints nothing.
 
 Each finding from `before-edit`, `after-tools` and `before-stop` carries its proof and one action:
 `fix`, `decide`, or `raise` (see [install](install.md#agent-loop-hooks)). `hooks.before-stop: false`
-turns off the receipt and its certificates together.
+turns off the receipt, its certificate, and the hand-back together.
 
 | Key | Moment |
 |-----|--------|
 | `prompt-submitted` | when a prompt is submitted (`openlore orient --inject`): the task-scoped briefing. `contextInjection.mode: "off"` also turns it off |
 | `before-edit` | before an edit tool runs: generated, vendored, or lockfile target; unresolved references in the pending text |
 | `after-tools` | after an edit: session-ledger record and facts, check weakening, phantom references, peer changes to declared or served symbols |
-| `before-stop` | before the agent stops: the `verify_change` receipt, plus the public-surface, service-contract and change-impact certificates when the diff can trigger them (blocks only on policy-blocking findings) |
+| `before-stop` | before the agent stops: the `verify_change` receipt and the change-impact certificate when surfaces are declared; open findings new since the last stop are handed back to the agent once (a `block` reason, never on a stop it already held); also blocks on policy-blocking findings |
 | `after-compact` | after the conversation is compacted: the handoff briefing of the in-flight change |
 | `before-subagent` | before an `Agent`/`Task` call: queues the sub-agent's task (prints nothing) |
 | `subagent-start` | when a sub-agent starts: its task-scoped briefing and the live peers on the board |

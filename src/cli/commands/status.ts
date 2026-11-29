@@ -392,6 +392,7 @@ export function formatHookHealth(health: MomentHealth[], now = Date.now(), outco
   // The outcome counts are per distinct finding, so they say how many were shown as well.
   const findings = outcomes
     ? `${outcomes.total} finding(s) shown: ${outcomes.fixed} fixed, ${outcomes.decided} decided, ${outcomes.open} open, ${outcomes.notAssessed} not assessed`
+      + (outcomes.handedBack ? `; ${outcomes.handedBack.total} handed back at stop: ${outcomes.handedBack.fixed} fixed, ${outcomes.handedBack.decided} decided, ${outcomes.handedBack.open} still open` : '')
     : `${shown} finding(s) shown`;
   // The newest recorded failure, so an error count can be acted on.
   const last = health.filter(h => h.lastError).sort((a, b) => b.lastError!.t.localeCompare(a.lastError!.t))[0];

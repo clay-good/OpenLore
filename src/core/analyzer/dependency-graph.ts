@@ -199,6 +199,8 @@ export async function computeFileImportEdges(
   jvmIndex?: JvmPackageIndex,
   /** Counts imports that reached nothing for a stated reason. */
   receipts?: Record<JvmImportReceipt, number>,
+  /** Whether a candidate path is a file (default: the file system); see `ResolveOptions.isFile`. */
+  isFile?: (absPath: string) => Promise<boolean> | boolean,
 ): Promise<DependencyEdge[]> {
   const isPythonFile = fromAbs.endsWith('.py') || fromAbs.endsWith('.pyw');
   const isJavaFile = fromAbs.endsWith('.java');
@@ -242,6 +244,7 @@ export async function computeFileImportEdges(
       baseDir: rootDir,
       extensions,
       sourcePackage: isJavaFile ? analysis.javaPackage : undefined,
+      ...(isFile ? { isFile } : {}),
     });
     if (!resolvedPath || !fileSet.has(resolvedPath)) continue;
 

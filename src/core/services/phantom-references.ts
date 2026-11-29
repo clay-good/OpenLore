@@ -211,6 +211,11 @@ export interface PhantomReferenceResult {
   boundaries: string[];
   /** How much was looked at, so an empty finding list can be read correctly. */
   summary: { filesChecked: number; referencesChecked: number };
+  /**
+   * What this run did not fully check (a cap, skipped aliases or dynamic imports, an unreadable
+   * manifest), so a missing finding is not proof of none (change: add-verification-feedback-loop).
+   */
+  incomplete?: string[];
 }
 
 /** The findings as facts, for a briefing that carries no policy. */
@@ -872,8 +877,15 @@ export async function checkPhantomReferences(
   if (corpus.size === 0) {
     boundaries.push('The index was not consulted for this check; imports were resolved against the working tree alone.');
   }
+  const incomplete = [
+    ...(sources.length > MAX_FILES ? ['file cap'] : []),
+    ...(capped ? ['reference cap'] : []),
+    ...(aliasesSkipped.size ? ['path aliases'] : []),
+    ...(dynamicSkipped.size ? ['dynamic imports'] : []),
+    ...(manifestsFailed.size ? ['manifests unread'] : []),
+  ];
 
-  return { findings, notAssessed, boundaries, summary: { filesChecked, referencesChecked } };
+  return { findings, notAssessed, boundaries, summary: { filesChecked, referencesChecked }, ...(incomplete.length ? { incomplete } : {}) };
 
   /** Report a named import the target module does not export. */
   async function checkSymbols(ref: AddedReference, target: string): Promise<void> {

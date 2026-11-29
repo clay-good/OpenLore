@@ -27,6 +27,7 @@ vi.mock('./utils.js', () => ({
 vi.mock('../../drift/git-diff.js', () => ({
   validateGitRef: vi.fn(() => {}),
   getChangedFiles: vi.fn(async () => ({ files: [], resolvedBase: 'main' })),
+  getRepoPrefix: vi.fn(async () => ''),
   resolveBaseRefDisclosed: vi.fn(async (_d: string, requested: string) => ({
     requested,
     resolved: 'main',

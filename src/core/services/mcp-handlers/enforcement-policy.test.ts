@@ -90,6 +90,12 @@ describe('FINDING_CODE_REGISTRY', () => {
       .map(([code]) => code);
     expect(blockingByDefault).toEqual([]);
   });
+  it('registers secret-added and cycle-introduced, advisory, with remediation (add-verification-feedback-loop)', () => {
+    for (const code of ['secret-added', 'cycle-introduced']) {
+      expect(FINDING_CODE_REGISTRY[code], code).toMatchObject({ defaultClass: 'advisory', source: 'diff-structure' });
+      expect(FINDING_CODE_REGISTRY[code].remediation, code).toContain('{subject}');
+    }
+  });
   it('registers the stale-decision-reference code and the lowered surface codes', () => {
     for (const code of ['stale-decision-reference', 'surface-info', 'surface-warn', 'surface-critical',
       'orphans-anchored-memory', 'orphans-anchored-decision']) {

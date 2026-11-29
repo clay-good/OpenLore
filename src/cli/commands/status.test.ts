@@ -406,6 +406,14 @@ describe('openlore status — hook health (change: hook-reliability, task 6.2)',
     expect(line).toBe('after-tools just now, p95 0.4 s — 0 error(s), 0 overrun(s), 3 finding(s) shown: 1 fixed, 1 decided, 0 open, 1 not assessed (last 7 days)');
   });
 
+  it('says what became of the findings handed back at stop (add-verification-feedback-loop)', () => {
+    const now = Date.parse('2026-11-14T12:00:00Z');
+    const line = formatHookHealth([
+      { moment: 'before-stop', runs: 2, lastRun: new Date(now - 30_000).toISOString(), p95Ms: 4300, errors: 0, overruns: 0, shown: 2 },
+    ], now, { total: 3, fixed: 1, decided: 1, open: 1, notAssessed: 0, handedBack: { total: 2, fixed: 1, decided: 0, open: 1 } });
+    expect(line).toBe('before-stop just now, p95 4.3 s — 0 error(s), 0 overrun(s), 3 finding(s) shown: 1 fixed, 1 decided, 1 open, 0 not assessed; 2 handed back at stop: 1 fixed, 0 decided, 1 still open (last 7 days)');
+  });
+
   it('--json carries hookHealth when runs were recorded, and omits it otherwise', async () => {
     const root = await mkdtemp(join(tmpdir(), 'openlore-status-health-'));
     const cwd = process.cwd();

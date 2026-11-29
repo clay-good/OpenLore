@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BlastRadiusBriefing } from './blast-radius.js';
-import { projectVerifyReceipt } from './verify-change.js';
+import { projectContractFacts, projectVerifyReceipt } from './verify-change.js';
 
 /** A minimal briefing with the fields projectVerifyReceipt reads; everything else is inert. */
 const briefing = (over: Record<string, unknown>): BlastRadiusBriefing => ({
@@ -192,7 +192,7 @@ describe('projectVerifyReceipt — generated-file guard (add-generated-file-guar
       findings: guard.findings, boundaries: [],
     };
     const b = projectVerifyReceipt(briefing({}), {}, notFound) as unknown as Receipt;
-    expect(b.items.find(i => i.check === 'generated_file_guard')!.nextAction).toContain('not at that path');
+    expect(b.items.find(i => i.check === 'generated_file_guard')!.nextAction).toContain('no file is at that path');
   });
 
   it('a failed guard is a boundary, not a failed receipt', () => {
@@ -221,7 +221,7 @@ describe('projectVerifyReceipt — check weakening (add-check-weakening-findings
     const item = r.items.find(i => i.check === 'check_weakening')!;
     expect(item.severity).toBe('error');
     expect(item.subject).toContain('parseConfig');
-    expect(item.nextAction).toContain('re-enable it');
+    expect(item.nextAction).toBe('The test no longer runs.');
     expect(r.summary.checksWeakened).toBe(1);
     expect(r.findings?.map(f => f.code)).toEqual(['test-disabled']);
     expect(r.findings?.[0].reachesChanged).toEqual(['parseConfig']);
@@ -281,7 +281,7 @@ describe('projectVerifyReceipt — phantom references (add-phantom-reference-fin
     const items = r.items.filter(i => i.check === 'phantom_references');
     expect(items).toHaveLength(2);
     expect(items.find(i => i.subject.includes('formatDate'))!.nextAction).toContain('does not export that name');
-    expect(items.find(i => i.subject.includes('left-padx'))!.nextAction).toContain('No manifest declares');
+    expect(items.find(i => i.subject.includes('left-padx'))!.nextAction).toContain('No manifest in scope declares');
     expect(r.summary.unresolvedReferences).toBe(2);
     // classifyFindings returns one deterministic order (by code and subject), not the input order.
     expect(r.findings?.map(f => f.code).sort()).toEqual(['undeclared-dependency', 'unresolved-internal-symbol']);
@@ -346,5 +346,181 @@ describe('projectVerifyReceipt — request bodies (add-contract-graph-projection
     expect(off.findings).toBeUndefined();
     const err = projectVerifyReceipt(briefing({}), {}, undefined, undefined, undefined, { error: 'boom' }) as unknown as Receipt;
     expect(err.boundaries).toContain('request-body check unavailable: boom');
+  });
+});
+
+describe('projectVerifyReceipt — the folded-in checks (add-verification-feedback-loop)', () => {
+  const surface = {
+    findings: [{ code: 'param-type-narrowed', severity: 'error' as const, source: 'public-surface', subject: 'src/pricing.ts::price', discriminator: 'x', message: 'signature of exported "price" breaks rule param-type-narrowed', location: { path: 'src/pricing.ts' } }],
+    changes: [{ name: 'price', file: 'src/pricing.ts', changeKind: 'signature', class: 'breaking', consumers: [{ file: 'src/shop.ts' }, { file: 'src/cart.ts' }, { file: 'src/shop.ts' }] }],
+    boundaries: [],
+  };
+  const specs = { willGoStale: 1, items: [{ kind: 'stale', message: 'Pricing requirement', domain: 'shop', specPath: null, provenance: {} }] };
+  type R = Receipt & { findings?: Array<{ code: string; enforcementClass: string }>; gated?: boolean; checksIncomplete: string[]; schemaVersion: number };
+
+  it('a narrowed export is an error above spec drift, names its consumers, and replaces structural_diff\'s line for it', () => {
+    const r = projectVerifyReceipt(briefing({ specs }), { signatureChanged: [{ name: 'price', file: 'src/pricing.ts' }, { name: 'other', file: 'src/o.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: surface }) as unknown as R & { items: Array<{ consumers?: string[] }> };
+    const checks = r.items.map(i => i.check);
+    expect(checks.indexOf('public_surface')).toBeLessThan(checks.indexOf('check_spec_drift'));
+    const item = r.items.find(i => i.check === 'public_surface')!;
+    expect(item.subject).toBe('exported price (src/pricing.ts) signature: breaks param-type-narrowed');
+    expect(item.nextAction).toBe('Used in this repository by src/cart.ts, src/shop.ts; consumers outside it are not assessed.');
+    expect((item as { consumers?: string[] }).consumers).toEqual(['src/cart.ts', 'src/shop.ts']);
+    expect(r.items.filter(i => i.subject.includes('price'))).toHaveLength(1);
+    // Another re-signed function keeps its structural_diff line.
+    expect(r.items.some(i => i.subject === 'signature changed: other (src/o.ts)')).toBe(true);
+    expect(r.summary.exportsBreaking).toBe(1);
+    expect(r.findings?.map(f => f.code)).toEqual(['param-type-narrowed']);
+  });
+
+  it('below a monorepo root, the repository path of the surface and the root path of structural_diff are one export', () => {
+    const mono = { ...surface, rootPrefix: 'packages/app/', findings: [{ ...surface.findings[0], subject: 'packages/app/src/pricing.ts::price' }], changes: [{ ...surface.changes[0], file: 'packages/app/src/pricing.ts' }] };
+    const r = projectVerifyReceipt(briefing({}), { signatureChanged: [{ name: 'price', file: 'src/pricing.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: mono }) as unknown as R;
+    expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
+  });
+
+  it('an unprovable export is a warning that says compatibility is not proven', () => {
+    const unprovable = { findings: [{ ...surface.findings[0], code: 'signature-unprovable', severity: 'warning' as const }], changes: [{ ...surface.changes[0], class: 'potentially-breaking', reasons: ['a parameter type was removed'] }], boundaries: [] };
+    const r = projectVerifyReceipt(briefing({}), {}, undefined, undefined, undefined, undefined, { publicSurface: unprovable }) as unknown as R;
+    const item = r.items.find(i => i.check === 'public_surface')!;
+    expect(item.severity).toBe('warning');
+    expect(item.nextAction).toBe('Compatibility is not proven from the signatures (a parameter type was removed).');
+    expect(r.summary.exportsBreaking).toBe(0);
+  });
+
+  it('a failed folded-in check is a boundary, a null count, and a check not run — never "no findings"', () => {
+    const err = { error: 'boom' };
+    const r = projectVerifyReceipt(briefing({}), {}, { facts: [], findings: [], boundaries: [] }, undefined, { findings: [], notAssessed: [], boundaries: [], summary: { filesChecked: 0, referencesChecked: 0 } }, { findings: [], boundaries: [], notAssessed: 0 },
+      { publicSurface: err, contract: err, architecture: err, secrets: err, cycles: err }) as unknown as R;
+    for (const b of ['public-surface check unavailable: boom', 'service-contract check unavailable: boom', 'architecture check unavailable: boom', 'added-secret check unavailable: boom', 'import-cycle check unavailable: boom']) {
+      expect(r.boundaries).toContain(b);
+    }
+    expect([r.summary.exportsBreaking, r.summary.contractFindings, r.summary.architectureViolationsAdded, r.summary.secretsAdded, r.summary.cyclesIntroduced]).toEqual([null, null, null, null, null]);
+    expect(r.checksIncomplete).toEqual(['check_weakening', 'public_surface', 'service_contract', 'architecture', 'secret_added', 'import_cycles']);
+    // Every check ran: nothing is listed as not run.
+    const ok = projectVerifyReceipt(briefing({}), { checkWeakening: { findings: [] } }, { facts: [], findings: [], boundaries: [] }, undefined, { findings: [], notAssessed: [], boundaries: [], summary: { filesChecked: 0, referencesChecked: 0 } }, { findings: [], boundaries: [], notAssessed: 0 },
+      { publicSurface: { findings: [], changes: [], boundaries: [] }, contract: { findings: [], boundaries: [] }, architecture: { findings: [], boundaries: [] }, secrets: { findings: [], boundaries: [] }, cycles: { findings: [], omitted: 0, boundaries: [] } }) as unknown as R;
+    expect(ok.checksIncomplete).toEqual([]);
+    expect(ok.summary.secretsAdded).toBe(0);
+  });
+
+  it('contract, env, architecture, secret, and cycle facts are items; a policy can block or turn each off', () => {
+    const extras = {
+      contract: { findings: [{ code: 'contract-breaking', severity: 'error' as const, source: 'service-contract', subject: 'DELETE /v1/orders/{id}', message: 'operation removed; called from src/client.ts:1.', location: { path: 'api/openapi.yaml', line: 9 } }], boundaries: ['1 specification file(s) were not assessed'] },
+      architecture: { findings: [{ code: 'architecture-forbidden-dependency', severity: 'warning' as const, source: 'architecture', subject: 'src/core/fresh.ts → src/cli/run.ts', message: 'core must not import cli', location: { path: 'src/core/fresh.ts' } }], boundaries: [] },
+      secrets: { findings: [{ code: 'secret-added', severity: 'error' as const, source: 'diff-structure', subject: 'src/k.ts:2', discriminator: 'api-key', message: 'src/k.ts:2 adds text that matches the api-key credential pattern (the value is not repeated here).', location: { path: 'src/k.ts', line: 2 } }], boundaries: [] },
+      cycles: { findings: [{ code: 'cycle-introduced', severity: 'warning' as const, source: 'diff-structure', subject: 'src/a.ts → src/b.ts → src/a.ts', message: 'This diff closes an import cycle: src/a.ts → src/b.ts → src/a.ts.', location: { path: 'src/a.ts' } }], omitted: 2, boundaries: [] },
+    };
+    const env = { removedReads: ['DATABASE_URL'], stillSet: [{ name: 'DATABASE_URL', sites: [{ ecosystem: 'Dockerfile', resource: 'ENV', file: 'Dockerfile', line: 2 }] }] };
+    const r = projectVerifyReceipt(briefing({ envDeclarations: env }), {}, undefined, undefined, undefined, undefined, extras) as unknown as R;
+    expect(r.items.map(i => i.check)).toEqual(['service_contract', 'secret_added', 'env_declarations', 'architecture', 'import_cycles']);
+    expect(r.items.find(i => i.check === 'env_declarations')!.subject).toBe('env DATABASE_URL is no longer read, but is still set in Dockerfile:2');
+    expect((r.items.find(i => i.check === 'secret_added') as { finding?: { code: string } }).finding?.code).toBe('secret-added');
+    expect(r.boundaries).toContain('2 further import cycle(s) closed by this diff are not listed.');
+    expect(r.boundaries).toContain('1 specification file(s) were not assessed');
+    expect(r.summary).toMatchObject({ contractFindings: 1, envKeysStillSet: 1, architectureViolationsAdded: 1, secretsAdded: 1, cyclesIntroduced: 1 });
+    expect(r.gated).toBe(false);
+    const blocked = projectVerifyReceipt(briefing({}), {}, undefined, { 'secret-added': 'blocking' }, undefined, undefined, extras) as unknown as R;
+    expect(blocked.gated).toBe(true);
+    const off = projectVerifyReceipt(briefing({}), {}, undefined, { 'cycle-introduced': 'off', 'contract-breaking': 'off' }, undefined, undefined, extras) as unknown as R;
+    expect(off.items.map(i => i.check)).toEqual(['secret_added', 'architecture']);
+  });
+
+  it('a versioned receipt keeps every earlier field name, and no nextAction is an order', () => {
+    const IMPERATIVE = /^(?:review|confirm|avoid|edit|find|regenerate|send|update|write|run|re-check|recheck|create|correct|add|export|use|fix|keep|restore|remove|check|make|re-enable|record|move|rename|delete|ensure|consider|verify)\b/i;
+    const guardFacts = (over: Record<string, unknown>) => ({ facts: [{ file: 'gen/a.go', rule: 'header-marker' as const, matched: 'm', kind: 'generated' as const, generatedFrom: ['a.proto'], regenerateWith: 'protoc', certainty: 'declared' as const, ...over }], findings: [{ code: 'generated-file-edited', severity: 'warning' as const, source: 'generated-file-guard', subject: 'gen/a.go', message: 'gen/a.go edited' }], boundaries: [] });
+    const weakening = ['test-removed', 'test-disabled', 'assertions-reduced', 'expected-value-changed', 'suppression-added', 'error-swallowed', 'check-config-relaxed']
+      .map(code => ({ code, severity: 'warning' as const, source: 'check-weakening', subject: `s-${code}`, message: `m-${code}`, remediation: 'Confirm it.', enforcementClass: 'advisory' as const }));
+    const refs = { findings: ['unresolved-internal-import', 'unresolved-internal-symbol', 'undeclared-dependency', 'unpinned-dependency'].map(code => ({ code, severity: 'error' as const, source: 'phantom-references', subject: code, message: `m ${code}` })), notAssessed: [], boundaries: [], summary: { filesChecked: 1, referencesChecked: 4 } };
+    const b = briefing({
+      impact: { highestRiskLevel: 'high', maxAffectedCallers: 4, hubsTouched: [{ symbol: 'hub', fanIn: 30 }], layersCrossed: [], governingDecisions: [], governingDecisionProvenance: [], topSymbols: [], analyzedSymbolCount: 1 },
+      specs, changed: { files: 1, symbols: 1, symbolNames: ['f'], testEvidence: [{ symbol: 'f', file: 'src/a.ts', strongestEvidence: 'reaches', allRecognized: true }] },
+    });
+    const sd = { removed: [{ name: 'gone', file: 'src/g.ts' }], signatureChanged: [{ name: 's', file: 'src/s.ts' }], deprecatedCalls: { added: [{ callerName: 'c', calleeName: 'old' }] }, checkWeakening: { findings: weakening } };
+    const all: Array<{ check: string; nextAction: string }> = [];
+    for (const guard of [guardFacts({}), guardFacts({ kind: 'lockfile' }), guardFacts({ sourceNotFound: ['a.proto'] }), guardFacts({ generatedFrom: 'unknown' }), guardFacts({ generatedFrom: 'unknown', regenerateWith: 'unknown' })]) {
+      const r = projectVerifyReceipt(b, sd, guard, undefined, refs, { findings: [{ code: 'contract-payload-missing-required', severity: 'warning', source: 'service-contract', subject: 'x', message: 'm' }], boundaries: [], notAssessed: 0 }, {
+        publicSurface: surface,
+        contract: { findings: ['contract-breaking', 'contract-declared-unimplemented', 'contract-implemented-undeclared'].map(code => ({ code, severity: 'warning' as const, source: 'service-contract', subject: code, message: `m ${code}` })), boundaries: [] },
+      }) as unknown as R & { items: Array<{ check: string; nextAction: string }> };
+      expect(r.schemaVersion).toBe(1);
+      for (const key of ['changedFiles', 'changedSymbols', 'actionItems', 'highestSeverity', 'removedFunctions', 'signatureChanges', 'deprecatedCallsAdded', 'generatedFilesEdited', 'unresolvedReferences', 'payloadsMissingRequired', 'changedSymbolsWithoutAssertingTest', 'checksWeakened']) {
+        expect(r.summary, key).toHaveProperty(key);
+      }
+      all.push(...r.items);
+    }
+    // Every family is present, so the check is not vacuous.
+    expect(new Set(all.map(i => i.check))).toEqual(new Set(['blast_radius', 'public_surface', 'structural_diff', 'generated_file_guard', 'phantom_references', 'contract_payload', 'service_contract', 'test_evidence', 'check_weakening', 'check_spec_drift']));
+    for (const i of all) expect(i.nextAction, `${i.check}: ${i.nextAction}`).not.toMatch(IMPERATIVE);
+  });
+});
+
+describe('projectContractFacts (review round 1)', () => {
+  const f = (code: string, subject: string, path: string) => ({ code, severity: 'warning' as const, source: 'service-contract', subject, message: `${code} ${subject}`, location: { path } });
+
+  it('keeps breaks and the unimplemented operations this diff declares; an older parity gap is not this diff\'s', () => {
+    const r = projectContractFacts({
+      findings: [
+        f('contract-breaking', 'DELETE /v1/orders/{id}', 'api/openapi.yaml'),
+        f('contract-declared-unimplemented', 'GET /v1/new', 'api/openapi.yaml'),
+        f('contract-declared-unimplemented', 'GET /v1/old', 'api/openapi.yaml'),
+        f('contract-implemented-undeclared', 'src/server.ts::GET /x', 'src/server.ts'),
+        f('contract-payload-missing-required', 'src/c.ts:1', 'src/c.ts'),
+      ],
+      changes: { items: [{ rule: 'operation-added', address: 'GET /v1/new' }, { rule: 'operation-removed', address: 'DELETE /v1/orders/{id}' }] },
+    }, new Set(['api/openapi.yaml', 'src/server.ts']));
+    expect(r.findings.map(x => x.subject)).toEqual(['DELETE /v1/orders/{id}', 'GET /v1/new']);
+    expect(r.boundaries[0]).toMatch(/^1 route\(s\) in the changed files serve an operation the specification does not declare; whether this diff added them is not assessed/);
+    expect(r.partial).toBeUndefined();
+  });
+
+  it('a cap or an unread specification makes the answer partial, and an omitted list does not throw', () => {
+    expect(projectContractFacts({ findings: [], findingsOmitted: 4 }, new Set()).partial).toBe(true);
+    expect(projectContractFacts({ findings: [], changes: { items: [], omitted: 2 } }, new Set()).partial).toBe(true);
+    const r = projectContractFacts({ findings: [], notAssessedOmitted: 3 }, new Set());
+    expect(r.partial).toBe(true);
+    expect(r.boundaries).toEqual(['3 specification file(s) or element(s) were not assessed by the service-contract check.']);
+  });
+});
+
+describe('projectVerifyReceipt — capped checks are incomplete (review round 3)', () => {
+  it('a capped phantom-reference run or a guard boundary is incomplete, and a partial count is null', () => {
+    const refs = { findings: [], notAssessed: [], boundaries: ['Reference checking covered the first 400 of 700 changed source files.'], summary: { filesChecked: 400, referencesChecked: 9 }, incomplete: ['file cap'] };
+    const r = projectVerifyReceipt(briefing({}), { checkWeakening: { findings: [] } }, { facts: [], findings: [], boundaries: ['The .gitattributes rule did not run'] }, undefined, refs, undefined,
+      { cycles: { findings: [], omitted: 0, boundaries: [], partial: true } }) as unknown as { checksIncomplete: string[]; summary: Record<string, unknown> };
+    expect(r.checksIncomplete).toEqual(expect.arrayContaining(['phantom_references', 'generated_file_guard', 'import_cycles']));
+    expect(r.summary.cyclesIntroduced).toBeNull();
+  });
+});
+
+describe('projectVerifyReceipt — review round 4', () => {
+  const surface = (file: string, extra: Record<string, unknown> = {}) => ({
+    findings: [{ code: 'export-removed', severity: 'error' as const, source: 'public-surface', subject: `${file}::parse`, message: 'm', location: { path: file } }],
+    changes: [{ name: 'parse', file, changeKind: 'removed', class: 'breaking', consumers: [{ file: 'src/u.ts' }], ...extra }],
+    boundaries: [],
+  });
+  type R = { items: Array<{ check: string; subject: string; nextAction: string }>; summary: Record<string, unknown>; findings?: Array<{ code: string }> };
+
+  it('a removal in another file of the same name is not dropped as the export\'s duplicate', () => {
+    const r = projectVerifyReceipt(briefing({}), { removed: [{ name: 'parse', file: 'index.ts' }, { name: 'parse', file: 'pkg/index.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: surface('pkg/index.ts') }) as unknown as R;
+    expect(r.items.map(i => `${i.check} ${i.subject}`)).toEqual(['public_surface exported parse (pkg/index.ts) removed: breaks export-removed', 'structural_diff removed parse (index.ts)']);
+  });
+
+  it('structural counts are null when structural_diff did not run', () => {
+    const r = projectVerifyReceipt(briefing({}), { error: 'out of time' }) as unknown as R;
+    expect([r.summary.removedFunctions, r.summary.signatureChanges, r.summary.deprecatedCallsAdded]).toEqual([null, null, null]);
+  });
+
+  it('consumers past the census cap are counted, not dropped', () => {
+    const r = projectVerifyReceipt(briefing({}), {}, undefined, undefined, undefined, undefined, { publicSurface: surface('src/p.ts', { consumersTruncated: 5 }) }) as unknown as R;
+    expect(r.items[0].nextAction).toBe('Used in this repository by src/u.ts, and by 5 more consumer(s) past the census cap; consumers outside it are not assessed.');
+  });
+
+  it('a symbol whose test the diff disabled gets no "no asserting test" finding', () => {
+    const b = briefing({ changed: { files: 1, symbols: 1, symbolNames: ['total'], testEvidence: [{ symbol: 'total', file: 'src/tax.py', strongestEvidence: 'exercises', allRecognized: true }] } });
+    const sd = { checkWeakening: { findings: [{ code: 'test-disabled', severity: 'error' as const, source: 'check-weakening', subject: 'tests/t.py::test_total', message: 'skip added', enforcementClass: 'advisory' as const, reachesChanged: ['total'] }] } };
+    const r = projectVerifyReceipt(b, sd) as unknown as R & { checksIncomplete: string[] };
+    expect(r.findings?.map(f => f.code)).toEqual(['test-disabled']);
+    expect(r.checksIncomplete).toContain('test_evidence');
   });
 });
