@@ -165,6 +165,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // CFG / data-flow overlay helper — extracted to ./call-graph-cfg.ts (internal, not
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
+import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -1734,8 +1735,9 @@ async function extractPyGraph(
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractPythonHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
   const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes, content);
+  const ffi = collectFfiFacts('Python', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -1839,7 +1841,8 @@ async function extractGoGraph(
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractGoHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Go');
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, dynamicDispatch, httpCalls, httpDegradations, ...(contentHashes ? { contentHashes } : {}) };
+  const ffi = collectFfiFacts('Go', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, dynamicDispatch, httpCalls, httpDegradations, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -1941,7 +1944,8 @@ async function extractRustGraph(
 
   const cfg = materializeCfgByNodeId(nodes, cfgByStart);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Rust');
-  return { nodes, rawEdges, cfg, parseHealth, ...(contentHashes ? { contentHashes } : {}) };
+  const ffi = collectFfiFacts('Rust', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  return { nodes, rawEdges, cfg, parseHealth, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -2283,6 +2287,62 @@ async function extractJavaGraph(
  * for the grammar. C++ grammar has many edge cases (templates, operators,
  * pointer declarators) that can make certain queries fail.
  */
+/** A query match as the FFI collectors read it (native and WASM nodes both satisfy it). */
+interface FfiMatch { captures: Array<{ name: string; node: { type: string; text: string; startPosition: { row: number }; namedChildren: Array<{ type: string; text: string }> } }> }
+
+const FFI_C_CALL_QUERY = '(call_expression function: (identifier) @fn arguments: (argument_list) @args) @call';
+const FFI_PY_CALL_QUERY = '(call function: (identifier) @fn arguments: (argument_list) @args) @call';
+const FFI_PY_LOAD_QUERY = '(assignment left: (identifier) @lhs right: (call function: (_) @loader))';
+
+/** Calls with a plain identifier callee, as FFI call sites (comments dropped from the arguments). */
+function ffiCallSites(matches: readonly FfiMatch[]): FfiCallSite[] {
+  const out: FfiCallSite[] = [];
+  for (const m of matches) {
+    const fn = m.captures.find(c => c.name === 'fn')?.node;
+    const args = m.captures.find(c => c.name === 'args')?.node;
+    const call = m.captures.find(c => c.name === 'call')?.node;
+    if (!fn || !args || !call) continue;
+    out.push({ callee: fn.text, args: args.namedChildren.filter(a => a.type !== 'comment') as unknown as FfiNode[], line: call.startPosition.row + 1 });
+  }
+  return out;
+}
+
+/**
+ * The cross-language binding facts of one file (change: add-ffi-boundary-edges): declared bindings
+ * (Rust, Go) and computed foreign names (C, C++, Python), from the tree the extractor already holds.
+ * Undefined when the file has none. A text pre-check keeps the queries off every other file.
+ */
+function collectFfiFacts(
+  language: string,
+  root: unknown,
+  nodes: readonly FunctionNode[],
+  content: string,
+  query: (source: string) => readonly FfiMatch[],
+): FileFfiFacts | undefined {
+  checkExtractionBudget();
+  const byStart = new Map(nodes.map(n => [n.startIndex, n.id]));
+  const at = (start: number) => byStart.get(start);
+  let facts: FileFfiFacts = { bindings: [], unresolved: [] };
+  if (language === 'Rust' && /#\s*\[\s*(?:[\w:]*::)?(?:napi|wasm_bindgen|pyfunction|pymethods)\b/.test(content)) {
+    facts.bindings = extractRustBindings(root as FfiNode, at);
+  } else if (language === 'Go' && /^\/\/export\s/m.test(content)) {
+    facts.bindings = extractGoBindings(root as FfiNode, at);
+  } else if ((language === 'C' || language === 'C++') && /\b(?:dlv?sym|GetProcAddress)\s*\(/.test(content)) {
+    facts.unresolved = cUnresolvedSites(ffiCallSites(query(FFI_C_CALL_QUERY)));
+  } else if (language === 'Python' && /\bgetattr\s*\(/.test(content) && /\b(?:CDLL|PyDLL|WinDLL|OleDLL|cdll|pydll|windll|oledll)\b/.test(content)) {
+    const loads = new Map<string, string>();
+    for (const m of query(FFI_PY_LOAD_QUERY)) {
+      const lhs = m.captures.find(c => c.name === 'lhs')?.node;
+      const loader = m.captures.find(c => c.name === 'loader')?.node;
+      if (lhs && loader) loads.set(lhs.text, loader.text.replace(/\s+/g, ''));
+    }
+    facts.unresolved = pythonUnresolvedSites(ffiCallSites(query(FFI_PY_CALL_QUERY)), loads);
+  }
+  if (!facts.bindings.length && !facts.unresolved.length) return undefined;
+  facts = { bindings: facts.bindings, unresolved: facts.unresolved };
+  return facts;
+}
+
 /**
  * The log and error message templates of one file (change: add-log-anchor-conclusions), from two
  * queries over the tree the extractor already holds: no second parse. Undefined for a language
@@ -2465,7 +2525,8 @@ async function extractCppGraph(
     safeQuery(lang, source, tree.rootNode) as unknown as TsMatch[]);
   const dynamicDispatch = collectPass1DynamicDispatch('C++', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'C++');
-  return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, ...(contentHashes ? { contentHashes } : {}) };
+  const ffi = collectFfiFacts('C++', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -3075,7 +3136,9 @@ async function extractByQueries(
     const dynamicBoundary = tallyDynamicBoundary(spec.language, _root, nodes, content);
     // WASM trees are not reliable across parses (see parseHealthReliable) — no content hashes there.
     const contentHashes = handle.parseHealthReliable === false ? undefined : contentHashesFor(_root, nodes, content, spec.language);
-    return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, dynamicBoundary, ...(contentHashes ? { contentHashes } : {}) };
+    // Computed foreign names in C (change: add-ffi-boundary-edges); other query languages hold none.
+    const ffi = spec.language === 'C' ? collectFfiFacts('C', _root, nodes, content, source => runOptionalQuery(source) as unknown as FfiMatch[]) : undefined;
+    return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, dynamicBoundary, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
   });
   return grammarStatus(spec.language) === 'unavailable'
     ? emptyForUnavailable(spec.language)
@@ -5683,7 +5746,8 @@ function isEmptyExtractResult(result: FileExtractResult | undefined): boolean {
     && !result.dynamicBoundary?.length
     && !result.httpCalls?.length
     && !result.httpDegradations?.length
-    && !result.logTemplates;
+    && !result.logTemplates
+    && !result.ffi;
 }
 
 /** Construction-time options for {@link CallGraphBuilder}. */
@@ -5730,6 +5794,13 @@ export interface CallGraphBuilderOptions {
   cfgSpill?: CfgSpill;
   /** Test-only oracle: run the pre-optimization late parsers for byte-equivalence checks. */
   legacyLatePassesForTesting?: boolean;
+  /**
+   * Cross-language bindings declared by files NOT in this build (change: add-ffi-boundary-edges).
+   * The watcher's subset rebuild passes the other files' bindings from `ffi-bindings.json`, so a
+   * changed caller joins to an unchanged binding exactly as a full analyze would. A binding whose
+   * file IS in this build is ignored: the fresh parse is authoritative for it.
+   */
+  ffiBindings?: readonly FfiBindingFact[];
   /**
    * Resolution-mechanism toggles for the soundness-calibration checker (test surface only; a
    * field left undefined is on, so production is unchanged).
@@ -5785,6 +5856,7 @@ export class CallGraphBuilder {
   private readonly factDigests: Map<string, string | undefined> | undefined;
   private readonly cfgSpill: CfgSpill | undefined;
   private readonly legacyLatePassesForTesting: boolean;
+  private readonly ffiExtraBindings: readonly FfiBindingFact[];
   /** Every mechanism on unless a test/calibration caller explicitly turned one off. */
   private readonly resolution: Required<CallGraphResolutionToggles>;
   private readonly contractFiles: ReadonlyArray<{ path: string; content: string }>;
@@ -5802,6 +5874,7 @@ export class CallGraphBuilder {
     this.factDigests = options.factDigests;
     this.cfgSpill = options.cfgSpill;
     this.legacyLatePassesForTesting = options.legacyLatePassesForTesting === true;
+    this.ffiExtraBindings = options.ffiBindings ?? [];
     this.contractFiles = options.contractFiles ?? [];
     this.contractFilesOmitted = options.contractFilesOmitted ?? 0;
     this.protoFilesOmitted = options.protoFilesOmitted ?? 0;
@@ -5868,6 +5941,8 @@ export class CallGraphBuilder {
     // each template language Pass 1 walked, so "no template" can be told from "not walked".
     const logTemplatesByFile = new Map<string, FileLogTemplates & { language: string }>();
     const logTemplateFilesScanned: Record<string, number> = {};
+    // Cross-language binding facts (change: add-ffi-boundary-edges).
+    const ffiByFile = new Map<string, FileFfiFacts>();
     const pass1HttpDegradations: HttpExtractionDegradation[] = [];
 
     // Pass 1: Extract nodes and raw edges from each file.
@@ -6051,6 +6126,7 @@ export class CallGraphBuilder {
         if (templateFile && !result.grammarUnavailable && !result.grammarUnavailableAll?.length) {
           logTemplateFilesScanned[file.language] = (logTemplateFilesScanned[file.language] ?? 0) + 1;
         }
+        if (result.ffi) ffiByFile.set(file.path, result.ffi);
         if (result.logTemplates && templateFile) {
           logTemplatesByFile.set(file.path, { ...result.logTemplates, language: file.language });
         }
@@ -6715,6 +6791,29 @@ export class CallGraphBuilder {
         ...(raw.argCount !== undefined ? { argCount: raw.argCount } : {}),
         ...(raw.argCountLowerBound ? { argCountLowerBound: true } : {}),
       });
+    }
+
+    // Pass 2a: cross-language binding edges (change: add-ffi-boundary-edges). A call the ladder left
+    // as an `external` leaf joins to the one binding that declares its exact name. Skipped entirely
+    // when no binding is declared, so a repository without a bridge builds a byte-identical graph.
+    {
+      const builtFiles = new Set(files.map(f => f.path));
+      const bindings: FfiBindingFact[] = [
+        ...[...ffiByFile.values()].flatMap(f => f.bindings),
+        ...this.ffiExtraBindings.filter(b => !builtFiles.has(b.nodeId.slice(0, b.nodeId.indexOf('::')))),
+      ];
+      if (bindings.length) {
+        const { added, ambiguous } = joinFfiEdges(edges, id => allNodes.get(id), bindings);
+        edges.push(...(added as CallEdge[]));
+        for (const a of ambiguous) {
+          ambiguousSites.push({
+            callerId: a.callerId, calleeName: a.calleeName,
+            ...(a.calleeObject ? { calleeObject: a.calleeObject } : {}),
+            ...(a.line !== undefined ? { line: a.line } : {}),
+            strategy: 'ffi', candidateIds: a.candidateIds.slice(0, AMBIGUOUS_CANDIDATE_CAP), candidateCount: a.candidateIds.length,
+          });
+        }
+      }
     }
 
     // Pass 2b: HTTP cross-language edges (JS/TS caller → Python handler)
@@ -7454,6 +7553,7 @@ export class CallGraphBuilder {
       styleByFile: styleByFile.size > 0 ? styleByFile : undefined,
       parseHealthByFile: parseHealthByFile.size > 0 ? parseHealthByFile : undefined,
       logTemplatesByFile: logTemplatesByFile.size > 0 ? logTemplatesByFile : undefined,
+      ffiByFile: ffiByFile.size > 0 ? ffiByFile : undefined,
       logTemplateFilesScanned: Object.keys(logTemplateFilesScanned).length > 0 ? logTemplateFilesScanned : undefined,
       dynamicBoundaryByFile: finalizeDynamicBoundaries(
         dynamicBoundaryCandidates, allNodes, literalReflection, synthesisOut.messageBoundaries ?? [],

@@ -1,0 +1,106 @@
+/**
+ * The readers of cross-language binding edges (change: add-ffi-boundary-edges): `verify_claim`
+ * (`dead`, `safe-to-change`), `find_dead_code`, and the crossing `blast_radius` carries. The graph is
+ * built by the real builder; only the cached-context read is stubbed.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('./utils.js', async (orig) => ({
+  ...(await orig() as object),
+  validateDirectory: vi.fn(async (d: string) => d),
+  readCachedContext: vi.fn(),
+}));
+
+import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { handleVerifyClaim } from './claim-verification.js';
+import { handleFindDeadCode } from './reachability.js';
+import { readCachedContext } from './utils.js';
+import { __resetStalenessMemo } from './confidence-boundary.js';
+import { CallGraphBuilder, serializeCallGraph } from '../../analyzer/call-graph.js';
+import { buildFfiReport } from '../../analyzer/ffi-bindings.js';
+import { ffiCrossingForSet, loadFfiIndex } from './ffi-disclosure.js';
+
+let root: string;
+beforeEach(async () => { __resetStalenessMemo(); root = await mkdtemp(join(tmpdir(), 'ol-ffi-readers-')); });
+afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+/** Build `files`, serve the graph, and (unless `noSidecar`) write `ffi-bindings.json`. */
+async function index(files: Array<{ path: string; language: string; content: string }>, noSidecar = false): Promise<void> {
+  const r = await new CallGraphBuilder().build(files);
+  vi.mocked(readCachedContext).mockResolvedValue({ callGraph: serializeCallGraph(r) } as never);
+  await mkdir(join(root, '.openlore', 'analysis'), { recursive: true });
+  const report = buildFfiReport(r.ffiByFile);
+  const sidecar = join(root, '.openlore', 'analysis', 'ffi-bindings.json');
+  if (report && !noSidecar) await writeFile(sidecar, JSON.stringify(report)); else await rm(sidecar, { force: true });
+}
+type R = { verdict: string; reason: string; confidenceBoundary: { complete: boolean; knownUnknowable?: Array<{ kind: string; detail: string }> } };
+const claim = async (kind: string, subject: string) => (await handleVerifyClaim({ directory: root, kind: kind as never, subject })) as R;
+
+const LIB = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n#[napi]\npub fn exported_only(a: i32) -> i32 { a }\npub fn private_orphan() -> i32 { 1 }\n' };
+const APP = { path: 'src/main.ts', language: 'TypeScript', content: "import { addNumbers } from '../native';\nexport function main() { return addNumbers(1); }\n" };
+
+describe('verify_claim across a binding', () => {
+  it('a bound function called from TypeScript is not confirmed dead: its only caller is the ffi-napi edge', async () => {
+    await index([LIB, APP]);
+    const r = await claim('dead', 'add_numbers');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('add_numbers');
+  });
+
+  it('a bound function with no in-repo caller is not confirmed dead or safe to change, and the boundary says why', async () => {
+    await index([LIB, APP]);
+    for (const kind of ['dead', 'safe-to-change']) {
+      const r = await claim(kind, 'exported_only');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('declared as a cross-language binding (ffi-napi, bound name "exportedOnly")');
+      expect(r.confidenceBoundary.complete, kind).toBe(false);
+      expect(r.confidenceBoundary.knownUnknowable?.map(k => k.kind), kind).toContain('ffi-boundary');
+    }
+    // Without the binding index the same function reads as dead: the index is what changes the verdict.
+    await index([LIB, APP], true);
+    expect((await claim('dead', 'exported_only')).verdict).toBe('confirmed');
+  });
+
+  it('a computed foreign name bounds an exported-language function, and only those', async () => {
+    const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\n' };
+    const tsOrphan = { path: 'src/unused.ts', language: 'TypeScript', content: 'export function unusedTs() { return 1; }\n' };
+    await index([LIB, APP, loader, tsOrphan]);
+    const rust = await claim('dead', 'private_orphan');
+    expect(rust.verdict).toBe('unverifiable');
+    expect(rust.reason).toContain('1 site(s) load a foreign function by a name computed at run time (c/loader.c:2 (dlsym))');
+    // A TypeScript function exports no C symbol: the computed name cannot reach it.
+    expect((await claim('dead', 'unusedTs')).reason).not.toContain('computed at run time');
+  });
+});
+
+describe('find_dead_code across a binding', () => {
+  it('a bound function is never a high-confidence candidate, and the reason names the rule', async () => {
+    await index([LIB, APP]);
+    const r = await handleFindDeadCode({ directory: root }) as { candidateDead: Array<{ name: string; confidence: string; reason?: string }> };
+    const exported = r.candidateDead.find(c => c.name === 'exported_only');
+    expect(exported?.confidence).toBe('low');
+    expect(exported?.reason).toContain('ffi-napi');
+    // Called from TypeScript through the binding: live, not listed.
+    expect(r.candidateDead.map(c => c.name)).not.toContain('add_numbers');
+  });
+});
+
+describe('the crossing a change carries', () => {
+  it('names the changed bound symbols and the computed-name sites that may reach exported ones', async () => {
+    const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\n' };
+    await index([LIB, APP, loader]);
+    const idx = await loadFfiIndex(root);
+    const c = ffiCrossingForSet(idx, [
+      { id: 'native/src/lib.rs::add_numbers', name: 'add_numbers', language: 'Rust' },
+      { id: 'native/src/lib.rs::private_orphan', name: 'private_orphan', language: 'Rust' },
+      { id: 'src/main.ts::main', name: 'main', language: 'TypeScript' },
+    ]);
+    expect(c?.kind).toBe('ffi-boundary');
+    expect(c?.count).toBe(2);
+    expect(c?.detail).toContain('1 changed symbol(s) are cross-language bindings ("add_numbers" (ffi-napi))');
+    expect(c?.detail).toContain('may reach 1 changed symbol(s)');
+    expect(ffiCrossingForSet(idx, [{ id: 'src/main.ts::main', name: 'main', language: 'TypeScript' }])).toBeUndefined();
+  });
+});

@@ -434,7 +434,7 @@ describe('generateCodebaseDigest', () => {
 // ── Slim digest (change: adopt-agent-context-interop) ─────────────────────────
 
 /** sha256 of CODEBASE.md for the pinned input below; update it in the PR that changes the file on purpose. */
-const EXPECTED_DIGEST_SHA = 'b2e5358fe01a3b7d2ccbbb1a9d0139d445d87616af110dd48b15d7030fc1c487';
+const EXPECTED_DIGEST_SHA = '1284156402a8c53b4151636e2efc9ee835a82ce3328b700eefa3f154570677f7';
 
 describe('slim digest', () => {
   function fullGraph(): SerializedCallGraph {
@@ -654,8 +654,8 @@ describe('slim digest', () => {
     cg.stats = { totalNodes: 7, totalEdges: 7, avgFanIn: 1.5, avgFanOut: 0.5 };
     await generateCodebaseDigest(makeContext(cg), null, { rootPath: tmpDir, outputDir: tmpDir });
     const bytes = await readFile(join(tmpDir, 'CODEBASE.md'));
-    // Changed on purpose by the trust-bar fix that names only wired tools: an unwired repository is
-    // on the default surface, which has no inventory tools.
+    // Changed on purpose by the trust-bar fix that names only wired tools (an unwired repository is
+    // on the default surface, which has no inventory tools), and by the `ffiBridges` capability column.
     const digest = createHash('sha256').update(bytes).digest('hex');
     expect(digest).toBe(EXPECTED_DIGEST_SHA);
   });

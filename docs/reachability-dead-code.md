@@ -240,6 +240,22 @@ It is a lower bound, and `soundness.caveats` says so in the response:
 Where the refusal names only a file, unrelated candidates in that file are capped too — precision
 lost, never soundness.
 
+### Cross-language bindings (napi-rs, pyo3, wasm-bindgen, cgo)
+
+A Rust or Go function exported through a declared binding is called from another language. When
+the caller is in this repository, the call is an `ffi-<kind>` synthesized edge (see
+[language support](language-support.md), capability `ffiBridges`), so the function is reachable and
+is not listed. When no caller is in the repository, the function is still listed, but never as
+`high`: its reason says it is declared as a cross-language binding and may be called from outside
+the repository, and `verify_claim` returns `unverifiable` for `dead` and `safe-to-change`. A foreign
+name computed at run time (`dlsym` or `GetProcAddress` with a non-literal name, `getattr` on a
+`ctypes` library) gets no edge; while one exists, every Rust, Go, C and C++ candidate is capped `low`
+with the sites named, and the two claims are `unverifiable`.
+
+What is not claimed: JNI, N-API C registration, `ctypes` prototypes, a call into a binding from a
+package outside the repository (the bound function is capped instead), and a method binding called
+on an instance (`x.inc()`): only a call that names the class joins.
+
 ### Re-export / barrel resolution raises recall (fewer false-dead)
 
 A reachability conclusion is only as sound as the call graph is complete. The TS/JS import resolver

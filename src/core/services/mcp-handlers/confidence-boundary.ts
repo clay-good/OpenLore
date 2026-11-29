@@ -67,7 +67,13 @@ export type KnownUnknowableKind =
    * contains; re-resolving who calls into it is a whole-graph operation the overlay
    * deliberately does not attempt, so it is disclosed rather than implied.
    */
-  | 'working-tree-overlay';
+  | 'working-tree-overlay'
+  /**
+   * A cross-language binding makes "no caller" unknowable (change: add-ffi-boundary-edges): the
+   * symbol is declared as one (called from another language, possibly outside the repository), or
+   * a foreign name computed at run time (`dlsym`, `ctypes` `getattr`) may reach it with no edge.
+   */
+  | 'ffi-boundary';
 
 /**
  * One dynamic-dispatch construct the resolver could not follow, as disclosed on a conclusion

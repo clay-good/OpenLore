@@ -118,16 +118,19 @@ async function fullBuild(files: Files): Promise<{
   inheritanceEdges: InheritanceEdge[];
   hubFunctions: FunctionNode[];
   entryPoints: FunctionNode[];
+  ffiByFile?: Map<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>;
 }> {
   const { CallGraphBuilder } = await import('../analyzer/call-graph.js');
   const input = Object.entries(files).map(([path, content]) => ({
     path, content,
     language: path.endsWith('.py') ? 'Python'
-      : path.endsWith('serverless.yml') ? 'Serverless'
-        : 'TypeScript',
+      : path.endsWith('.rs') ? 'Rust'
+        : path.endsWith('serverless.yml') ? 'Serverless'
+          : 'TypeScript',
   }));
   const r = await new CallGraphBuilder().build(input);
   return {
+    ffiByFile: r.ffiByFile,
     nodes: Array.from(r.nodes.values()),
     edges: r.edges,
     classes: r.classes,
@@ -213,6 +216,64 @@ function oracleOutgoingSig(edges: CallEdge[], file: string): string[] {
 describe('incremental watch converges to analyze --force (parity oracle)', () => {
   beforeEach(() => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+
+  describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => {
+    const RUST = '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\npub fn plain_helper() -> i32 { 1 }\n';
+    const TS = "import { addNumbers, plainHelper } from '../native';\nexport function run() { return addNumbers(1) + plainHelper(); }\n";
+    /** Seed a full build (store + `ffi-bindings.json`), apply `edit`, and compare with a fresh full build. */
+    async function editAndCompare(v1: Files, edit: Files, changed: string): Promise<{ store: unknown; oracle: unknown; ffiEdges: string[] }> {
+      await writeFiles(v1);
+      const graph = await fullBuild(v1);
+      const store = EdgeStore.open(EdgeStore.dbPath(outputPath));
+      seedStore(store, v1, graph);
+      store.close();
+      const { buildFfiReport } = await import('../analyzer/ffi-bindings.js');
+      const report = buildFfiReport(graph.ffiByFile);
+      if (report) await writeFile(join(outputPath, 'ffi-bindings.json'), JSON.stringify(report));
+      await writeFile(join(outputPath, 'repo-structure.json'), '{}');
+      await writeFile(join(outputPath, 'fingerprint.json'), '{}');
+      await writeFile(join(outputPath, 'dependency-graph.json'), JSON.stringify({ nodes: [], edges: [] }));
+      await writeFiles(edit);
+      const { McpWatcher } = await import('./mcp-watcher.js');
+      await new McpWatcher({ rootPath: root, outputPath, embed: false }).handleChange(join(root, changed));
+      const v2 = { ...v1, ...edit };
+      const after = EdgeStore.open(EdgeStore.dbPath(outputPath));
+      try {
+        const oracle = await fullBuild(v2);
+        const ffiEdges = after.getAllEdges().filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => `${e.callerId}>${e.calleeId}`).sort();
+        return { store: storedGraphProjection(after), oracle: graphProjection(oracle), ffiEdges };
+      } finally {
+        after.close();
+      }
+    }
+
+    it('editing the caller keeps its join to the unchanged binding', async () => {
+      const r = await editAndCompare({ 'native/src/lib.rs': RUST, 'src/app.ts': TS }, { 'src/app.ts': `${TS}export function extra() { return addNumbers(2); }\n` }, 'src/app.ts');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual(['src/app.ts::extra>native/src/lib.rs::add_numbers', 'src/app.ts::run>native/src/lib.rs::add_numbers']);
+    });
+
+    it('a binding added in the Rust file joins the existing caller, as a fresh analyze does', async () => {
+      // `other.ts` has no edge into the Rust file yet, so it is no caller of it: only the new bound
+      // name can lead the watcher to it.
+      const OTHER = "import { plainHelper } from '../native';\nexport function other() { return plainHelper(); }\n";
+      // `app.ts` calls only `addNumbers` here, so no rebuilt caller mints a `plainHelper` leaf either.
+      const APP = "import { addNumbers } from '../native';\nexport function run() { return addNumbers(1); }\n";
+      const r = await editAndCompare({ 'native/src/lib.rs': RUST, 'src/app.ts': APP, 'src/other.ts': OTHER },
+        { 'native/src/lib.rs': RUST.replace('pub fn plain_helper', '#[napi]\npub fn plain_helper') }, 'native/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toContain('src/other.ts::other>native/src/lib.rs::plain_helper');
+      const sidecar = JSON.parse(await readFile(join(outputPath, 'ffi-bindings.json'), 'utf-8')) as { files: Array<{ bindings: Array<{ boundName: string }> }> };
+      expect(sidecar.files[0].bindings.map(b => b.boundName)).toEqual(['addNumbers', 'plainHelper']);
+    });
+
+    it('a binding renamed away drops the join, as a fresh analyze does', async () => {
+      const r = await editAndCompare({ 'native/src/lib.rs': RUST, 'src/app.ts': TS },
+        { 'native/src/lib.rs': RUST.replace('#[napi]', '#[napi(js_name = "sum")]') }, 'native/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual([]);
+    });
   });
 
   it('persists both surviving caller sites after one completed producer edit', async () => {

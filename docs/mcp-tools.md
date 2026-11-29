@@ -145,7 +145,7 @@ live registry.
 | `coordination` | 8 | 3,630 | 3,880 |
 | `substrate` | 15 | 5,225 | 5,500 |
 | `plugin` | 11 | 4,212 | 4,450 |
-| `full` | 84 | 27,650 | 29,000 |
+| `full` | 84 | 27,653 | 29,000 |
 <!-- standing-context-cost:end -->
 
 #### Choose MCP or the command line

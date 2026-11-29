@@ -538,6 +538,10 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   // (change: cap-unbound-contract-handler-confidence). See {@link unboundContractSymbols}: such a
   // symbol is wired up in the source but roots nothing, so it is never high-confidence dead.
   const unboundContract = unboundContractSymbols(cg);
+  // Cross-language bindings (change: add-ffi-boundary-edges): a declared binding or a function a
+  // computed foreign name may reach is never high-confidence dead — its callers may sit outside the graph.
+  const { loadFfiIndex, ffiCrossingFor } = await import('./ffi-disclosure.js');
+  const ffiIndex = await loadFfiIndex(absDir);
 
   // ── Roots (liveness seeds) — conservative: prefer false-live over false-dead ──
   // tests (they invoke code) · symbols imported by another file · HTTP route
@@ -731,6 +735,12 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       if (ambiguousCandidateIds.has(n.id)) {
         confidence = 'low';
         reasons.push('listed as a candidate by an unresolved-ambiguous call site — a potential caller was not bound, so it may be live');
+      }
+
+      const ffi = ffiCrossingFor(ffiIndex, n);
+      if (ffi) {
+        confidence = 'low';
+        reasons.push(ffi.detail);
       }
 
       // An inventoried handler the join refused to pin may well be the one serving the route.

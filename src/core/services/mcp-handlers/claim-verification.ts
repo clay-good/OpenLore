@@ -242,7 +242,7 @@ function reachWithPath(
 }
 
 const SYNTH_DISPATCH_DETAIL =
-  'reached only through synthesized dynamic-dispatch edges (callback/event/route/message or class-hierarchy ' +
+  'reached only through synthesized dynamic-dispatch edges (callback/event/route/message, class-hierarchy, or cross-language binding ' +
   'dispatch), whose true target is not statically guaranteed — so static reachability cannot decide this ' +
   'claim. Read the source or run the code to confirm.';
 
@@ -824,6 +824,24 @@ export async function handleVerifyClaim(input: VerifyClaimInput): Promise<unknow
           ? `"${subject.name}" cannot be verified ${input.kind === 'dead' ? 'dead' : 'safe to change'}: `
             + `${qualificationReason(hit)}.`
           : `${result.reason} It is also bounded by ${qualificationReason(hit)}.`,
+        extraCrossings: [...(result.extraCrossings ?? []), crossing],
+      };
+    }
+  }
+
+  // A cross-language binding (change: add-ffi-boundary-edges): a declared binding is called from
+  // another language, possibly outside this repository; a computed foreign name may reach an exported
+  // function with no edge. Either way "no caller" is not established.
+  if ((input.kind === 'dead' || input.kind === 'safe-to-change') && result.verdict !== 'refuted') {
+    const { loadFfiIndex, ffiCrossingFor } = await import('./ffi-disclosure.js');
+    const crossing = ffiCrossingFor(await loadFfiIndex(absDir), subject);
+    if (crossing) {
+      result = {
+        ...result,
+        verdict: 'unverifiable',
+        reason: result.verdict === 'confirmed'
+          ? `"${subject.name}" cannot be verified ${input.kind === 'dead' ? 'dead' : 'safe to change'}: ${crossing.detail}`
+          : `${result.reason} ${crossing.detail}`,
         extraCrossings: [...(result.extraCrossings ?? []), crossing],
       };
     }
