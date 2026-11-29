@@ -497,30 +497,60 @@ function readFindings(v: unknown): Record<string, ShownFinding> {
   return out;
 }
 
+/** Windows: a read that races a sibling's atomic replace of the record fails for a moment with one of these. */
+const READ_CONTENTION_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * The record's text, or undefined when there is none. A read that races a sibling's replace
+ * (Windows) is retried for a short while; past that it throws, so a caller never takes a record it
+ * could not read for an empty one.
+ */
+function readRecordText(path: string): string | undefined {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(path, 'utf-8');
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return undefined;
+      if (attempt >= 20 || !READ_CONTENTION_CODES.has(code ?? '')) throw e;
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); } catch { /* no wait: retry at once */ }
+    }
+  }
+}
+
 export function readSession(root: string, sessionId: string | undefined): SessionRecord {
   if (!sessionId) return { keys: new Set(), findings: {} };
   try {
-    const v = JSON.parse(readFileSync(deliveredPath(root, sessionId), 'utf-8')) as { keys?: unknown; startHead?: unknown; findings?: unknown } | unknown[];
-    // Fail-open on an older or foreign shape.
-    const keys = Array.isArray(v) ? v : Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
-    const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
-    const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
-    const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
-    const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
-    const tested = Array.isArray(v) ? [] : briefedList((v as { testsStated?: unknown }).testsStated);
-    return {
-      keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
-      findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
-      ...(typeof head === 'string' && /^[0-9a-f]{40,64}$/.test(head) ? { startHead: head } : {}),
-      ...(Object.keys(pushed).length ? { pushed } : {}),
-      ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
-      ...(briefed.length ? { briefed } : {}),
-      ...(tested.length ? { testsStated: tested } : {}),
-      ...(!Array.isArray(v) && ((v as { lastStop?: unknown }).lastStop === 'held' || (v as { lastStop?: unknown }).lastStop === 'free') ? { lastStop: (v as { lastStop: 'held' | 'free' }).lastStop } : {}),
-    };
+    return readSessionOrThrow(root, sessionId);
   } catch {
     return { keys: new Set(), findings: {} };
   }
+}
+
+/** The session record; an empty one when there is none; throws when the record is there but cannot be read. */
+function readSessionOrThrow(root: string, sessionId: string): SessionRecord {
+  const text = readRecordText(deliveredPath(root, sessionId));
+  if (text === undefined) return { keys: new Set(), findings: {} };
+  let v: { keys?: unknown; startHead?: unknown; findings?: unknown } | unknown[];
+  // A record that does not parse is replaced at the next write (fail-open, as before).
+  try { v = JSON.parse(text) as { keys?: unknown; startHead?: unknown; findings?: unknown } | unknown[]; } catch { return { keys: new Set(), findings: {} }; }
+  // Fail-open on an older or foreign shape.
+  const keys = Array.isArray(v) ? v : Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
+  const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
+  const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
+  const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
+  const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
+  const tested = Array.isArray(v) ? [] : briefedList((v as { testsStated?: unknown }).testsStated);
+  return {
+    keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
+    findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
+    ...(typeof head === 'string' && /^[0-9a-f]{40,64}$/.test(head) ? { startHead: head } : {}),
+    ...(Object.keys(pushed).length ? { pushed } : {}),
+    ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
+    ...(briefed.length ? { briefed } : {}),
+    ...(tested.length ? { testsStated: tested } : {}),
+    ...(!Array.isArray(v) && ((v as { lastStop?: unknown }).lastStop === 'held' || (v as { lastStop?: unknown }).lastStop === 'free') ? { lastStop: (v as { lastStop: 'held' | 'free' }).lastStop } : {}),
+  };
 }
 
 /**
@@ -625,7 +655,9 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // the wait it writes anyway (best-effort dedupe, as before).
   const release = await takeRecordLock(join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
   try {
-    const now = readSession(root, sessionId);
+    // A record that is there but cannot be read is not merged as empty: that write would drop
+    // everything the siblings wrote. This hook's own update is lost instead (best-effort).
+    const now = readSessionOrThrow(root, sessionId);
     const keys = [...new Set([...now.keys, ...rec.keys])].slice(-MAX_DELIVERED);
     const findings: Record<string, ShownFinding> = { ...now.findings };
     for (const [identity, f] of Object.entries(rec.findings)) {
