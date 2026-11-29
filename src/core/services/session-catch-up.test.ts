@@ -156,16 +156,14 @@ describe('renderCatchUp', () => {
     expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/hub.ts); more in these tiers past the list cap, more changed symbols past the list cap.');
   });
 
-  it('leaves out a symbol whose file the commits did not change, or the working tree changed since', async () => {
+  it('leaves out a symbol whose file the commits did not change; an uncommitted source edit is not assessed', async () => {
     commitFile('src/hub.ts', 'x');
-    // Uncommitted: the briefing sees it, the commit range does not.
-    writeFileSync(join(root, 'src/leaf.ts'), 'dirty');
-    briefed(base, [{ name: 'leaf', file: 'src/leaf.ts', tier: 'hub-change' }, { name: 'other', file: 'src/other.ts', tier: 'hub-change' }]);
+    briefed(base, [{ name: 'other', file: 'src/other.ts', tier: 'hub-change' }]);
     expect(await renderCatchUp(root, mark(base))).toEqual([]);
-    // A committed hub file edited again in the working tree is not "since the base" either.
+    // A committed hub file edited again in the working tree: the range does not hold that edit.
     writeFileSync(join(root, 'src/hub.ts'), 'dirty again');
     briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
-    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; 1 source file(s) have uncommitted edits the index may hold.');
   });
 
   it('says nothing about symbols when the briefing fell back to another base or failed', async () => {
@@ -203,10 +201,27 @@ describe('renderCatchUp', () => {
       `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
       `- Changed symbols: not assessed; the index was built at ${base.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it).`,
     ]);
-    indexBuiltAt(git('rev-parse', 'HEAD'), 'dirty');
-    expect((await renderCatchUp(root, mark(base)))[1]).toContain('with uncommitted edits, not at HEAD');
     rmSync(join(root, '.openlore', 'analysis', 'fingerprint.json'));
-    expect((await renderCatchUp(root, mark(base)))[1]).toContain('at an unknown commit');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; the commit the index was built at is not recorded (`openlore analyze` records it).');
+    expect(stubs.briefing).not.toHaveBeenCalled();
+  });
+
+  it('an index at HEAD is used despite untracked files or edits to non-source files, but not an edited source file', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    writeFileSync(join(root, 'notes.txt'), 'scratch');
+    writeFileSync(join(root, 'README.md'), 'readme');
+    git('add', 'README.md');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/hub.ts).');
+    // A source file with an uncommitted edit: the index (and the watcher) may hold that edit.
+    writeFileSync(join(root, 'src/leaf.ts'), 'export function leaf() { return 9; }\n');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed symbols: not assessed; 1 source file(s) have uncommitted edits the index may hold.');
+  });
+
+  it('a range that changed no source file says nothing about symbols', async () => {
+    commitFile('README.md', 'docs only');
+    indexBuiltAt(base);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
     expect(stubs.briefing).not.toHaveBeenCalled();
   });
 
@@ -296,7 +311,7 @@ describe('renderCatchUp', () => {
     // A second anchor with an uncommitted edit: that edit could be what made it stale.
     stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }, { filePath: 'src/leaf.ts' }] }];
     writeFileSync(join(root, 'src/leaf.ts'), 'dirty');
-    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    expect((await renderCatchUp(root, mark(base))).slice(1)).toEqual(['- Changed symbols: not assessed; 1 source file(s) have uncommitted edits the index may hold.']);
     git('checkout', '--', 'src/leaf.ts');
     stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }] }];
     // Without an analysis to check against: nothing is said.
@@ -318,6 +333,9 @@ describe('renderCatchUp', () => {
     // Never on their own, and never past 6 lines.
     expect(await withLivePeers(root, [])).toEqual([]);
     expect(await withLivePeers(root, ['header'])).toEqual(['header']);
+    // A header with only a not-assessed line has no fact for peers to sit beside.
+    const own = '- Changed symbols: not assessed; the index was built at abc, not at HEAD (`openlore analyze` rebuilds it).';
+    expect(await withLivePeers(root, ['header', own])).toEqual(['header', own]);
     expect(await withLivePeers(root, ['h', '1', '2', '3', '4', '5'])).toHaveLength(6);
     stubs.board = { live: [{ entry: { worktree: top, branch: 'main' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
     expect(await withLivePeers(root, ['header', '- Changed: x.'])).toEqual(['header', '- Changed: x.']);

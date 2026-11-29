@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { ARTIFACT_FINGERPRINT, DECISIONS_LEDGER_FILE, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { gitPathArgs } from '../../utils/git-args.js';
+import { detectLanguage } from '../analyzer/language-detection.js';
 import { ledgerIdentity, readSmallRegularFile, type SessionMark } from './hook-session.js';
 import { frameServedContent, type ServedContentProvenance } from './served-content.js';
 
@@ -281,16 +282,32 @@ export function renderCatchUpBlock(lines: readonly string[]): string {
   return [lines[0], framed, ...own].filter(Boolean).join('\n');
 }
 
-const OWN_LINES = [/^- \d+ catch-up line\(s\) cut \(token budget\)\.$/, /^- Changed symbols: not assessed; the index was built [^\n]*\(`openlore analyze` rebuilds it\)\.$/];
+const OWN_LINES = [/^- \d+ catch-up line\(s\) cut \(token budget\)\.$/, /^- Changed symbols: not assessed; [^\n]*\.$/];
 
-/** The commit the index was built at, and whether the tree was clean then; undefined when unreadable. */
-function indexBuild(root: string): { commit?: string; clean: boolean } | undefined {
+/** The commit the index was last fully built at; undefined when unreadable or not recorded. */
+function indexBuildCommit(root: string): string | undefined {
   const raw = readSmallRegularFile(join(root, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_FINGERPRINT), 256 * 1024);
   if (raw === undefined) return undefined;
   try {
-    const v = JSON.parse(raw) as { commit?: unknown; sourceTreeState?: unknown };
-    return { ...(typeof v.commit === 'string' && COMMIT_RE.test(v.commit) ? { commit: v.commit } : {}), clean: v.sourceTreeState === 'clean' };
+    const v = JSON.parse(raw) as { commit?: unknown };
+    return typeof v.commit === 'string' && COMMIT_RE.test(v.commit) ? v.commit : undefined;
   } catch { return undefined; }
+}
+
+/** A path the analyzer parses as code (an untracked file, a README, or a lockfile is not one). */
+const isSource = (path: string): boolean => detectLanguage(path) !== 'unknown';
+
+/**
+ * Why the index cannot state tiers, fan-in, and memory verdicts for this range, or undefined when
+ * it can: it was built at HEAD and no tracked source file differs from HEAD (the analyzer, and the
+ * watcher after it, index the working tree, so an uncommitted edit to any source file can be in it).
+ */
+function indexNotAtHead(root: string, head: string, dirty: Set<string>): string | undefined {
+  const commit = indexBuildCommit(root);
+  if (!commit) return 'the commit the index was built at is not recorded (`openlore analyze` records it)';
+  if (commit !== head) return `the index was built at ${commit.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it)`;
+  const edited = [...dirty].filter(isSource).length;
+  return edited ? `${edited} source file(s) have uncommitted edits the index may hold` : undefined;
 }
 
 /**
@@ -298,7 +315,9 @@ function indexBuild(root: string): { commit?: string; clean: boolean } | undefin
  * board changes while a result waits). Peers are added only to a catch-up that has a change.
  */
 export async function withLivePeers(root: string, lines: readonly string[]): Promise<string[]> {
-  if (lines.length < 2 || lines.length >= MAX_CATCH_UP_LINES) return [...lines];
+  if (lines.length >= MAX_CATCH_UP_LINES) return [...lines];
+  // Beside a fact only: a header with only this module's own lines has none.
+  if (!lines.slice(1).some(l => !OWN_LINES.some(re => re.test(l)))) return [...lines];
   const peers = await orNothing(() => peerLine(root));
   return peers ? [...lines, peers] : [...lines];
 }
@@ -331,14 +350,14 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     }
     // Tiers, fan-in, and memory verdicts come from the index: only an index built at this HEAD, from
     // a clean tree, states them as facts about this range.
-    const ranged = check.commits > 0 && committed.size > 0;
-    const built = ranged ? indexBuild(root) : undefined;
-    const indexAtHead = built?.commit === check.head && built.clean;
+    // Only a range that changed source code can have changed symbols to name or assess.
+    const ranged = check.commits > 0 && [...committed].some(isSource);
+    const notAtHead = ranged ? indexNotAtHead(root, check.head, dirty) : undefined;
     const [symbols, decisions, memories] = await Promise.all([
-      !ranged ? undefined : indexAtHead ? orNothing(() => symbolLine(root, base, committed, dirty))
-        : Promise.resolve(`- Changed symbols: not assessed; the index was built ${built?.commit ? `at ${built.commit.slice(0, 12)}${built.clean ? '' : ' with uncommitted edits'}` : 'at an unknown commit'}, not at HEAD (\`openlore analyze\` rebuilds it).`),
+      !ranged ? undefined : !notAtHead ? orNothing(() => symbolLine(root, base, committed, dirty))
+        : Promise.resolve(`- Changed symbols: not assessed; ${notAtHead}.`),
       orNothing(() => decisionLine(root, mark)),
-      ranged && indexAtHead ? orNothing(() => memoryLine(root, committed, dirty, check.head)) : undefined,
+      ranged && !notAtHead ? orNothing(() => memoryLine(root, committed, dirty, check.head)) : undefined,
     ]);
     const changes = [symbols, decisions, memories].filter((l): l is string => !!l);
     if (!changes.length) return [];
