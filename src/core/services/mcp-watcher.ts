@@ -175,7 +175,6 @@ import {
   ARTIFACT_STYLE_FINGERPRINT,
   ARTIFACT_PARSE_HEALTH,
   ARTIFACT_LOG_TEMPLATES,
-  ARTIFACT_FFI_BINDINGS,
   ARTIFACT_DYNAMIC_BOUNDARY,
   WATCH_DEBOUNCE_MS,
   WATCH_MAX_BATCH_MS,
@@ -1563,8 +1562,10 @@ export class McpWatcher {
         const deferredToSelf = new Set<string>();
         // Cross-language bindings of every indexed file (change: add-ffi-boundary-edges), patched
         // after each member so later subset builds join against the batch's current state.
-        const ffiFacts = await this.loadFfiFacts();
-        const ffiBindings = () => [...ffiFacts.values()].flatMap(x => x.bindings);
+        // An index from before the binding file has none: then nothing is joined or written, so no
+        // partial binding set can bind a name the whole repository makes ambiguous.
+        const { facts: ffiFacts, present: ffiPresent } = await this.loadFfiFacts();
+        const ffiOptions = () => ({ ffiFacts, ffiJoin: ffiPresent });
         for (const [index, item] of work.entries()) {
           listedCallers[index] = new Set(store.getCallerFiles(item.f.rel).filter(caller => caller !== item.f.rel));
           const callers = store.getCallerFiles(item.f.rel)
@@ -1598,8 +1599,8 @@ export class McpWatcher {
           // fills `digests`, so storing the digest the next edit compares with costs nothing more.
           const digests = new Map<string, string | undefined>();
           const storedDigest = store.getFactDigest(f.rel);
-          // A file that declares (or declared) a binding takes the full path: a binding attribute is
-          // not part of the fact digest, so the cutoff could not see `#[napi]` added or renamed.
+          // A file that declares (or declared) a binding takes the full path: its bound names feed the
+          // closure below, which the cutoff skips.
           if (storedDigest !== null && !opts.forceFiles?.has(f.rel) && !deferredToSelf.has(f.rel)
               && !ffiFacts.has(f.rel) && !mayDeclareFfiBinding(f.rel, f.content)
               && await this.cutoffEligible(store, f, itemIndex, directCallersByFile, directCallerOwner, listedCallers)
@@ -1710,7 +1711,7 @@ export class McpWatcher {
             this.rootPath,
             resolutionNodes,
             resolutionClasses,
-            { factDigests: digests, ffiBindings: ffiBindings() },
+            { factDigests: digests, ...ffiOptions() },
           );
 
           // Class-P closure: a symbol this edit ADDED can newly bind a previously-
@@ -1730,12 +1731,16 @@ export class McpWatcher {
           // A bound name this edit newly declares is an added name too: files whose calls of it were
           // left `external` now join to it, or (a second binding of the name) become ambiguous. The
           // join keeps the external edge, so `getExternalConsumerFiles` finds both kinds of caller.
-          const prevBound = new Set((ffiFacts.get(f.rel)?.bindings ?? []).map(b => b.boundName));
-          for (const b of sub.ffi?.bindings ?? [] as import('../analyzer/ffi-bindings.js').FfiBindingFact[]) {
-            if (!prevBound.has(b.boundName) && !addedIdByName.has(b.boundName)) addedIdByName.set(b.boundName, b.nodeId);
+          // A bound name this edit REMOVES matters as much: a caller it made ambiguous may now join
+          // the remaining binding, and the callers of a removed one are not callers of this file.
+          if (ffiPresent) {
+            const before = new Map((ffiFacts.get(f.rel)?.bindings ?? []).map(b => [b.boundName, b.nodeId]));
+            const after = new Map((sub.ffi?.bindings ?? []).map(b => [b.boundName, b.nodeId]));
+            for (const [name, id] of after) if (!before.has(name) && !addedIdByName.has(name)) addedIdByName.set(name, id);
+            for (const [name, id] of before) if (!after.has(name) && !addedIdByName.has(name)) addedIdByName.set(name, id);
+            if (sub.ffi) ffiFacts.set(f.rel, sub.ffi); else ffiFacts.delete(f.rel);
+            await this.saveFfiFacts(ffiFacts);
           }
-          if (sub.ffi) ffiFacts.set(f.rel, sub.ffi); else ffiFacts.delete(f.rel);
-          await this.saveFfiFacts(ffiFacts);
           if (addedIdByName.size > 0) {
             const extra = new Set<string>();
             for (const [name, addedId] of addedIdByName) {
@@ -1778,7 +1783,7 @@ export class McpWatcher {
                   this.rootPath,
                   resolutionNodes,
                   resolutionClasses,
-                  { factDigests: digests, ffiBindings: ffiBindings() },
+                  { factDigests: digests, ...ffiOptions() },
                 );
               }
             }
@@ -2855,33 +2860,18 @@ export class McpWatcher {
   /** The last `ffi-bindings.json` text this watcher read or wrote: a save that changes nothing writes nothing. */
   private ffiReportText: string | null = null;
 
-  /**
-   * The cross-language binding facts of every indexed file, from `ffi-bindings.json` (change:
-   * add-ffi-boundary-edges). Empty when the index has none, or the file is unreadable.
-   */
-  private async loadFfiFacts(): Promise<Map<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>> {
-    const out = new Map<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>();
-    try {
-      const read = await readArtifactBounded(join(this.outputPath, ARTIFACT_FFI_BINDINGS)).catch(() => null);
-      this.ffiReportText = read?.text ?? null;
-      if (!read) return out;
-      const { parseFfiReport } = await import('../analyzer/ffi-bindings.js');
-      for (const f of parseFfiReport(read.text)?.files ?? []) out.set(f.file, { bindings: f.bindings, unresolved: f.unresolved });
-    } catch { /* an unreadable report is no report: the next full analyze rewrites it */ }
-    return out;
+  /** The binding facts of every indexed file, and whether the index has a binding file (change: add-ffi-boundary-edges). */
+  private async loadFfiFacts(): Promise<{ facts: Map<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>; present: boolean }> {
+    const { loadFfiSidecar } = await import('../analyzer/ffi-sidecar.js');
+    const loaded = await loadFfiSidecar(this.outputPath);
+    this.ffiReportText = loaded.text;
+    return loaded;
   }
 
-  /** Write the binding facts back when they changed; remove the file when none are left. Never throws. */
+  /** Write the binding facts back when they changed. Never throws. */
   private async saveFfiFacts(facts: ReadonlyMap<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>): Promise<void> {
-    try {
-      const { buildFfiReport } = await import('../analyzer/ffi-bindings.js');
-      const report = buildFfiReport(facts);
-      const text = report ? JSON.stringify(report) : null;
-      if (text === this.ffiReportText) return;
-      const path = join(this.outputPath, ARTIFACT_FFI_BINDINGS);
-      if (text) await atomicWriteFile(path, text); else await unlink(path).catch(() => {});
-      this.ffiReportText = text;
-    } catch { /* best-effort: the next full analyze rewrites the index */ }
+    const { saveFfiSidecar } = await import('../analyzer/ffi-sidecar.js');
+    this.ffiReportText = await saveFfiSidecar(this.outputPath, facts, this.ffiReportText);
   }
 
   /**
@@ -3178,11 +3168,17 @@ export class McpWatcher {
       // 7b. Log templates — drop the deleted files' templates.
       await this.updateLogTemplates([], rels);
       // 7c. Cross-language bindings — drop the deleted files' facts (their edges went with their nodes).
+      //     A deleted binding may leave a caller elsewhere ambiguous no more, and that caller is no
+      //     caller of the deleted file: the full analyze this schedules re-joins it.
       {
-        const ffiFacts = await this.loadFfiFacts();
-        let dropped = false;
-        for (const rel of rels) dropped = ffiFacts.delete(rel) || dropped;
-        if (dropped) await this.saveFfiFacts(ffiFacts);
+        const { facts: ffiFacts, present } = await this.loadFfiFacts();
+        if (present) {
+          const hadBinding = rels.some(rel => (ffiFacts.get(rel)?.bindings.length ?? 0) > 0);
+          let dropped = false;
+          for (const rel of rels) dropped = ffiFacts.delete(rel) || dropped;
+          if (dropped) await this.saveFfiFacts(ffiFacts);
+          if (hadBinding) this.scheduleBackgroundRebuild();
+        }
       }
       const senderFiles: ChangedFile[] = [];
       for (const rel of [...messageSenderFiles].sort()) {
@@ -3345,7 +3341,7 @@ async function routeDefinitionsOf(path: string, content: string): Promise<unknow
  * early cutoff stays cheap; a false yes only costs that file the full path.
  */
 export function mayDeclareFfiBinding(rel: string, content: string): boolean {
-  if (/\.rs$/i.test(rel)) return /#\s*\[\s*(?:[\w:]*::)?(?:napi|wasm_bindgen|pyfunction|pymethods)\b/.test(content);
+  if (/\.rs$/i.test(rel)) return /#\s*\[\s*(?:[\w:]*::)?(?:napi|wasm_bindgen|pyfunction|pymethods|pymodule|pyclass|no_mangle|export_name|cfg_attr|unsafe)\b/.test(content);
   if (/\.go$/i.test(rel)) return /^\/\/export\s/m.test(content);
   return false;
 }
@@ -3366,11 +3362,16 @@ export async function buildGraphSubset(
   resolutionNodes?: import('../analyzer/call-graph.js').FunctionNode[],
   resolutionClasses?: import('../analyzer/call-graph.js').ClassNode[],
   /**
-   * `factDigests`: the builder's digest sink (change: add-incremental-early-cutoff). `ffiBindings`:
-   * the bindings of every indexed file (`ffi-bindings.json`); the builder uses those of files outside
-   * this build, so a changed caller joins to an unchanged binding (change: add-ffi-boundary-edges).
+   * `factDigests`: the builder's digest sink (change: add-incremental-early-cutoff). `ffiFacts`: the
+   * binding facts of every indexed file (`ffi-bindings.json`); the builder uses those of files outside
+   * this build, so a changed caller joins to an unchanged binding. `ffiJoin: false` joins nothing: the
+   * index predates the binding file (change: add-ffi-boundary-edges).
    */
-  options: { factDigests?: Map<string, string | undefined>; ffiBindings?: readonly import('../analyzer/ffi-bindings.js').FfiBindingFact[] } = {},
+  options: {
+    factDigests?: Map<string, string | undefined>;
+    ffiFacts?: ReadonlyMap<string, import('../analyzer/ffi-bindings.js').FileFfiFacts>;
+    ffiJoin?: boolean;
+  } = {},
 ): Promise<{
   /** The changed file's own binding facts, when it has any. */
   ffi?: import('../analyzer/ffi-bindings.js').FileFfiFacts;
@@ -3531,7 +3532,8 @@ export async function buildGraphSubset(
 
   const builder = new CallGraphBuilder({
     ...(options.factDigests ? { factDigests: options.factDigests } : {}),
-    ...(options.ffiBindings?.length ? { ffiBindings: options.ffiBindings } : {}),
+    ...(options.ffiFacts ? { ffiFacts: options.ffiFacts } : {}),
+    ...(options.ffiJoin === false ? { ffiJoin: false } : {}),
   });
   const retainedClasses = resolutionClasses?.filter(cls => cls.filePath !== changedRel);
   const result = await builder.build(buildInput, undefined, undefined, resolutionNodes, retainedClasses);

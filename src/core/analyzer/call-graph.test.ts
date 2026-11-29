@@ -2501,12 +2501,15 @@ describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => 
   });
 
   it('two bindings declaring the name: no edge, and a disclosed ambiguous site', async () => {
-    const twin = { path: 'other/src/lib.rs', language: 'Rust', content: '#[wasm_bindgen(js_name = "addNumbers")]\npub fn add(a: i32, b: i32) -> i32 { a + b }\n' };
+    // In the crate the caller imports: a real ambiguity. In another crate it is not a candidate at all.
+    const twin = { path: 'native/src/twin.rs', language: 'Rust', content: '#[wasm_bindgen(js_name = "addNumbers")]\npub fn add(a: i32, b: i32) -> i32 { a + b }\n' };
     const r = await new CallGraphBuilder().build([RUST, twin, TS]);
     expect(r.edges.filter(e => e.synthesizedBy?.startsWith('ffi-'))).toEqual([]);
     expect(r.ambiguousSites?.filter(s => s.strategy === 'ffi').map(s => [s.callerId, s.calleeName, s.candidateIds])).toEqual([
-      ['src/app.ts::run', 'addNumbers', ['native/src/lib.rs::add_numbers', 'other/src/lib.rs::add']],
+      ['src/app.ts::run', 'addNumbers', ['native/src/lib.rs::add_numbers', 'native/src/twin.rs::add']],
     ]);
+    const elsewhere = await new CallGraphBuilder().build([RUST, { ...twin, path: 'other/src/lib.rs' }, TS]);
+    expect(elsewhere.edges.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => e.calleeId)).toEqual(['native/src/lib.rs::add_numbers']);
   });
 
   it('one language present: the pass binds nothing and the graph is the same as with no binding declared', async () => {
@@ -2515,7 +2518,7 @@ describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => 
     expect(withAttr.edges.some(e => e.synthesizedBy?.startsWith('ffi-'))).toBe(false);
     // The same TypeScript-only repository, with and without a stray binding table: byte-identical.
     const tsOnly = JSON.stringify(serializeCallGraph(await new CallGraphBuilder().build([TS])));
-    const tsWithForeignTable = JSON.stringify(serializeCallGraph(await new CallGraphBuilder({ ffiBindings: [] }).build([TS])));
+    const tsWithForeignTable = JSON.stringify(serializeCallGraph(await new CallGraphBuilder({ ffiFacts: new Map() }).build([TS])));
     expect(tsWithForeignTable).toBe(tsOnly);
     expect(tsOnly).not.toContain('ffi-');
   });
@@ -2523,12 +2526,14 @@ describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => 
   it('a subset rebuild joins to a binding from a file outside the build, as a full analyze does', async () => {
     const full = await new CallGraphBuilder().build([RUST, TS]);
     const rustNodes = [...full.nodes.values()].filter(n => n.filePath === RUST.path);
-    const binding = full.ffiByFile!.get(RUST.path)!.bindings;
-    const subset = await new CallGraphBuilder({ ffiBindings: binding }).build([TS], undefined, undefined, rustNodes);
+    const facts = full.ffiByFile!.get(RUST.path)!;
+    const subset = await new CallGraphBuilder({ ffiFacts: new Map([[RUST.path, facts]]) }).build([TS], undefined, undefined, rustNodes);
     const pick = (es: typeof full.edges) => es.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => `${e.callerId}>${e.calleeId}`);
     expect(pick(subset.edges)).toEqual(pick(full.edges));
     // A binding whose file IS in the build is ignored: the fresh parse decides.
-    const stale = await new CallGraphBuilder({ ffiBindings: [{ ...binding[0], boundName: 'renamedAway' }] }).build([RUST, TS]);
+    const stale = await new CallGraphBuilder({ ffiFacts: new Map([[RUST.path, { ...facts, bindings: [{ ...facts.bindings[0], boundName: 'renamedAway' }] }]]) }).build([RUST, TS]);
     expect(pick(stale.edges)).toEqual(pick(full.edges));
+    // An index from before the binding file: nothing joins.
+    expect(pick((await new CallGraphBuilder({ ffiJoin: false }).build([RUST, TS])).edges)).toEqual([]);
   });
 });

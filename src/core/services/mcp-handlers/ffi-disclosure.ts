@@ -17,13 +17,12 @@ import { parseFfiReport, type FfiBindingFact, type FfiUnresolvedSite } from '../
 import { emittedText } from '../generated-file-guard.js';
 import type { KnownUnknowableCrossing } from './confidence-boundary.js';
 
-/** Languages whose functions a computed foreign name can reach (they export a C ABI symbol). */
-export const FFI_EXPORTING_LANGUAGES: ReadonlySet<string> = new Set(['Rust', 'Go', 'C', 'C++']);
-
 /** The binding index as the readers use it. */
 export interface FfiIndex {
   boundById: Map<string, FfiBindingFact>;
   unresolved: Array<FfiUnresolvedSite & { file: string }>;
+  /** Rust functions exported under a C symbol. */
+  abiExports: Set<string>;
 }
 
 /** Load `ffi-bindings.json`; undefined when the repository has none or it cannot be read. Never throws. */
@@ -34,17 +33,31 @@ export async function loadFfiIndex(absDir: string): Promise<FfiIndex | undefined
     if (!report) return undefined;
     const boundById = new Map<string, FfiBindingFact>();
     const unresolved: FfiIndex['unresolved'] = [];
+    const abiExports = new Set<string>();
     for (const f of report.files) {
       for (const b of f.bindings) boundById.set(b.nodeId, b);
       for (const u of f.unresolved) unresolved.push({ ...u, file: f.file });
+      for (const id of f.abiExports ?? []) abiExports.add(id);
     }
-    return { boundById, unresolved };
+    return { boundById, unresolved, abiExports };
   } catch {
     return undefined;
   }
 }
 
 const KIND_LABEL: Record<FfiUnresolvedSite['kind'], string> = { dlsym: 'dlsym', 'ctypes-getattr': 'ctypes getattr' };
+
+/**
+ * Whether a computed foreign name can reach this symbol: only a symbol exported under a C name is
+ * found by `dlsym`. A Rust function with `#[no_mangle]`/`#[export_name]`, a C or C++ function that is
+ * not `static` (its declaration as indexed). A Go function is reachable only through cgo `//export`,
+ * which is a declared binding and disclosed as one.
+ */
+function abiReachable(index: FfiIndex, s: { id: string; language?: string; signature?: string }): boolean {
+  if (s.language === 'Rust') return index.abiExports.has(s.id);
+  if (s.language === 'C' || s.language === 'C++') return !/^\s*(?:inline\s+)?static\b/.test(s.signature ?? '');
+  return false;
+}
 
 /** The computed-name sites, as one bounded phrase. */
 function sitesPhrase(sites: FfiIndex['unresolved']): string {
@@ -56,7 +69,7 @@ function sitesPhrase(sites: FfiIndex['unresolved']): string {
  * Why "no caller" is not established for `subject`, as a crossing, or undefined when the binding
  * index says nothing about it.
  */
-export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: string; name: string; language?: string }): KnownUnknowableCrossing | undefined {
+export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: string; name: string; language?: string; signature?: string }): KnownUnknowableCrossing | undefined {
   if (!index) return undefined;
   const bound = index.boundById.get(subject.id);
   if (bound) {
@@ -66,7 +79,7 @@ export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: strin
       detail: `"${emittedText(subject.name)}" is declared as a cross-language binding (ffi-${bound.kind}, bound name "${emittedText(bound.boundName)}"): other languages call it, possibly from code outside this repository, so its in-repo callers are a lower bound.`,
     };
   }
-  if (index.unresolved.length && subject.language && FFI_EXPORTING_LANGUAGES.has(subject.language)) {
+  if (index.unresolved.length && abiReachable(index, subject)) {
     return {
       kind: 'ffi-boundary',
       count: index.unresolved.length,
@@ -80,10 +93,10 @@ export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: strin
  * One crossing for a set of symbols (a change's radius): the bound ones and, when computed-name sites
  * exist, those in an exporting language. Undefined when none applies.
  */
-export function ffiCrossingForSet(index: FfiIndex | undefined, symbols: ReadonlyArray<{ id: string; name: string; language?: string }>): KnownUnknowableCrossing | undefined {
+export function ffiCrossingForSet(index: FfiIndex | undefined, symbols: ReadonlyArray<{ id: string; name: string; language?: string; signature?: string }>): KnownUnknowableCrossing | undefined {
   if (!index) return undefined;
   const bound = symbols.filter(s => index.boundById.has(s.id));
-  const reachable = index.unresolved.length ? symbols.filter(s => !index.boundById.has(s.id) && s.language && FFI_EXPORTING_LANGUAGES.has(s.language)) : [];
+  const reachable = index.unresolved.length ? symbols.filter(s => !index.boundById.has(s.id) && abiReachable(index, s)) : [];
   if (!bound.length && !reachable.length) return undefined;
   const parts: string[] = [];
   if (bound.length) {

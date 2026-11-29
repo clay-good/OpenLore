@@ -352,12 +352,17 @@ export async function runShardScopedAnalysis(args: {
         if (calleeSelected && callerFile && callerFile !== 'external' && !callerSelected) frontier.add(callerFile);
       }
 
+      // Cross-language bindings of the files this run keeps (change: add-ffi-boundary-edges). An index
+      // with no binding file predates it: then nothing joins, so no partial set binds an ambiguous name.
+      const { loadFfiSidecar, saveFfiSidecar } = await import('./ffi-sidecar.js');
+      const ffiSidecar = await loadFfiSidecar(outputPath);
+      const ffiOptions = { ffiFacts: ffiSidecar.facts, ffiJoin: ffiSidecar.present };
       const seedNodes = oldNodes.filter(node => !selectedOldIds.has(node.id));
       const first = await graphInput(rootPath, [...currentSelectedFiles]);
       if (first.skipped.length > 0) {
         throw new Error(`selected shard files became unreadable during analysis: ${first.skipped.join(', ')}`);
       }
-      const firstGraph = await new CallGraphBuilder().build(first.input, undefined, undefined, seedNodes);
+      const firstGraph = await new CallGraphBuilder(ffiOptions).build(first.input, undefined, undefined, seedNodes);
       const newNameCounts = new Map<string, number>();
       for (const node of firstGraph.nodes.values()) {
         if (!node.isExternal) newNameCounts.set(node.name, (newNameCounts.get(node.name) ?? 0) + 1);
@@ -365,6 +370,10 @@ export async function runShardScopedAnalysis(args: {
       const changedNames = new Set([...oldNameCounts.keys(), ...newNameCounts.keys()].filter(
         name => oldNameCounts.get(name) !== newNameCounts.get(name),
       ));
+      // A bound name the selected files declare differently now: its callers outside them re-resolve.
+      const boundBefore = new Set([...ffiSidecar.facts].filter(([file]) => selectedFileSet.has(file)).flatMap(([, f]) => f.bindings.map(b => b.boundName)));
+      const boundAfter = new Set([...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings.map(b => b.boundName)));
+      for (const name of [...boundBefore, ...boundAfter]) if (boundBefore.has(name) !== boundAfter.has(name)) changedNames.add(name);
 
       // Classes 2 and 3, conservatively for both additions and removals. External
       // rows preserve unresolved ambiguous sites, so removals that restore uniqueness
@@ -434,7 +443,7 @@ export async function runShardScopedAnalysis(args: {
       const recomputedFiles = new Set(buildInput.map(file => file.path));
       const resolutionNodes = oldNodes.filter(node => !recomputedFiles.has(node.filePath));
       const resolutionClasses = oldClasses.filter(cls => !recomputedFiles.has(cls.filePath));
-      const result = await new CallGraphBuilder().build(
+      const result = await new CallGraphBuilder(ffiOptions).build(
         buildInput,
         undefined,
         undefined,
@@ -461,6 +470,14 @@ export async function runShardScopedAnalysis(args: {
         ...result.inheritanceEdges.filter(edge =>
           edge.kind === 'overrides' || recomputedClassIds.has(edge.childId)),
       ];
+      // The rebuilt files' binding facts replace theirs in the binding file.
+      if (ffiSidecar.present) {
+        for (const file of recomputedFiles) {
+          const facts = result.ffiByFile?.get(file);
+          if (facts) ffiSidecar.facts.set(file, facts); else ffiSidecar.facts.delete(file);
+        }
+        await saveFfiSidecar(outputPath, ffiSidecar.facts);
+      }
       const staleFiles = [...new Set([...budgeted.dropped, ...unreadableFrontier, ...changedRetainedFrontier])].sort();
       const priorShards = new Map(prior?.shards.map(shard => [shard.name, shard]) ?? []);
       const shardStates: ShardScopedAnalysisReceipt['shards'] = [];
@@ -490,7 +507,7 @@ export async function runShardScopedAnalysis(args: {
         frontierFiles: [...new Set([...budgeted.selected, ...budgeted.dropped])].sort(),
         staleFiles,
         artifacts: {
-          recomputed: ['call-graph.db', 'index-attestation.json', 'workspace-shards.json'],
+          recomputed: ['call-graph.db', 'index-attestation.json', 'workspace-shards.json', 'ffi-bindings.json'],
           retained: [
             'repo-structure.json', 'llm-context.json', 'dependency-graph.json', 'SUMMARY.md',
             'CODEBASE.md', 'CODEBASE.slim.md', 'dependencies.mermaid', 'parse-health.json', 'style-fingerprint.json',

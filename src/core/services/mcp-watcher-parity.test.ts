@@ -222,7 +222,7 @@ describe('incremental watch converges to analyze --force (parity oracle)', () =>
     const RUST = '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\npub fn plain_helper() -> i32 { 1 }\n';
     const TS = "import { addNumbers, plainHelper } from '../native';\nexport function run() { return addNumbers(1) + plainHelper(); }\n";
     /** Seed a full build (store + `ffi-bindings.json`), apply `edit`, and compare with a fresh full build. */
-    async function editAndCompare(v1: Files, edit: Files, changed: string): Promise<{ store: unknown; oracle: unknown; ffiEdges: string[] }> {
+    async function editAndCompare(v1: Files, edit: Files, changed: string, noSidecar = false): Promise<{ store: unknown; oracle: unknown; ffiEdges: string[] }> {
       await writeFiles(v1);
       const graph = await fullBuild(v1);
       const store = EdgeStore.open(EdgeStore.dbPath(outputPath));
@@ -230,7 +230,7 @@ describe('incremental watch converges to analyze --force (parity oracle)', () =>
       store.close();
       const { buildFfiReport } = await import('../analyzer/ffi-bindings.js');
       const report = buildFfiReport(graph.ffiByFile);
-      if (report) await writeFile(join(outputPath, 'ffi-bindings.json'), JSON.stringify(report));
+      if (!noSidecar) await writeFile(join(outputPath, 'ffi-bindings.json'), JSON.stringify(report));
       await writeFile(join(outputPath, 'repo-structure.json'), '{}');
       await writeFile(join(outputPath, 'fingerprint.json'), '{}');
       await writeFile(join(outputPath, 'dependency-graph.json'), JSON.stringify({ nodes: [], edges: [] }));
@@ -266,6 +266,22 @@ describe('incremental watch converges to analyze --force (parity oracle)', () =>
       expect(r.ffiEdges).toContain('src/other.ts::other>native/src/lib.rs::plain_helper');
       const sidecar = JSON.parse(await readFile(join(outputPath, 'ffi-bindings.json'), 'utf-8')) as { files: Array<{ bindings: Array<{ boundName: string }> }> };
       expect(sidecar.files[0].bindings.map(b => b.boundName)).toEqual(['addNumbers', 'plainHelper']);
+    });
+
+    it('removing one of two bindings of a name joins the caller to the other (review round 1)', async () => {
+      const A = '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n';
+      const APP = "import { addNumbers } from '../native';\nexport function run() { return addNumbers(1); }\n";
+      const r = await editAndCompare({ 'native/src/a.rs': A, 'native/src/b.rs': A, 'src/app.ts': APP },
+        { 'native/src/b.rs': A.replace('#[napi]\n', '') }, 'native/src/b.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual(['src/app.ts::run>native/src/a.rs::add_numbers']);
+    });
+
+    it('an index from before the binding file joins nothing and gains no partial binding file (review round 1)', async () => {
+      const r = await editAndCompare({ 'native/src/lib.rs': RUST, 'src/app.ts': TS }, { 'native/src/lib.rs': `${RUST}// touched\n` }, 'native/src/lib.rs', true);
+      expect(r.ffiEdges).toEqual([]);
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(join(outputPath, 'ffi-bindings.json'))).toBe(false);
     });
 
     it('a binding renamed away drops the join, as a fresh analyze does', async () => {

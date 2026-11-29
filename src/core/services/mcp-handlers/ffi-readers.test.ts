@@ -38,7 +38,7 @@ async function index(files: Array<{ path: string; language: string; content: str
 type R = { verdict: string; reason: string; confidenceBoundary: { complete: boolean; knownUnknowable?: Array<{ kind: string; detail: string }> } };
 const claim = async (kind: string, subject: string) => (await handleVerifyClaim({ directory: root, kind: kind as never, subject })) as R;
 
-const LIB = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n#[napi]\npub fn exported_only(a: i32) -> i32 { a }\npub fn private_orphan() -> i32 { 1 }\n' };
+const LIB = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n#[napi]\npub fn exported_only(a: i32) -> i32 { a }\npub fn private_orphan() -> i32 { 1 }\n#[no_mangle]\npub extern "C" fn plugin_entry() -> i32 { 2 }\n' };
 const APP = { path: 'src/main.ts', language: 'TypeScript', content: "import { addNumbers } from '../native';\nexport function main() { return addNumbers(1); }\n" };
 
 describe('verify_claim across a binding', () => {
@@ -63,15 +63,18 @@ describe('verify_claim across a binding', () => {
     expect((await claim('dead', 'exported_only')).verdict).toBe('confirmed');
   });
 
-  it('a computed foreign name bounds an exported-language function, and only those', async () => {
-    const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\n' };
+  it('a computed foreign name bounds only what it can reach: a C-ABI export (review round 1)', async () => {
+    const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\nvoid exported_c(void) {}\nstatic void hidden_c(void) {}\n' };
     const tsOrphan = { path: 'src/unused.ts', language: 'TypeScript', content: 'export function unusedTs() { return 1; }\n' };
     await index([LIB, APP, loader, tsOrphan]);
-    const rust = await claim('dead', 'private_orphan');
+    const rust = await claim('dead', 'plugin_entry');
     expect(rust.verdict).toBe('unverifiable');
     expect(rust.reason).toContain('1 site(s) load a foreign function by a name computed at run time (c/loader.c:2 (dlsym))');
-    // A TypeScript function exports no C symbol: the computed name cannot reach it.
-    expect((await claim('dead', 'unusedTs')).reason).not.toContain('computed at run time');
+    expect((await claim('dead', 'exported_c')).reason).toContain('computed at run time');
+    // Not exported under a C symbol: `dlsym` cannot find them, so nothing is said.
+    for (const name of ['private_orphan', 'hidden_c', 'unusedTs']) {
+      expect((await claim('dead', name)).reason, name).not.toContain('computed at run time');
+    }
   });
 });
 
@@ -94,6 +97,7 @@ describe('the crossing a change carries', () => {
     const idx = await loadFfiIndex(root);
     const c = ffiCrossingForSet(idx, [
       { id: 'native/src/lib.rs::add_numbers', name: 'add_numbers', language: 'Rust' },
+      { id: 'native/src/lib.rs::plugin_entry', name: 'plugin_entry', language: 'Rust' },
       { id: 'native/src/lib.rs::private_orphan', name: 'private_orphan', language: 'Rust' },
       { id: 'src/main.ts::main', name: 'main', language: 'TypeScript' },
     ]);

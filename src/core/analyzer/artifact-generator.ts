@@ -720,13 +720,10 @@ export class AnalysisArtifactGenerator {
         );
       }
 
-      // Cross-language bindings (change: add-ffi-boundary-edges) — same fail-soft and
-      // delete-when-absent: a repository whose last binding is removed must stop joining to it.
-      if (artifacts.ffiBindings) {
-        saves.push(atomicWriteFile(join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), JSON.stringify(artifacts.ffiBindings)).catch(() => {}));
-      } else {
-        saves.push(rm(join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), { force: true }).catch(() => {}));
-      }
+      // Cross-language bindings (change: add-ffi-boundary-edges) — fail-soft like the sidecars above.
+      // Written even when empty: an absent file means an index built before it, and the incremental
+      // writers then join nothing rather than against a partial binding set.
+      saves.push(atomicWriteFile(join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), JSON.stringify(artifacts.ffiBindings ?? buildFfiReport(undefined))).catch(() => {}));
 
       // Precomputed reachability structure (change: optimize-reachability-precompute):
       // SCC condensation + CSR adjacency, so the reachability tools traverse a lookup

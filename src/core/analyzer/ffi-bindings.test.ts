@@ -1,87 +1,117 @@
 import { describe, it, expect } from 'vitest';
-import { dispatchFileExtract } from './call-graph.js';
-import { joinFfiEdges, napiCamelCase, parseFfiReport, buildFfiReport, type FfiBindingFact } from './ffi-bindings.js';
+import { CallGraphBuilder, dispatchFileExtract } from './call-graph.js';
+import { buildFfiReport, crateOf, joinFfiEdges, napiCamelCase, parseFfiReport, type FfiBindingFact, type FfiJoinContext } from './ffi-bindings.js';
 
 const facts = async (path: string, language: string, content: string) => (await dispatchFileExtract({ path, language, content }))?.ffi;
 const bound = async (path: string, language: string, content: string) =>
   ((await facts(path, language, content))?.bindings ?? []).map(b => [b.kind, b.boundName, b.nodeId, ...(b.member ? [b.className] : [])]);
+const ffiEdges = async (files: Array<{ path: string; language: string; content: string }>) =>
+  (await new CallGraphBuilder().build(files)).edges.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => `${e.callerId}>${e.calleeId}`);
 
 describe('binding sites (one fixture per kind)', () => {
   it('napi-rs: camelCase by default, js_name when given; constructors and getters are not calls', async () => {
-    expect(await bound('src/lib.rs', 'Rust', [
+    expect(await bound('native/src/lib.rs', 'Rust', [
       '#[napi]', 'pub fn add_numbers(a: i32) -> i32 { a }',
       '#[napi(js_name = "sumAll")]', 'pub fn sum(a: i32) -> i32 { a }',
       'fn not_bound() {}',
+      '#[napi(js_name = "JsCounter")]', 'pub struct Counter {}',
       '#[napi]', 'impl Counter {',
-      '  #[napi(constructor)]', '  pub fn new() -> Self { Counter }',
+      '  #[napi(constructor)]', '  pub fn new() -> Self { Counter {} }',
       '  #[napi]', '  pub fn bump_by(&mut self) {}',
       '  #[napi(getter)]', '  pub fn value(&self) -> u32 { 0 }',
       '  pub fn internal(&self) {}',
       '}',
     ].join('\n'))).toEqual([
-      ['napi', 'addNumbers', 'src/lib.rs::add_numbers'],
-      ['napi', 'sumAll', 'src/lib.rs::sum'],
-      ['napi', 'bumpBy', 'src/lib.rs::Counter.bump_by', 'Counter'],
+      ['napi', 'addNumbers', 'native/src/lib.rs::add_numbers'],
+      ['napi', 'sumAll', 'native/src/lib.rs::sum'],
+      ['napi', 'bumpBy', 'native/src/lib.rs::Counter.bump_by', 'JsCounter'],
     ]);
   });
 
-  it('wasm-bindgen: the ident as written, js_name when given; every pub method of a bound impl', async () => {
-    expect(await bound('src/lib.rs', 'Rust', [
+  it('napi-rs camelCase follows convert_case (review round 1)', () => {
+    expect(napiCamelCase('add_numbers')).toBe('addNumbers');
+    expect(napiCamelCase('_private_thing')).toBe('privateThing');
+    expect(napiCamelCase('to_2d')).toBe('to2D');
+    expect(napiCamelCase('base64decode')).toBe('base64Decode');
+    expect(napiCamelCase('getHTTPStatus')).toBe('getHttpStatus');
+    expect(napiCamelCase('r#match')).toBe('match');
+  });
+
+  it('wasm-bindgen: the ident as written, js_name quoted or not; pub methods under js_class; extern blocks are imports', async () => {
+    expect(await bound('w/src/lib.rs', 'Rust', [
       'use wasm_bindgen::prelude::*;',
+      '#[wasm_bindgen]', 'extern "C" { fn alert(s: &str); }',
       '#[wasm_bindgen]', 'pub fn greet_user(name: &str) {}',
       '#[wasm_bindgen(js_name = parseDoc)]', 'pub fn parse_doc() {}',
       '#[wasm_bindgen(js_name = "renderAll")]', 'pub fn render_all() {}',
-      '#[wasm_bindgen]', 'impl Scene {',
-      '  #[wasm_bindgen(constructor)]', '  pub fn new() -> Scene { Scene }',
+      '#[wasm_bindgen(js_class = "Thing")]', 'impl RThing {',
+      '  #[wasm_bindgen(constructor)]', '  pub fn new() -> RThing { RThing }',
       '  pub fn draw_frame(&self) {}',
+      '  #[wasm_bindgen(skip)]', '  pub fn hidden(&self) {}',
       '  fn private_helper(&self) {}',
       '}',
     ].join('\n'))).toEqual([
-      ['wasm-bindgen', 'greet_user', 'src/lib.rs::greet_user'],
-      ['wasm-bindgen', 'parseDoc', 'src/lib.rs::parse_doc'],
-      ['wasm-bindgen', 'renderAll', 'src/lib.rs::render_all'],
-      ['wasm-bindgen', 'draw_frame', 'src/lib.rs::Scene.draw_frame', 'Scene'],
+      ['wasm-bindgen', 'greet_user', 'w/src/lib.rs::greet_user'],
+      ['wasm-bindgen', 'parseDoc', 'w/src/lib.rs::parse_doc'],
+      ['wasm-bindgen', 'renderAll', 'w/src/lib.rs::render_all'],
+      ['wasm-bindgen', 'draw_frame', 'w/src/lib.rs::RThing.draw_frame', 'Thing'],
     ]);
   });
 
-  it('pyo3: #[pyfunction] with name overrides, and #[pymethods] without constructors or properties', async () => {
-    expect(await bound('src/lib.rs', 'Rust', [
+  it('pyo3: names, cfg_attr, a pymodule body, pyclass renames; a signature default is not the name (review round 1)', async () => {
+    const f = await facts('py/src/lib.rs', 'Rust', [
       '#[pyfunction]', 'fn compute(x: i64) -> i64 { x }',
       '#[pyfunction(name = "fast_sum")]', 'fn sum_impl() {}',
-      '#[pyfunction]', '#[pyo3(name = "renamed")]', 'fn original() {}',
-      'mod inner {', '  #[pyo3::pyfunction]', '  fn nested_fn() {}', '}',
+      '#[pyfunction(signature = (a, name = "bob"))]', 'fn greet(a: i32, name: &str) {}',
+      '#[pyfunction]', '#[pyo3(name = "renamed", signature = (x = "q"))]', 'fn original(x: &str) {}',
+      '#[cfg_attr(feature = "python", pyfunction)]', 'fn gated() {}',
+      '#[pyclass(name = "PyCounter")]', 'struct Counter {}',
       '#[pymethods]', 'impl Counter {',
-      '  #[new]', '  fn new() -> Self { Counter }',
+      '  #[new]', '  fn new() -> Self { Counter {} }',
       '  #[getter]', '  fn value(&self) -> u32 { 0 }',
       '  #[pyo3(name = "inc")]', '  fn increment(&mut self) {}',
-      '  fn reset(&mut self) {}',
       '}',
-    ].join('\n'))).toEqual([
-      ['pyo3', 'compute', 'src/lib.rs::compute'],
-      ['pyo3', 'fast_sum', 'src/lib.rs::sum_impl'],
-      ['pyo3', 'renamed', 'src/lib.rs::original'],
-      ['pyo3', 'inc', 'src/lib.rs::Counter.increment', 'Counter'],
-      ['pyo3', 'reset', 'src/lib.rs::Counter.reset', 'Counter'],
-      ['pyo3', 'nested_fn', 'src/lib.rs::nested_fn'],
+      '#[pymodule]', 'fn native(m: &Bound<PyModule>) -> PyResult<()> {',
+      '  #[pyfunction]', '  fn inner_fn() {}',
+      '  Ok(())', '}',
+    ].join('\n'));
+    expect(f?.bindings.map(b => [b.boundName, b.nodeId.split('::')[1], b.className ?? ''])).toEqual([
+      ['compute', 'compute', ''],
+      ['fast_sum', 'sum_impl', ''],
+      ['greet', 'greet', ''],
+      ['renamed', 'original', ''],
+      ['gated', 'gated', ''],
+      ['inc', 'Counter.increment', 'PyCounter'],
+      ['inner_fn', 'inner_fn', ''],
     ]);
+    expect(f?.pyModules).toEqual(['native']);
+    expect(f?.bindings.every(b => b.crate === 'py')).toBe(true);
   });
 
-  it('cgo: //export names the C symbol, even when it differs from the Go name', async () => {
-    expect(await bound('main.go', 'Go', [
+  it('cgo: //export as part of the doc comment, naming the function itself (review round 1)', async () => {
+    expect(await bound('go/main.go', 'Go', [
       'package main', 'import "C"',
-      '//export AddInts', 'func addInts(a, b C.int) C.int { return a + b }',
-      '// a plain comment', 'func notExported() {}',
+      '//export AddInts', 'func AddInts(a, b C.int) C.int { return a + b }',
       '//export Shutdown', '// with a note between', 'func Shutdown() {}',
+      '//export Blank', '', 'func Blank() {}',
+      '//export Other', 'func notOther() {}',
     ].join('\n'))).toEqual([
-      ['cgo', 'AddInts', 'main.go::addInts'],
-      ['cgo', 'Shutdown', 'main.go::Shutdown'],
+      ['cgo', 'AddInts', 'go/main.go::AddInts'],
+      ['cgo', 'Shutdown', 'go/main.go::Shutdown'],
     ]);
   });
 
-  it('a file with no binding attribute records nothing', async () => {
+  it('records C-ABI exports and nothing for a file without binding attributes', async () => {
+    const f = await facts('n/src/lib.rs', 'Rust', '#[no_mangle]\npub extern "C" fn plugin_entry() {}\n#[unsafe(no_mangle)]\npub extern "C" fn other_entry() {}\npub fn plain() {}\n');
+    expect(f?.abiExports).toEqual(['n/src/lib.rs::plugin_entry', 'n/src/lib.rs::other_entry']);
     expect(await facts('src/lib.rs', 'Rust', '#[derive(Debug)]\npub struct X;\npub fn plain() {}\n')).toBeUndefined();
-    expect(napiCamelCase('add_two_numbers')).toBe('addTwoNumbers');
-    expect(napiCamelCase('_private_thing')).toBe('_privateThing');
+  });
+
+  it('a crate is the directory above src/', () => {
+    expect(crateOf('native/src/lib.rs')).toBe('native');
+    expect(crateOf('crates/a/src/x/y.rs')).toBe('crates/a');
+    expect(crateOf('src/lib.rs')).toBe('');
+    expect(crateOf('main.go')).toBe('');
   });
 });
 
@@ -93,60 +123,101 @@ describe('computed foreign names: counted, never a fact', () => {
     expect(cpp?.unresolved).toEqual([{ kind: 'dlsym', line: 1 }]);
   });
 
-  it('getattr on a ctypes library with a computed name is a site; on anything else it is not', async () => {
+  it('getattr on a ctypes library, plain or on self, with a computed name is a site; on anything else it is not', async () => {
     const py = await facts('m.py', 'Python', [
       'import ctypes', 'lib = ctypes.CDLL("./libx.so")', 'other = object()',
+      'class W:', '    def __init__(self):', '        self.lib = ctypes.cdll.LoadLibrary("x")',
+      '    def call(self, n):', '        getattr(self.lib, n)()',
       'def f(name):', '    getattr(lib, name)()', '    getattr(lib, "known")()', '    getattr(other, name)()',
     ].join('\n'));
-    expect(py).toEqual({ bindings: [], unresolved: [{ kind: 'ctypes-getattr', line: 5 }] });
+    expect(py?.unresolved).toEqual([{ kind: 'ctypes-getattr', line: 8 }, { kind: 'ctypes-getattr', line: 10 }]);
   });
 });
 
-describe('the join', () => {
+describe('the join needs import evidence (review round 1)', () => {
+  const NAPI = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n#[napi]\npub fn run_job() {}\n' };
+  // Renamed, so no in-repo function shares the Python name and every call is left external for the join.
+  const PYO3 = { path: 'pyext/src/lib.rs', language: 'Rust', content: '#[pymodule]\nfn native(m: &Bound<PyModule>) -> PyResult<()> { Ok(()) }\n#[pyfunction(name = "compute")]\nfn compute_impl(x: i64) -> i64 { x }\n' };
+
+  it('a name imported from the crate joins, bare or namespaced', async () => {
+    expect(await ffiEdges([NAPI,
+      { path: 'src/a.ts', language: 'TypeScript', content: "import { addNumbers } from '../native';\nexport function a() { return addNumbers(1); }\n" },
+      { path: 'src/b.ts', language: 'TypeScript', content: "import * as native from '../native/index';\nexport function b() { return native.addNumbers(1); }\n" },
+    ])).toEqual(['src/a.ts::a>native/src/lib.rs::add_numbers', 'src/b.ts::b>native/src/lib.rs::add_numbers']);
+  });
+
+  it('a package named after the crate joins; another package or an unrelated receiver does not', async () => {
+    expect(await ffiEdges([NAPI,
+      { path: 'src/a.ts', language: 'TypeScript', content: "import { addNumbers } from '@acme/native';\nexport function a() { return addNumbers(1); }\n" },
+      { path: 'src/b.ts', language: 'TypeScript', content: "import { runJob } from 'some-queue';\nexport function b() { return runJob(); }\n" },
+      { path: 'src/c.ts', language: 'TypeScript', content: 'export function c(x: any) { return x.addNumbers(1); }\n' },
+      { path: 'src/d.ts', language: 'TypeScript', content: 'export function d() { return addNumbers(1); }\n' },
+    ])).toEqual(['src/a.ts::a>native/src/lib.rs::add_numbers']);
+  });
+
+  it('Python joins only through the crate\'s #[pymodule], never through an arbitrary receiver', async () => {
+    expect(await ffiEdges([PYO3,
+      { path: 'app/a.py', language: 'Python', content: 'import native\ndef a():\n    return native.compute(1)\n' },
+      { path: 'app/b.py', language: 'Python', content: 'from native import compute\ndef b():\n    return compute(1)\n' },
+      { path: 'app/c.py', language: 'Python', content: 'import numpy as np\ndef c(x, df):\n    x.compute()\n    df.compute()\n    return np.compute(1)\n' },
+    ])).toEqual(['app/a.py::a>pyext/src/lib.rs::compute_impl', 'app/b.py::b>pyext/src/lib.rs::compute_impl']);
+  });
+});
+
+describe('the join (unit)', () => {
   const nodes = new Map([
     ['src/app.ts::run', { id: 'src/app.ts::run', name: 'run', language: 'TypeScript' }],
-    ['src/app.py::go', { id: 'src/app.py::go', name: 'go', language: 'Python' }],
     ['external::addNumbers', { id: 'external::addNumbers', name: 'addNumbers', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
-    ['external::addNumber', { id: 'external::addNumber', name: 'addNumber', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
     ['external::console.log', { id: 'external::console.log', name: 'console.log', language: 'unknown', isExternal: true, externalKind: 'stdlib' }],
-    ['external::x.inc', { id: 'external::x.inc', name: 'x.inc', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
-    ['external::Counter.inc', { id: 'external::Counter.inc', name: 'Counter.inc', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
+    ['external::A.newThing', { id: 'external::A.newThing', name: 'A.newThing', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
+    ['external::B.newThing', { id: 'external::B.newThing', name: 'B.newThing', language: 'unknown', isExternal: true, externalKind: 'unknown' }],
   ]);
-  const edge = (callerId: string, calleeId: string, calleeName: string) => ({ callerId, calleeId, calleeName, line: 1, confidence: 'external', kind: 'calls' });
-  const napi = (boundName: string, nodeId: string): FfiBindingFact => ({ kind: 'napi', boundName, nodeId, line: 1 });
-
-  it('an exact name from a calling language joins; a near miss does not', () => {
-    const { added } = joinFfiEdges([edge('src/app.ts::run', 'external::addNumbers', 'addNumbers'), edge('src/app.ts::run', 'external::addNumber', 'addNumber')],
-      id => nodes.get(id), [napi('addNumbers', 'lib.rs::add_numbers')]);
-    expect(added).toEqual([{ callerId: 'src/app.ts::run', calleeId: 'lib.rs::add_numbers', calleeName: 'addNumbers', line: 1, confidence: 'synthesized', kind: 'calls', callType: 'direct', synthesizedBy: 'ffi-napi' }]);
+  const edge = (calleeId: string, calleeName: string) => ({ callerId: 'src/app.ts::run', calleeId, calleeName, line: 1, confidence: 'external', kind: 'calls' });
+  const napi = (boundName: string, nodeId: string, crate = 'native', member?: string): FfiBindingFact => ({ kind: 'napi', boundName, nodeId, line: 1, crate, ...(member ? { member: true as const, className: member } : {}) });
+  const ctx = (imports: Record<string, string>): FfiJoinContext => ({
+    importOf: (_f, name) => (imports[name] !== undefined ? { kind: 'path', value: imports[name] } : undefined),
+    pyModulesByCrate: new Map(),
   });
 
-  it('two bindings with the name join nothing and are disclosed as ambiguous', () => {
-    const r = joinFfiEdges([edge('src/app.ts::run', 'external::addNumbers', 'addNumbers')], id => nodes.get(id),
-      [napi('addNumbers', 'a.rs::add_numbers'), { kind: 'wasm-bindgen', boundName: 'addNumbers', nodeId: 'b.rs::addNumbers', line: 2 }]);
+  it('two bindings in the imported crate with the name join nothing and are disclosed', () => {
+    const r = joinFfiEdges([edge('external::addNumbers', 'addNumbers')], id => nodes.get(id),
+      [napi('addNumbers', 'native/src/a.rs::add_numbers'), napi('addNumbers', 'native/src/b.rs::add')], ctx({ addNumbers: 'native' }));
     expect(r.added).toEqual([]);
-    expect(r.ambiguous).toEqual([{ callerId: 'src/app.ts::run', calleeName: 'addNumbers', line: 1, candidateIds: ['a.rs::add_numbers', 'b.rs::addNumbers'] }]);
+    expect(r.ambiguous[0].candidateIds).toEqual(['native/src/a.rs::add_numbers', 'native/src/b.rs::add']);
   });
 
-  it('the wrong calling language, a standard-library leaf, or a method on another receiver joins nothing', () => {
-    const member: FfiBindingFact = { kind: 'pyo3', boundName: 'inc', nodeId: 'c.rs::Counter.increment', line: 1, member: true, className: 'Counter' };
-    const r = joinFfiEdges([
-      edge('src/app.py::go', 'external::addNumbers', 'addNumbers'),
-      edge('src/app.ts::run', 'external::console.log', 'log'),
-      edge('src/app.py::go', 'external::x.inc', 'inc'),
-      edge('src/app.py::go', 'external::Counter.inc', 'inc'),
-    ], id => nodes.get(id), [napi('addNumbers', 'lib.rs::add_numbers'), napi('log', 'lib.rs::log'), member]);
-    expect(r.added.map(e => [e.callerId, e.calleeId])).toEqual([['src/app.py::go', 'c.rs::Counter.increment']]);
+  it('a standard-library leaf never joins, even when imported', () => {
+    expect(joinFfiEdges([edge('external::console.log', 'log')], id => nodes.get(id), [napi('log', 'native/src/lib.rs::log')], ctx({ console: 'native' })).added).toEqual([]);
+  });
+
+  it('two calls on one line to methods of two classes both join (review round 1)', () => {
+    const r = joinFfiEdges([edge('external::A.newThing', 'newThing'), edge('external::B.newThing', 'newThing')], id => nodes.get(id),
+      [napi('newThing', 'native/src/lib.rs::A.new_thing', 'native', 'A'), napi('newThing', 'native/src/lib.rs::B.new_thing', 'native', 'B')],
+      ctx({ A: 'native', B: 'native' }));
+    expect(r.added.map(e => e.calleeId)).toEqual(['native/src/lib.rs::A.new_thing', 'native/src/lib.rs::B.new_thing']);
+  });
+
+  it('a crate at the repository root is reached only through its generated files', () => {
+    const root = napi('addNumbers', 'src/lib.rs::add_numbers', '');
+    const r = (path: string) => joinFfiEdges([edge('external::addNumbers', 'addNumbers')], id => nodes.get(id), [root], ctx({ addNumbers: path })).added.length;
+    expect(r('index')).toBe(1);
+    expect(r('pkg/my_crate')).toBe(1);
+    expect(r('src/helpers')).toBe(0);
+  });
+
+  it('cgo bindings are not joined: a C call to the export resolves by name', () => {
+    const cgo: FfiBindingFact = { kind: 'cgo', boundName: 'addNumbers', nodeId: 'go/x.go::addNumbers', line: 1, crate: 'go' };
+    expect(joinFfiEdges([edge('external::addNumbers', 'addNumbers')], id => nodes.get(id), [cgo], ctx({ addNumbers: 'go' })).added).toEqual([]);
   });
 });
 
 describe('the report', () => {
-  it('round-trips and refuses a foreign shape', () => {
-    const r = buildFfiReport(new Map([['b.rs', { bindings: [{ kind: 'napi', boundName: 'x', nodeId: 'b.rs::x', line: 1 }], unresolved: [] }], ['a.c', { bindings: [], unresolved: [{ kind: 'dlsym', line: 3 }] }]]))!;
+  it('round-trips, is written even when empty, and refuses a foreign shape', () => {
+    const r = buildFfiReport(new Map([['b.rs', { bindings: [{ kind: 'napi' as const, boundName: 'x', nodeId: 'b.rs::x', line: 1, crate: '' }], unresolved: [] }], ['a.c', { bindings: [], unresolved: [{ kind: 'dlsym' as const, line: 3 }] }]]));
     expect(r.files.map(f => f.file)).toEqual(['a.c', 'b.rs']);
     expect(parseFfiReport(JSON.stringify(r))).toEqual(r);
-    expect(parseFfiReport(JSON.stringify({ ...r, version: 2 }))).toBeUndefined();
-    expect(parseFfiReport(JSON.stringify({ version: 1, files: [{ file: 'a', bindings: [{ kind: 'jni', boundName: 'x', nodeId: 'a::x', line: 1 }], unresolved: [] }] }))).toBeUndefined();
-    expect(buildFfiReport(new Map())).toBeUndefined();
+    expect(parseFfiReport(JSON.stringify({ ...r, version: 1 }))).toBeUndefined();
+    expect(parseFfiReport(JSON.stringify({ version: 2, files: [{ file: 'a', bindings: [{ kind: 'jni', boundName: 'x', nodeId: 'a::x', line: 1, crate: '' }], unresolved: [] }] }))).toBeUndefined();
+    expect(buildFfiReport(new Map())).toEqual({ version: 2, files: [] });
   });
 });

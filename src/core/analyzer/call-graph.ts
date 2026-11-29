@@ -21,6 +21,7 @@ import {
   buildResolvedImportMap,
   GO_IMPORT_PACKAGE_PREFIX,
   EXTERNAL_IMPORT_PREFIX,
+  EXTERNAL_QUALIFIER_PREFIX,
   IMPORT_QUALIFIER_PREFIX,
   IMPORT_TOP_LEVEL_QUALIFIER,
   PACKAGE_SCOPE_IMPORT,
@@ -165,7 +166,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // CFG / data-flow overlay helper — extracted to ./call-graph-cfg.ts (internal, not
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
-import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
+import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pyModulesByCrate, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiImportEvidence, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -1735,7 +1736,7 @@ async function extractPyGraph(
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractPythonHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
   const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes, content);
-  const ffi = collectFfiFacts('Python', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  const ffi = collectFfiFacts('Python', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
   return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
@@ -1841,7 +1842,7 @@ async function extractGoGraph(
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractGoHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Go');
-  const ffi = collectFfiFacts('Go', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  const ffi = collectFfiFacts('Go', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, dynamicDispatch, httpCalls, httpDegradations, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
@@ -1944,7 +1945,7 @@ async function extractRustGraph(
 
   const cfg = materializeCfgByNodeId(nodes, cfgByStart);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Rust');
-  const ffi = collectFfiFacts('Rust', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  const ffi = collectFfiFacts('Rust', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   return { nodes, rawEdges, cfg, parseHealth, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
@@ -2292,7 +2293,8 @@ interface FfiMatch { captures: Array<{ name: string; node: { type: string; text:
 
 const FFI_C_CALL_QUERY = '(call_expression function: (identifier) @fn arguments: (argument_list) @args) @call';
 const FFI_PY_CALL_QUERY = '(call function: (identifier) @fn arguments: (argument_list) @args) @call';
-const FFI_PY_LOAD_QUERY = '(assignment left: (identifier) @lhs right: (call function: (_) @loader))';
+// `lib = CDLL(...)` and `self.lib = CDLL(...)`: the name the `getattr` site then reads.
+const FFI_PY_LOAD_QUERY = '(assignment left: [(identifier) (attribute)] @lhs right: (call function: (_) @loader))';
 
 /** Calls with a plain identifier callee, as FFI call sites (comments dropped from the arguments). */
 function ffiCallSites(matches: readonly FfiMatch[]): FfiCallSite[] {
@@ -2314,6 +2316,7 @@ function ffiCallSites(matches: readonly FfiMatch[]): FfiCallSite[] {
  */
 function collectFfiFacts(
   language: string,
+  filePath: string,
   root: unknown,
   nodes: readonly FunctionNode[],
   content: string,
@@ -2322,11 +2325,14 @@ function collectFfiFacts(
   checkExtractionBudget();
   const byStart = new Map(nodes.map(n => [n.startIndex, n.id]));
   const at = (start: number) => byStart.get(start);
-  let facts: FileFfiFacts = { bindings: [], unresolved: [] };
-  if (language === 'Rust' && /#\s*\[\s*(?:[\w:]*::)?(?:napi|wasm_bindgen|pyfunction|pymethods)\b/.test(content)) {
-    facts.bindings = extractRustBindings(root as FfiNode, at);
+  const facts: FileFfiFacts = { bindings: [], unresolved: [] };
+  if (language === 'Rust' && /#\s*\[\s*(?:[\w:]*::)?(?:napi|wasm_bindgen|pyfunction|pymethods|pymodule|pyclass|no_mangle|export_name|cfg_attr|unsafe)\b/.test(content)) {
+    const rust = extractRustBindings(root as FfiNode, at, filePath);
+    facts.bindings = rust.bindings;
+    if (rust.pyModules.length) facts.pyModules = rust.pyModules;
+    if (rust.abiExports.length) facts.abiExports = rust.abiExports;
   } else if (language === 'Go' && /^\/\/export\s/m.test(content)) {
-    facts.bindings = extractGoBindings(root as FfiNode, at);
+    facts.bindings = extractGoBindings(root as FfiNode, at, filePath);
   } else if ((language === 'C' || language === 'C++') && /\b(?:dlv?sym|GetProcAddress)\s*\(/.test(content)) {
     facts.unresolved = cUnresolvedSites(ffiCallSites(query(FFI_C_CALL_QUERY)));
   } else if (language === 'Python' && /\bgetattr\s*\(/.test(content) && /\b(?:CDLL|PyDLL|WinDLL|OleDLL|cdll|pydll|windll|oledll)\b/.test(content)) {
@@ -2334,12 +2340,11 @@ function collectFfiFacts(
     for (const m of query(FFI_PY_LOAD_QUERY)) {
       const lhs = m.captures.find(c => c.name === 'lhs')?.node;
       const loader = m.captures.find(c => c.name === 'loader')?.node;
-      if (lhs && loader) loads.set(lhs.text, loader.text.replace(/\s+/g, ''));
+      if (lhs && loader) loads.set(lhs.text.replace(/\s+/g, ''), loader.text.replace(/\s+/g, ''));
     }
     facts.unresolved = pythonUnresolvedSites(ffiCallSites(query(FFI_PY_CALL_QUERY)), loads);
   }
-  if (!facts.bindings.length && !facts.unresolved.length) return undefined;
-  facts = { bindings: facts.bindings, unresolved: facts.unresolved };
+  if (!facts.bindings.length && !facts.unresolved.length && !facts.pyModules?.length && !facts.abiExports?.length) return undefined;
   return facts;
 }
 
@@ -2525,7 +2530,7 @@ async function extractCppGraph(
     safeQuery(lang, source, tree.rootNode) as unknown as TsMatch[]);
   const dynamicDispatch = collectPass1DynamicDispatch('C++', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'C++');
-  const ffi = collectFfiFacts('C++', tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
+  const ffi = collectFfiFacts('C++', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
@@ -3137,7 +3142,7 @@ async function extractByQueries(
     // WASM trees are not reliable across parses (see parseHealthReliable) — no content hashes there.
     const contentHashes = handle.parseHealthReliable === false ? undefined : contentHashesFor(_root, nodes, content, spec.language);
     // Computed foreign names in C (change: add-ffi-boundary-edges); other query languages hold none.
-    const ffi = spec.language === 'C' ? collectFfiFacts('C', _root, nodes, content, source => runOptionalQuery(source) as unknown as FfiMatch[]) : undefined;
+    const ffi = spec.language === 'C' ? collectFfiFacts('C', filePath, _root, nodes, content, source => runOptionalQuery(source) as unknown as FfiMatch[]) : undefined;
     return { nodes, rawEdges, cfg, parseHealth, classRelationships, dynamicDispatch, dynamicBoundary, ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
   });
   return grammarStatus(spec.language) === 'unavailable'
@@ -5795,12 +5800,18 @@ export interface CallGraphBuilderOptions {
   /** Test-only oracle: run the pre-optimization late parsers for byte-equivalence checks. */
   legacyLatePassesForTesting?: boolean;
   /**
-   * Cross-language bindings declared by files NOT in this build (change: add-ffi-boundary-edges).
+   * Cross-language binding facts of files NOT in this build, by file (change: add-ffi-boundary-edges).
    * The watcher's subset rebuild passes the other files' bindings from `ffi-bindings.json`, so a
    * changed caller joins to an unchanged binding exactly as a full analyze would. A binding whose
    * file IS in this build is ignored: the fresh parse is authoritative for it.
    */
-  ffiBindings?: readonly FfiBindingFact[];
+  ffiFacts?: ReadonlyMap<string, FileFfiFacts>;
+  /**
+   * False: join nothing (change: add-ffi-boundary-edges). A rebuild over an index that predates the
+   * binding index has no record of the other files' bindings, and joining against a partial set
+   * could bind a name that is ambiguous in the full repository.
+   */
+  ffiJoin?: boolean;
   /**
    * Resolution-mechanism toggles for the soundness-calibration checker (test surface only; a
    * field left undefined is on, so production is unchanged).
@@ -5856,7 +5867,8 @@ export class CallGraphBuilder {
   private readonly factDigests: Map<string, string | undefined> | undefined;
   private readonly cfgSpill: CfgSpill | undefined;
   private readonly legacyLatePassesForTesting: boolean;
-  private readonly ffiExtraBindings: readonly FfiBindingFact[];
+  private readonly ffiExtraFacts: ReadonlyArray<[string, FileFfiFacts]>;
+  private readonly ffiJoin: boolean;
   /** Every mechanism on unless a test/calibration caller explicitly turned one off. */
   private readonly resolution: Required<CallGraphResolutionToggles>;
   private readonly contractFiles: ReadonlyArray<{ path: string; content: string }>;
@@ -5874,7 +5886,8 @@ export class CallGraphBuilder {
     this.factDigests = options.factDigests;
     this.cfgSpill = options.cfgSpill;
     this.legacyLatePassesForTesting = options.legacyLatePassesForTesting === true;
-    this.ffiExtraBindings = options.ffiBindings ?? [];
+    this.ffiExtraFacts = [...(options.ffiFacts ?? new Map())];
+    this.ffiJoin = options.ffiJoin !== false;
     this.contractFiles = options.contractFiles ?? [];
     this.contractFilesOmitted = options.contractFilesOmitted ?? 0;
     this.protoFilesOmitted = options.protoFilesOmitted ?? 0;
@@ -6800,10 +6813,22 @@ export class CallGraphBuilder {
       const builtFiles = new Set(files.map(f => f.path));
       const bindings: FfiBindingFact[] = [
         ...[...ffiByFile.values()].flatMap(f => f.bindings),
-        ...this.ffiExtraBindings.filter(b => !builtFiles.has(b.nodeId.slice(0, b.nodeId.indexOf('::')))),
+        ...this.ffiExtraFacts.filter(([file]) => !builtFiles.has(file)).flatMap(([, f]) => f.bindings),
       ];
-      if (bindings.length) {
-        const { added, ambiguous } = joinFfiEdges(edges, id => allNodes.get(id), bindings);
+      if (bindings.length && this.ffiJoin) {
+        const modules = pyModulesByCrate([
+          ...this.ffiExtraFacts.filter(([file]) => !builtFiles.has(file)),
+          ...ffiByFile.entries(),
+        ]);
+        const importOf = (callerFile: string, name: string): FfiImportEvidence | undefined => {
+          const fileImports = callImportMap.get(callerFile);
+          if (!fileImports) return undefined;
+          const path = fileImports.get(name);
+          if (path !== undefined) return { kind: 'path', value: path };
+          const pkg = fileImports.get(`${EXTERNAL_QUALIFIER_PREFIX}${name}`) ?? fileImports.get(`${EXTERNAL_IMPORT_PREFIX}${name}`);
+          return pkg !== undefined ? { kind: 'package', value: pkg } : undefined;
+        };
+        const { added, ambiguous } = joinFfiEdges(edges, id => allNodes.get(id), bindings, { importOf, pyModulesByCrate: modules });
         edges.push(...(added as CallEdge[]));
         for (const a of ambiguous) {
           ambiguousSites.push({
