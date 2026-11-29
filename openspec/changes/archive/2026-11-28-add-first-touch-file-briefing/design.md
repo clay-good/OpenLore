@@ -15,9 +15,10 @@ it would arrive before the text and delay the read. A `PostToolUse` hook does no
 
 ## Latency
 
-CLI cold start is about 0.45 s. A repeat touch must not pay it. Task 2.1 adds a small entry in
-`dist/` that reads only the session record (a JSON file under `.openlore/`) and exits 0 when the
-file key is there, before it imports the CLI. The first touch then pays the full start once per
+CLI cold start is about 0.3 to 0.45 s. A repeat touch must not pay it. Task 2.1 adds a small entry
+in `dist/` (`hook-read.js`) that reads the session record (a JSON file under `.openlore/`) and the
+config, and exits 0 when the file key is there, before it imports the CLI. Without a built entry
+(an `npx` install) the read hook is not wired. The first touch then pays the full start once per
 file. The hook-health record (`HookRunsAreBudgetedMeasuredAndReported`) counts both paths.
 
 ## Choosing "callers in other files"

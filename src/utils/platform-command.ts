@@ -267,14 +267,15 @@ export function formatGuardedHookCommand(invocation: PlatformCommand, platform: 
 
 /**
  * Does `value` look like OpenLore's own CLI entry point — the path
- * `resolveOpenloreCommand` writes into a host config?
+ * `resolveOpenloreCommand` writes into a host config (`cli/index.js`, or its
+ * `cli/hook-read.js` fast entry for the `after-read` hook)?
  *
  * Kept beside the emitter on purpose: uninstall identifies a marker-less entry by
  * this shape, and the two must never drift apart.
  */
 export function isOpenloreCliEntryPath(value: string): boolean {
   const normalized = value.split('\\').join('/');
-  if (!normalized.endsWith('/cli/index.js')) return false;
+  if (!normalized.endsWith('/cli/index.js') && !normalized.endsWith('/cli/hook-read.js')) return false;
   // A containing directory has to NAME OpenLore. `node_modules/openlore` covers a real
   // install; the looser substring also matches a checkout or worktree directory, which a
   // strict `=== 'openlore'` segment test missed — found by running a real uninstall from
@@ -366,8 +367,11 @@ export function resolveOpenloreCommand(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
   runtime: PlatformCommandRuntime = {},
+  /** A sibling entry of `cli/index.js` to run instead (the `after-read` fast entry); the `npx` form ignores it. */
+  sibling?: 'hook-read.js',
 ): PlatformCommand {
-  const entry = openloreCliEntry(runtime);
+  const cli = openloreCliEntry(runtime);
+  const entry = cli && sibling ? cli.replace(/index\.js$/, sibling) : cli;
   const nodeExecutable = runtime.nodeExecutable ?? process.execPath;
   // On Windows the Node path is spliced into a config the host spawns without a
   // shell, so it must be absolute — the same precondition resolvePlatformCommand

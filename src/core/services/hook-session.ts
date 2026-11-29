@@ -6,13 +6,13 @@
  * already been told, and the commit it started from.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 
 /** The moments `openlore hook <moment>` serves. */
-export const HOOK_MOMENTS = ['before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
+export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
 export type HookMoment = typeof HOOK_MOMENTS[number];
 
 /** Every agent-loop moment: the prompt-submitted moment (`openlore orient --inject`) and the hook moments. */
@@ -26,15 +26,23 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim)$/;
 
 /**
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a
  * real directory, never a symlink. An absent component is plain: the atomic writer creates it.
  */
 function recordDirIsPlain(root: string): boolean {
+  return plainDirs(root, [OPENLORE_DIR, 'session-ledger', 'hook-delivered']);
+}
+
+/**
+ * True when each directory `parts` names under `root` (in order) is absent or a real directory,
+ * never a symlink: a repository can commit one, and a write through it lands outside the repository.
+ */
+export function plainDirs(root: string, parts: readonly string[]): boolean {
   let dir = root;
-  for (const part of [OPENLORE_DIR, 'session-ledger', 'hook-delivered']) {
+  for (const part of parts) {
     dir = join(dir, part);
     try {
       const st = lstatSync(dir);
@@ -99,7 +107,85 @@ export function findingIdentity(code: string, subject: string, proof: FindingPro
  * Per harness session: the facts already delivered (`keys`, still written so an older CLI reads
  * the record), the findings shown with their identity, and the commit the session started from.
  */
-export interface SessionRecord { keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string; pushed?: Record<string, PushedLine> }
+export interface SessionRecord {
+  keys: Set<string>; findings: Record<string, ShownFinding>; startHead?: string; pushed?: Record<string, PushedLine>;
+  /** When the session's first hook wrote this record (change: add-first-touch-file-briefing). */
+  startedAt?: string;
+  /** Root-relative files given their first-touch briefing this session, oldest first. */
+  briefed?: string[];
+  /** Files whose asserting-tests line (the edit moment's own line) was stated this session. */
+  testsStated?: string[];
+}
+
+/** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
+const MAX_BRIEFED = 2000;
+
+/** Longest briefed path kept: longer than any real repository path, short enough to bound a record. */
+const MAX_BRIEFED_CHARS = 4096;
+
+/** A record's briefed list, as written (no path rewriting: `wasBriefed` compares exact paths). */
+function briefedList(v: unknown): string[] {
+  return (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_BRIEFED_CHARS).slice(-MAX_BRIEFED);
+}
+
+/** Whether `file` (root-relative) had its first-touch briefing in this session. */
+export function wasBriefed(rec: SessionRecord, file: string): boolean {
+  return rec.briefed?.includes(file) === true;
+}
+
+/** Record that `file` had its first-touch briefing (shown or empty); `tests`: its edit-moment tests line too. */
+export function markBriefed(rec: SessionRecord, file: string, part: 'briefing' | 'tests' = 'briefing'): void {
+  const list = part === 'tests' ? (rec.testsStated ??= []) : (rec.briefed ??= []);
+  if (!list.includes(file)) list.push(file);
+}
+
+/** Whether the edit-moment tests line for `file` was stated this session. */
+export function testsStated(rec: SessionRecord, file: string): boolean {
+  return rec.testsStated?.includes(file) === true;
+}
+
+/**
+ * A small regular file's text, or undefined: a FIFO, a device, a file over `maxBytes`, or (unless
+ * `followLink`) a symlink as the last component is not read. Hooks run on every read, in repositories that may be hostile:
+ * a committed `config.json -> /dev/zero` must not hang one.
+ */
+export function readSmallRegularFile(path: string, maxBytes: number, opts: { followLink?: boolean } = {}): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (opts.followLink ? 0 : (fsConstants.O_NOFOLLOW ?? 0)));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return undefined;
+    const buf = Buffer.alloc(st.size);
+    let read = 0;
+    while (read < st.size) {
+      const n = readSync(fd, buf, read, st.size - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buf.subarray(0, read).toString('utf-8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+/** Largest `.openlore/config.json` the off switch reads. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/** Whether `hooks.<moment>` is turned off in `.openlore/config.json` (an unreadable config is "on"). */
+export function momentDisabled(root: string, moment: string): boolean {
+  try {
+    // A config may be a link (a shared or managed config, as every other reader allows); the
+    // regular-file and size checks still refuse a FIFO or a device it points to.
+    const text = readSmallRegularFile(join(root, OPENLORE_DIR, 'config.json'), MAX_CONFIG_BYTES, { followLink: true });
+    if (text === undefined) return false;
+    const cfg = JSON.parse(text) as { hooks?: Record<string, unknown> };
+    return cfg?.hooks?.[moment] === false;
+  } catch {
+    return false;
+  }
+}
 
 const MAX_FINDINGS = 2000;
 
@@ -117,6 +203,8 @@ export const PUSHED_KINDS = [
   'test-evidence', 'public-surface', 'service-contract', 'test-runs',
   // The handoff briefing (after-compact).
   'handoff-touched', 'handoff-tests',
+  // The first-touch briefing (after-read, before-edit): caller files, and asserting test files.
+  'first-touch-callers', 'first-touch-tests',
 ] as const;
 export type PushedKind = typeof PUSHED_KINDS[number];
 
@@ -159,7 +247,8 @@ const waitTime = (w: PushedLine['wait']) => (w ? Math.max(Date.parse(w.armedAt),
 
 /** A later event of the same session that can follow a line. */
 export type UseEvent =
-  | { kind: 'read' | 'edit'; files: readonly string[] }
+  // `before` (a read): only lines pushed before this time; a parallel read's new briefing was not seen.
+  | { kind: 'read' | 'edit'; files: readonly string[]; before?: number }
   | { kind: 'command'; text: string; root?: string; cwd?: string }
   | { kind: 'tool'; served: ReadonlyArray<{ name: string; file: string; servedAt: string }> };
 
@@ -169,8 +258,8 @@ const MAX_REF_CHARS = 512;
 const PUSHED_ID = /^[0-9a-f]{16}$/;
 
 const refPath = (p: string) => p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-const refList = (xs: unknown): string[] => (Array.isArray(xs) ? xs : [])
-  .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_REF_CHARS).map(refPath).slice(0, MAX_REFS);
+const refList = (xs: unknown, max = MAX_REFS): string[] => (Array.isArray(xs) ? xs : [])
+  .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= MAX_REF_CHARS).map(refPath).slice(0, max);
 const symbolList = (xs: unknown): Array<{ name: string; file: string }> => (Array.isArray(xs) ? xs : [])
   .filter((x): x is { name: string; file: string } => !!x && typeof x === 'object'
     && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { file?: unknown }).file === 'string'
@@ -304,6 +393,7 @@ export function markUsed(rec: SessionRecord, event: UseEvent, at = new Date()): 
     let usedAt: string | undefined;
     if (event.kind === 'read' || event.kind === 'edit') {
       if (!line.files.some(f => event.files.includes(f))) continue;
+      if (event.before !== undefined && !(Date.parse(line.at) < event.before)) continue;
       // The edit the line was pushed before landed: it does not follow the line.
       if (event.kind === 'edit' && awaitsEdit(line)) { clearWait(line, at); marked++; continue; }
       usedAt = at.toISOString();
@@ -381,11 +471,17 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
     const keys = Array.isArray(v) ? v : Array.isArray((v as { keys?: unknown }).keys) ? (v as { keys: unknown[] }).keys : [];
     const head = Array.isArray(v) ? undefined : (v as { startHead?: unknown }).startHead;
     const pushed = Array.isArray(v) ? {} : readPushed((v as { pushed?: unknown }).pushed);
+    const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
+    const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
+    const tested = Array.isArray(v) ? [] : briefedList((v as { testsStated?: unknown }).testsStated);
     return {
       keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
       findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
       ...(typeof head === 'string' && /^[0-9a-f]{40,64}$/.test(head) ? { startHead: head } : {}),
       ...(Object.keys(pushed).length ? { pushed } : {}),
+      ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
+      ...(briefed.length ? { briefed } : {}),
+      ...(tested.length ? { testsStated: tested } : {}),
     };
   } catch {
     return { keys: new Set(), findings: {} };
@@ -444,6 +540,10 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // Writing and pruning through it would create and DELETE files outside the repository, so a
   // symlinked component means no record at all (dedupe is best-effort).
   if (!recordDirIsPlain(root)) return;
+  // The harness runs hooks in parallel (a batch of reads): the read-merge-write is serialized per
+  // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
+  // the wait it writes anyway (best-effort dedupe, as before).
+  const release = await takeRecordLock(join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
   try {
     const now = readSession(root, sessionId);
     const keys = [...new Set([...now.keys, ...rec.keys])].slice(-MAX_DELIVERED);
@@ -468,9 +568,15 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       pushed[id] = merged;
     }
     const pushedKept = Object.entries(pushed).slice(-MAX_PUSHED);
+    // Briefed files: the union, in first-briefed order (the older record's first).
+    const briefed = [...new Set([...(now.briefed ?? []), ...(rec.briefed ?? [])])].slice(-MAX_BRIEFED);
+    const tested = [...new Set([...(now.testsStated ?? []), ...(rec.testsStated ?? [])])].slice(-MAX_BRIEFED);
     await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
       startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept),
       ...(pushedKept.length ? { pushed: Object.fromEntries(pushedKept) } : {}),
+      startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
+      ...(briefed.length ? { briefed } : {}),
+      ...(tested.length ? { testsStated: tested } : {}),
     }));
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {
@@ -478,7 +584,73 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       if (!RECORD_NAME.test(n)) continue;
       try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
     }
-  } catch { /* dedupe is best-effort: at worst a fact is said twice */ }
+  } catch { /* dedupe is best-effort: at worst a fact is said twice */ } finally {
+    release();
+  }
+}
+
+/** How long a hook waits for a sibling's write of the same session record (the write takes a few ms). */
+const RECORD_LOCK_WAIT_MS = 1_000;
+/** A lock this old is a dead writer's (a write holds it for a few ms; a hook killed mid-write leaves it). */
+const RECORD_LOCK_STALE_MS = 2_000;
+
+/**
+ * Take the record's lock: an exclusive-create file, waited for at most {@link RECORD_LOCK_WAIT_MS},
+ * taken over when older than {@link RECORD_LOCK_STALE_MS}. Past the wait the write goes ahead
+ * unlocked (best-effort, as before). No fsync and no namespace gate, so a hook never waits past the
+ * bound. Returns the release.
+ */
+async function takeRecordLock(path: string): Promise<() => void> {
+  const deadline = Date.now() + RECORD_LOCK_WAIT_MS;
+  try { mkdirSync(dirname(path), { recursive: true }); } catch { return () => undefined; }
+  for (;;) {
+    try {
+      const fd = openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+      closeSync(fd);
+      const mine = statSync(path).mtimeMs;
+      return () => {
+        // Only our own lock: one a waiter took over as stale is not removed.
+        try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ }
+      };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+      try {
+        if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { unlinkSync(path); continue; }
+      } catch { continue; }
+      if (Date.now() >= deadline) return () => undefined;
+      await new Promise(r => setTimeout(r, 5)); // a few ms: the holder's write is that short
+    }
+  }
+}
+
+/** A claim older than this is a dead hook's (a first touch finishes within its 3 s limit). */
+const CLAIM_STALE_MS = 10_000;
+
+/**
+ * Claim the first touch of `file` in this session, so one of several parallel reads of it (a batch
+ * that reads one file in chunks) states the briefing: an exclusive-create file beside the record.
+ * Returns the release, or undefined when another hook holds a live claim (it states the briefing).
+ * Where no claim can be made (a symlinked record folder, an unwritable one) the touch goes ahead.
+ */
+export function claimFirstTouch(root: string, sessionId: string, file: string): (() => void) | undefined {
+  if (!recordDirIsPlain(root)) return () => undefined;
+  const id = deliveredPath(root, sessionId).slice(-29, -5);
+  const path = join(deliveredDir(root), `.${id}.${createHash('sha256').update(file).digest('hex').slice(0, 16)}.claim`);
+  try { mkdirSync(deliveredDir(root), { recursive: true }); } catch { return () => undefined; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      closeSync(openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
+      const mine = statSync(path).mtimeMs;
+      return () => { try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ } };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
+      try {
+        if (Date.now() - lstatSync(path).mtimeMs <= CLAIM_STALE_MS) return undefined;
+        unlinkSync(path);
+      } catch { /* raced: try once more */ }
+    }
+  }
+  return undefined;
 }
 
 /** Pushed and used lines of one moment and kind (change: add-pushed-evidence-yield). */

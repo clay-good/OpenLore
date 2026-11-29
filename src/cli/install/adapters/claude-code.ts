@@ -290,6 +290,13 @@ interface ManagedHook {
   matcher?: string;
   /** Hook timeout, in seconds. */
   timeout?: number;
+  /**
+   * Run through this sibling of the CLI entry instead of `index.js`: a fast entry that settles the
+   * common case before it loads the CLI (change: add-first-touch-file-briefing).
+   */
+  entry?: 'hook-read.js';
+  /** Wired by a repository install only, never at user scope (it fires on every read). */
+  repoOnly?: true;
 }
 
 const EDIT_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit';
@@ -298,6 +305,8 @@ const EDIT_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit';
 export const MANAGED_HOOKS: ReadonlyArray<ManagedHook> = [
   { key: 'SessionStart', args: ['orient', '--json'] },
   { key: 'UserPromptSubmit', args: ['orient', '--inject'] },
+  // The first touch of a file: briefed once per session; a repeat read exits in the fast entry.
+  { key: 'PostToolUse', args: ['hook', 'after-read'], moment: 'after-read', matcher: 'Read', timeout: 10, entry: 'hook-read.js', repoOnly: true },
   { key: 'PreToolUse', args: ['hook', 'before-edit'], moment: 'before-edit', matcher: EDIT_TOOLS, timeout: 15 },
   // Shell calls too: a test run is recorded so the stop receipt can name edits made after it.
   { key: 'PostToolUse', args: ['hook', 'after-tools'], moment: 'after-tools', matcher: `${EDIT_TOOLS}|Bash`, timeout: 30 },
@@ -317,17 +326,29 @@ export const MANAGED_HOOKS: ReadonlyArray<ManagedHook> = [
  */
 export const USER_SCOPE_PROJECT_GUARD = '[ -d "${CLAUDE_PROJECT_DIR:-.}/.openlore" ] || exit 0; ';
 
+/**
+ * Whether this install wires `def`: a repository-only hook is left out of the user scope, and a
+ * hook with its own fast entry is left out when no built entry can be wired (the `npx` form would
+ * pay the whole CLI start on every event it exists to make cheap).
+ */
+function wiredHere(def: ManagedHook, platform: NodeJS.Platform, runtime: ApplyContext['platformCommandRuntime'], scope: 'repo' | 'user'): boolean {
+  if (scope === 'user' && def.repoOnly) return false;
+  if (!def.entry) return true;
+  const [entry] = resolveOpenloreCommand(def.args, platform, runtime, def.entry).args;
+  return !!entry && entry.split('\\').join('/').endsWith(`/cli/${def.entry}`);
+}
+
 /** The hook keys OpenLore manages, with commands resolved for the generating host. */
 function managedHooks(
   platform: NodeJS.Platform,
   runtime: ApplyContext['platformCommandRuntime'],
   scope: 'repo' | 'user' = 'repo',
 ): ReadonlyArray<{ def: ManagedHook; command: string }> {
-  return MANAGED_HOOKS.map(def => {
+  return MANAGED_HOOKS.filter(def => wiredHere(def, platform, runtime, scope)).map(def => {
     // The user-scope form stands down where a repository wires the same hook itself.
     const args = scope === 'user' ? [...def.args, '--scope', 'user'] : def.args;
     // Guarded: a hook whose runtime is gone exits 0 silently (change: hook-reliability, task 8.1).
-    const command = formatGuardedHookCommand(resolveOpenloreCommand(args, platform, runtime), platform);
+    const command = formatGuardedHookCommand(resolveOpenloreCommand(args, platform, runtime, def.entry), platform);
     return { def, command: scope === 'user' && def.moment ? USER_SCOPE_PROJECT_GUARD + command : command };
   });
 }
@@ -344,8 +365,8 @@ function hookCommandHazard(
   runtime: ApplyContext['platformCommandRuntime'],
 ): string | null {
   if (platform !== 'win32') return null;
-  for (const { args } of MANAGED_HOOKS) {
-    const hazard = windowsCommandHazard(resolveOpenloreCommand(args, platform, runtime));
+  for (const { args, entry } of MANAGED_HOOKS) {
+    const hazard = windowsCommandHazard(resolveOpenloreCommand(args, platform, runtime, entry));
     if (hazard) return `the hook command path (${hazard.part}) contains ${hazard.reason}`;
   }
   return null;
@@ -887,6 +908,15 @@ export const claudeCodeAdapter: Adapter = {
         + 'without that character to get the hooks.',
       );
     } else {
+      // A managed hook this install does not wire (see `wiredHere`) loses a group an earlier install wrote.
+      for (const def of MANAGED_HOOKS.filter(d => !wiredHere(d, ctx.platform, ctx.platformCommandRuntime, ctx.scope === 'user' ? 'user' : 'repo'))) {
+        const original = nextHooks[def.key];
+        if (!Array.isArray(original)) continue;
+        const kept = stripOurHook(original, def);
+        if (kept.length === original.length) continue;
+        if (kept.length) nextHooks[def.key] = kept; else delete nextHooks[def.key];
+        settingsEdits.push({ path: ['hooks', def.key], value: kept.length ? kept : undefined });
+      }
       for (const { def, command } of managedHooks(ctx.platform, ctx.platformCommandRuntime, ctx.scope === 'user' ? 'user' : 'repo')) {
         const { key } = def;
         // The user scope wires the loop moments too: their guard exits at once outside a project

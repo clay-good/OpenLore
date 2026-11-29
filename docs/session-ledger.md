@@ -99,7 +99,7 @@ see, still listed it. One problem found by two checks (for example a phantom imp
 The same `hook-delivered/<session>.json` record also keeps each pushed line that names a file, a
 symbol, or a test path (change: `add-pushed-evidence-yield`): its moment, its kind, what it names,
 and when. Never its text. A line is **followed by use** the first time, later in the same session,
-the agent edits a file it names, runs a shell command whose text names a test path it names (as a
+the agent reads (the `Read` tool, where the `after-read` hook is wired) or edits a file it names, runs a shell command whose text names a test path it names (as a
 whole path: after the repository's absolute path, or bare or after `./` from the directory the
 command runs in: its working directory, moved by leading `cd <dir> &&` steps; a command that changes
 directory any other way, such as a later or quoted `cd`, `pushd`, `-C`, `--prefix`, or `--filter`,

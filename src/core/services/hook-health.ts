@@ -6,11 +6,11 @@
  * 1 MB. Local only: nothing here is sent anywhere. Recording never throws and never changes what a
  * hook prints.
  */
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
-import { LOOP_MOMENTS, deliveredDir } from './hook-session.js';
+import { LOOP_MOMENTS, deliveredDir, plainDirs } from './hook-session.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 
 export type HookOutcome = 'ok' | 'error' | 'overrun';
@@ -58,14 +58,18 @@ export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?
   try {
     // Never the first writer of `.openlore/`: a repository without one gets no record.
     if (!existsSync(join(root, OPENLORE_DIR))) return;
+    // A committed symlink at `.openlore/` or `session-ledger/` would put the record outside the repository.
+    if (!plainDirs(root, [OPENLORE_DIR, 'session-ledger'])) return;
     const path = hookRunsPath(root);
     mkdirSync(join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
     const reason = run.outcome === 'error' && run.reason ? boundedReason(run.reason) : undefined;
     const line = JSON.stringify({ t: run.t ?? new Date().toISOString(), moment: run.moment, ms: Math.round(run.ms), outcome: run.outcome, shown: run.shown, ...(reason ? { reason } : {}) });
     // One descriptor for the append, the size, and the read: no check-then-use on the path.
-    const fd = openSync(path, 'a+');
+    // Never through a link, and only into a regular file (a committed FIFO or device is not one).
+    const fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o644);
     let text: string | undefined;
     try {
+      if (!fstatSync(fd).isFile()) return;
       writeSync(fd, `${line}\n`);
       const size = fstatSync(fd).size;
       if (size > MAX_BYTES) {

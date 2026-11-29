@@ -6,7 +6,12 @@
  *
  * | Moment        | Claude Code event            | Receipt                                                     |
  * |---------------|------------------------------|-------------------------------------------------------------|
- * | `before-edit` | `PreToolUse` (edit tools)    | the target is a generated file: its source and command      |
+ * | `after-read`  | `PostToolUse` (`Read`)       | the first read of a file this session: its first-touch      |
+ * |               |                              | briefing (`file-briefing.ts`); a repeat read is settled by  |
+ * |               |                              | the `hook-read.ts` fast entry before the CLI loads          |
+ * | `before-edit` | `PreToolUse` (edit tools)    | the target is a generated file: its source and command;     |
+ * |               |                              | a file not read (Read tool) or edited this session: its     |
+ * |               |                              | briefing; a file read but not yet edited: its tests line    |
  * | `after-tools` | `PostToolUse` (edit tools)   | the edit recorded for the session ledger; new ledger facts; |
  * |               |                              | generated-file, phantom-reference and check-weakening facts |
  * |               |                              | for the edited file                                         |
@@ -28,18 +33,21 @@ import { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { sanitizeForTerminal, screenJsonText } from '../../utils/misc.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { readStdin } from '../../utils/stdin.js';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readStdin, takePreReadStdin } from '../../utils/stdin.js';
+import { repoPath } from '../hook-target.js';
 import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
-import { HOOK_MOMENTS, armWait, findingIdentity, markFixed, markOpen, markPushed, markShown, markUsed, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
+import { HOOK_MOMENTS, armWait, claimFirstTouch, findingIdentity, markBriefed, markFixed, markOpen, markPushed, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
-export { HOOK_MOMENTS, type HookMoment };
+export { HOOK_MOMENTS, repoPath, type HookMoment };
 
 /** The harness event each moment is wired to (Claude Code). */
 export const HOOK_EVENT: Record<HookMoment, string> = {
+  // After the Read tool returns: the briefing arrives beside the text the agent asked for.
+  'after-read': 'PostToolUse',
   'before-edit': 'PreToolUse',
   'after-tools': 'PostToolUse',
   'before-stop': 'Stop',
@@ -50,13 +58,13 @@ export const HOOK_EVENT: Record<HookMoment, string> = {
 };
 
 /** Per-moment budget, in characters of the printed receipt (about four characters a token). */
-const BUDGET_CHARS: Record<HookMoment, number> = { 'before-edit': 1600, 'after-tools': 4800, 'before-stop': 8000, 'after-compact': 8000, 'before-subagent': 0, 'subagent-start': 6000 };
+const BUDGET_CHARS: Record<HookMoment, number> = { 'after-read': 1600, 'before-edit': 1600, 'after-tools': 4800, 'before-stop': 8000, 'after-compact': 8000, 'before-subagent': 0, 'subagent-start': 6000 };
 /**
  * Hard time limit per moment, timed in-process; past it the hook prints nothing. before-edit,
  * after-tools, and before-stop were set from measurement (hook-reliability design section 2,
  * `npm run bench:hooks`); each stays below its harness timeout in `MANAGED_HOOKS`.
  */
-export const TIMEOUT_MS: Record<HookMoment, number> = { 'before-edit': 3_000, 'after-tools': 6_000, 'before-stop': 20_000, 'after-compact': 30_000, 'before-subagent': 5_000, 'subagent-start': 10_000 };
+export const TIMEOUT_MS: Record<HookMoment, number> = { 'after-read': 3_000, 'before-edit': 3_000, 'after-tools': 6_000, 'before-stop': 20_000, 'after-compact': 30_000, 'before-subagent': 5_000, 'subagent-start': 10_000 };
 const STDIN_MAX_BYTES = 8 * 1024 * 1024;
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, error: 1, warning: 2, info: 3 };
@@ -78,6 +86,8 @@ export interface HookItem {
   key: string; severity: string; text: string; next?: string; action?: HookAction; code?: string; subject?: string; proof?: FindingProof; id?: string; check?: string; file?: string;
   /** The line's kind and what it names, for the evidence-yield record (change: add-pushed-evidence-yield). */
   pushed?: PushedRefs & { kind: PushedKind };
+  /** A first-touch briefing line: stated once per file, never again, so it is not a shown finding. */
+  once?: true;
 }
 
 /** A finding item states its evidence: a file, a cited line, or a receipt discriminator. */
@@ -207,24 +217,6 @@ export function applyPendingEdit(current: string | null, edit: NonNullable<HookP
   return apply(current) ?? (current.includes('\r\n') ? apply(current.replace(/\r\n/g, '\n')) : undefined);
 }
 
-/**
- * A payload path as a root-relative path with forward slashes, or `undefined` when it is outside
- * the repository. The file need not exist yet (a `Write` of a new file).
- */
-export function repoPath(root: string, file: string): string | undefined {
-  // A file not written yet resolves through its nearest existing parent.
-  const real = (p: string): string => {
-    try { return realpathSync(p); } catch {
-      const parent = dirname(p);
-      return parent === p ? p : join(real(parent), basename(p));
-    }
-  };
-  const abs = real(isAbsolute(file) ? file : resolve(root, file));
-  const rel = relative(real(root), abs);
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
-  return rel.split(sep).join('/');
-}
-
 /** Keep the most severe items within the budget; the rest are counted. */
 export function renderReceipt(moment: HookMoment, items: HookItem[], budgetChars = BUDGET_CHARS[moment]): string | null {
   return renderShown(moment, items, budgetChars).text;
@@ -238,18 +230,20 @@ function renderShown(moment: HookMoment, items: HookItem[], budgetChars = BUDGET
   const lines: string[] = [];
   let used = header.length;
   let omitted = 0;
+  let omittedOnce = 0;
   const shown: HookItem[] = [];
   for (const it of sorted) {
     // Proof and action are labeled data beside the next action, never an imperative of the hook's own.
     const labels = [it.next && `next action: ${it.next}`, it.action && `action: ${it.action}`, proofLabel(it)].filter(Boolean);
-    const line = sanitizeForTerminal(`- ${it.text}${labels.length ? ` (${labels.join('; ')})` : ''}${it.id ? ` [f:${it.id}]` : ''}`);
-    if (used + line.length + 1 > budgetChars) { omitted++; continue; }
+    const line = sanitizeForTerminal(`- ${it.text}${labels.length ? ` (${labels.join('; ')})` : ''}${it.id && !it.once ? ` [f:${it.id}]` : ''}`);
+    if (used + line.length + 1 > budgetChars) { if (it.once) omittedOnce++; else omitted++; continue; }
     lines.push(line);
     shown.push(it);
     used += line.length + 1;
   }
   if (!lines.length) return { text: null, shown: [] };
   if (omitted) lines.push(`- ${omitted} more fact(s) not shown (budget); they are stated on a later call.`);
+  if (omittedOnce) lines.push(`- ${omittedOnce} first-touch line(s) not shown (budget).`);
   return { text: `${header}\n${lines.join('\n')}`, shown };
 }
 
@@ -769,13 +763,81 @@ function injectionOff(root: string): boolean {
   } catch { return false; }
 }
 
-/** Whether `hooks.<moment>` is turned off in `.openlore/config.json` (an unreadable config is "on"). */
-function momentDisabled(root: string, moment: HookMoment): boolean {
+/** Time for the first-touch briefing inside the before-edit moment's limit (beside the pending check). */
+const BRIEFING_MS = 2_000;
+/** Time the before-edit moment keeps after its briefing, for the receipt and the record. */
+const BRIEFING_MARGIN_MS = 500;
+/** Less time left than this, and the before-edit briefing is not started (it is tried at a later touch). */
+const MIN_BRIEFING_MS = 300;
+
+/**
+ * The first-touch briefing of `file` as receipt items (change: add-first-touch-file-briefing). A
+ * symbol an OpenLore tool served in this worktree since the session started is left out.
+ */
+async function briefingItems(root: string, file: string, moment: 'after-read' | 'before-edit', session: SessionRecord, only?: 'tests'): Promise<HookItem[] | undefined> {
+  const started = session.startedAt ? Date.parse(session.startedAt) : NaN;
+  let served: Array<{ name: string; file: string; start?: number; end?: number }> = [];
+  if (Number.isFinite(started)) {
+    try {
+      const { recentServedFunctions } = await import('../../core/services/lease-tokens.js');
+      served = await recentServedFunctions(root, Math.max(0, Date.now() - started));
+    } catch { /* no served set: nothing is left out */ }
+  }
+  const { renderFileBriefing } = await import('../../core/services/file-briefing.js');
+  const lines = await renderFileBriefing(root, file, moment, { served, ...(only ? { only } : {}) });
+  // Undefined: the index could not be read now (none yet, not ready): the file is tried again later.
+  return lines?.map(l => ({
+    key: `first-touch:${l.kind}:${file}`, code: `first-touch-${l.kind}`, subject: file,
+    proof: { discriminator: `first-touch:${l.kind}` }, severity: 'info', text: l.text, once: true as const,
+    ...(l.pushed ? { pushed: l.pushed } : {}),
+  }));
+}
+
+/**
+ * `after-read`: the first read of a file this session gets its briefing; a repeat read gets nothing.
+ * Either way the read first follows the pushed lines that name the file (task 2.5).
+ */
+async function afterRead(root: string, sessionId: string | undefined, files: readonly string[], timeoutMs: number, report: HookRunReport, startedAt: number): Promise<HookRunResult> {
+  const silent: HookRunResult = { stdout: '', exitCode: 0 };
+  // Once per session: without a session id there is no record to keep it once.
+  if (!sessionId || files.length !== 1) return silent;
+  const file = files[0];
+  const session = readSession(root, sessionId);
+  // Only lines pushed before this read began: a sibling read's briefing in the same batch was not seen.
+  const used = session.pushed ? markUsed(session, { kind: 'read', files: [file], before: startedAt }) : 0;
+  if (wasBriefed(session, file) || momentDisabled(root, 'after-read')) {
+    if (used) await writeSession(root, sessionId, session);
+    return silent;
+  }
+  // One of several parallel reads of the file (a batch reading it in chunks) states the briefing:
+  // the one that holds the claim. A read that finds a live claim, or (once it holds the claim) finds
+  // the file briefed by a sibling that finished first, says nothing.
+  const release = claimFirstTouch(root, sessionId, file);
+  if (!release || wasBriefed(readSession(root, sessionId), file)) {
+    release?.();
+    if (used) await writeSession(root, sessionId, session);
+    return silent;
+  }
   try {
-    const cfg = JSON.parse(readFileSync(join(root, OPENLORE_DIR, 'config.json'), 'utf-8')) as { hooks?: Record<string, unknown> };
-    return cfg?.hooks?.[moment] === false;
-  } catch {
-    return false;
+    session.startedAt ??= new Date().toISOString();
+    const items = await withinMs<HookItem[] | undefined | 'timeout'>(withLoggerOptions({ quiet: true }, () => briefingItems(root, file, 'after-read', session)).catch((e: unknown) => {
+      report.outcome = 'error';
+      report.reason = errorReason(e);
+      return undefined;
+    }), timeoutMs, 'timeout' as const);
+    // Briefed once, shown or not: a briefing that did not finish is not tried on every later read.
+    // One that could not read the index (none yet, not ready, an error) is tried at the next read.
+    if (items !== undefined) markBriefed(session, file);
+    // A briefing that said the file is stale has said all an edit would: its tests are not assessed.
+    if (Array.isArray(items) && items.some(i => i.code === 'first-touch-stale')) markBriefed(session, file, 'tests');
+    if (items === 'timeout') report.outcome = 'overrun';
+    const { text, shown } = items === 'timeout' || items === undefined ? { text: null, shown: [] } : renderShown('after-read', items.filter(hasProof));
+    // Briefing lines are facts, not findings: the run reports no finding shown.
+    if (text) recordPushed(session, 'after-read', shown, files);
+    await writeSession(root, sessionId, session);
+    return text ? { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: HOOK_EVENT['after-read'], additionalContext: text } }), exitCode: 0 } : silent;
+  } finally {
+    release();
   }
 }
 
@@ -832,7 +894,13 @@ export interface HookRunReport { root?: string; outcome: HookOutcome; shown: num
  */
 export async function runHook(
   moment: HookMoment, raw: string,
-  opts: { cwd?: string; timeoutMs?: number; userScope?: boolean; onRun?: (report: HookRunReport) => void } = {},
+  opts: {
+    cwd?: string; timeoutMs?: number; userScope?: boolean; onRun?: (report: HookRunReport) => void;
+    /** The harness that runs the hook (`--harness`); the first-touch briefing is Claude Code's only. */
+    harness?: string;
+    /** When this hook's event began (the CLI: its process start); a read follows only lines pushed before it. */
+    startedAt?: number;
+  } = {},
 ): Promise<HookRunResult> {
   const report: HookRunReport = { outcome: 'ok', shown: 0 };
   // The last line of the fail-open contract: a check module that does not load, or a throw on any
@@ -849,7 +917,7 @@ export async function runHook(
   }
 }
 
-async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: string; timeoutMs?: number; userScope?: boolean }, report: HookRunReport): Promise<HookRunResult> {
+async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: string; timeoutMs?: number; userScope?: boolean; harness?: string; startedAt?: number }, report: HookRunReport): Promise<HookRunResult> {
   const silent: HookRunResult = { stdout: '', exitCode: 0 };
   const payload = parseHookPayload(raw);
   // The OpenLore root: the nearest directory at or above the session's working directory (the agent
@@ -921,9 +989,15 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     return silent;
   }
   if (moment === 'before-edit' && !files.length) return silent;
+  // Only the Read tool is a read (a Bash `cat` or a Grep is not); the fast entry applies the same rule.
+  if (moment === 'after-read') return payload.toolName === undefined || payload.toolName === 'Read' ? afterRead(root, payload.sessionId, files, opts.timeoutMs ?? TIMEOUT_MS[moment], report, opts.startedAt ?? Date.now()) : silent;
 
   let timer: NodeJS.Timeout | undefined;
+  const deadline = Date.now() + (opts.timeoutMs ?? TIMEOUT_MS[moment]);
   const timeout = new Promise<'timeout'>(r => { timer = setTimeout(() => r('timeout'), opts.timeoutMs ?? TIMEOUT_MS[moment]); timer.unref?.(); });
+  // A before-edit briefing that started: on an overrun the file still counts as briefed, so the
+  // next edit of it does not pay (and overrun) again.
+  let briefStarted: string | undefined;
   try {
     const session = readSession(root, payload.sessionId);
     // Use first, then this run's own lines: a line is followed only by what comes after it. An
@@ -941,7 +1015,24 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       const runs = await import('../../core/services/test-run-ledger.js');
       if (moment === 'before-edit') {
         if (payload.sessionId) await runs.recordEditIntent(root, payload.sessionId, files).catch(() => undefined);
-        return { items: await beforeEdit(root, files, payload.edit) };
+        // An edit of a file not read (or edited) before in this session: its first-touch briefing,
+        // bounded on its own beside the edit's own checks. `hooks.after-read: false` turns it off too.
+        // Bounded by the time this moment has left (a margin kept for the receipt and the record).
+        // Claude Code only (the proposal's scope): another harness gets the edit's own checks.
+        const briefMs = Math.min(BRIEFING_MS, deadline - Date.now() - BRIEFING_MARGIN_MS);
+        // A file read first (Claude Code requires it for an existing file) was briefed at its read:
+        // its edit still gets the edit moment's own line, the asserting tests, once.
+        const briefedAtRead = files.length === 1 && wasBriefed(session, files[0]);
+        const brief = payload.sessionId && files.length === 1 && opts.harness !== 'codex' && briefMs >= MIN_BRIEFING_MS
+          && !(briefedAtRead && testsStated(session, files[0])) && !momentDisabled(root, 'after-read');
+        if (brief) { session.startedAt ??= new Date().toISOString(); briefStarted = files[0]; }
+        const [items, briefing] = await Promise.all([
+          beforeEdit(root, files, payload.edit),
+          brief ? withinMs<HookItem[] | undefined | 'timeout'>(briefingItems(root, files[0], 'before-edit', session, briefedAtRead ? 'tests' : undefined).catch(() => undefined), briefMs, 'timeout') : Promise.resolve(undefined),
+        ]);
+        // Undefined: the index could not be read; the file is briefed at a later touch.
+        if (brief && briefing !== undefined) { markBriefed(session, files[0]); markBriefed(session, files[0], 'tests'); }
+        return { items: [...items, ...(Array.isArray(briefing) ? briefing : [])] };
       }
       if (moment === 'after-tools') {
         if (payload.sessionId) await runs.recordEdits(root, payload.sessionId, files).catch(() => undefined);
@@ -953,7 +1044,8 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const done = await Promise.race([work, timeout]);
     if (done === 'timeout') {
       report.outcome = 'overrun';
-      if (used) await writeSession(root, payload.sessionId, session);
+      if (briefStarted) { markBriefed(session, briefStarted); markBriefed(session, briefStarted, 'tests'); }
+      if (used || briefStarted) await writeSession(root, payload.sessionId, session);
       return silent;
     }
     if ('block' in done && done.block) {
@@ -980,8 +1072,9 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     const fresh = all.filter(i => !wasShown(session, i.identity, audience));
     const { text, shown } = renderShown(moment, fresh);
     if (!text) { await writeSession(root, payload.sessionId, session); return silent; }
-    report.shown = shown.length;
+    report.shown = shown.filter(i => !i.once).length; // findings only: a briefing line is a fact
     for (const i of shown as Array<HookItem & { identity: string }>) {
+      if (i.once) continue; // a briefing line is not a finding: kept once by the briefed list
       session.keys.add(i.key);
       markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, audience);
     }
@@ -1015,14 +1108,18 @@ additionalContext. Prints nothing when there is nothing new; always exits 0. Tur
   .action(async (moment: string, options: { harness?: string; scope?: string }) => {
     if (!(HOOK_MOMENTS as readonly string[]).includes(moment)) process.exit(0);
     let raw = '';
-    try { raw = await readStdin(process.stdin, 1500, STDIN_MAX_BYTES); } catch { /* no payload */ }
+    // The after-read fast entry read stdin already when it handed this run over.
+    const preRead = takePreReadStdin();
+    if (preRead !== undefined) raw = preRead;
+    else try { raw = await readStdin(process.stdin, 1500, STDIN_MAX_BYTES); } catch { /* no payload */ }
     // Anything a dependency prints while the receipt is computed is dropped: stdout must carry
     // exactly one JSON object (or nothing) for the harness to parse.
     const write = process.stdout.write.bind(process.stdout);
     process.stdout.write = (() => true) as typeof process.stdout.write;
     let r: HookRunResult;
     let report: HookRunReport | undefined;
-    try { r = await runHook(moment as HookMoment, raw, { userScope: options.scope === 'user', onRun: rep => { report = rep; } }); } finally { process.stdout.write = write; }
+    const startedAt = Date.now() - process.uptime() * 1000;
+    try { r = await runHook(moment as HookMoment, raw, { userScope: options.scope === 'user', harness: options.harness, startedAt, onRun: rep => { report = rep; } }); } finally { process.stdout.write = write; }
     // The hook's one stdout write is also its screening choke point: every moment's
     // additionalContext is repository-derived text headed straight into model context, and only
     // 'subagent-start' sanitized its own. The class only removes characters inside the JSON's

@@ -540,6 +540,9 @@ describe('openlore install (end-to-end)', () => {
     expect(settings.hooks.SubagentStart).toEqual([{ matcher: '', _openlore: true, _openloreHook: 'subagent-start', hooks: [{ type: 'command', command: expectedHook(['hook', 'subagent-start']), timeout: 30 }] }]);
     expect(settings.hooks.PostToolUse).toHaveLength(2);
     expect(settings.hooks.PostToolUse[0]).toEqual(checkEdit);
+    // From source (no built CLI beside it) the read hook would be `npx … hook after-read` on every
+    // Read: it is not wired (change: add-first-touch-file-briefing; the built case is tested below).
+    expect(Object.values(settings.hooks).flat().some((g: unknown) => (g as { _openloreHook?: string })._openloreHook === 'after-read')).toBe(false);
     expect(settings.hooks.PostToolUse[1]._openloreHook).toBe('after-tools');
     expect(settings.hooks.Stop[0]).toMatchObject({ _openloreHook: 'before-stop', hooks: [{ command: expectedHook(['hook', 'before-stop']), timeout: 90 }] });
 
@@ -829,5 +832,63 @@ describe('install writes the short block in both scopes', () => {
     expect(blockSizeProblems(managedBody(after))).toEqual([]);
     expect(managedBody(after)).toContain('stay silent when they have nothing new');
     expect(after).not.toContain('This project uses OpenLore for');
+  });
+});
+
+describe('the after-read hook runs the built fast entry (change: add-first-touch-file-briefing)', () => {
+  let dir = '';
+  beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'openlore-install-read-')); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+  const entry = '/opt/x/node_modules/openlore/dist/cli/index.js';
+  const apply = async (openloreCliEntry: string | null, scope: 'repo' | 'user' = 'repo') => {
+    const { claudeCodeAdapter } = await import('./adapters/claude-code.js');
+    await claudeCodeAdapter.apply({
+      root: dir, scope, platform: 'darwin',
+      platformCommandRuntime: { nodeExecutable: '/usr/local/bin/node', openloreCliEntry, pathValue: process.env.PATH, cwd: dir },
+      instructionTemplate: '# test\n', dryRun: false, force: false,
+    });
+    const settings = JSON.parse(await readFile(join(dir, '.claude', 'settings.json'), 'utf8')) as { hooks: Record<string, Array<Record<string, unknown>>> };
+    return Object.values(settings.hooks).flat().find(g => g._openloreHook === 'after-read') as { matcher: string; hooks: Array<{ command: string; timeout: number }> } | undefined;
+  };
+
+  it('wires PostToolUse on Read to dist/cli/hook-read.js, guarded so a removed install exits 0', async () => {
+    await writeFile(join(dir, 'CLAUDE.md'), '# project\n');
+    const group = await apply(entry);
+    expect(group?.matcher).toBe('Read');
+    expect(group?.hooks[0].timeout).toBe(10);
+    // The literal guard: both the fast entry and the Node binary must exist, or the hook exits 0.
+    expect(group?.hooks[0].command).toBe('[ -f /opt/x/node_modules/openlore/dist/cli/hook-read.js ] && [ -f /usr/local/bin/node ] || exit 0; /usr/local/bin/node /opt/x/node_modules/openlore/dist/cli/hook-read.js hook after-read');
+  });
+
+  it('a user-scope install with a built entry still does not add it (it fires on every read)', async () => {
+    expect(await apply(entry, 'user')).toBeUndefined();
+  });
+
+  it('uninstall removes the group', async () => {
+    await writeFile(join(dir, 'CLAUDE.md'), '# project\n');
+    expect(await apply(entry)).toBeDefined();
+    const { claudeCodeAdapter } = await import('./adapters/claude-code.js');
+    await claudeCodeAdapter.uninstall({
+      root: dir, scope: 'repo', platform: 'darwin',
+      platformCommandRuntime: { nodeExecutable: '/usr/local/bin/node', openloreCliEntry: entry, cwd: dir },
+      instructionTemplate: '# test\n', dryRun: false, force: false,
+    });
+    const raw = await readFile(join(dir, '.claude', 'settings.json'), 'utf8').catch(() => '{}');
+    expect(raw).not.toContain('after-read');
+  });
+
+  it('a later install with no built entry removes the group instead of wiring npx', async () => {
+    await writeFile(join(dir, 'CLAUDE.md'), '# project\n');
+    expect(await apply(entry)).toBeDefined();
+    expect(await apply(null)).toBeUndefined();
+  });
+
+  it('is OpenLore\'s own entry for the guard, doctor and uninstall', async () => {
+    const { isOpenloreCliEntryPath } = await import('../../utils/platform-command.js');
+    expect(isOpenloreCliEntryPath('/opt/x/node_modules/openlore/dist/cli/hook-read.js')).toBe(true);
+    expect(isOpenloreCliEntryPath('C:\\x\\node_modules\\openlore\\dist\\cli\\hook-read.js')).toBe(true);
+    expect(isOpenloreCliEntryPath('/opt/x/node_modules/other/dist/cli/hook-read.js')).toBe(false);
+    const { openloreStep } = await import('./hook-wiring-health.js');
+    expect(openloreStep('[ -f /opt/x/node_modules/openlore/dist/cli/hook-read.js ] && [ -f /usr/local/bin/node ] || exit 0; /usr/local/bin/node /opt/x/node_modules/openlore/dist/cli/hook-read.js hook after-read')).toBe('hook after-read');
   });
 });

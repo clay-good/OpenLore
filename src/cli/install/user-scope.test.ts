@@ -58,6 +58,9 @@ describe('user-scope wiring', () => {
     const commands = Object.values(hooks).flat().flatMap(g => ((g as { hooks?: Array<{ command: string }> }).hooks ?? []).map(h => h.command));
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) expect(command, command).toContain('--scope user');
+    // The first-touch read hook fires on every read: it is wired per repository only.
+    expect(Object.values(hooks).flat().map(g => (g as { _openloreHook?: string })._openloreHook)).not.toContain('after-read');
+    expect(commands.some(c => c.includes('after-read'))).toBe(false);
     for (const command of commands) {
       const loop = / hook [a-z-]+ --scope user/.test(command);
       expect(command.startsWith('[ -d "${CLAUDE_PROJECT_DIR:-.}/.openlore" ] || exit 0; '), command).toBe(loop);

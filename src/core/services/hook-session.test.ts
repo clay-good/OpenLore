@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import {
   HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
-  armWait, awaitsEdit, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasShown, writeSession,
+  armWait, awaitsEdit, markBriefed, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasBriefed, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
 
@@ -23,14 +23,36 @@ describe('hook session record', () => {
   it('round-trips the delivered keys and the start commit', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a', 'b'], HEAD));
-    expect(readSession(root, 's1')).toEqual(rec(['a', 'b'], HEAD));
+    const { startedAt, ...read } = readSession(root, 's1');
+    expect(read).toEqual(rec(['a', 'b'], HEAD));
+    // The first write stamps when the session's record started (change: add-first-touch-file-briefing).
+    expect(Number.isFinite(Date.parse(startedAt!))).toBe(true);
+  });
+
+  it('keeps the briefed files and the first start time across writes (change: add-first-touch-file-briefing)', async () => {
+    const root = fresh();
+    const a = rec(['a']);
+    markBriefed(a, 'src/a.ts');
+    a.startedAt = '2026-11-28T10:00:00.000Z';
+    await writeSession(root, 's1', a);
+    const b = rec(['b']);
+    markBriefed(b, 'src/b.ts');
+    markBriefed(b, 'src/a.ts');
+    b.startedAt = '2026-11-28T11:00:00.000Z';
+    await writeSession(root, 's1', b);
+    const r = readSession(root, 's1');
+    expect(r.briefed).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(r.startedAt).toBe('2026-11-28T10:00:00.000Z');
+    expect(wasBriefed(r, 'src/a.ts') && wasBriefed(r, 'src/b.ts') && !wasBriefed(r, 'src/c.ts')).toBe(true);
   });
 
   it('merges with what a parallel hook of the same session wrote, and keeps the first start commit', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a'], HEAD));
     await writeSession(root, 's1', rec(['b'], 'b'.repeat(40)));
-    expect(readSession(root, 's1')).toEqual(rec(['a', 'b'], HEAD));
+    const read = readSession(root, 's1');
+    delete read.startedAt;
+    expect(read).toEqual(rec(['a', 'b'], HEAD));
   });
 
   it('never writes or prunes through a symlinked record directory (a repository can commit one)', async () => {
@@ -410,5 +432,84 @@ describe('pushed evidence (change: add-pushed-evidence-yield)', () => {
     mkdirSync(join(linked, '.openlore'));
     symlinkSync(join(root, '.openlore', 'session-ledger'), join(linked, '.openlore', 'session-ledger'));
     expect(readEvidenceYield(linked)).toEqual([]);
+  });
+});
+
+describe('a read follows only lines pushed before it began (change: add-first-touch-file-briefing)', () => {
+  it('a line pushed by a parallel read after this read began is not marked used', () => {
+    const r = rec([]);
+    const line = markPushed(r, 'after-read', 'first-touch-callers', { files: ['src/a.ts'] }, new Date('2026-11-28T10:00:05Z'))!;
+    expect(markUsed(r, { kind: 'read', files: ['src/a.ts'], before: Date.parse('2026-11-28T10:00:04Z') })).toBe(0);
+    expect(line.usedAt).toBeUndefined();
+    expect(markUsed(r, { kind: 'read', files: ['src/a.ts'], before: Date.parse('2026-11-28T10:00:06Z') })).toBe(1);
+    expect(line.usedBy).toBe('read');
+  });
+
+  it('keeps a briefed path as written, however long', async () => {
+    const root = fresh();
+    const r = rec([]);
+    const long = `src/${'d/'.repeat(400)}f.ts`;
+    markBriefed(r, long);
+    markBriefed(r, 'src\\odd.ts');
+    await writeSession(root, 's1', r);
+    const back = readSession(root, 's1');
+    expect(wasBriefed(back, long) && wasBriefed(back, 'src\\odd.ts')).toBe(true);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the off switch never hangs on a hostile config (review round 2)', () => {
+  it('a config.json that is a symlink to a device is not read: the moment is on, at once', async () => {
+    const { symlinkSync, mkdirSync: mk } = await import('node:fs');
+    const { momentDisabled, readSmallRegularFile } = await import('./hook-session.js');
+    const root = fresh();
+    mk(join(root, '.openlore'), { recursive: true });
+    symlinkSync('/dev/zero', join(root, '.openlore', 'config.json'));
+    const t = Date.now();
+    expect(momentDisabled(root, 'after-read')).toBe(false);
+    expect(readSmallRegularFile(join(root, '.openlore', 'config.json'), 1024)).toBeUndefined();
+    expect(Date.now() - t).toBeLessThan(1_000);
+  });
+
+  it('a config.json that is a symlink to a real config is read (a shared or managed config)', async () => {
+    const { symlinkSync, mkdirSync: mk } = await import('node:fs');
+    const { momentDisabled } = await import('./hook-session.js');
+    const root = fresh();
+    const shared = fresh();
+    writeFileSync(join(shared, 'config.json'), JSON.stringify({ hooks: { 'before-stop': false } }));
+    mk(join(root, '.openlore'), { recursive: true });
+    symlinkSync(join(shared, 'config.json'), join(root, '.openlore', 'config.json'));
+    expect(momentDisabled(root, 'before-stop')).toBe(true);
+    expect(momentDisabled(root, 'after-read')).toBe(false);
+  });
+});
+
+describe('the record lock is bounded (review round 3)', () => {
+  const lockOf = (root: string, sid: string) => join(dirname(deliveredPath(root, sid)), `.${deliveredPath(root, sid).slice(-29, -5)}.lock`);
+
+  it('a lock left by a killed writer (older than 2 s) is taken over at once', async () => {
+    const root = fresh();
+    await writeSession(root, 's1', rec(['a']));
+    writeFileSync(lockOf(root, 's1'), '');
+    const old = new Date(Date.now() - 10_000);
+    utimesSync(lockOf(root, 's1'), old, old);
+    const t = Date.now();
+    await writeSession(root, 's1', rec(['b']));
+    expect(Date.now() - t).toBeLessThan(150);
+    expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
+    expect(existsSync(lockOf(root, 's1'))).toBe(false);
+  });
+
+  it('a live lock is waited for at most 1 s, then the write goes ahead', async () => {
+    const root = fresh();
+    await writeSession(root, 's1', rec(['a']));
+    writeFileSync(lockOf(root, 's1'), '');
+    const t = Date.now();
+    await writeSession(root, 's1', rec(['b']));
+    const ms = Date.now() - t;
+    expect(ms).toBeGreaterThanOrEqual(950);
+    expect(ms).toBeLessThan(2_000);
+    expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
+    // Not ours: the other holder's lock stays.
+    expect(existsSync(lockOf(root, 's1'))).toBe(true);
   });
 });

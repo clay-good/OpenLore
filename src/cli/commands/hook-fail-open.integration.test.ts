@@ -51,6 +51,7 @@ function payload(moment: string): string {
   const base = { session_id: 's1', cwd: root };
   const file = join(root, 'src/f.ts');
   switch (moment) {
+    case 'after-read': return JSON.stringify({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: file }, tool_response: {} });
     case 'before-edit': return JSON.stringify({ ...base, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: file, old_string: 'return 2', new_string: 'return 3' } });
     case 'after-tools': return JSON.stringify({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: file }, tool_response: {} });
     case 'before-stop': return JSON.stringify({ ...base, hook_event_name: 'Stop', stop_hook_active: false });
@@ -93,6 +94,14 @@ describe('openlore hook on a corrupt .openlore/', () => {
     expect(r.status).toBe(0);
     expect(r.stderr).toBe('');
     if (!MAY_SPEAK.has(moment)) expect(r.stdout).toBe('');
+  });
+
+  it('the after-read fast entry exits 0 silently on the corrupt store, and on an unreadable payload', () => {
+    const entry = CLI.replace(/index\.js$/, 'hook-read.js');
+    for (const input of [payload('after-read'), 'not json {']) {
+      const r = spawnSync(process.execPath, [entry, 'hook', 'after-read'], { cwd: root, input, encoding: 'utf8', timeout: 60_000 });
+      expect({ status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ status: 0, stdout: '', stderr: '' });
+    }
   });
 
   it('an unknown moment exits 0 silently', () => {

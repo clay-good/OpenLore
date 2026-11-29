@@ -365,6 +365,21 @@ describe('openlore status — loop hook moments (change: hook-reliability)', () 
     expect(wired()).toEqual(['prompt-submitted', 'before-edit', 'before-stop (off)']);
   });
 
+  it('lists after-read, wired by install, and `hooks.after-read: false` marks it off (change: add-first-touch-file-briefing)', async () => {
+    const { claudeCodeAdapter } = await import('../install/adapters/claude-code.js');
+    await writeFile(join(root, 'CLAUDE.md'), '# project\n');
+    // An install from a built CLI (from source there is no fast entry, and no read hook is wired).
+    await claudeCodeAdapter.apply({
+      root, scope: 'repo', platform: 'darwin',
+      platformCommandRuntime: { nodeExecutable: '/usr/local/bin/node', openloreCliEntry: '/opt/x/node_modules/openlore/dist/cli/index.js', cwd: root },
+      instructionTemplate: '# test\n', dryRun: false, force: false,
+    });
+    expect(collectHookMoments(root).find(m => m.moment === 'after-read')).toEqual({ moment: 'after-read', wired: true, enabled: true });
+    await config({ hooks: { 'after-read': false } });
+    expect(collectHookMoments(root).find(m => m.moment === 'after-read')).toEqual({ moment: 'after-read', wired: true, enabled: false });
+    expect(wired()).toContain('after-read (off)');
+  });
+
   it('reads an unreadable config as every moment on', async () => {
     await installed();
     await mkdir(join(root, '.openlore'), { recursive: true });
@@ -538,7 +553,7 @@ describe('openlore status — evidence yield (change: add-pushed-evidence-yield)
       lines.length = 0;
       await statusCommand.parseAsync(['node', 'openlore']);
       const text = lines.join('\n');
-      expect(text).toMatch(/Evidence yield\s+last 7 days; used = later in the session, an edit of a file it names.*`orient`\/`recall` in this worktree/);
+      expect(text).toMatch(/Evidence yield\s+last 7 days; used = later in the session, a read \(the Read tool\) or an edit of a file it names.*`orient`\/`recall` in this worktree/);
       expect(text).toContain('after-tools phantom-reference: 1 of 4 followed by use (25%)');
       expect(text).toMatch(/Cut candidates\s+after-compact handoff-touched \(25 pushed\): never followed by use — cut or fix/);
     } finally {

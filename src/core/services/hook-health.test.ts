@@ -140,3 +140,40 @@ describe('readFindingOutcomes (task 7.2)', () => {
     expect((await readFindingOutcomes(root)).total).toBe(0);
   });
 });
+
+describe.skipIf(process.platform === 'win32')('a hostile repository cannot redirect the run record (change: add-first-touch-file-briefing, review round 2)', () => {
+  it('a committed symlink at hook-runs.jsonl or session-ledger/ is not written through', async () => {
+    const { symlinkSync } = await import('node:fs');
+    const root = mkdtempSync(join(tmpdir(), 'olhealth-link-'));
+    const outside = mkdtempSync(join(tmpdir(), 'olhealth-outside-'));
+    try {
+      mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+      writeFileSync(join(outside, 'victim.txt'), 'precious\n');
+      symlinkSync(join(outside, 'victim.txt'), hookRunsPath(root));
+      await recordHookRun(root, { moment: 'after-read', ms: 1, outcome: 'ok', shown: 0 });
+      expect(readFileSync(join(outside, 'victim.txt'), 'utf8')).toBe('precious\n');
+      rmSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+      symlinkSync(outside, join(root, '.openlore', 'session-ledger'));
+      await recordHookRun(root, { moment: 'after-read', ms: 1, outcome: 'ok', shown: 0 });
+      expect(existsSync(join(outside, 'hook-runs.jsonl'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('a committed FIFO at hook-runs.jsonl is not written or waited on', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const root = mkdtempSync(join(tmpdir(), 'olhealth-fifo-'));
+    try {
+      mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+      execFileSync('mkfifo', [hookRunsPath(root)], { windowsHide: true });
+      const t = Date.now();
+      await recordHookRun(root, { moment: 'after-read', ms: 1, outcome: 'ok', shown: 0 });
+      expect(Date.now() - t).toBeLessThan(1_000);
+      expect(statSync(hookRunsPath(root)).isFIFO()).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
