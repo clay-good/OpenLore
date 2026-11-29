@@ -1,6 +1,6 @@
 # Callers across a language boundary appear in the graph
 
-> Priority: Later · Not built
+> Priority: Later · Built
 > Reaches the agent through: `blast_radius`, `orient`, `verify_claim` (they become correct across a language seam)
 > Why it helps the agent: it stops calling a Rust or Go function "dead" or "safe to change" when another language calls it through a binding.
 

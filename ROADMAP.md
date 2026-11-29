@@ -58,7 +58,7 @@ here, ordered by harm to an agent that trusts the answer.
 
 | Change | What it does for the agent |
 |--------|----------------------------|
-| [`add-ffi-boundary-edges`](openspec/changes/add-ffi-boundary-edges) | A function called from another language is no longer reported dead or safe to change |
+| `add-ffi-boundary-edges` (shipped; [archived](openspec/changes/archive/2026-11-29-add-ffi-boundary-edges)) | A function called from another language is no longer reported dead or safe to change |
 | [`add-call-site-usage-profile`](openspec/changes/add-call-site-usage-profile) | It copies the call shape the repository already uses, and sees which callers a signature change breaks |
 | [`add-datastore-access-graph`](openspec/changes/add-datastore-access-graph) | Before it drops or narrows a column, it sees the code and tests that still use it |
 | [`add-behavior-neutral-change-verdict`](openspec/changes/add-behavior-neutral-change-verdict) | It can say which changed symbols changed only in comments and layout, with proof |
