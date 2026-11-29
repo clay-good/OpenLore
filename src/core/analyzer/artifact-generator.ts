@@ -26,6 +26,7 @@ import {
   ARTIFACT_CALL_GRAPH_DB,
   ARTIFACT_STYLE_FINGERPRINT,
   ARTIFACT_PARSE_HEALTH,
+  ARTIFACT_LOG_TEMPLATES,
   ARTIFACT_DYNAMIC_BOUNDARY,
   MAX_HTML_INLINE_SCRIPT_CHARS,
   SOURCE_SCAN_MAX_FILE_BYTES,
@@ -36,6 +37,7 @@ import { CfgSpill, sweepLeakedCfgSpills } from './cfg-spill.js';
 import { buildStyleFingerprint, type StyleFingerprint } from './style-fingerprint.js';
 import { buildParseHealthReport, isLossyUtf8, type ParseHealthReport, type FileParseHealth } from './parse-health.js';
 import { buildDynamicBoundaryReport, type DynamicBoundaryReport } from './dynamic-boundary.js';
+import { buildLogTemplateReport, type LogTemplateReport } from './log-template-extractor.js';
 import {
   resolveMemoryStrategy,
   withCfgOverlayShed,
@@ -299,6 +301,11 @@ export interface AnalysisArtifacts {
    */
   dynamicBoundary?: DynamicBoundaryReport;
   /**
+   * Log and error message templates by file (change: add-log-anchor-conclusions). Absent when no
+   * file of a template language was walked. Persisted as its own `log-templates.json`.
+   */
+  logTemplates?: LogTemplateReport;
+  /**
    * A one-line note about the Pass-1 extraction lane, present ONLY when something degraded
    * (change: optimize-parallel-extraction-pool) — a worker failed, or the worker pool could
    * not be used at all. It describes HOW the facts were computed, never WHAT they are.
@@ -437,6 +444,7 @@ export class AnalysisArtifactGenerator {
   private _parseHealth?: ParseHealthReport;
   /** Dynamic-boundary report computed during the last generateLLMContext (call-graph walk). */
   private _dynamicBoundary?: DynamicBoundaryReport;
+  private _logTemplates?: LogTemplateReport;
   /**
    * What the graceful-degradation ladder shed on the last build under memory pressure, if anything
    * (change: make-analyze-scale-to-any-repo). Undefined at full fidelity. Also folded into
@@ -536,6 +544,7 @@ export class AnalysisArtifactGenerator {
       styleFingerprint: this._styleFingerprint,
       parseHealth: this._parseHealth,
       dynamicBoundary: this._dynamicBoundary,
+      logTemplates: this._logTemplates,
       extractionLaneNote: this._extractionLaneNote,
       pass1CacheNote: this._pass1CacheNote,
       memoryDegradation: this._memoryDegradation,
@@ -686,6 +695,22 @@ export class AnalysisArtifactGenerator {
       } else {
         saves.push(
           rm(join(this.options.outputDir, ARTIFACT_DYNAMIC_BOUNDARY), { force: true }).catch(() => {})
+        );
+      }
+
+      // Log and error message templates (change: add-log-anchor-conclusions) — same fail-soft and
+      // delete-when-absent as the sidecars above: a repository that no longer holds a template
+      // language must not keep serving the last run's templates.
+      if (artifacts.logTemplates) {
+        saves.push(
+          atomicWriteFile(
+            join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES),
+            JSON.stringify(artifacts.logTemplates),
+          ).catch(() => {})
+        );
+      } else {
+        saves.push(
+          rm(join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES), { force: true }).catch(() => {})
         );
       }
 
@@ -1889,6 +1914,10 @@ export class AnalysisArtifactGenerator {
     this._dynamicBoundary = buildDynamicBoundaryReport(
       [...(callGraphResult.dynamicBoundaryByFile?.values() ?? [])],
     );
+
+    // Log and error message templates (change: add-log-anchor-conclusions): a pure rollup of the
+    // per-file records Pass 1 extracted, in path order.
+    this._logTemplates = buildLogTemplateReport(callGraphResult.logTemplatesByFile, callGraphResult.logTemplateFilesScanned);
 
     // Intra-procedural CFG/def-use overlay (spec: add-intraprocedural-cfg-dataflow-overlay).
     // Transient: persisted to SQLite by writeEdgesToSQLite, then stripped before

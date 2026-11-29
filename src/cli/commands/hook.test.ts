@@ -1298,3 +1298,111 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect(readSession(root, sid).findings).toEqual({});
   });
 });
+
+describe('log origins of a failed shell command (change: add-log-anchor-conclusions)', () => {
+  const PAY = 'export class PaymentService {\n  charge(id: string, n: number) {\n    logger.error(`payment ${id} failed after ${n} retries`);\n  }\n}\n';
+  /** A repository whose template index is written by the real extractor. */
+  async function indexed(files: Record<string, string>): Promise<string> {
+    const root = repo(files);
+    const { extractFileLogTemplates } = await import('../../core/analyzer/call-graph.js');
+    const { buildLogTemplateReport } = await import('../../core/analyzer/log-template-extractor.js');
+    const byFile = new Map();
+    for (const [path, content] of Object.entries(files)) {
+      const t = await extractFileLogTemplates({ path, content, language: 'TypeScript' });
+      if (t) byFile.set(path, { ...t, language: 'TypeScript' });
+    }
+    write(root, '.openlore/analysis/log-templates.json', JSON.stringify(buildLogTemplateReport(byFile, { TypeScript: Object.keys(files).length })));
+    return root;
+  }
+  const OUTPUT = 'Exit code 1\n> node pay.js\n2026-11-28 ERROR payment 84c2 failed after 3 retries\n    at charge (src/pay.ts:3:12)';
+  const failure = (root: string, sid = 'lf1', error = OUTPUT) =>
+    JSON.stringify({ session_id: sid, cwd: root, hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', tool_input: { command: 'node pay.js' }, error });
+
+  it('Claude Code and Codex failure payloads carry the output tail; a successful call carries none', () => {
+    const cc = parseHookPayload(failure('/r'));
+    expect(cc.exit).toBe(1);
+    expect(cc.outputTail).toContain('payment 84c2 failed after 3 retries');
+    const codex = parseHookPayload(JSON.stringify({ session_id: 's', tool_name: 'Bash', tool_input: { command: 'node pay.js' }, tool_response: 'Exit code: 2\nWall time: 1s\nOutput:\npayment 84c2 failed after 3 retries' }));
+    expect(codex.exit).toBe(2);
+    expect(codex.outputTail).toContain('payment 84c2 failed after 3 retries');
+    const objectResponse = parseHookPayload(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'x' }, tool_response: { exit_code: 3, stdout: 'a', stderr: 'payment 1 failed after 2 retries' } }));
+    expect(objectResponse.outputTail).toContain('payment 1 failed after 2 retries');
+    const ok = parseHookPayload(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'x' }, tool_response: { exit_code: 0, stdout: 'payment 1 failed after 2 retries' } }));
+    expect(ok.outputTail).toBeUndefined();
+    const codexOk = parseHookPayload(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'x' }, tool_response: 'Exit code: 0\nOutput:\npayment 1 failed after 2 retries' }));
+    expect(codexOk.outputTail).toBeUndefined();
+    // Bounded: only the tail of a huge output is kept.
+    const huge = parseHookPayload(failure('/r', 's', `Exit code 1\n${'x'.repeat(100_000)}\nlast line`));
+    expect(huge.outputTail!.length).toBeLessThanOrEqual(32_768);
+    expect(huge.outputTail!.endsWith('last line')).toBe(true);
+  });
+
+  it('a failing command prints the emitting call site once per session', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    const out = context((await runHook('after-tools', failure(root))).stdout);
+    expect(out?.hookEventName).toBe('PostToolUseFailure');
+    expect(out?.additionalContext).toContain('matches the message template at src/pay.ts:3 in PaymentService.charge (logger.error)');
+    expect(out?.additionalContext).toContain('constant parts matched: "payment ", " failed after ", " retries"');
+    // The same failure again in this session: nothing new to say.
+    expect((await runHook('after-tools', failure(root))).stdout).toBe('');
+    // Another session hears it.
+    expect(context((await runHook('after-tools', failure(root, 'lf2'))).stdout)?.additionalContext).toContain('src/pay.ts:3');
+    // Recorded for evidence yield: reading the file follows the line.
+    const pushed = Object.values(readSession(root, 'lf1').pushed ?? {});
+    expect(pushed.map(p => [p.kind, p.files])).toEqual([['log-origin', ['src/pay.ts']]]);
+  });
+
+  it('more than three tied candidates print nothing; three print the tie', async () => {
+    const files = Object.fromEntries([0, 1, 2, 3].map(i => [`src/p${i}.ts`, PAY]));
+    expect((await runHook('after-tools', failure(await indexed(files)))).stdout).toBe('');
+    const three = context((await runHook('after-tools', failure(await indexed(Object.fromEntries(Object.entries(files).slice(0, 3)))))).stdout);
+    expect(three?.additionalContext).toContain('matches 3 tied message templates: src/p0.ts:3');
+  });
+
+  it('exit 0 runs no matching', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    const lo = await import('../../core/services/log-origin.js');
+    const spy = vi.spyOn(lo, 'originStatements');
+    const ok = JSON.stringify({ session_id: 'ok1', cwd: root, tool_name: 'Bash', tool_input: { command: 'node pay.js' }, tool_response: { exit_code: 0, stdout: 'payment 84c2 failed after 3 retries' } });
+    expect((await runHook('after-tools', ok)).stdout).toBe('');
+    expect(spy).not.toHaveBeenCalled();
+    // The spy is live: a failure does load the index.
+    await runHook('after-tools', failure(root, 'ok2'));
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it('a file edited since analyze, so the recorded line no longer holds the message, is not stated', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    write(root, 'src/pay.ts', `// moved down\n${PAY}`);
+    expect((await runHook('after-tools', failure(root))).stdout).toBe('');
+  });
+
+  it('one origin is stated once per session across the prompt and after-tools moments', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    const { buildInjection, markOriginsShown } = await import('./orient-inject.js');
+    const delivery = { sessionId: 'x1', shown: [] as Array<{ identity: string; subject: string }> };
+    expect(await buildInjection(root, `see this:\n${OUTPUT}`, undefined, undefined, delivery)).toContain('src/pay.ts:3');
+    await markOriginsShown(root, 'x1', delivery.shown);
+    expect((await runHook('after-tools', failure(root, 'x1'))).stdout).toBe('');
+    // And the other way round.
+    expect(context((await runHook('after-tools', failure(root, 'x2'))).stdout)?.additionalContext).toContain('src/pay.ts:3');
+    expect(await buildInjection(root, `see this:\n${OUTPUT}`, undefined, undefined, { sessionId: 'x2', shown: [] })).not.toContain('Log origins');
+  });
+
+  it('no index: silent', async () => {
+    expect((await runHook('after-tools', failure(repo({ 'src/pay.ts': PAY })))).stdout).toBe('');
+  });
+
+  it('a credential in the printed line is redacted whole before the line is cut (review round 1)', async () => {
+    const TOKEN_SRC = 'export function t(id: string, tok: string) {\n  logger.error(`payment ${id} failed after all retries with token ${tok}`);\n}\n';
+    const root = await indexed({ 'src/tok.ts': TOKEN_SRC });
+    const secret = `ghp_${'A'.repeat(36)}`;
+    const line = `payment ${'x'.repeat(40)} failed after all retries with token ${secret}`;
+    expect(line.indexOf(secret)).toBeLessThan(99);
+    expect(line.indexOf(secret) + secret.length).toBeGreaterThan(99);
+    const out = context((await runHook('after-tools', failure(root, 'tok1', `Exit code 1\n${line}`))).stdout)?.additionalContext ?? '';
+    expect(out).toContain('src/tok.ts:2');
+    expect(out).not.toContain('ghp_A');
+  });
+});

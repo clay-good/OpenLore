@@ -8,7 +8,8 @@
  * checked-or-flagged, and makes the agent's output auditable.
  *
  *   claim   = { kind: 'calls'|'reaches'|'dead'|'impacts'|'safe-to-change'|'decision-current'
- *              |'decision-governed'|'endpoint-implemented'|'endpoint-consumed'|'lease-current'|'tested', subject, object? }
+ *              |'decision-governed'|'endpoint-implemented'|'endpoint-consumed'|'lease-current'|'tested'
+ *              |'log-origin', subject, object? }
  *   verdict = { verdict: 'confirmed'|'refuted'|'unverifiable', reason, receipt?, confidenceBoundary }
  *
  * Every verdict is a deterministic computation, never an LLM judgement and never a
@@ -73,13 +74,13 @@ import { symbolTestEvidence } from '../../analyzer/test-evidence.js';
 import type { GroundingCertificate, StructuralAnchor, PendingDecision } from '../../../types/index.js';
 
 export type ClaimKind = 'calls' | 'reaches' | 'dead' | 'impacts' | 'safe-to-change' | 'decision-current'
-  | 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current' | 'tested';
+  | 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current' | 'tested' | 'log-origin';
 const CLAIM_KINDS: ReadonlySet<string> = new Set<ClaimKind>([
   'calls', 'reaches', 'dead', 'impacts', 'safe-to-change', 'decision-current',
-  'decision-governed', 'endpoint-implemented', 'endpoint-consumed', 'lease-current', 'tested',
+  'decision-governed', 'endpoint-implemented', 'endpoint-consumed', 'lease-current', 'tested', 'log-origin',
 ]);
 /** Kinds over contracts and governance, evaluated in `claim-kinds-graph.ts` (change: add-graph-claim-kinds). */
-const GRAPH_KINDS: ReadonlySet<ClaimKind> = new Set<ClaimKind>(['decision-governed', 'endpoint-implemented', 'endpoint-consumed', 'lease-current']);
+const GRAPH_KINDS: ReadonlySet<ClaimKind> = new Set<ClaimKind>(['decision-governed', 'endpoint-implemented', 'endpoint-consumed', 'lease-current', 'log-origin']);
 /** Kinds that relate two symbols and so require an `object`. */
 const RELATIONAL_KINDS: ReadonlySet<ClaimKind> = new Set<ClaimKind>(['calls', 'reaches', 'impacts']);
 /** Kinds verified against the decision store rather than the call graph. */
@@ -729,7 +730,7 @@ export async function handleVerifyClaim(input: VerifyClaimInput): Promise<unknow
   }
   if (GRAPH_KINDS.has(input.kind)) {
     const { verifyGraphClaim } = await import('./claim-kinds-graph.js');
-    return verifyGraphClaim(absDir, input.kind as 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current', input.subject.trim());
+    return verifyGraphClaim(absDir, input.kind as 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current' | 'log-origin', input.subject.trim());
   }
 
   const needsObject = RELATIONAL_KINDS.has(input.kind);

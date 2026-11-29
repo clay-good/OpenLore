@@ -499,6 +499,11 @@ export type FileExtractResult = {
   receiverFields?: ReceiverFieldFact[];
   /** Unresolved handler references are resolved only after all repository nodes exist. */
   dynamicDispatch?: DynamicDispatchFacts;
+  /**
+   * Log and error message templates (change: add-log-anchor-conclusions): ordered constant parts,
+   * lines, and enclosing symbol of each logging call and thrown/raised literal message. Plain data.
+   */
+  logTemplates?: import('./log-template-extractor.js').FileLogTemplates;
   /** Plain outbound HTTP call-site facts, reused by Pass 2 without reparsing the file. */
   httpCalls?: Array<{
     file: string;
@@ -582,6 +587,13 @@ export interface CallGraphResult {
    * carried into {@link SerializedCallGraph} and never a node or an edge.
    */
   dynamicBoundaryByFile?: Map<string, FileDynamicBoundary>;
+  /**
+   * Log and error message templates per file (change: add-log-anchor-conclusions), and how many
+   * files of a template language Pass 1 walked. Transient build-time data: written to
+   * `log-templates.json` by the artifact generator, never carried into {@link SerializedCallGraph}.
+   */
+  logTemplatesByFile?: Map<string, import('./log-template-extractor.js').FileLogTemplates & { language: string }>;
+  logTemplateFilesScanned?: Record<string, number>;
   /** Optional HTTP client projection failures. The primary graph parse may still
    * be healthy, so these are disclosed separately from whole-file parse health. */
   httpClientDegradations?: Array<{

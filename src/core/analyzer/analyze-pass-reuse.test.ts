@@ -86,7 +86,8 @@ describe('Pass-1 late-fact reuse', () => {
     expect(samples[0]).toEqual(samples[1]);
     expect(samples[0].parses).toBe(corpus.length);
     // One compile per distinct query; the `new C(...)` query made it five.
-    expect(samples[0].nativeQueryCompiles).toBe(5);
+    // The log-template query (change: add-log-anchor-conclusions) is the sixth; it adds no parse.
+    expect(samples[0].nativeQueryCompiles).toBe(6);
     expect(samples[0].nativeQueryCompileCounts.every(count => count === 1)).toBe(true);
   });
 

@@ -258,6 +258,53 @@ describe('reused facts are indistinguishable from re-extracted ones', () => {
   });
 });
 
+describe('log templates ride the per-file facts (change: add-log-anchor-conclusions)', () => {
+  const logCorpus = (): ExtractionInput[] => [0, 1, 2].map(i => ({
+    path: `src/svc${i}.ts`,
+    language: 'TypeScript',
+    content: `export function run${i}(id: string): void {\n  logger.error(\`job \${id} failed in stage ${i}\`);\n}\n`,
+  }));
+
+  it('editing one file re-extracts only that file\'s templates, with one parse and no other', async () => {
+    const files = logCorpus();
+    const storage = new MemoryStorage();
+    const cold = new BufferedPass1FactCache(storage, 'log-v1');
+    const coldGraph = await new CallGraphBuilder({ pass1Cache: cold }).build(files);
+    storage.absorb(cold);
+    expect([...(coldGraph.logTemplatesByFile?.keys() ?? [])].sort()).toEqual(files.map(f => f.path));
+
+    const edited = files.map((f, i) => (i === 1 ? { ...f, content: f.content.replace('failed in stage', 'was dropped at stage') } : f));
+    // Count every tree-sitter parse the warm build runs.
+    const require = createRequire(import.meta.url);
+    const Parser = require('tree-sitter') as { prototype: { parse: (...a: unknown[]) => unknown } };
+    const original = Parser.prototype.parse;
+    let parses = 0;
+    Parser.prototype.parse = function (this: unknown, ...a: unknown[]) { parses++; return original.apply(this, a); };
+    let warmGraph;
+    try {
+      const warm = new BufferedPass1FactCache(storage, 'log-v1');
+      warmGraph = await new CallGraphBuilder({ pass1Cache: warm }).build(edited);
+    } finally {
+      Parser.prototype.parse = original;
+    }
+    expect(warmGraph.pass1Cache?.extracted).toBe(1);
+    expect(warmGraph.pass1Cache?.reused).toBe(2);
+    expect(parses, 'the edited file is parsed once, and templates add no parse').toBe(1);
+    const fresh = await new CallGraphBuilder().build(edited);
+    expect(warmGraph.logTemplatesByFile).toEqual(fresh.logTemplatesByFile);
+    // The edit really reached the templates; the other two came from the memo unchanged.
+    expect(warmGraph.logTemplatesByFile?.get('src/svc1.ts')?.records[0]?.parts).toEqual(['job ', ' was dropped at stage 1']);
+    expect(warmGraph.logTemplatesByFile?.get('src/svc0.ts')).toEqual(coldGraph.logTemplatesByFile?.get('src/svc0.ts'));
+  });
+
+  it('templates and the unmatchable count round-trip through a stored row', async () => {
+    const facts = await dispatchFileExtract({ path: 'a.ts', language: 'TypeScript', content: 'function f(c){ logger.warn("cache miss for key"); logger.info(build(c)); }' });
+    expect(facts?.logTemplates?.records.length, 'fixture must record a template').toBe(1);
+    expect(facts?.logTemplates?.unmatchable).toBe(1);
+    expect(deserializeFacts(serializeFacts(facts))!.facts!.logTemplates).toEqual(facts!.logTemplates);
+  });
+});
+
 describe('the memo refuses to serve what it cannot prove', () => {
   it('a stamp bump reuses nothing and repopulates under the new stamp', async () => {
     const files = corpus();

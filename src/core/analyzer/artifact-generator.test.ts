@@ -941,6 +941,25 @@ describe('AnalysisArtifactGenerator', () => {
       expect(llmContext.phase1_survey).toBeDefined();
     });
 
+    it('writes log-templates.json byte-identically on two runs, and removes it once no template language is left (change: add-log-anchor-conclusions)', async () => {
+      const srcDir = join(tempDir, 'src');
+      await mkdir(srcDir, { recursive: true });
+      await writeFile(join(srcDir, 'pay.ts'), 'export function charge(id: string) {\n  logger.error(`payment ${id} failed after retries`);\n}\n');
+      const payFile = createScoredFile({ name: 'pay.ts', path: 'src/pay.ts', absolutePath: join(srcDir, 'pay.ts') });
+      const run = () => generateAndSaveArtifacts(createMockRepoMap({ allFiles: [payFile], highValueFiles: [payFile] }), createMockDepGraph(), { rootDir: tempDir, outputDir });
+      await run();
+      const first = await readFile(join(outputDir, 'log-templates.json'), 'utf-8');
+      expect(JSON.parse(first).files[0]).toMatchObject({ file: 'src/pay.ts', records: [{ parts: ['payment ', ' failed after retries'], line: 2, symbol: 'charge' }] });
+      await run();
+      expect(await readFile(join(outputDir, 'log-templates.json'), 'utf-8')).toBe(first);
+
+      // Only a Go file is left: no template language was walked, so the index is removed, not kept stale.
+      await writeFile(join(srcDir, 'main.go'), 'package main\nfunc main() {}\n');
+      const goFile = createScoredFile({ name: 'main.go', path: 'src/main.go', absolutePath: join(srcDir, 'main.go') });
+      await generateAndSaveArtifacts(createMockRepoMap({ allFiles: [goFile], highValueFiles: [goFile] }), createMockDepGraph(), { rootDir: tempDir, outputDir });
+      await expect(access(join(outputDir, 'log-templates.json'))).rejects.toThrow();
+    });
+
     it('writes callGraph with correct edge shape to llm-context.json', async () => {
       const srcDir = join(tempDir, 'src');
       await mkdir(srcDir, { recursive: true });

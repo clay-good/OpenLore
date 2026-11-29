@@ -45,7 +45,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import ignoreModule from 'ignore';
 import { extractSignatures, detectLanguage } from '../analyzer/signature-extractor.js';
 import type { FunctionNode } from '../analyzer/call-graph.js';
-import { extractFileStyle, extractFileParseHealth, extractFileDynamicBoundary } from '../analyzer/call-graph.js';
+import { extractFileStyle, extractFileParseHealth, extractFileDynamicBoundary, extractFileLogTemplates } from '../analyzer/call-graph.js';
 import { MESSAGE_TOPOLOGY_RULE, mayContainMessageTopology } from '../analyzer/message-topology.js';
 
 /** Leading characters checked for a NUL, as the file walker's binary guard does (git's 8,000-byte heuristic). */
@@ -174,6 +174,7 @@ import {
   ARTIFACT_DEPENDENCY_GRAPH,
   ARTIFACT_STYLE_FINGERPRINT,
   ARTIFACT_PARSE_HEALTH,
+  ARTIFACT_LOG_TEMPLATES,
   ARTIFACT_DYNAMIC_BOUNDARY,
   WATCH_DEBOUNCE_MS,
   WATCH_MAX_BATCH_MS,
@@ -1969,6 +1970,10 @@ export class McpWatcher {
       //      must be able to create it, and a repaired file must be able to remove its entry (and the
       //      artifact once empty).
       await this.updateParseHealth(changedFiles);
+      // 3.9. Log templates — keep log-templates.json's per-file records live for the changed files
+      //      (change: add-log-anchor-conclusions), so a new or moved message is matched before the
+      //      next full analyze.
+      await this.updateLogTemplates(changedFiles);
       // A recomputed caller lost its outgoing edges and was rebuilt by a subset build, which binds no
       // literal-reflection edge, so its boundary record is re-derived too. Otherwise a construct whose
       // site the full build retracted would be left with neither an edge nor a site
@@ -2831,6 +2836,48 @@ export class McpWatcher {
   }
 
   /**
+   * Keep `log-templates.json` live for changed and deleted files (change: add-log-anchor-conclusions).
+   * Only an index `analyze` wrote is updated: without one, nothing is indexed and nothing is created
+   * here. A changed file is re-extracted with the same dispatch the full build uses, so its entry is
+   * the one a full analyze would write; `filesScanned` keeps the last analyze's counts. Best-effort and
+   * atomic; never throws into the batch.
+   */
+  private async updateLogTemplates(changedFiles: ChangedFile[], deletedRels: string[] = []): Promise<void> {
+    const path = join(this.outputPath, ARTIFACT_LOG_TEMPLATES);
+    try {
+      // Bounded like every reader of this artifact (a symlink, FIFO, or oversized file is no index).
+      const read = await readArtifactBounded(path).catch(() => null);
+      if (!read) return;
+      const raw = read.text;
+      const { LOG_TEMPLATE_LANGUAGES, LOG_TEMPLATE_SCHEMA_VERSION, buildLogTemplateReport } = await import('../analyzer/log-template-extractor.js');
+      const existing = JSON.parse(raw) as import('../analyzer/log-template-extractor.js').LogTemplateReport;
+      if (existing?.version !== LOG_TEMPLATE_SCHEMA_VERSION || !Array.isArray(existing.files)) return;
+      const entry = (language: string, t: import('../analyzer/log-template-extractor.js').FileLogTemplates) =>
+        ({ language, contentHash: t.contentHash, records: t.records, unmatchable: t.unmatchable, ...(t.truncated ? { truncated: true as const } : {}) });
+      const byFile = new Map(existing.files.map(f => [f.file, entry(f.language, f)]));
+      let touched = false;
+      for (const rel of deletedRels) if (byFile.delete(rel)) touched = true;
+      for (const f of changedFiles) {
+        const language = detectLanguage(f.rel);
+        if (!LOG_TEMPLATE_LANGUAGES.has(language)) continue;
+        let t;
+        try { t = await extractFileLogTemplates({ path: f.rel, content: f.content, language }); } catch { t = undefined; }
+        // Written only when the file's entry changed: most saves leave its templates as they were.
+        const before = byFile.get(f.rel);
+        const next = t ? entry(language, t) : undefined;
+        if (JSON.stringify(before ?? null) === JSON.stringify(next ?? null)) continue;
+        if (next) byFile.set(f.rel, next); else byFile.delete(f.rel);
+        touched = true;
+      }
+      if (!touched) return;
+      const report = buildLogTemplateReport(byFile, existing.filesScanned);
+      if (report) await atomicWriteFile(path, JSON.stringify(report));
+    } catch {
+      // Best-effort: the next full analyze rewrites the index, and every stated origin is re-checked on disk.
+    }
+  }
+
+  /**
    * Keep parse-health.json live for the changed (and deleted) files (change:
    * add-parse-health-boundary-disclosure). Unlike the style fingerprint (which every supported repo
    * has), this artifact is ABSENT on a clean repo — so this lane must be able to CREATE it when a
@@ -3079,6 +3126,8 @@ export class McpWatcher {
 
       // 7. Parse health — drop the deleted files' degradation records and re-roll-up.
       await this.updateParseHealth([], rels);
+      // 7b. Log templates — drop the deleted files' templates.
+      await this.updateLogTemplates([], rels);
       const senderFiles: ChangedFile[] = [];
       for (const rel of [...messageSenderFiles].sort()) {
         try {

@@ -9,6 +9,11 @@
  *    Recall's rules apply: an orphaned memory, or one whose stored evidence no longer holds, is listed
  *    and never counted as governing.
  *
+ *  - `log-origin` (subject: a printed log line or error message) — does exactly one indexed message
+ *    template match it (change: add-log-anchor-conclusions)? Several, none, or a template whose file
+ *    changed since `analyze` is `unverifiable` with the candidates or the counts; never `refuted`,
+ *    because a line may come from code this index does not hold (another version, another language).
+ *
  * This is the tool an agent calls just before asserting a fact to a human, so a verdict is decided
  * only when the evidence settles it: a scan cap, a wildcard route, a variable base path, a missing
  * anchor store, or an unreadable store makes the claim `unverifiable` with the reason, never a guess.
@@ -21,7 +26,7 @@ import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-grap
 import type { PendingDecision, StructuralAnchor } from '../../../types/index.js';
 import type { ContractDocument, ContractOperation } from '../../analyzer/contract/openapi.js';
 
-export type GraphClaimKind = 'endpoint-implemented' | 'endpoint-consumed' | 'decision-governed' | 'lease-current';
+export type GraphClaimKind = 'endpoint-implemented' | 'endpoint-consumed' | 'decision-governed' | 'lease-current' | 'log-origin';
 type Verdict = 'confirmed' | 'refuted' | 'unverifiable';
 
 const EXTERNAL_CALLERS = 'Callers in other repositories, through generated clients, or with dynamic URLs are not visible here.';
@@ -333,7 +338,68 @@ async function leaseCurrent(root: string, subject: string): Promise<unknown> {
   return { claim, verdict: 'confirmed' as Verdict, reason: `All ${r.entries} served entr${r.entries === 1 ? 'y has' : 'ies have'} the same text as when the lease was issued (${r.createdAt}). ${scope}`, receipt, confidenceBoundary: assembleBoundary({ staleness }) };
 }
 
+/** Candidates re-checked on disk for one claim; past it the claim is a tie anyway. */
+const MAX_CHECKED_ORIGINS = 20;
+
+/** `log-origin`: does exactly one indexed message template match the printed line? */
+async function logOrigin(root: string, subject: string): Promise<unknown> {
+  const { emittedText } = await import('../generated-file-guard.js');
+  const claim = { kind: 'log-origin' as const, subject: emittedText(subject) };
+  const staleness = await computeStaleness(root);
+  const unverifiable = (reason: string, receipt?: Record<string, unknown>, disclosures?: string[]) =>
+    ({ claim, verdict: 'unverifiable' as Verdict, reason, ...(receipt ? { receipt } : {}), confidenceBoundary: assembleBoundary({ staleness, ...(disclosures?.length ? { disclosures } : {}) }) });
+  const lo = await import('../log-origin.js');
+  const index = await lo.loadLogTemplateIndex(root);
+  if (index.status === 'absent') return unverifiable('No log template index: run `openlore analyze` to index the message templates of TypeScript, JavaScript, and Python files.');
+  if (index.status === 'unreadable') return unverifiable(`The log template index cannot be read: ${emittedText(index.reason)}.`);
+  const lines = lo.inputLines(subject);
+  const line = lines[0];
+  if (!line) return unverifiable('The subject holds no printed line to match (it is empty, or it reads as source code rather than output).');
+  // One line is judged: a multi-line subject says which.
+  const judged = subject.trim().includes('\n') ? ` (judged: the first printed line, "${emittedText(line.trim().slice(0, 120))}")` : '';
+  const counts = {
+    templates: index.templates.length, unmatchable: index.unmatchable, underFloor: index.underFloor,
+    filesScanned: index.filesScanned, ...(index.truncatedFiles.length ? { truncatedFiles: index.truncatedFiles.slice(0, 5).map(emittedText) } : {}),
+  };
+  const scope = `Templates are indexed for ${index.languages.join(', ')} only; ${index.unmatchable} message(s) have no constant text and ${index.underFloor} have under ${lo.MIN_TEMPLATE_CONSTANT_CHARS} constant characters, so they match nothing. Code analyze does not index — dependencies, skipped directories (node_modules, vendor, build output), excluded files, another language, or another version of this code — may print the same line and is not visible here.`;
+  const { candidates } = lo.matchLine(line, index.templates);
+  if (!candidates.length) {
+    const cut = index.truncatedFiles.length ? `${index.truncatedFiles.length} file(s) hold more messages than were indexed.` : '';
+    return unverifiable(`No indexed message template matches this line${judged}. ${cut ? `${cut} ` : ''}${scope}`, counts, cut ? [cut] : undefined);
+  }
+  const checked = candidates.slice(0, MAX_CHECKED_ORIGINS);
+  const held = await Promise.all(checked.map(c => lo.confirmOnDisk(root, c)));
+  const shown = (c: (typeof candidates)[number], i: number) => ({
+    file: emittedText(c.file), line: c.line, endLine: c.endLine, ...(c.symbol ? { symbol: emittedText(c.symbol) } : {}),
+    via: emittedText(c.via), kind: c.kind, parts: c.parts.map(emittedText), matchedConstantChars: c.score,
+    ...(i < checked.length ? { onDisk: held[i] ? 'holds' : 'changed-since-indexed' } : {}),
+  });
+  const { readIndexCommit } = await import('./claim-verification.js');
+  const indexCommit = await readIndexCommit(root);
+  // A file past the per-file template cap lost its later templates; one of them may match too.
+  const truncated = index.truncatedFiles.length
+    ? `${index.truncatedFiles.length} file(s) hold more messages than were indexed (${index.truncatedFiles.slice(0, 3).map(emittedText).join(', ')}), so another emitter may be missing. `
+    : '';
+  if (candidates.length === 1 && held[0] && !truncated) {
+    const c = candidates[0];
+    return {
+      claim, verdict: 'confirmed' as Verdict,
+      reason: `Exactly one indexed message template matches${judged}: ${emittedText(lo.describeOrigin(c))}, constant parts ${emittedText(lo.describeParts(c.parts))}; the file is unchanged since it was indexed. ${scope}`,
+      receipt: { indexCommit, origin: shown(c, 0), ...counts },
+      confidenceBoundary: assembleBoundary({ staleness }),
+    };
+  }
+  const changed = held.filter(h => !h).length;
+  const why = candidates.length > 1
+    ? `${candidates.length} indexed message templates match this line${judged}${changed ? ` (the files of ${changed} of them changed since they were indexed)` : ''}, so the emitter is not settled.`
+    : !held[0]
+      ? 'The one matching template\'s file changed since it was indexed, so its lines, function, and callee are not settled.'
+      : `One indexed message template matches${judged} (${emittedText(lo.describeOrigin(candidates[0]))}), but the emitter is not settled.`;
+  return unverifiable(`${why} ${truncated}${scope}`, { indexCommit, candidates: candidates.slice(0, 5).map(shown), candidateCount: candidates.length, ...counts }, truncated ? [truncated.trim()] : undefined);
+}
+
 export async function verifyGraphClaim(root: string, kind: GraphClaimKind, subject: string): Promise<unknown> {
   if (kind === 'lease-current') return leaseCurrent(root, subject);
+  if (kind === 'log-origin') return logOrigin(root, subject);
   return kind === 'decision-governed' ? decisionGoverned(root, subject) : endpointClaim(root, kind, subject);
 }
