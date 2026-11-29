@@ -771,3 +771,19 @@ describe('single-source language detection', () => {
     ).toEqual([]);
   });
 });
+
+describe('ffiBridges (change: add-ffi-boundary-edges)', () => {
+  it('is on for the languages with a binding extractor or a joined caller, and nowhere else', () => {
+    const on = languageCoverageMatrix().rows.filter(r => r.supported.ffiBridges).map(r => r.language).sort();
+    expect(on).toEqual(['C', 'C++', 'Go', 'JavaScript', 'Python', 'Rust', 'TypeScript']);
+  });
+
+  it('a repository-scoped matrix claims a bridge only when its other side is present', () => {
+    const cell = (langs: string[]) => Object.fromEntries(languageCoverageMatrix(langs).rows.map(r => [r.language, r.supported.ffiBridges]));
+    expect(cell(['Rust'])).toEqual({ Rust: false });
+    expect(cell(['TypeScript'])).toEqual({ TypeScript: false });
+    expect(cell(['Rust', 'TypeScript'])).toEqual({ Rust: true, TypeScript: true });
+    expect(cell(['Go', 'Python'])).toEqual({ Go: false, Python: false });
+    expect(cell(['C', 'Go'])).toEqual({ C: true, Go: true });
+  });
+});

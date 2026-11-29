@@ -94,9 +94,11 @@ function viewFor(
   language: string,
   detectedInRepo?: boolean,
   persistedGrammarStatus?: GrammarStatus,
+  /** The repository-scoped matrix row: it drops what the repository cannot use (`ffiBridges` alone). */
+  row?: Readonly<Record<Capability, boolean>>,
 ): LanguageSupportView {
   const rec = languageSupport(language);
-  const supported = rec.container?.capabilities ?? rec.capabilities;
+  const supported = rec.container?.capabilities ?? (row ? CAPABILITIES.filter(c => row[c]) : rec.capabilities);
   return {
     language,
     known: rec.known,
@@ -162,6 +164,7 @@ export async function computeGetLanguageSupport(
     r.language,
     true,
     unavailableLanguages.has(r.language) ? 'unavailable' : undefined,
+    r.supported,
   ));
 
   const fully = languages.filter(l => l.supportedCount === CAPABILITIES.length).length;

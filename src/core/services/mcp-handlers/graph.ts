@@ -1012,12 +1012,18 @@ export async function handleAnalyzeImpact(
     await loadDynamicBoundaryReport(absDir, undefined, { directResolvedOnly }),
     involvedFiles,
   );
+  // A seed or upstream symbol another language calls (change: add-ffi-boundary-edges): its callers
+  // outside the graph make the upstream count a lower bound.
+  const { loadFfiIndex, ffiCrossingForSet } = await import('./ffi-disclosure.js');
+  const upstreamSymbols = [...upstreamMap.keys()].map(id => ctx.edgeStore?.getNode(id)).filter((n): n is NonNullable<typeof n> => !!n);
+  const ffiCrossing = ffiCrossingForSet(await loadFfiIndex(absDir), [...seeds, ...upstreamSymbols], 'symbol(s) in this impact set');
+  const extraCrossings = [...(dynamicCrossing ? [dynamicCrossing] : []), ...(ffiCrossing ? [ffiCrossing] : [])];
   const confidenceBoundary = assembleBoundary({
     basis: edgeBasis(impactEdges),
     staleness: await computeStaleness(absDir),
     integrity: ctx?.integrity,
     repair: repairDisclosure(absDir),
-    ...(dynamicCrossing ? { extraCrossings: [dynamicCrossing] } : {}),
+    ...(extraCrossings.length ? { extraCrossings } : {}),
   });
 
   // Unresolved-ambiguous call sites touching the impact set (change:

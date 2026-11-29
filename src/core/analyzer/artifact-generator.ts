@@ -27,6 +27,7 @@ import {
   ARTIFACT_STYLE_FINGERPRINT,
   ARTIFACT_PARSE_HEALTH,
   ARTIFACT_LOG_TEMPLATES,
+  ARTIFACT_FFI_BINDINGS,
   ARTIFACT_DYNAMIC_BOUNDARY,
   MAX_HTML_INLINE_SCRIPT_CHARS,
   SOURCE_SCAN_MAX_FILE_BYTES,
@@ -38,6 +39,7 @@ import { buildStyleFingerprint, type StyleFingerprint } from './style-fingerprin
 import { buildParseHealthReport, isLossyUtf8, type ParseHealthReport, type FileParseHealth } from './parse-health.js';
 import { buildDynamicBoundaryReport, type DynamicBoundaryReport } from './dynamic-boundary.js';
 import { buildLogTemplateReport, type LogTemplateReport } from './log-template-extractor.js';
+import { buildFfiReport, type FfiReport } from './ffi-bindings.js';
 import {
   resolveMemoryStrategy,
   withCfgOverlayShed,
@@ -305,6 +307,8 @@ export interface AnalysisArtifacts {
    * file of a template language was walked. Persisted as its own `log-templates.json`.
    */
   logTemplates?: LogTemplateReport;
+  /** Cross-language bindings and computed foreign names (change: add-ffi-boundary-edges). Absent when none. */
+  ffiBindings?: FfiReport;
   /**
    * A one-line note about the Pass-1 extraction lane, present ONLY when something degraded
    * (change: optimize-parallel-extraction-pool) — a worker failed, or the worker pool could
@@ -445,6 +449,7 @@ export class AnalysisArtifactGenerator {
   /** Dynamic-boundary report computed during the last generateLLMContext (call-graph walk). */
   private _dynamicBoundary?: DynamicBoundaryReport;
   private _logTemplates?: LogTemplateReport;
+  private _ffiBindings?: FfiReport;
   /**
    * What the graceful-degradation ladder shed on the last build under memory pressure, if anything
    * (change: make-analyze-scale-to-any-repo). Undefined at full fidelity. Also folded into
@@ -545,6 +550,7 @@ export class AnalysisArtifactGenerator {
       parseHealth: this._parseHealth,
       dynamicBoundary: this._dynamicBoundary,
       logTemplates: this._logTemplates,
+      ffiBindings: this._ffiBindings,
       extractionLaneNote: this._extractionLaneNote,
       pass1CacheNote: this._pass1CacheNote,
       memoryDegradation: this._memoryDegradation,
@@ -713,6 +719,11 @@ export class AnalysisArtifactGenerator {
           rm(join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES), { force: true }).catch(() => {})
         );
       }
+
+      // Cross-language bindings (change: add-ffi-boundary-edges) — fail-soft like the sidecars above.
+      // Written even when empty: an absent file means an index built before it, and the incremental
+      // writers then join nothing rather than against a partial binding set.
+      saves.push(atomicWriteFile(join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), JSON.stringify(artifacts.ffiBindings ?? buildFfiReport(undefined))).catch(() => {}));
 
       // Precomputed reachability structure (change: optimize-reachability-precompute):
       // SCC condensation + CSR adjacency, so the reachability tools traverse a lookup
@@ -1918,6 +1929,8 @@ export class AnalysisArtifactGenerator {
     // Log and error message templates (change: add-log-anchor-conclusions): a pure rollup of the
     // per-file records Pass 1 extracted, in path order.
     this._logTemplates = buildLogTemplateReport(callGraphResult.logTemplatesByFile, callGraphResult.logTemplateFilesScanned);
+    // Cross-language bindings (change: add-ffi-boundary-edges): a pure rollup, in path order.
+    this._ffiBindings = buildFfiReport(callGraphResult.ffiByFile);
 
     // Intra-procedural CFG/def-use overlay (spec: add-intraprocedural-cfg-dataflow-overlay).
     // Transient: persisted to SQLite by writeEdgesToSQLite, then stripped before

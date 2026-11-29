@@ -61,7 +61,7 @@ const NO_FACT_CACHE_ENV = 'OPENLORE_NO_FACT_CACHE';
  * Serialized-payload format version. Bump when {@link serializeFacts} changes shape — it is
  * folded into the stamp, so a bump invalidates every row written by an older format.
  */
-const FACT_FORMAT_VERSION = 8;
+const FACT_FORMAT_VERSION = 9;
 
 /** One file's Pass-1 facts as they are stored. */
 export interface Pass1FactRow {
@@ -189,6 +189,8 @@ interface SerializedFacts {
    * depend on which files happened to re-extract.
    */
   l?: FileExtractResult['logTemplates'];
+  /** Cross-language binding facts (change: add-ffi-boundary-edges): a hit must re-serve them. */
+  i?: FileExtractResult['ffi'];
 }
 
 /**
@@ -212,6 +214,7 @@ export function serializeFacts(facts: FileExtractResult | undefined): string {
   if (facts.httpDegradations?.length) payload.x = facts.httpDegradations;
   if (facts.dynamicBoundary?.length) payload.b = facts.dynamicBoundary;
   if (facts.logTemplates) payload.l = facts.logTemplates;
+  if (facts.ffi) payload.i = facts.ffi;
   return JSON.stringify(payload);
 }
 
@@ -243,6 +246,7 @@ export function deserializeFacts(raw: string): { facts: FileExtractResult | unde
   if (p.x) facts.httpDegradations = p.x;
   if (p.b) facts.dynamicBoundary = p.b;
   if (p.l) facts.logTemplates = p.l;
+  if (p.i) facts.ffi = p.i;
   return { facts };
 }
 

@@ -7,7 +7,8 @@
 In a repository with two or more bound languages, the analyzer SHALL record declared cross-language
 binding sites from a closed set (napi-rs, pyo3, wasm-bindgen, cgo `//export`) with file, line and
 bound name, and SHALL join a foreign call to a binding by exact bound name into a synthesized edge
-that names its producing rule. A bound name declared by more than one binding SHALL produce no edge
+that names its producing rule. A cgo `//export` is recorded and disclosed but not joined: a C call
+to it already resolves by name. A bound name declared by more than one binding SHALL produce no edge
 and a disclosed ambiguity. A foreign name computed at run time SHALL produce no edge and SHALL be
 counted as an unresolved binding, disclosed through the confidence boundary of affected answers.
 `blast_radius`, `orient`, test selection, dead-code detection and `verify_claim` SHALL read these
@@ -19,7 +20,7 @@ live extractor backs it.
 - **GIVEN** a Rust function exported with `#[napi]` and called from TypeScript
 - **WHEN** analysis runs
 - **THEN** a synthesized edge with rule `ffi-napi` links the call to the function, `blast_radius`
-  lists the TypeScript caller, and the function is not a clean dead-code candidate
+  counts the TypeScript caller, and the function is not a clean dead-code candidate
 
 #### Scenario: A computed name is disclosed, not guessed
 
@@ -37,4 +38,4 @@ live extractor backs it.
 
 - **GIVEN** a repository with one language
 - **WHEN** analysis runs
-- **THEN** the pass is skipped and the capability matrix does not claim `ffiBridges`
+- **THEN** the join adds no edge and the capability matrix does not claim `ffiBridges`

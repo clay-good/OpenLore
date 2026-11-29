@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { CallGraphBuilder, callDistance, CALL_DISTANCE_COSTS, layerOf, classifyLayerEdge } from './call-graph.js';
+import { CallGraphBuilder, callDistance, CALL_DISTANCE_COSTS, layerOf, classifyLayerEdge, serializeCallGraph } from './call-graph.js';
 import { EDGE_CONFIDENCE_VALUES } from './call-graph-types.js';
 import type { CallEdge, EdgeConfidence } from './call-graph.js';
 import * as barrel from './call-graph.js';
@@ -2486,3 +2486,126 @@ def other():
   });
 });
 
+
+describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => {
+  const RUST = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32, b: i32) -> i32 { a + b }\n' };
+  const TS = { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from '../native';\nexport function run() { return addNumbers(1, 2) + addNumber(3); }\n" };
+
+  it('the bound function gains the caller; a near-miss name does not', async () => {
+    const r = await new CallGraphBuilder().build([RUST, TS]);
+    const ffi = r.edges.filter(e => e.synthesizedBy?.startsWith('ffi-'));
+    expect(ffi.map(e => [e.callerId, e.calleeId, e.confidence, e.synthesizedBy])).toEqual([
+      ['src/app.ts::run', 'native/src/lib.rs::add_numbers', 'synthesized', 'ffi-napi'],
+    ]);
+    // Synthesized edges add reachability, not structural fan-in (Pass 3 excludes them by design).
+  });
+
+  it('two bindings declaring the name: no edge, and a disclosed ambiguous site', async () => {
+    // In the crate the caller imports: a real ambiguity. In another crate it is not a candidate at all.
+    const twin = { path: 'native/src/twin.rs', language: 'Rust', content: '#[wasm_bindgen(js_name = "addNumbers")]\npub fn add(a: i32, b: i32) -> i32 { a + b }\n' };
+    const r = await new CallGraphBuilder().build([RUST, twin, TS]);
+    expect(r.edges.filter(e => e.synthesizedBy?.startsWith('ffi-'))).toEqual([]);
+    expect(r.ambiguousSites?.filter(s => s.strategy === 'ffi').map(s => [s.callerId, s.calleeName, s.candidateIds])).toEqual([
+      ['src/app.ts::run', 'addNumbers', ['native/src/lib.rs::add_numbers', 'native/src/twin.rs::add']],
+    ]);
+    const elsewhere = await new CallGraphBuilder().build([RUST, { ...twin, path: 'other/src/lib.rs' }, TS]);
+    expect(elsewhere.edges.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => e.calleeId)).toEqual(['native/src/lib.rs::add_numbers']);
+  });
+
+  it('one language present: the pass binds nothing and the graph is the same as with no binding declared', async () => {
+    const rustCaller = { path: 'native/src/main.rs', language: 'Rust', content: 'fn main() { addNumbers(1, 2); }\n' };
+    const withAttr = await new CallGraphBuilder().build([RUST, rustCaller]);
+    expect(withAttr.edges.some(e => e.synthesizedBy?.startsWith('ffi-'))).toBe(false);
+    // The same TypeScript-only repository, with and without a stray binding table: byte-identical.
+    const tsOnly = JSON.stringify(serializeCallGraph(await new CallGraphBuilder().build([TS])));
+    const tsWithForeignTable = JSON.stringify(serializeCallGraph(await new CallGraphBuilder({ ffiFacts: new Map() }).build([TS])));
+    expect(tsWithForeignTable).toBe(tsOnly);
+    expect(tsOnly).not.toContain('ffi-');
+  });
+
+  it('a subset rebuild joins to a binding from a file outside the build, as a full analyze does', async () => {
+    const full = await new CallGraphBuilder().build([RUST, TS]);
+    const rustNodes = [...full.nodes.values()].filter(n => n.filePath === RUST.path);
+    const facts = full.ffiByFile!.get(RUST.path)!;
+    const subset = await new CallGraphBuilder({ ffiFacts: new Map([[RUST.path, facts]]) }).build([TS], undefined, undefined, rustNodes);
+    const pick = (es: typeof full.edges) => es.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => `${e.callerId}>${e.calleeId}`);
+    expect(pick(subset.edges)).toEqual(pick(full.edges));
+    // A binding whose file IS in the build is ignored: the fresh parse decides.
+    const stale = await new CallGraphBuilder({ ffiFacts: new Map([[RUST.path, { ...facts, bindings: [{ ...facts.bindings[0], boundName: 'renamedAway' }] }]]) }).build([RUST, TS]);
+    expect(pick(stale.edges)).toEqual(pick(full.edges));
+    // An index from before the binding file: nothing joins.
+    expect(pick((await new CallGraphBuilder({ ffiJoin: false }).build([RUST, TS])).edges)).toEqual([]);
+  });
+});
+
+describe('a binding joins only a call that names it as itself (change: add-ffi-boundary-edges, review round 3)', () => {
+  const RUST = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\n#[napi]\npub fn mul(a: i32) -> i32 { a }\n' };
+  const PYRS = { path: 'py/src/lib.rs', language: 'Rust', content: '#[pymodule]\nfn native(m: &PyModule) {}\n#[pyfunction]\nfn add(a: i32) -> i32 { a }\n#[pyfunction]\nfn sub(a: i32) -> i32 { a }\n#[pyfunction]\nfn reset() {}\n#[pyclass]\nstruct Counter {}\n' };
+  const ffi = async (files: Array<{ path: string; language: string; content: string }>) =>
+    (await new CallGraphBuilder().build(files)).edges.filter(e => e.synthesizedBy?.startsWith('ffi-')).map(e => `${e.callerId}>${e.calleeId}`);
+
+  it('an aliased import or a renaming re-export is no evidence', async () => {
+    expect(await ffi([RUST, { path: 'src/app.ts', language: 'TypeScript', content: "import { mul as addNumbers } from '../native';\nexport function run() { return addNumbers(1); }\n" }])).toEqual([]);
+    expect(await ffi([RUST,
+      { path: 'src/lib.ts', language: 'TypeScript', content: "export { mul as addNumbers } from '../native';\n" },
+      { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from './lib';\nexport function run() { return addNumbers(1); }\n" }])).toEqual([]);
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'from native import sub as add\n\ndef run():\n    return add(1)\n' }])).toEqual([]);
+    // The same calls, imported as themselves, join.
+    expect(await ffi([RUST, { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from '../native';\nexport function run() { return addNumbers(1); }\n" }]))
+      .toEqual(['src/app.ts::run>native/src/lib.rs::add_numbers']);
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'from native import add\n\ndef run():\n    return add(1)\n' }]))
+      .toEqual(['app.py::run>py/src/lib.rs::add']);
+  });
+
+  it('a free function joins a call on a module, never one on an imported class', async () => {
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'from native import Counter\n\ndef run():\n    return Counter.reset()\n' }])).toEqual([]);
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'import native\n\ndef run():\n    return native.reset()\n' }]))
+      .toEqual(['app.py::run>py/src/lib.rs::reset']);
+  });
+
+  it('a name the file imports more than once is no evidence (review round 4)', async () => {
+    expect(await ffi([PYRS, { path: 'app.py', language: 'Python', content: 'def go():\n    from numpy import add\n    return add(1, 2)\n\ndef h():\n    from native import add\n    return add(2)\n' }])).toEqual([]);
+    expect(await ffi([RUST, { path: 'src/app.js', language: 'JavaScript', content: "function a() { const { addNumbers } = require('mathlib'); return addNumbers(); }\nfunction b() { const { addNumbers } = require('../native'); return addNumbers(); }\nmodule.exports = { a, b };\n" }])).toEqual([]);
+  });
+
+  it('a .d.ts counts only for the tool that generates it (review round 4)', async () => {
+    const WASM = { path: 'native/src/lib.rs', language: 'Rust', content: '#[wasm_bindgen(js_name = "addNumbers")]\npub fn add_numbers(a: i32) -> i32 { a }\n' };
+    const DTS = { path: 'native/index.d.ts', language: 'TypeScript', content: 'export declare function addNumbers(a: number): number\n' };
+    const APP = { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from '../native/index';\nexport function run() { return addNumbers(1); }\n" };
+    expect(await ffi([WASM, DTS, APP])).toEqual([]);
+    expect(await ffi([WASM, { ...DTS, path: 'native/pkg/native.d.ts' }, { ...APP, content: APP.content.replace('../native/index', '../native/pkg/native') }]))
+      .toEqual(['src/app.ts::run>native/src/lib.rs::add_numbers']);
+  });
+
+  it('an import of the crate directory never resolves into the Rust source beside it (review round 4)', async () => {
+    const LIB = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi(js_name = "compute")]\npub fn compute_impl() -> i32 { 1 }\npub fn compute() -> i32 { 2 }\n' };
+    const r = await new CallGraphBuilder().build([LIB, { path: 'src/app.ts', language: 'TypeScript', content: "import { compute } from '../native';\nexport function go() { return compute(); }\n" }]);
+    expect(r.edges.filter(e => e.callerId === 'src/app.ts::go' && !e.calleeId.startsWith('external::')).map(e => `${e.calleeId}:${e.synthesizedBy ?? e.confidence}`))
+      .toEqual(['native/src/lib.rs::compute_impl:ffi-napi']);
+  });
+
+  it('a call bound to the generated .d.ts by name alone does not join', async () => {
+    const DTS = { path: 'native/index.d.ts', language: 'TypeScript', content: 'export declare function addNumbers(a: number): number\n' };
+    expect(await ffi([RUST, DTS, { path: 'src/app.ts', language: 'TypeScript', content: 'export function run() { return addNumbers(1); }\n' }])).toEqual([]);
+    expect(await ffi([RUST, DTS, { path: 'src/app.ts', language: 'TypeScript', content: "import { addNumbers } from '../native/index';\nexport function run() { return addNumbers(1); }\n" }]))
+      .toEqual(['src/app.ts::run>native/src/lib.rs::add_numbers']);
+  });
+});
+
+describe('a dynamic-language call does not bind across languages by name alone (change: add-ffi-boundary-edges, review round 2)', () => {
+  it('TypeScript and Python calls stay external; C still binds a Go export by name', async () => {
+    const r = await new CallGraphBuilder().build([
+      { path: 'w/src/lib.rs', language: 'Rust', content: 'pub fn greet() {}\npub fn compute() {}\n' },
+      { path: 'go/x.go', language: 'Go', content: 'package main\nimport "C"\n//export GoAdd\nfunc GoAdd() {}\n' },
+      { path: 'web/a.js', language: 'JavaScript', content: "import { greet } from 'unrelated-pkg';\nexport function hello() { return greet(); }\n" },
+      { path: 'py/m.py', language: 'Python', content: 'def run():\n    return compute()\n' },
+      { path: 'c/m.c', language: 'C', content: 'void GoAdd(void);\nint main(void) { GoAdd(); return 0; }\n' },
+      { path: 'web/b.ts', language: 'TypeScript', content: "export function local() {}\nexport function use() { return local(); }\n" },
+    ]);
+    const to = (caller: string) => r.edges.filter(e => e.callerId === caller).map(e => `${e.calleeId}:${e.confidence}`);
+    expect(to('web/a.js::hello')).toEqual(['external::greet:external']);
+    expect(to('py/m.py::run')).toEqual(['external::compute:external']);
+    expect(to('c/m.c::main')).toContain('go/x.go::GoAdd:name_only');
+    expect(to('web/b.ts::use')).toEqual(['web/b.ts::local:same_file']);
+  });
+});

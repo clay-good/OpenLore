@@ -24,6 +24,7 @@
  *   - `messageTopology`← {@link MESSAGE_TOPOLOGY_LANGUAGES} (message-topology.ts)
  *   - `deprecationMarkers`← {@link DEPRECATION_MARKER_LANGUAGES} (call-graph-extract.ts)
  *   - `assertionRecognition` ← {@link ASSERTION_RECOGNITION_LANGUAGES} (test-evidence.ts)
+ *   - `ffiBridges`     ← {@link FFI_BRIDGE_LANGUAGES}       (ffi-bindings.ts)
  * A behavioral test (`language-support.test.ts`) cross-checks each flag against the live
  * extractor on a fixture, so the registry cannot silently drift from reality.
  *
@@ -56,6 +57,7 @@ import { ASSERTION_RECOGNITION_LANGUAGES } from './test-evidence.js';
 import {
   SCRIPT_CONTAINER_LIMITATIONS,
 } from './sfc-script-extractor.js';
+import { FFI_BRIDGE_LANGUAGES, ffiCounterparts } from './ffi-bindings.js';
 import {
   detectLanguage as detectCanonicalLanguage,
   SCRIPT_CONTAINER_FORMATS,
@@ -82,6 +84,7 @@ export const CAPABILITIES = [
   'messageTopology',
   'deprecationMarkers',
   'assertionRecognition',
+  'ffiBridges',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -104,6 +107,7 @@ export const CAPABILITY_DESCRIPTIONS: Record<Capability, string> = {
   errorPropagation: 'Error-flow analysis (`analyze_error_propagation`): exception escape/handler extraction for TS/JS/Python/Java/C#, plus Go returned-error and panic/recover value flow.',
   dynamicBoundary: 'Dynamic-boundary site recording: reflective invocation, computed-member dispatch, `eval`, dynamic import, metaprogrammed definition and DI-container resolution are recorded as disclosed boundaries. A language WITHOUT this reports no site because none is looked for — never because it contains no dynamic dispatch.',
   literalReflection: 'Literal reflective dispatch recovery: a stable module-private JS/TS `const` dispatch table (`HANDLERS[k]()`, `HANDLERS["create"]()`) whose entries bind by their same-file declarations (never by name) becomes `literal-reflective` synthesized edges; every refusal stays a disclosed dynamic-boundary site. Self-typed receivers (`this["m"]()`, `getattr(self, "m")()`) and bare-name reflection are never resolved. A language WITHOUT this binds none of these shapes.',
+  ffiBridges: 'Cross-language binding edges: a declared binding (napi-rs `#[napi]` and wasm-bindgen `#[wasm_bindgen]` called from TypeScript/JavaScript; pyo3 `#[pyfunction]`/`#[pymethods]` called from Python) is joined by its exact bound name to a call that names it, as an `ffi-<kind>` synthesized edge, only when the caller\'s file imports that name under its own name (or the module a free function is called on) from the binding\'s crate (a relative path to the crate, or to its napi-rs `index`/`*.node` or wasm-pack `pkg/` output; for Python, exactly a module the crate declares with `#[pymodule]`); a call that resolves through such an import to the crate\'s generated `.d.ts` declaration joins too. A package-name import, an alias, or a re-export is not evidence. A name two bindings declare joins nothing and is a disclosed ambiguity. cgo `//export` functions and `#[pymodule]` init functions are disclosed as bindings, never joined; a foreign name computed at run time (`dlsym`, `ctypes` `getattr`) joins nothing and is disclosed by the conclusions it can affect. A method binding joins only a call that names its class. In a repository-scoped matrix the cell is on only when a language on the other side of a bridge is present. JNI, N-API C registration, and `ctypes` declarations are not claimed.',
   messageTopology: 'Message-topology recovery: an object literal with a static discriminant (`type`/`kind`/`action`/`event`/`op`/`cmd`/`command`/`tag` set to a literal or a module-bound `Const.MEMBER`) that is handed to a transport call (`send`, `postMessage`, `dispatch`, …, or via `JSON.stringify`) is paired with each clause selecting the same field and tag (`switch` case, `if (m.type === …)`, an early-exit `!==` guard, a ternary) as a `message-topology` synthesized edge. A computed or spread-overridden tag pairs nothing; a send no recognized clause selects is a disclosed `message-send` dynamic-boundary site. A message hop is never a call: claims, error propagation and test reach do not treat it as one. A language WITHOUT this recovers no message hop.',
   deprecationMarkers: 'Deprecation markers: the language\'s standard marker (JSDoc `@deprecated`, a Go `Deprecated:` comment paragraph, a Python PEP 702 `@deprecated` decorator) is recorded on the symbol, and `structural_diff` reports added calls into marked symbols as `deprecated-symbol-use`. A language WITHOUT this records no marker, so no call into it is reported.',
   assertionRecognition: 'Test assertion recognition (`verify_claim` kind `tested`, test `evidence` on `select_tests`/`blast_radius`/`verify_change`): a recognizer identifies the test framework\'s assertion calls and their asserted arguments, so a test relationship is classed `asserts-on` / `exercises` / `reaches`. A language WITHOUT this classes every test relationship `reaches` with the reason stated, and never calls a symbol untested.',
@@ -195,6 +199,7 @@ function deriveCapabilities(language: string): Capability[] {
   if (MESSAGE_TOPOLOGY_LANGUAGES.has(language)) out.push('messageTopology');
   if (DEPRECATION_MARKER_LANGUAGES.has(language)) out.push('deprecationMarkers');
   if (ASSERTION_RECOGNITION_LANGUAGES.has(language)) out.push('assertionRecognition');
+  if (FFI_BRIDGE_LANGUAGES.has(language)) out.push('ffiBridges');
   // Return in canonical CAPABILITIES order for determinism.
   return CAPABILITIES.filter(c => out.includes(c));
 }
@@ -286,12 +291,18 @@ export function languageCoverageMatrix(languages?: readonly string[]): CoverageM
     : [...new Set(languages)]
   ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+  // A repository-scoped matrix claims a bridge only where a language on its other side is present:
+  // a single-language repository has no binding to cross (change: add-ffi-boundary-edges).
+  const present = languages === undefined ? undefined : new Set(languages);
   const rows = keys.map(language => {
     const rec = languageSupport(language);
+    const caps = present && rec.capabilities.includes('ffiBridges') && ![...ffiCounterparts(language)].some(l => present.has(l))
+      ? rec.capabilities.filter(c => c !== 'ffiBridges')
+      : rec.capabilities;
     const supported = Object.fromEntries(
-      CAPABILITIES.map(c => [c, rec.capabilities.includes(c)]),
+      CAPABILITIES.map(c => [c, caps.includes(c)]),
     ) as Record<Capability, boolean>;
-    return { language, known: rec.known, supported, supportedCount: rec.capabilities.length };
+    return { language, known: rec.known, supported, supportedCount: caps.length };
   });
 
   return { capabilities: [...CAPABILITIES], rows };

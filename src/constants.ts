@@ -154,6 +154,14 @@ export const ARTIFACT_DYNAMIC_BOUNDARY = 'dynamic-boundary.json';
  */
 export const ARTIFACT_LOG_TEMPLATES = 'log-templates.json';
 
+/**
+ * Filename for the cross-language binding index (change: add-ffi-boundary-edges): each declared
+ * binding (napi-rs, pyo3, wasm-bindgen, cgo) and each computed foreign-name site, by file. Absent
+ * when the repository has none. Read by the watcher (to join a changed caller to an unchanged
+ * binding) and by the conclusions that disclose computed foreign names.
+ */
+export const ARTIFACT_FFI_BINDINGS = 'ffi-bindings.json';
+
 /** Filename for the external package inventory artifact */
 export const ARTIFACT_EXTERNAL_PACKAGES = 'external-packages.json';
 
