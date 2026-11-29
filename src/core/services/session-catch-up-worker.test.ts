@@ -39,7 +39,8 @@ beforeEach(() => {
     return { baseRef: base, briefing: [{ id: `src/hub.ts::${'hub'}`, name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } };
   });
 });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+// A spawned worker (started detached, its cwd the repository) can hold the folder on Windows for a moment.
+afterEach(() => { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
 
 const env = (out: string, head = base) => ({ [CATCH_UP_ENV.base]: head, [CATCH_UP_ENV.ledger]: '', [CATCH_UP_ENV.out]: out });
 

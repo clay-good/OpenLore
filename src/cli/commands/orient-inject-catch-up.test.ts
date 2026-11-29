@@ -104,7 +104,7 @@ beforeEach(() => {
   worker.mode = 'run';
   worker.starts = 0;
 });
-afterEach(() => { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterEach(() => { rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
 
 describe('session catch-up at the prompt-submitted moment', () => {
   it('the first session in a repository gets no catch-up', async () => {
