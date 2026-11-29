@@ -124,6 +124,14 @@ export interface HookPayload {
   exit?: number;
   /** The shell call was interrupted before it finished. */
   interrupted?: boolean;
+  /**
+   * The last {@link MAX_OUTPUT_TAIL_CHARS} characters of a FAILED shell call's output (non-zero
+   * exit): Claude Code's `PostToolUseFailure` `error` text, or the `tool_response` text. Absent for
+   * a successful call, so nothing is matched for it (change: add-log-anchor-conclusions).
+   */
+  outputTail?: string;
+  /** The harness event that ran the hook (`PostToolUseFailure` for a failed Claude Code shell call). */
+  hookEvent?: string;
   stopHookActive: boolean;
   /** Whether the payload carries `stop_hook_active` at all (a harness may not send it). */
   stopHookActiveKnown?: boolean;
@@ -161,9 +169,13 @@ export function parseHookPayload(raw: string): HookPayload {
     const m = typeof p.error === 'string' ? /exit code (\d+)/i.exec(p.error) : null;
     exit = m ? Number(m[1]) : 1;
   }
+  const command = patch === undefined && typeof input.command === 'string' && input.command ? input.command : undefined;
+  const outputTail = command !== undefined && exit !== undefined && exit !== 0 ? failedOutputTail(p, response) : undefined;
   return {
+    ...(outputTail ? { outputTail } : {}),
     ...(response.interrupted === true || p.is_interrupt === true ? { interrupted: true } : {}),
-    ...(patch === undefined && typeof input.command === 'string' && input.command ? { command: input.command } : {}),
+    ...(command !== undefined ? { command } : {}),
+    ...(typeof p.hook_event_name === 'string' && p.hook_event_name ? { hookEvent: p.hook_event_name } : {}),
     ...(exit !== undefined ? { exit } : {}),
     ...(typeof p.session_id === 'string' && p.session_id ? { sessionId: p.session_id } : {}),
     ...(typeof p.cwd === 'string' && p.cwd ? { cwd: p.cwd } : {}),
@@ -176,6 +188,20 @@ export function parseHookPayload(raw: string): HookPayload {
     ...(typeof p.agent_type === 'string' && p.agent_type ? { agentType: p.agent_type } : {}),
     ...pendingEdit(input),
   };
+}
+
+/** Characters of a failed shell call's output kept (its end, where the failure is printed). */
+export const MAX_OUTPUT_TAIL_CHARS = 32_768;
+
+/** The output text of a failed shell call, bounded to its tail; undefined when the payload has none. */
+function failedOutputTail(p: Record<string, unknown>, response: Record<string, unknown>): string | undefined {
+  const texts: string[] = [];
+  if (typeof p.error === 'string') texts.push(p.error);
+  if (typeof p.tool_response === 'string') texts.push(p.tool_response);
+  for (const k of ['stdout', 'stderr', 'output']) if (typeof response[k] === 'string') texts.push(response[k] as string);
+  const text = texts.filter(Boolean).join('\n');
+  if (!text) return undefined;
+  return text.length > MAX_OUTPUT_TAIL_CHARS ? text.slice(text.length - MAX_OUTPUT_TAIL_CHARS) : text;
 }
 
 /** Files of one patch recorded and checked (a larger patch is a bulk change). */
@@ -928,6 +954,41 @@ function recordPushed(session: SessionRecord, moment: HookMoment, shown: readonl
   }
 }
 
+/**
+ * The log-origin items for printed text (change: add-log-anchor-conclusions): per printed line that
+ * matches a message template, its emitting call site, re-checked on disk. One origin, or up to three
+ * tied ones with the tie named; a larger tie states nothing. Shared by the after-tools moment.
+ */
+export async function logOriginItems(root: string, text: string): Promise<HookItem[]> {
+  const { originStatements } = await import('../../core/services/log-origin.js');
+  return (await originStatements(root, text)).map(o => ({
+    key: `log-origin:${o.subject}`, code: 'log-origin', subject: o.subject, proof: o.proof,
+    severity: 'info', text: o.text, pushed: { kind: 'log-origin' as const, files: o.files },
+  }));
+}
+
+/** `after-tools` for a failed shell command: the emitters of the log lines it printed, once per session. */
+async function failedCommandOrigins(root: string, payload: HookPayload, timeoutMs: number, report: HookRunReport): Promise<HookRunResult> {
+  const silent: HookRunResult = { stdout: '', exitCode: 0 };
+  const items = await withinMs<HookItem[] | 'timeout'>(withLoggerOptions({ quiet: true }, () => logOriginItems(root, payload.outputTail!)).catch(() => []), timeoutMs, 'timeout');
+  if (items === 'timeout') { report.outcome = 'overrun'; return silent; }
+  if (!items.length) return silent;
+  const session = readSession(root, payload.sessionId);
+  const fresh = items.filter(hasProof).map(i => ({ ...i, ...withIdentity(i) })).filter(i => !wasShown(session, i.identity, 'agent'));
+  const { text, shown } = renderShown('after-tools', fresh);
+  if (!text) return silent;
+  report.shown = shown.length;
+  for (const i of shown as Array<HookItem & { identity: string }>) {
+    session.keys.add(i.key);
+    markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '' }, 'after-tools', 'agent');
+  }
+  recordPushed(session, 'after-tools', shown, []);
+  await writeSession(root, payload.sessionId, session);
+  // The event's own name: a failed Claude Code shell call is a PostToolUseFailure.
+  const hookEventName = payload.hookEvent === 'PostToolUseFailure' ? 'PostToolUseFailure' : HOOK_EVENT['after-tools'];
+  return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } }), exitCode: 0 };
+}
+
 export interface HookRunResult { stdout: string; exitCode: 0 }
 
 /** What one run did, for the hook-health record (change: hook-reliability, task 6.1). */
@@ -1047,6 +1108,9 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         if (changed) await writeSession(root, payload.sessionId, session);
       }
     }
+    // A failed command: the log lines it printed, resolved to the code that emits them. A
+    // successful one has no output tail, so nothing is matched (change: add-log-anchor-conclusions).
+    if (payload.outputTail) return failedCommandOrigins(root, payload, opts.timeoutMs ?? TIMEOUT_MS[moment], report);
     return silent;
   }
   if (moment === 'before-edit' && !files.length) return silent;

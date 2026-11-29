@@ -147,6 +147,13 @@ export const ARTIFACT_PARSE_HEALTH = 'parse-health.json';
  */
 export const ARTIFACT_DYNAMIC_BOUNDARY = 'dynamic-boundary.json';
 
+/**
+ * Filename for the log and error message template index (change: add-log-anchor-conclusions):
+ * the ordered constant parts of each logging call and thrown message, by file. Written whenever
+ * analyze walked a file of a template language; absent means "not indexed", never "no template".
+ */
+export const ARTIFACT_LOG_TEMPLATES = 'log-templates.json';
+
 /** Filename for the external package inventory artifact */
 export const ARTIFACT_EXTERNAL_PACKAGES = 'external-packages.json';
 

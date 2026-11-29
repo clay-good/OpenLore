@@ -1,0 +1,111 @@
+import { describe, it, expect } from 'vitest';
+import { extractFileLogTemplates } from './call-graph.js';
+import { buildLogTemplateReport, isLoggerCall } from './log-template-extractor.js';
+
+const ts = (content: string) => extractFileLogTemplates({ path: 'src/pay.ts', content, language: 'TypeScript' });
+const js = (content: string) => extractFileLogTemplates({ path: 'src/pay.js', content, language: 'JavaScript' });
+const py = (content: string) => extractFileLogTemplates({ path: 'pay.py', content, language: 'Python' });
+
+describe('log-template extractor', () => {
+  it('a template literal yields its ordered constant parts, file line, and enclosing function', async () => {
+    const r = await ts([
+      'export class PaymentService {',
+      '  charge(id: string, n: number) {',
+      '    logger.error(`payment ${id} failed after ${n} retries`);',
+      '  }',
+      '}',
+    ].join('\n'));
+    expect(r?.records).toEqual([{
+      parts: ['payment ', ' failed after ', ' retries'], line: 3, endLine: 3,
+      symbol: 'PaymentService.charge', kind: 'log', via: 'logger.error',
+    }]);
+    expect(r?.unmatchable).toBe(0);
+  });
+
+  it('a printf-style call yields the parts between its placeholders', async () => {
+    const r = await js('function f(id) { console.error("order %s rejected: %d%% over limit", id, 5); }');
+    expect(r?.records[0]?.parts).toEqual(['order ', ' rejected: ', ' over limit']);
+    expect(r?.records[0]?.symbol).toBe('f');
+    const p = await py('def f(id):\n    logging.warning("order %s rejected after %(n)d tries", id)\n');
+    expect(p?.records[0]?.parts).toEqual(['order ', ' rejected after ', ' tries']);
+  });
+
+  it('throw new Error("…") yields its message; escapes are gaps, never part text', async () => {
+    const r = await ts('function g() { throw new Error("cannot open \\"cfg\\" file\\n twice"); }');
+    expect(r?.records).toEqual([{
+      parts: ['cannot open ', 'cfg', ' file', ' twice'], line: 1, endLine: 1, symbol: 'g', kind: 'throw', via: 'new Error',
+    }]);
+    // Every part is a verbatim substring of the source.
+    const src = 'function g() { throw new Error("cannot open \\"cfg\\" file\\n twice"); }';
+    for (const part of r!.records[0].parts) expect(src).toContain(part);
+  });
+
+  it('a raise in Python yields f-string, %-format, and str.format parts', async () => {
+    const r = await py([
+      'class Pay:',
+      '    def charge(self, id, n):',
+      '        if n > 3:',
+      '            raise ValueError(f"payment {id} failed after {n} retries") from None',
+      '        raise PaymentError("charge %s declined" % id)',
+      '',
+      'def top():',
+      '    log.info("batch {} of {} done".format(1, 2))',
+    ].join('\n'));
+    expect(r?.records.map(x => [x.parts, x.line, x.symbol, x.kind, x.via])).toEqual([
+      [['payment ', ' failed after ', ' retries'], 4, 'Pay.charge', 'throw', 'ValueError'],
+      [['charge ', ' declined'], 5, 'Pay.charge', 'throw', 'PaymentError'],
+      [['batch ', ' of ', ' done'], 8, 'top', 'log', 'log.info'],
+    ]);
+  });
+
+  it('a concatenation keeps its literal operands as parts', async () => {
+    const r = await ts('function h(x) { log.warn("retrying " + x + " in 5s"); }');
+    expect(r?.records[0]?.parts).toEqual(['retrying ', ' in 5s']);
+  });
+
+  it('a structured logger message after a context object is found', async () => {
+    const r = await ts('function h(ctx) { this.logger.info({ ctx }, "session expired for tenant"); }');
+    expect(r?.records[0]?.parts).toEqual(['session expired for tenant']);
+    expect(r?.records[0]?.via).toBe('logger.info');
+  });
+
+  it('a fully dynamic message adds one to the file\'s unmatchable count and writes no record', async () => {
+    const r = await ts('function h(ctx) { logger.info(buildMessage(ctx)); logger.debug(`${a}${b}`); }');
+    expect(r?.records).toEqual([]);
+    expect(r?.unmatchable).toBe(2);
+    const p = await py('def h(ctx):\n    logger.info(build(ctx))\n');
+    expect(p?.unmatchable).toBe(1);
+  });
+
+  it('a rethrow, a non-logger call, and an empty call are not messages at all', async () => {
+    const r = await ts('function h(err) { try {} catch (e) { throw e; } Math.log(2); list.error("x is a long message"); logger.info(); throw new Error(); }');
+    expect(r).toBeUndefined();
+  });
+
+  it('a language outside the table yields no records and no count', async () => {
+    const r = await extractFileLogTemplates({ path: 'main.go', content: 'package main\nfunc f() { log.Printf("payment %s failed after retries", id); panic("boom happened here") }\n', language: 'Go' });
+    expect(r).toBeUndefined();
+  });
+
+  it('the callee table is closed', () => {
+    expect(isLoggerCall('console', 'error')).toBe(true);
+    expect(isLoggerCall('this._logger', 'warn')).toBe(true);
+    expect(isLoggerCall('auditLogger', 'info')).toBe(true);
+    expect(isLoggerCall('self.log', 'exception')).toBe(true);
+    expect(isLoggerCall('Math', 'log')).toBe(false);
+    expect(isLoggerCall('logger', 'child')).toBe(false);
+    expect(isLoggerCall('list', 'error')).toBe(false);
+  });
+
+  it('the report is in path order and absent when no template language was walked', () => {
+    const byFile = new Map([
+      ['b.ts', { language: 'TypeScript', records: [], unmatchable: 1 }],
+      ['a.ts', { language: 'TypeScript', records: [], unmatchable: 2 }],
+    ]);
+    const report = buildLogTemplateReport(byFile, { TypeScript: 3 });
+    expect(report?.files.map(f => f.file)).toEqual(['a.ts', 'b.ts']);
+    expect(report?.filesScanned).toEqual({ TypeScript: 3 });
+    expect(buildLogTemplateReport(undefined, undefined)).toBeUndefined();
+    expect(buildLogTemplateReport(undefined, { Python: 1 })?.files).toEqual([]);
+  });
+});

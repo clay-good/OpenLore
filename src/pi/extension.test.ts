@@ -1415,6 +1415,8 @@ describe('NAV_TOOLS surface', () => {
     const missing = daemonKinds.filter(k => !piKinds.has(k));
     expect(missing, `Pi verify_claim omits daemon kinds: ${missing.join(', ')}`).toEqual([]);
     expect(piKinds.has('decision-current'), 'Pi verify_claim must express decision-current').toBe(true);
+    expect(piKinds.has('log-origin'), 'Pi verify_claim must express log-origin (change: add-log-anchor-conclusions)').toBe(true);
+    expect(daemonKinds, 'the daemon verify_claim must accept log-origin').toContain('log-origin');
   });
 });
 

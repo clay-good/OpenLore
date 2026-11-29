@@ -250,3 +250,57 @@ describe('adversarial review regressions', () => {
   });
 });
 
+
+describe('log-origin (change: add-log-anchor-conclusions)', () => {
+  const PAY = 'export function charge(id: string, n: number) {\n  logger.error(`payment ${id} failed after ${n} retries`);\n}\n';
+  /** A repository whose template index is written by the real extractor over `files`. */
+  async function indexed(files: Record<string, string>): Promise<string> {
+    const root = repo(files);
+    const { extractFileLogTemplates } = await import('../../analyzer/call-graph.js');
+    const { buildLogTemplateReport } = await import('../../analyzer/log-template-extractor.js');
+    const byFile = new Map();
+    for (const [path, content] of Object.entries(files)) {
+      const t = await extractFileLogTemplates({ path, content, language: 'TypeScript' });
+      if (t) byFile.set(path, { ...t, language: 'TypeScript' });
+    }
+    write(root, join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, 'log-templates.json'), JSON.stringify(buildLogTemplateReport(byFile, { TypeScript: Object.keys(files).length })));
+    return root;
+  }
+  const LINE = '2026-11-28 ERROR payment 84c2 failed after 3 retries';
+
+  it('one origin is confirmed with the call site as receipt', async () => {
+    const r = await claim(await indexed({ 'src/pay.ts': PAY }), 'log-origin', LINE);
+    expect(r.verdict).toBe('confirmed');
+    expect(r.receipt?.origin).toMatchObject({ file: 'src/pay.ts', line: 2, symbol: 'charge', via: 'logger.error', parts: ['payment ', ' failed after ', ' retries'], onDisk: 'holds' });
+    expect(r.reason).toContain('Exactly one indexed message template matches: src/pay.ts:2 in charge');
+  });
+
+  it('a tie is unverifiable with the candidates', async () => {
+    const r = await claim(await indexed({ 'src/pay.ts': PAY, 'src/pay2.ts': PAY }), 'log-origin', LINE);
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('2 indexed message templates match this line');
+    expect((r.receipt?.candidates as Array<{ file: string }>).map(c => c.file)).toEqual(['src/pay.ts', 'src/pay2.ts']);
+  });
+
+  it('no match is unverifiable with the unmatchable count, never refuted', async () => {
+    const r = await claim(await indexed({ 'src/pay.ts': PAY, 'src/dyn.ts': 'export function d(c){ logger.info(build(c)); }\n' }), 'log-origin', 'disk quota exceeded on volume 7');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('No indexed message template matches this line');
+    expect(r.reason).toContain('1 message(s) have no constant text');
+    expect(r.receipt?.unmatchable).toBe(1);
+  });
+
+  it('a file changed since analyze is unverifiable, not confirmed', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    write(root, 'src/pay.ts', `// a new first line\n${PAY}`);
+    const r = await claim(root, 'log-origin', LINE);
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('no longer on its recorded lines');
+  });
+
+  it('no index, and a subject that is source code, are unverifiable with the reason', async () => {
+    expect((await claim(repo(), 'log-origin', LINE)).reason).toContain('No log template index');
+    const r = await claim(await indexed({ 'src/pay.ts': PAY }), 'log-origin', 'logger.error(`payment ${id} failed after ${n} retries`)');
+    expect(r.reason).toContain('reads as source code');
+  });
+});

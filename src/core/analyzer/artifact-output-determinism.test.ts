@@ -177,3 +177,28 @@ describe('extractEnvVars — input-order aggregation', () => {
     );
   });
 });
+
+describe('log-templates.json — byte-identical across runs (change: add-log-anchor-conclusions)', () => {
+  it('two runs on the same tree, handed the files in different orders, write the same bytes', async () => {
+    const { CallGraphBuilder } = await import('./call-graph.js');
+    const { buildLogTemplateReport } = await import('./log-template-extractor.js');
+    const files = Array.from({ length: SOURCE_SCAN_CONCURRENCY + 3 }, (_, i) => ({
+      path: `src/m${String(i).padStart(2, '0')}.${i % 3 === 0 ? 'py' : 'ts'}`,
+      language: i % 3 === 0 ? 'Python' : 'TypeScript',
+      content: i % 3 === 0
+        ? `def f${i}(x):\n    logger.error("step ${i} failed for %s", x)\n    raise ValueError(f"bad {x} at ${i}")\n`
+        : `export function f${i}(x: string) {\n  console.warn(\`step ${i} slow for \${x}\`);\n  throw new Error("boom ${i}");\n}\n`,
+    }));
+    const write = async (input: typeof files) => {
+      const r = await new CallGraphBuilder().build(input);
+      return JSON.stringify(buildLogTemplateReport(r.logTemplatesByFile, r.logTemplateFilesScanned));
+    };
+    const first = await write(files);
+    const second = await write([...files].reverse());
+    expect(second).toBe(first);
+    // Non-vacuous: every file contributed its templates.
+    const parsed = JSON.parse(first) as { files: Array<{ records: unknown[] }> };
+    expect(parsed.files.length).toBe(files.length);
+    expect(parsed.files.every(f => f.records.length === 2)).toBe(true);
+  });
+});

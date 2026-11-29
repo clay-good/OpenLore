@@ -165,6 +165,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // CFG / data-flow overlay helper — extracted to ./call-graph-cfg.ts (internal, not
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
+import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
 // re-exported; the *_IGNORED tables stay private to that module).
@@ -1494,8 +1495,9 @@ async function extractTSGraph(
     : [];
   const dynamicDispatch = collectPass1DynamicDispatch('TypeScript', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const httpCalls = await extractHttpCalls(filePath, content);
+  const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -1731,8 +1733,9 @@ async function extractPyGraph(
   const dynamicDispatch = collectPass1DynamicDispatch('Python', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
   const httpDegradations: HttpExtractionDegradation[] = [];
   const httpCalls = extractPythonHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
+  const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -2280,6 +2283,27 @@ async function extractJavaGraph(
  * for the grammar. C++ grammar has many edge cases (templates, operators,
  * pointer declarators) that can make certain queries fail.
  */
+/**
+ * The log and error message templates of one file (change: add-log-anchor-conclusions), from two
+ * queries over the tree the extractor already holds: no second parse. Undefined for a language
+ * outside the template table, or a file with no message.
+ */
+function collectLogTemplates(
+  language: string,
+  lang: object,
+  root: Parser.SyntaxNode,
+  nodes: FunctionNode[],
+): FileLogTemplates | undefined {
+  const source = logTemplateQueryFor(language);
+  if (!source) return undefined;
+  checkExtractionBudget();
+  const matches = safeQuery(lang, source, root) as unknown as LogTemplateMatch[];
+  return extractLogTemplates(language, matches, pos => {
+    const fn = findEnclosingFunction(nodes, pos);
+    return fn ? (fn.className ? `${fn.className}.${fn.name}` : fn.name) : undefined;
+  });
+}
+
 function safeQuery(
   lang: object,
   queryStr: string,
@@ -5657,7 +5681,8 @@ function isEmptyExtractResult(result: FileExtractResult | undefined): boolean {
     && !result.dynamicDispatch
     && !result.dynamicBoundary?.length
     && !result.httpCalls?.length
-    && !result.httpDegradations?.length;
+    && !result.httpDegradations?.length
+    && !result.logTemplates;
 }
 
 /** Construction-time options for {@link CallGraphBuilder}. */
@@ -5838,6 +5863,10 @@ export class CallGraphBuilder {
     const receiverFieldFacts = new Map<string, ReceiverFieldFact[]>();
     const dynamicDispatchFacts: DynamicDispatchFacts[] = [];
     const httpCallFacts = new Map<string, HttpCall[]>();
+    // Log and error message templates (change: add-log-anchor-conclusions), and how many files of
+    // each template language Pass 1 walked, so "no template" can be told from "not walked".
+    const logTemplatesByFile = new Map<string, FileLogTemplates & { language: string }>();
+    const logTemplateFilesScanned: Record<string, number> = {};
     const pass1HttpDegradations: HttpExtractionDegradation[] = [];
 
     // Pass 1: Extract nodes and raw edges from each file.
@@ -6014,6 +6043,10 @@ export class CallGraphBuilder {
         }
         if (result.dynamicDispatch) dynamicDispatchFacts.push(result.dynamicDispatch);
         if (result.httpCalls) httpCallFacts.set(file.path, result.httpCalls);
+        if (LOG_TEMPLATE_LANGUAGES.has(file.language) && !result.grammarUnavailable && !result.grammarUnavailableAll?.length) {
+          logTemplateFilesScanned[file.language] = (logTemplateFilesScanned[file.language] ?? 0) + 1;
+        }
+        if (result.logTemplates) logTemplatesByFile.set(file.path, { ...result.logTemplates, language: file.language });
         if (result.httpDegradations) pass1HttpDegradations.push(...result.httpDegradations);
       } catch (error) {
         // A throw is never memoized either (see above), so it re-extracts on every run —
@@ -7413,6 +7446,8 @@ export class CallGraphBuilder {
       },
       styleByFile: styleByFile.size > 0 ? styleByFile : undefined,
       parseHealthByFile: parseHealthByFile.size > 0 ? parseHealthByFile : undefined,
+      logTemplatesByFile: logTemplatesByFile.size > 0 ? logTemplatesByFile : undefined,
+      logTemplateFilesScanned: Object.keys(logTemplateFilesScanned).length > 0 ? logTemplateFilesScanned : undefined,
       dynamicBoundaryByFile: finalizeDynamicBoundaries(
         dynamicBoundaryCandidates, allNodes, literalReflection, synthesisOut.messageBoundaries ?? [],
       ),
@@ -7650,6 +7685,14 @@ function mergeScriptContainerResults(
       );
     }
     if (result.httpCalls?.length) merged.httpCalls = [...(merged.httpCalls ?? []), ...result.httpCalls];
+    if (result.logTemplates) {
+      const prior = merged.logTemplates;
+      merged.logTemplates = {
+        records: [...(prior?.records ?? []), ...result.logTemplates.records],
+        unmatchable: (prior?.unmatchable ?? 0) + result.logTemplates.unmatchable,
+        ...(prior?.truncated || result.logTemplates.truncated ? { truncated: true as const } : {}),
+      };
+    }
     if (result.httpDegradations?.length) {
       merged.httpDegradations = [...(merged.httpDegradations ?? []), ...result.httpDegradations];
     }
@@ -7724,6 +7767,19 @@ export async function extractFileParseHealth(
   const h = result?.parseHealth;
   if (h) h.language = file.language;
   return h;
+}
+
+/**
+ * ONE file's log and error message templates in isolation (change: add-log-anchor-conclusions),
+ * through the same per-language dispatch the full build uses. Used by the watcher to keep
+ * `log-templates.json` live for a changed file. Undefined for a file with no message, or a language
+ * outside the template table.
+ */
+export async function extractFileLogTemplates(
+  file: { path: string; content: string; language: string },
+): Promise<FileLogTemplates | undefined> {
+  const result = await dispatchFileExtract(file);
+  return result?.logTemplates;
 }
 
 /**

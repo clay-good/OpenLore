@@ -115,8 +115,8 @@ followed by that same edit, only by a later one.
 
 | Moment | Kinds |
 |--------|-------|
-| `prompt-submitted` | `briefing-function`, `briefing-files` |
-| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change` |
+| `prompt-submitted` | `briefing-function`, `briefing-files`, `log-origin` |
+| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change`, `log-origin` (a failing command; names the emitting file) |
 | `before-stop` | `phantom-reference`, `check-weakening`, `test-evidence`, `public-surface`, `service-contract`, `test-runs` (the test files it names) |
 | `after-compact` | `handoff-touched`, `handoff-tests` (only a test named by its file path) |
 
@@ -141,6 +141,45 @@ does not document that a sub-agent's tool calls carry the parent's `session_id`.
 hooks send a `session_id` are measured. A record git tracks came with the repository and is not
 counted; a record copied in some other way (an archive) cannot be told from your own, so read the
 yield of a repository you did not create with care.
+
+## Log origins
+
+A failed command or a prompt often holds a printed log line, such as
+`payment 84c2 failed after 3 retries`. The source holds a template
+(`` logger.error(`payment ${id} failed after ${n} retries`) ``), so a text search for the line finds
+nothing. OpenLore states the line's emitter instead (change: `add-log-anchor-conclusions`).
+
+**The facts.** `openlore analyze` records each logging call and each `throw` / `raise` with a string
+or template literal in `.openlore/analysis/log-templates.json`: the message's ordered constant parts,
+its file and lines, and the enclosing function. The records ride the per-file facts, so an edited
+file re-extracts only its own templates, with no extra parse. Every part is a verbatim piece of the
+source: an interpolation, an escape, a printf or `str.format` placeholder, or a non-literal operand
+is a gap between parts. A message with no constant part (`logger.info(buildMessage(ctx))`) is
+counted per file as unmatchable.
+
+**The match.** A template matches a line when all its parts appear in the line, in order. Matches
+rank by total constant length. A template with fewer than 12 constant characters (whitespace
+excluded) is never matched. Before a match is stated, its file is read again: the parts must still
+be on the recorded lines, or nothing is stated.
+
+| Moment | When | What is added |
+|--------|------|---------------|
+| `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32 KB of its output, last 200 lines | per matched line: `file:line`, the enclosing function, the logger or error, and the matched parts |
+| `prompt-submitted` | the prompt holds a matching line | the same, as a `Log origins` block after the task block, inside the same token budget |
+| `verify_claim` kind `log-origin` | you ask (subject: the line) | `confirmed` when exactly one template matches and still holds on disk; else `unverifiable`, with the candidates or the counts |
+
+Each origin is stated once per session, across both moments, and is advisory: it never blocks. A
+command that exits zero runs no matching. Nothing is tailed, stored, or sent: only the text the hook
+already received is read.
+
+Limits: TypeScript, JavaScript, and Python only; other languages yield no templates and no counts.
+Loggers are found through a closed table (`console`, `logger`, `log`, `logging`, `winston`, `pino`,
+`bunyan`, `consola`, `signale`, `loglevel`, or a receiver ending in `logger`, with a method such as
+`error`, `warn`, `info`, `debug`); a custom wrapper is missed. The hooks state one origin, or up to
+three tied ones with the tie named; with more they stay silent, and the claim kind gives the count.
+A line printed by another version of the code may match a different line or nothing. A message
+split across printed lines (an embedded newline) is not matched. A source line in the output (a
+code frame, a grep hit) is skipped, since it is not a printed message.
 
 ## Lease tokens
 

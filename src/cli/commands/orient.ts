@@ -115,7 +115,7 @@ export async function injectOutput(
         `passed=${evaluation.passedCriteria.join(',') || 'none'} ` +
         `failed=${evaluation.failedCriteria.join(',') || 'none'}\n`,
       );
-    }, delivery?.pushed), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
+    }, delivery?.pushed, sessionId), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
     // Outside any git work tree (e.g. $HOME) with no index, say nothing: "run openlore
     // analyze" on every prompt there invites an agent to index the whole directory.
     // With a build in flight, "run openlore analyze" is the wrong remedy: say what is happening.

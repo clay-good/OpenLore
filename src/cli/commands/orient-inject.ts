@@ -229,14 +229,64 @@ export async function buildInjection(
   prompt: string,
   onGateEvaluation?: (evaluation: RelevanceGateEvaluation) => void,
   pushed?: BriefingPushed[],
+  /** The harness session: a log origin already stated in it is not stated again. */
+  sessionId?: string,
 ): Promise<string> {
   // A propose prompt keeps its normal task orientation; the proposal instruction is appended.
-  const [task, proposal] = await Promise.all([
+  const [taskBlock, proposal] = await Promise.all([
     buildTaskInjection(directory, prompt, onGateEvaluation, pushed),
     buildProposalOnlyInjection(directory, prompt),
   ]);
+  const task = await withLogOrigins(directory, prompt, taskBlock, pushed, sessionId);
   if (!proposal) return task;
   return task ? `${task}\n\n${proposal}` : proposal;
+}
+
+/**
+ * The prompt's log lines, resolved to the code that emits them (change: add-log-anchor-conclusions),
+ * added after the task block inside the same token budget. A prompt with no match gets `block` back
+ * unchanged. Off with injection, for a harness-written prompt, and without an index. Never throws.
+ */
+export async function withLogOrigins(
+  directory: string,
+  prompt: string,
+  block: string,
+  pushed?: BriefingPushed[],
+  sessionId?: string,
+): Promise<string> {
+  try {
+    const task = prompt.trim();
+    if (!task || isHarnessEvent(task)) return block;
+    let cfg: ReturnType<typeof resolveInjectionConfig>;
+    try { cfg = resolveInjectionConfig((await readOpenLoreConfig(directory))?.contextInjection); } catch { cfg = INJECTION_DEFAULTS; }
+    if (cfg.mode === 'off') return block;
+    const { originStatements } = await import('../../core/services/log-origin.js');
+    const statements = await originStatements(directory, task);
+    if (!statements.length) return block;
+    const { findingIdentity, markShown, readSession, wasShown, writeSession } = await import('../../core/services/hook-session.js');
+    const session = readSession(directory, sessionId);
+    const fresh = statements
+      .map(o => ({ o, identity: findingIdentity('log-origin', o.subject, o.proof).identity }))
+      .filter(x => !wasShown(session, x.identity, 'agent'));
+    const { estimateTokens } = await import('../../core/services/llm-service.js');
+    const { frameServedContent } = await import('../../core/services/served-content.js');
+    const assemble = (xs: typeof fresh) => {
+      const origins = frameServedContent(['Log origins [source-derived]:', ...xs.map(x => `  • ${x.o.text}`)].join('\n'), ['source-derived'], 'log origin');
+      return block ? `${block}\n\n${origins}` : origins;
+    };
+    // Whole lines only: the strongest-first order is kept, and a line that does not fit is dropped.
+    let kept = fresh;
+    while (kept.length && estimateTokens(assemble(kept)) > cfg.tokenBudget) kept = kept.slice(0, -1);
+    if (!kept.length) return block;
+    for (const x of kept) {
+      markShown(session, x.identity, { code: 'log-origin', subject: x.o.subject }, 'prompt-submitted', 'agent');
+      pushed?.push({ kind: 'log-origin', files: x.o.files });
+    }
+    if (sessionId) await writeSession(directory, sessionId, session);
+    return assemble(kept);
+  } catch {
+    return block;
+  }
 }
 
 async function buildTaskInjection(
