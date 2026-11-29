@@ -226,6 +226,23 @@ export async function importEdgeDelta(
   }
 
   const aliases = await tsconfigAliases(root);
+  /** Export name → kind of a file, at the base or in the working tree (undefined when unread). */
+  const kindCache = new Map<string, Promise<Map<string, string> | undefined>>();
+  const exportKinds = (rel: string, side: 'base' | 'head') => {
+    const key = `${side}\0${rel}`;
+    let p = kindCache.get(key);
+    if (!p) {
+      p = (async () => {
+        const text = side === 'head'
+          ? await readFileConfined(root, rel, MAX_FILE_BYTES).catch(() => undefined)
+          : (await baseBlobs(root, baseCommit, [rel])).get(rel);
+        if (text === undefined) return undefined;
+        try { return new Map(parser.parseContent(abs(rel), text).exports.map(x => [x.name, x.kind as string])); } catch { return undefined; }
+      })();
+      kindCache.set(key, p);
+    }
+    return p;
+  };
   const abs = (rel: string) => join(canonRoot, rel);
   const relFromAbs = (a: string) => slash(a.startsWith(canonRoot) ? a.slice(canonRoot.length).replace(/^[\\/]/, '') : a);
   const headSet = new Set([...headNodes].map(abs));
@@ -253,6 +270,15 @@ export async function importEdgeDelta(
       const lines = content.split(/\r?\n/);
       const analysis = { ...parsedFile, imports: parsedFile.imports.map(i => (runsAtLoad(rel, i, lines) ? i : { ...i, isTypeOnly: true })) };
       const out = await computeFileImportEdges(abs(rel), analysis, set as Set<string>, canonRoot, undefined, undefined, undefined, isFile);
+      // TypeScript also erases an import whose every name is a type or an interface of the target
+      // (`import { Bar }` of an interface). Read from the target's own content at the same side.
+      if (/\.[cm]?tsx?$/i.test(rel)) {
+        for (const e of out) {
+          if (e.isTypeOnly || !e.importedNames?.length || e.importedNames.some(n => n === '*' || n === 'default')) continue;
+          const kinds = await exportKinds(relFromAbs(e.target), isFile ? 'base' : 'head');
+          if (kinds && e.importedNames.every(n => kinds.get(n) === 'type' || kinds.get(n) === 'interface')) e.isTypeOnly = true;
+        }
+      }
       return out.map(e => ({ to: relFromAbs(e.target), typeOnly: e.isTypeOnly === true }));
     } catch (e) {
       return e instanceof Error ? e.message.split('\n')[0] : String(e);
@@ -512,7 +538,12 @@ const MAX_BASE_REACH = 1500;
  * parsed from their base content (otherwise they already formed a cycle there). A cycle that cannot
  * be decided within the read budget is counted as not assessed, never reported.
  */
-export async function confirmCycles(delta: ImportEdgeDelta, found: { findings: GovernanceFinding[]; omitted: number }): Promise<{ findings: GovernanceFinding[]; omitted: number; unassessed: number }> {
+export async function confirmCycles(
+  delta: ImportEdgeDelta,
+  found: { findings: GovernanceFinding[]; omitted: number },
+  /** Stop reading files at this time (epoch ms); the cycles left are not assessed. */
+  until = Number.POSITIVE_INFINITY,
+): Promise<{ findings: GovernanceFinding[]; omitted: number; unassessed: number }> {
   if (!delta.headImports || !delta.baseImports) return { ...found, unassessed: 0 };
   // Candidates past the candidate cap were never confirmed: they are not assessed, not "more cycles".
   const confirmed: GovernanceFinding[] = [];
@@ -539,7 +570,9 @@ export async function confirmCycles(delta: ImportEdgeDelta, found: { findings: G
     }
     return false;
   };
-  for (const f of found.findings) {
+  for (const [k, f] of found.findings.entries()) {
+    // Past the time given, nothing more is read (a caller that gave up must not keep spawning git).
+    if (Date.now() > until) { unassessed += found.findings.length - k; break; }
     const cycle = (f.discriminator ?? '').split('→');
     let exact = true;
     let decided = true;
@@ -610,16 +643,17 @@ export async function addedSecrets(
       if (prior === null) prior = await priorText(file).catch(() => undefined);
       const fresh = hits.filter(d => !(prior && prior.includes(text.slice(d.index, d.index + d.length))));
       if (prior === undefined && hits.length) unreadPrior++;
-      const kinds = [...new Set(fresh.map(d => d.kind))];
-      if (!kinds.length) continue;
-      const lineHash = createHash('sha256').update(text.trim()).digest('hex').slice(0, 16);
-      for (const kind of kinds) {
+      // One finding per kind on the line, identified by a hash of the credential itself (so an edit
+      // elsewhere on the line, or a move, keeps its identity); the hash is computed in memory only.
+      const byKind = new Map<string, string>();
+      for (const d of fresh) if (!byKind.has(d.kind)) byKind.set(d.kind, createHash('sha256').update(text.slice(d.index, d.index + d.length)).digest('hex').slice(0, 16));
+      for (const [kind, valueHash] of byKind) {
         findings.push({
           code: 'secret-added',
           severity: 'error',
           source: 'diff-structure',
           subject: file,
-          discriminator: `${kind}:${lineHash}`,
+          discriminator: `${kind}:${valueHash}`,
           message: `${file}:${line} adds text that matches the ${kind} credential pattern (the value is not repeated here).`,
           location: { path: file, line },
         });
@@ -630,7 +664,9 @@ export async function addedSecrets(
   if (longLines) boundaries.push(`${longLines} added line(s) over ${MAX_SCANNED_LINE} characters were not scanned for credentials.`);
   if (added.notRead.length) boundaries.push(`The added lines of ${added.notRead.length} changed file(s) were not read (${added.notRead.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${added.notRead.length > 3 ? '; …' : ''}), so they were not scanned for credentials.`);
   if (unreadPrior) boundaries.push(`The base version of ${unreadPrior} file(s) with a credential pattern could not be read, so whether the credential was already there is not known; it is reported.`);
-  const partial = testFiles > 0 || longLines > 0 || added.notRead.length > 0;
+  // Test files are left out by design (their fixtures hold example keys), so skipping them is not a
+  // gap: the check is partial only when a file it scans was not read.
+  const partial = longLines > 0 || added.notRead.length > 0;
   return { findings, boundaries, ...(partial ? { partial: true as const } : {}) };
 }
 

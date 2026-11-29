@@ -122,6 +122,20 @@ describe('addedSecrets (secret-added)', () => {
     expect((await addedSecrets(block, () => false)).findings.map(f => f.discriminator?.split(':')[0])).toEqual(['private-key']);
   });
 
+  it('a credential keeps one identity when other text on its line changes (round 4)', async () => {
+    const at = (text: string) => addedSecrets({ lines: new Map([['src/a.ts', [{ line: 1, text }]]]), notRead: [] }, () => false);
+    const a = (await at(`const token = '${key}';`)).findings[0].discriminator;
+    const b = (await at(`export const apiToken = '${key}'; // moved`)).findings[0].discriminator;
+    expect(a).toBe(b);
+    expect(a).not.toContain(key.slice(4, 12));
+  });
+
+  it('skipping test files by design does not make the check partial (round 4)', async () => {
+    const r = await addedSecrets({ lines: new Map([['src/a.test.ts', [{ line: 1, text: 'x' }]]]), notRead: [] }, f => f.endsWith('.test.ts'));
+    expect(r.partial).toBeUndefined();
+    expect(r.boundaries).toEqual(['Added lines in 1 test file(s) were not scanned for credentials.']);
+  });
+
   it('documented examples and date slugs are not keys (round 2)', async () => {
     for (const text of ['AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE', "const rollout = 'sk-2024-11-28-migration-v2-rollout';"]) {
       expect((await addedSecrets({ lines: new Map([['README.md', [{ line: 1, text }]]]), notRead: [] }, () => false)).findings, text).toEqual([]);
@@ -136,7 +150,6 @@ describe('addedSecrets (secret-added)', () => {
     const r = await addedSecrets({ lines: added, notRead: [] }, f => f.endsWith('.test.ts'));
     expect(r.findings.map(f => [f.code, f.subject, f.discriminator?.split(':')[0], f.location])).toEqual([['secret-added', 'src/k.ts', 'api-key', { path: 'src/k.ts', line: 2 }]]);
     expect(r.findings[0].message).toBe('src/k.ts:2 adds text that matches the api-key credential pattern (the value is not repeated here).');
-    expect(r.partial).toBe(true);
     expect(JSON.stringify(r)).not.toContain(key);
     expect(r.boundaries).toEqual(['Added lines in 1 test file(s) were not scanned for credentials.']);
   });

@@ -120,9 +120,10 @@ export function parsePyprojectManifest(raw: string): ExternalPackage[] {
       ? pep621Block[1].match(/^dependencies\s*=\s*\[([^\]]*)\]/m)
       : raw.match(/^dependencies\s*=\s*\[([^\]]*)\]/m);
     if (depsMatch) {
-      for (const line of depsMatch[1].split('\n')) {
-        const m = line.match(/["']([a-zA-Z0-9_.-]+)([^"']*)?["']/);
-        if (m) out.push({ name: m[1], version: m[2]?.trim() ?? '*', ecosystem: 'pypi', isDev: false });
+      // Every requirement string, also when several share a line (`["requests>=2.31", "boto3"]`, the
+      // common one-line form): one per line missed all but the first.
+      for (const m of depsMatch[1].matchAll(/["']([a-zA-Z0-9_.-]+)([^"']*)?["']/g)) {
+        out.push({ name: m[1], version: m[2]?.trim() ?? '*', ecosystem: 'pypi', isDev: false });
       }
     }
 

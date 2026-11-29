@@ -391,6 +391,34 @@ describe('before-stop', () => {
     expect(Object.values(readSession(root, 's1').findings).filter(f => f.code.startsWith('generated'))).toHaveLength(1);
   });
 
+  it('a cited line that holds a credential is never printed as proof (round 4)', async () => {
+    const key = ['gh', 'p_', 'aB3dEf9hIjKl2nOpQr7tUvWxYz0123456789'].join('');
+    const root = repo();
+    write(root, 'src/client.ts', `const k = "${key}"; fetch("/orders", { method: "POST", body: JSON.stringify({ k }) });\n`);
+    verify.result = { items: [
+      { subject: 'src/client.ts:1 calls POST /orders without required body property customerId (api/openapi.yaml:6).', check: 'contract_payload', severity: 'warning', nextAction: 'n',
+        finding: { code: 'contract-payload-missing-required', subject: 'src/client.ts:1', discriminator: 'POST /orders', location: { path: 'src/client.ts', line: 1 } } },
+      { subject: "src/client.ts imports './x', which is missing", check: 'phantom_references', severity: 'error', nextAction: 'n',
+        finding: { code: 'unresolved-internal-import', subject: './x', discriminator: 'src/client.ts:1', location: { path: 'src/client.ts', line: 1 } } },
+    ], findings: [] };
+    const out = (await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }))).stdout;
+    expect(out).toContain('customerId');
+    expect(out).not.toContain(key);
+    expect(out).not.toContain(key.slice(4, 20));
+  });
+
+  it('a check that did not fully run is said once in the user line; an export with in-repo consumers is a fix (round 4)', async () => {
+    const root = repo();
+    verify.result = { items: [{ subject: 'exported add (src/math.ts) removed: breaks export-removed', check: 'public_surface', severity: 'error', nextAction: 'Used in this repository by src/app.ts.',
+      finding: { code: 'export-removed', subject: 'src/math.ts::add', discriminator: 'export-removed', location: { path: 'src/math.ts' } }, consumers: ['src/app.ts'] }], findings: [], checksIncomplete: ['import_cycles', 'public_surface'] };
+    const first = await stopOut(root);
+    expect(first.block).toMatch(/exported add .*action: fix/);
+    expect(first.user).toContain('Not fully assessed at this stop (failed, out of time, capped, or a file skipped), so their silence is not a clean result: import_cycles, public_surface.');
+    expect(first.block).not.toContain('Not fully assessed');
+    // The same set is not said again.
+    expect(await stopOut(root)).toEqual({});
+  });
+
   it('with no session id, nothing is handed back (nothing could remember it), and the user line stays (round 2)', async () => {
     const root = repo();
     verify.result = { items: [phantom], findings: [] };

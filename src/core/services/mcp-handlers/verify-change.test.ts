@@ -374,7 +374,7 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
   });
 
   it('below a monorepo root, the repository path of the surface and the root path of structural_diff are one export', () => {
-    const mono = { ...surface, findings: [{ ...surface.findings[0], subject: 'packages/app/src/pricing.ts::price' }], changes: [{ ...surface.changes[0], file: 'packages/app/src/pricing.ts' }] };
+    const mono = { ...surface, rootPrefix: 'packages/app/', findings: [{ ...surface.findings[0], subject: 'packages/app/src/pricing.ts::price' }], changes: [{ ...surface.changes[0], file: 'packages/app/src/pricing.ts' }] };
     const r = projectVerifyReceipt(briefing({}), { signatureChanged: [{ name: 'price', file: 'src/pricing.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: mono }) as unknown as R;
     expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
   });
@@ -490,5 +490,37 @@ describe('projectVerifyReceipt — capped checks are incomplete (review round 3)
       { cycles: { findings: [], omitted: 0, boundaries: [], partial: true } }) as unknown as { checksIncomplete: string[]; summary: Record<string, unknown> };
     expect(r.checksIncomplete).toEqual(expect.arrayContaining(['phantom_references', 'generated_file_guard', 'import_cycles']));
     expect(r.summary.cyclesIntroduced).toBeNull();
+  });
+});
+
+describe('projectVerifyReceipt — review round 4', () => {
+  const surface = (file: string, extra: Record<string, unknown> = {}) => ({
+    findings: [{ code: 'export-removed', severity: 'error' as const, source: 'public-surface', subject: `${file}::parse`, message: 'm', location: { path: file } }],
+    changes: [{ name: 'parse', file, changeKind: 'removed', class: 'breaking', consumers: [{ file: 'src/u.ts' }], ...extra }],
+    boundaries: [],
+  });
+  type R = { items: Array<{ check: string; subject: string; nextAction: string }>; summary: Record<string, unknown>; findings?: Array<{ code: string }> };
+
+  it('a removal in another file of the same name is not dropped as the export\'s duplicate', () => {
+    const r = projectVerifyReceipt(briefing({}), { removed: [{ name: 'parse', file: 'index.ts' }, { name: 'parse', file: 'pkg/index.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: surface('pkg/index.ts') }) as unknown as R;
+    expect(r.items.map(i => `${i.check} ${i.subject}`)).toEqual(['public_surface exported parse (pkg/index.ts) removed: breaks export-removed', 'structural_diff removed parse (index.ts)']);
+  });
+
+  it('structural counts are null when structural_diff did not run', () => {
+    const r = projectVerifyReceipt(briefing({}), { error: 'out of time' }) as unknown as R;
+    expect([r.summary.removedFunctions, r.summary.signatureChanges, r.summary.deprecatedCallsAdded]).toEqual([null, null, null]);
+  });
+
+  it('consumers past the census cap are counted, not dropped', () => {
+    const r = projectVerifyReceipt(briefing({}), {}, undefined, undefined, undefined, undefined, { publicSurface: surface('src/p.ts', { consumersTruncated: 5 }) }) as unknown as R;
+    expect(r.items[0].nextAction).toBe('Used in this repository by src/u.ts, and by 5 more consumer(s) past the census cap; consumers outside it are not assessed.');
+  });
+
+  it('a symbol whose test the diff disabled gets no "no asserting test" finding', () => {
+    const b = briefing({ changed: { files: 1, symbols: 1, symbolNames: ['total'], testEvidence: [{ symbol: 'total', file: 'src/tax.py', strongestEvidence: 'exercises', allRecognized: true }] } });
+    const sd = { checkWeakening: { findings: [{ code: 'test-disabled', severity: 'error' as const, source: 'check-weakening', subject: 'tests/t.py::test_total', message: 'skip added', enforcementClass: 'advisory' as const, reachesChanged: ['total'] }] } };
+    const r = projectVerifyReceipt(b, sd) as unknown as R & { checksIncomplete: string[] };
+    expect(r.findings?.map(f => f.code)).toEqual(['test-disabled']);
+    expect(r.checksIncomplete).toContain('test_evidence');
   });
 });

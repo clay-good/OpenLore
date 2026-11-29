@@ -692,3 +692,14 @@ describe('lastStop (review round 2)', () => {
     expect(readSession(root, 's1').keys.has('k')).toBe(true);
   });
 });
+
+describe('settling per file (review round 4)', () => {
+  it('a handed-back finding in a file the check could not read this time stays open', () => {
+    const r = rec([]);
+    const id = findingIdentity('test-disabled', 'spec/a_spec.rb::x').identity;
+    markHandedBack(r, id, { code: 'test-disabled', subject: 'spec/a_spec.rb::x', check: 'weakening', file: 'spec/a_spec.rb' });
+    expect(markSettledAtStop(r, new Set(['weakening']), new Set(), new Set(), new Set(['spec/a_spec.rb']))).toBe(0);
+    expect(r.findings[id].state).toBe('open');
+    expect(markSettledAtStop(r, new Set(['weakening']), new Set())).toBe(1);
+  });
+});

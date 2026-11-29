@@ -451,16 +451,21 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   `session_id`; without one, nothing is deduplicated), and is printed with its id, such as
   `[f:1a2b3c4d]`. Its identity is its code, its subject, and its proof: the text of the line it
   cites, without the line number, so lines added above it do not repeat it, while a change to that
-  line does. Apart from what it hands back, the `before-stop` receipt is yours, so it lists each
-  finding once more, for you. A fact cut by the size budget is stated on a later call. The prompt-submitted
+  line does. What `before-stop` does not hand back is yours: it lists each such finding once more,
+  for you. A handed-back finding reaches you in the block reason Claude Code shows, once; later
+  stops do not repeat it while it stays open (`openlore status` counts it). A fact cut by the size
+  budget is stated on a later call. A check that did not fully run is named once in your line
+  ("Not fully assessed at this stop: …"). The prompt-submitted
   moment states its no-index line and its build note once per session too.
 - **Found from a subdirectory.** The hook uses the nearest directory at or above the session's
   working directory whose `.openlore/` holds a `config.json` or an `analysis/`. The walk stops at
   the repository's top (`.git`) and at the home directory. The status line and the Pi extension
   use the same rule, so they report the project the hooks serve.
 - **Bounded.** Each receipt has a size budget (the most severe facts first, the rest counted) and a
-  time limit, timed from when the command has loaded: 3 s for the prompt moment, then 3 s, 6 s,
-  20 s, 30 s, 5 s, and 10 s for the moments in the table above; past it the hook prints nothing.
+  time limit, timed from when the command has loaded: 3 s for the prompt moment, 3 s for
+  `after-read` and `before-edit`, 6 s for `after-tools`, 20 s for `before-stop`, 30 s for
+  `after-compact`, 5 s for `before-subagent`, and 10 s for `subagent-start`; past it the hook prints
+  nothing.
   The limits come from measurement (`npm run bench:hooks`); `npm run test:budgets` fails when a
   moment's measured p95 passes its budget.
 - **Upgrade, move, and uninstall.** Each hook command checks that its runtime exists first:

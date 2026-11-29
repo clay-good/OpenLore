@@ -38,6 +38,10 @@ describe('pyproject.toml', () => {
     expect(names(parsePyprojectManifest(manifest))).toEqual(['click', 'httpx', 'pytest', 'requests', 'ruff']);
   });
 
+  it('reads every PEP 621 dependency when several share one line', () => {
+    expect(names(parsePyprojectManifest('[project]\nname = "x"\ndependencies = ["requests>=2.31", "boto3>=1.34"]\n\n[tool.x]\n'))).toEqual(['boto3', 'requests']);
+  });
+
   it('does not read an include-group reference or the python constraint as a package', () => {
     const declared = names(parsePyprojectManifest(manifest));
     expect(declared).not.toContain('lint');

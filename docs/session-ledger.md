@@ -87,7 +87,7 @@ What happened to a finding the hooks showed, as `openlore status` counts it:
 |-------|------|
 | `fixed` | after an agent edit to its file, the same check ran to completion on that file and did not report it; or, for a finding handed back at stop, a later stop's receipt ran its check fully (not failed, timed out, capped, or with a file skipped: `checksIncomplete`), was not cut by its item cap, and did not report it |
 | `decided` | a decision that is not rejected cites its id (`f:1a2b3c4d`) in its title, rationale, or consequences; joined when `openlore status` runs |
-| `open` | the session's stop receipt still reported it |
+| `open` | the session's stop receipt still reported it (a handed-back finding is reported to you once, in the block reason) |
 | `not assessed` | none of the above: the check did not run again |
 
 A finding the before-stop hook handed back to the agent records when (`handedBackAt`).

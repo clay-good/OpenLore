@@ -563,6 +563,8 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
   {path:'checksIncomplete',fires:nonEmptyArray,detail:(v) => `These checks did not fully assess the diff, so a missing item from them is not a clean result: ${(v as string[]).join(', ')}.`},
   // blast_radius names the parts it did not fully assess (the env-var check, test evidence past its cap).
   {path:'incomplete',fires:v => !!v && typeof v === 'object' && Object.keys(v as object).length > 0,detail:() => 'Part of the briefing was not fully assessed; read `incomplete`.'},
+  // verify_change: changed files a check could not read, listed per file.
+  {path:'notAssessedFiles',fires:nonEmptyArray,detail:(v) => `${(v as string[]).length} changed file(s) were not assessed by a check: ${(v as string[]).slice(0, 5).join(', ')}.`},
   // structural_diff's check weakening names what it did not fully assess (a cap, a git failure).
   {path:'checkWeakening.incomplete',fires:nonEmptyArray,detail:(v) => `Check weakening was not fully assessed (${(v as string[]).join(', ')}).`},
   {path:'outcome',fires:v => typeof v === 'string' && ['blocked','stale-plan','needs-input','failed','partially-verified','applied-pending-verification'].includes(v),detail:() => 'An operation is incomplete or unverified; read its phase receipt.'},

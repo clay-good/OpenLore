@@ -127,7 +127,7 @@ describe('verify_change folds in every diff check (add-verification-feedback-loo
     expect(item!.severity).toBe('error');
     expect(item!.subject).toMatch(/exported price \(src\/pricing\.ts\) signature: breaks .*param-type-narrowed/);
     // The calling function and its line, from the index (src/shop.ts is not in the diff).
-    expect(item!.nextAction).toBe('Used in this repository by src/shop.ts:3 (total); consumers outside it are not assessed.');
+    expect(item!.nextAction).toBe('Used in this repository by src/shop.ts (total, which starts at line 3); consumers outside it are not assessed.');
     expect(item!.consumers).toEqual(['src/shop.ts']);
     // One line for the export: structural_diff's re-signed line for it is not repeated.
     expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
@@ -350,7 +350,7 @@ describe('exact and new, under review round 3', () => {
     try {
       write(root, 'src/a.ts', 'export const keep = 2;\n');
       const r = await handleVerifyChange({ directory: root }) as unknown as Receipt;
-      expect(surfaceLine(r, 'gone')?.nextAction).toBe('Used in this repository by src/user.ts:3 (user); consumers outside it are not assessed.');
+      expect(surfaceLine(r, 'gone')?.nextAction).toBe('Used in this repository by src/user.ts (user, which starts at line 3); consumers outside it are not assessed.');
     } finally { removeFixture(top); }
   }, 240_000);
 
@@ -404,6 +404,23 @@ describe('exact and new, under review round 3', () => {
       write(top, 'src/q.ts', "import { p } from './p.js';\n\nexport const q = p ? 1 : 0;\n");
       const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
       expect(cycles(r)).toEqual(['src/p.ts → src/q.ts → src/p.ts']);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('an import TypeScript erases (only interfaces or types) closes no cycle; CommonJS exports are not assessed (round 4)', async () => {
+    const { top } = await analyzed({
+      'package.json': PKG,
+      'src/a.ts': 'export const a = (): number => 1;\n',
+      'src/b.ts': "import { a } from './a.js';\n\nexport interface Bar { n: number }\nexport const b = a;\n",
+      'lib/users.js': 'function findUser() { return 1; }\nmodule.exports = { findUser };\n',
+    });
+    try {
+      write(top, 'src/a.ts', "import { Bar } from './b.js';\n\nexport const a = (): number => { const x: Bar = { n: 1 }; return x.n; };\n");
+      write(top, 'lib/users.js', 'function getUser() { return 1; }\nmodule.exports = { getUser };\n');
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual([]);
+      expect(r.checksIncomplete).toContain('public_surface');
+      expect(r.summary.exportsBreaking).toBeNull();
     } finally { removeFixture(top); }
   }, 240_000);
 

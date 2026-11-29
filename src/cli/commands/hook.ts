@@ -34,6 +34,7 @@
 import { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { sanitizeForTerminal, screenJsonText } from '../../utils/misc.js';
+import { redactSecretString } from '../../core/services/secret-redaction.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readStdin, takePreReadStdin } from '../../utils/stdin.js';
@@ -109,7 +110,7 @@ function proofLabel(item: HookItem): string | undefined {
   const p = item.proof;
   if (!p?.path) return undefined;
   const line = p.lineText?.trim();
-  return line && !item.text.includes(line) ? `proof: ${p.path}: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}` : `proof: ${p.path}`;
+  return line && !item.text.includes(line) ? `proof: ${p.path}: ${redactSecretString(line.length > 80 ? `${line.slice(0, 79)}…` : line)}` : `proof: ${p.path}`;
 }
 
 export interface HookPayload {
@@ -305,7 +306,14 @@ async function citedLine(root: string, prefix: string, repoFile: string, line: n
   try {
     const { readFileConfined } = await import('../../utils/path-confinement.js');
     const text = await readFileConfined(root, rootFile, MAX_PENDING_BYTES);
-    return text.split(/\r?\n/)[line - 1];
+    const cited = text.split(/\r?\n/)[line - 1];
+    // A line that holds a credential is never a proof: it would print the value. The finding keeps
+    // its source's discriminator instead.
+    if (cited !== undefined) {
+      const { detectSelfIdentifyingSecrets, redactSecretString } = await import('../../core/services/secret-redaction.js');
+      if (detectSelfIdentifyingSecrets(cited).length || redactSecretString(cited) !== cited) return undefined;
+    }
+    return cited;
   } catch {
     return undefined;
   }
@@ -445,7 +453,8 @@ async function afterTools(root: string, files: string[], baseline: string | unde
   const changed = repoFiles.map(path => ({ path, status: 'modified' as const, additions: 0, deletions: 0, ...classifyFile(path) }));
   const { checkPhantomReferences } = await import('../../core/services/phantom-references.js');
   const phantom = await checkPhantomReferences(root, baseline, changed).catch(() => undefined);
-  if (phantom) ran.add('phantom');
+  // A run that skipped part of the files (a cap, path aliases) proves nothing about them.
+  if (phantom && !phantom.incomplete?.length) ran.add('phantom');
   const rel = (p?: string) => (p && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   for (const f of phantom?.findings ?? []) {
     // Identity: the cited line's text, not its number (the source's discriminator carries the number).
@@ -463,7 +472,7 @@ async function afterTools(root: string, files: string[], baseline: string | unde
   // differ on Windows: forward slashes, a long name for an 8.3 one).
   const top = resolve(root, ...prefix.split('/').filter(Boolean).map(() => '..'));
   const weak = top ? await checkWeakening({ root: top, baseRef: baseline, files: repoFiles }).catch(() => undefined) : undefined;
-  if (weak) ran.add('weakening');
+  if (weak && !weak.incomplete?.length) ran.add('weakening');
   // Check-weakening discriminators are text-based (the added ignore line, the step), not line numbers.
   for (const f of weak?.findings ?? []) {
     const file = rel(f.location?.path);
@@ -610,14 +619,14 @@ const RAISE_CODES = new Set(['contract-breaking', 'secret-added']);
  */
 const SAME_FINDING: Record<string, string> = { phantom_references: 'phantom', check_weakening: 'weakening', test_evidence: 'test-evidence', generated_file_guard: 'generated' };
 /** The checks whose finding line is a line the diff added (so the working tree holds it). */
-const CITES_ADDED_LINE = new Set(['phantom_references', 'contract_payload']);
+const CITES_ADDED_LINE = new Set(['phantom_references']);
 const PUSHED_KIND: Record<string, PushedKind> = {
   phantom_references: 'phantom-reference', check_weakening: 'check-weakening', test_evidence: 'test-evidence',
   public_surface: 'public-surface', service_contract: 'service-contract',
 };
 
 /** A stop's items, the policy block when there is one, and the checks that ran to completion. */
-interface StopResult { items: HookItem[]; block?: string; settled?: Set<string>; off?: Set<string> }
+interface StopResult { items: HookItem[]; block?: string; settled?: Set<string>; off?: Set<string>; unread?: Set<string> }
 
 /** Time kept back from the before-stop limit for the record, the render, and the write. */
 const STOP_MARGIN_MS = 4_000;
@@ -636,6 +645,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     gated?: boolean;
     checksIncomplete?: string[];
     codesOff?: string[];
+    notAssessedFiles?: string[];
     truncated?: { omitted: number };
   };
   const certified = (await certificates).flat();
@@ -667,6 +677,14 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
       // cites a BASE line, which the working tree does not hold, and a credential's line is never
       // read back (its discriminator holds a hash of the line).
       const lineText = f.location?.line && CITES_ADDED_LINE.has(i.check) ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
+      // A request body is identified by what it lacks for which operation (an edit of the call line
+      // that leaves it lacking is the same finding), not by the line's text.
+      if (i.check === 'contract_payload') {
+        Object.assign(item, { code: f.code, subject: f.location?.path ?? f.subject, check: i.check, file: rel(f.location?.path), handBack: true as const,
+          proof: { path: f.location?.path, discriminator: `${f.discriminator ?? ''}|${i.subject.replace(/^\S+:\d+ /, '').replace(/:\d+\)/g, ')')}` } });
+        items.push(item);
+        continue;
+      }
       const file = rel(f.location?.path);
       // An unproven export is not a break, so it stays the user's line.
       if (f.code !== 'signature-unprovable') item.handBack = true;
@@ -680,6 +698,8 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
         code: sameCode, subject: lineText !== undefined && f.subject === `${f.location!.path}:${f.location!.line}` ? f.location!.path : f.subject, check, file,
         ...(kind && named.length ? { pushed: { kind, files: named, ...(i.check === 'public_surface' && file ? { symbols: [{ name: f.subject.slice(f.subject.lastIndexOf('::') + 2), file }] } : {}) } } : {}),
         ...(RAISE_CODES.has(f.code) ? { action: 'raise' as const } : {}),
+        // An export this repository's own code still uses breaks in the agent's diff: a fix.
+        ...(i.check === 'public_surface' && (i.consumers?.length ?? 0) > 0 ? { action: 'fix' as const } : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
           : i.check === 'generated_file_guard' ? { path: f.subject, discriminator: f.discriminator }
@@ -697,17 +717,28 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
       .filter(c => !(r.checksIncomplete ?? []).includes(c)).map(c => SAME_FINDING[c] ?? c),
   );
   const off = new Set(r.codesOff ?? []);
+  const unread = new Set((r.notAssessedFiles ?? []).map(p => rel(p) ?? p));
+  // What did not fully run is said, once per set in a session: a check cut by the time limit or a
+  // cap reads as silence otherwise. A disclosure: no action, never handed back.
+  const incompleteChecks = [...new Set(r.checksIncomplete ?? [])].sort();
+  if (incompleteChecks.length) {
+    items.push({
+      key: `incomplete:${incompleteChecks.join(',')}`, code: 'notice', subject: `incomplete:${incompleteChecks.join(',')}`, severity: 'info',
+      proof: { discriminator: incompleteChecks.join(',') },
+      text: `Not fully assessed at this stop (failed, out of time, capped, or a file skipped), so their silence is not a clean result: ${incompleteChecks.join(', ')}.`,
+    });
+  }
   const blocking = (r.findings ?? []).filter(f => f.enforcementClass === 'blocking');
-  if (!r.gated || !blocking.length) return { items, settled, off };
+  if (!r.gated || !blocking.length) return { items, settled, off, unread };
   const reason = [
     `[openlore before-stop] ${blocking.length} finding(s) are blocking under this repository's enforcement.policy:`,
     ...blocking.map(f => `- ${f.code}: ${f.message}${f.remediation ? ` (next action: ${f.remediation})` : ''}`),
   ].join('\n');
-  return { items, block: reason, settled, off };
+  return { items, block: reason, settled, off, unread };
 }
 
 /** How a hand-back is read: what each action means, and that it holds the stop once. */
-export const HAND_BACK_NOTE = 'These findings are new since the last stop. action fix: the repair is in this diff. action decide: a trade-off; a decision that cites the [f:id] records it (`openlore decisions record`). action raise: only a human can accept it, so it belongs in the final message or the pull-request body. This holds the stop once; it is not enforcement.';
+export const HAND_BACK_NOTE = 'These findings were not handed back before in this session. action fix: the repair is in this diff. action decide: a trade-off; a decision that cites the [f:id] records it (`openlore decisions record`). action raise: only a human can accept it, so it belongs in the final message or the pull-request body. This holds the stop once; it is not enforcement.';
 
 /**
  * The items a stop hands back to the agent (design.md): an exact, registered finding (or a
@@ -1096,7 +1127,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     if ('ran' in done) for (const check of done.ran) markFixed(session, check, files, reported);
     if (moment === 'before-stop') {
       // A finding handed back at an earlier stop that a completed check no longer reports is fixed.
-      if ('settled' in done && done.settled) markSettledAtStop(session, done.settled, reported, 'off' in done ? done.off : undefined);
+      if ('settled' in done && done.settled) markSettledAtStop(session, done.settled, reported, 'off' in done ? done.off : undefined, 'unread' in done ? done.unread : undefined);
       markOpen(session, reported);
       // The hand-back (design.md): open findings new since the last stop go to the agent once, as
       // the reason of a block; a policy block joins it. The stop it holds returns at once (above).
