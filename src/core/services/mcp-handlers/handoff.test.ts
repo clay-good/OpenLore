@@ -146,6 +146,20 @@ describe('get_handoff_briefing', () => {
     expect(readdirSync(join(root, '.openlore', 'memory'))).toEqual(['notes.json']);
   });
 
+  it('"index behind" only when the index is stale; otherwise the parts not assessed are named (trust bar)', async () => {
+    const root = repo({ 'src/config.ts': 'export const a = 1;\n' });
+    write(root, 'src/config.ts', 'export const a = 2;\n');
+    const run = async (cb: Record<string, unknown>) => {
+      blast.result = briefing({ confidenceBoundary: cb });
+      return ((await handleGetHandoffBriefing({ directory: root })) as { boundaries: string[] }).boundaries.join(' ');
+    };
+    const fresh = await run({ complete: false, incompleteBecause: [{ channel: 'knownUnknowable', detail: 'a dynamic-dispatch site in src/config.ts' }] });
+    expect(fresh).not.toContain('behind the working tree');
+    expect(fresh).toContain('not fully assessed: a dynamic-dispatch site in src/config.ts');
+    expect(await run({ complete: true })).not.toContain('lower bound');
+    expect(await run({ complete: false, staleness: { stale: true } })).toContain('The index is behind the working tree');
+  });
+
   it('memory text pushed into context is screened', async () => {
     const root = repo({ 'src/config.ts': 'export function alpha() { return 1; }\n' });
     blast.result = briefing({ changed: { files: 1, symbols: 1, symbolNames: ['alpha'] } });

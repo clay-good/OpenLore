@@ -620,19 +620,35 @@ export async function generateCodebaseDigest(
 
     // ── MCP workflow ─────────────────────────────────────────────────────────────────────────────
     const bodyEnd = lines.length;
+    // Only tools the wired MCP surface exposes are named (trust bar): a step that names a tool the
+    // agent cannot call sends it looking for one. `null` is the full surface.
+    let wired: ReadonlySet<string> | null = null;
+    try {
+      const { presetToolNames, resolveWiredPreset } = await import('../services/wired-preset.js');
+      wired = await presetToolNames((await resolveWiredPreset(rootPath)).preset);
+    } catch { /* unreadable wiring: the default surface's answer is unknown, so name everything */ }
+    const has = (t: string) => wired === null || wired.has(t);
+    const tools = (ts: string[]) => ts.filter(has).map(t => `\`${t === 'get_spec' ? 'get_spec <domain>' : t}\``).join(' · ');
     lines.push('## openlore MCP workflow');
     lines.push('');
     lines.push('**Follow this sequence for every task:**');
     lines.push('');
-    lines.push('1. **`orient "<task description>"`** — always start here. Returns relevant functions, files, spec domains, call paths, and insertion points in one call.');
-    lines.push('2. **If the task involves data models, APIs, or config** — call the relevant inventory tool:');
-    lines.push('   `get_schema_inventory` · `get_route_inventory` · `get_env_vars` · `get_ui_component_inventory` · `get_middleware_inventory`');
-    lines.push('3. **If debugging a call flow** ("how does X reach Y?") — `trace_execution_path`');
-    lines.push('4. **Before modifying a function** — `get_subgraph` to understand blast radius');
-    lines.push('5. **Before opening a PR** — `check_spec_drift`');
+    const steps: string[] = [];
+    steps.push(has('orient')
+      ? '**`orient "<task description>"`** — always start here. Returns relevant functions, files, spec domains, call paths, and insertion points in one call.'
+      : '**`openlore orient "<task description>"`** (CLI) — always start here. Returns relevant functions, files, spec domains, call paths, and insertion points in one call.');
+    const inventories = tools(['get_schema_inventory', 'get_route_inventory', 'get_env_vars', 'get_ui_component_inventory', 'get_middleware_inventory']);
+    if (inventories) steps.push(`**If the task involves data models, APIs, or config** — call the relevant inventory tool:\n   ${inventories}`);
+    if (has('trace_execution_path')) steps.push('**If debugging a call flow** ("how does X reach Y?") — `trace_execution_path`');
+    if (has('get_subgraph')) steps.push('**Before modifying a function** — `get_subgraph` to understand blast radius');
+    if (has('check_spec_drift')) steps.push('**Before opening a PR** — `check_spec_drift`');
+    steps.forEach((step, i) => lines.push(`${i + 1}. ${step}`));
     lines.push('');
-    lines.push("**On-demand** (when orient's results aren't enough):");
-    lines.push('`search_code` · `suggest_insertion_points` · `get_spec <domain>` · `search_specs` · `analyze_impact` · `get_function_body` · `get_function_skeleton`');
+    const onDemand = tools(['search_code', 'suggest_insertion_points', 'get_spec', 'search_specs', 'analyze_impact', 'get_function_body', 'get_function_skeleton']);
+    if (onDemand) {
+      lines.push("**On-demand** (when orient's results aren't enough):");
+      lines.push(onDemand);
+    }
 
     const digest = [
       ...lines.slice(0, bodyStart),

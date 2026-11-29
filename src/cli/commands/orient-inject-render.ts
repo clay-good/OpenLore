@@ -167,6 +167,11 @@ export function keepExactAnchors(result: LeanOrientResult, anchors: readonly str
   ])];
   if (!fns.length && !files.length) return undefined;
   const keptNames = new Set(fns.map(f => f.name));
+  const linkedDomains = new Set(fns.flatMap(f => (f.linkedSpecs ?? []).map(l => l?.domain)).filter((d): d is string => typeof d === 'string'));
+  const keptSpecs = (result.specDomains ?? []).filter(sd => {
+    const domain = typeof sd === 'string' ? sd : sd?.domain;
+    return typeof domain === 'string' && linkedDomains.has(domain);
+  });
   const stale = (result.indexStaleness?.staleFiles ?? []).filter(f => files.includes(f));
   return {
     task: anchors.filter(a => fns.some(f => f.name === a || f.name?.split('.').pop() === a) || files.some(f => fileHit(f) && paths.includes(a))).join(', '),
@@ -175,6 +180,9 @@ export function keepExactAnchors(result: LeanOrientResult, anchors: readonly str
     relevantFunctions: fns,
     relevantFiles: files,
     callPaths: (result.callPaths ?? []).filter(p => keptNames.has(p.function)),
+    // A spec domain an `Implementation` anchor links to a kept function is about that code: keep it
+    // (trust bar). One linked only to dropped functions is not.
+    ...(keptSpecs.length ? { specDomains: keptSpecs } : {}),
     ...(typeof result.parseHealth === 'string' && files.some(f => result.parseHealth!.includes(f)) ? { parseHealth: result.parseHealth } : {}),
     ...(stale.length && result.indexStaleness ? { indexStaleness: { ...result.indexStaleness, staleFiles: stale } } : {}),
     ...(result.injectedMemories ? { injectedMemories: result.injectedMemories } : {}),
@@ -313,17 +321,23 @@ interface OrientFn {
   fanOut?: number;
   isHub?: boolean;
   provenance?: ServedContentProvenance;
+  /** The spec requirements whose `Implementation` anchor links this function's file. */
+  linkedSpecs?: Array<{ domain?: string }>;
 }
 
 interface CallNeighbour {
   name?: string;
   filePath?: string;
+  className?: string;
 }
 
 interface OrientCallPath {
   function?: string;
   callers?: CallNeighbour[];
   callees?: CallNeighbour[];
+  /** Distinct callers and callees in all; the lists are capped. */
+  callerCount?: number;
+  calleeCount?: number;
 }
 
 /** Compact house-style summary for the touched region (change: add-codebase-style-fingerprint). */
@@ -637,15 +651,25 @@ export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInje
     optional.push(`House style (${lang}, ${scope}): ${idioms.join(', ')}`);
   }
 
-  const names = (ns: CallNeighbour[] | undefined): string =>
-    [...new Set((ns ?? []).map(n => n?.name).filter((x): x is string => typeof x === 'string' && x.length > 0))]
-      .slice(0, 3)
-      .join(', ');
+  // At most three names, qualified by class for a method, and how many more there are: three of
+  // five callers shown as the whole list reads as "nothing else calls it".
+  const names = (ns: CallNeighbour[] | undefined, total: number | undefined): string => {
+    const listed = (ns ?? []).filter(n => typeof n?.name === 'string' && n.name.length > 0);
+    const label = (n: CallNeighbour) => (n.className && !n.name!.startsWith(`${n.className}.`) ? `${n.className}.${n.name}` : n.name!);
+    const shown = [...new Set(listed.map(label))].slice(0, 3);
+    if (!shown.length) return '';
+    const represented = listed.filter(n => shown.includes(label(n))).length;
+    // Without a total (an older index), a full list of five may hide more: say "or more".
+    const all = typeof total === 'number' && total >= listed.length ? total : listed.length;
+    const more = all - represented;
+    const open = typeof total !== 'number' && listed.length >= 5;
+    return `${shown.join(', ')}${more > 0 ? ` +${more}${open ? ' or more' : ' more'}` : open ? ' (maybe more)' : ''}`;
+  };
   const paths = take(result.callPaths, 5).filter(p => p.function);
   const pathLines: string[] = [];
   for (const p of paths) {
-    const callers = names(p.callers);
-    const callees = names(p.callees);
+    const callers = names(p.callers, p.callerCount);
+    const callees = names(p.callees, p.calleeCount);
     const parts: string[] = [];
     if (callers) parts.push(`← ${callers}`);
     if (callees) parts.push(`→ ${callees}`);

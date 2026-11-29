@@ -268,7 +268,14 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
     if (!br.driftAssessment.complete) {
       boundaries.push(`Spec, memory, and decision drift was not fully assessed${br.driftAssessment.unavailable ? ` (${br.driftAssessment.unavailable})` : ''}: an empty list here is not "no drift".`);
     }
-    if (br.confidenceBoundary) boundaries.push('The index is behind the working tree; touched symbols and tests are a lower bound until re-analyze.');
+    // "Behind" only when the index is stale: a boundary present for any other reason (a capped
+    // part, a dynamic-dispatch crossing) right after a fresh analyze is named as what it is.
+    const cb = br.confidenceBoundary;
+    if (cb?.staleness) boundaries.push('The index is behind the working tree; touched symbols and tests are a lower bound until re-analyze.');
+    else if (cb && !cb.complete && cb.incompleteBecause?.length) {
+      const parts = [...new Set(cb.incompleteBecause.map(r => r.detail))].slice(0, 3);
+      boundaries.push(`Touched symbols and tests are a lower bound; not fully assessed: ${parts.join('; ')}.`);
+    }
   }
 
   // ── Edited this session, no longer in the working tree (committed, or reverted) ──

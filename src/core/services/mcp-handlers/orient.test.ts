@@ -592,6 +592,21 @@ describe('handleOrient', () => {
     expect(result.suggestedTools).not.toEqual(expect.arrayContaining(['record_decision', 'check_spec_drift']));
   });
 
+  it('names no unwired tool in the next steps of an empty result (trust bar)', async () => {
+    const { setActiveToolSurface, clearActiveToolSurface } = await import('./active-surface.js');
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([]);
+    vi.mocked(VectorIndex.keywordMissDiagnostics).mockResolvedValue({ missedTokens: ['greeting'], nearTokens: [] });
+    setActiveToolSurface(['orient', 'recall']);
+    try {
+      const steps = ((await handleOrient('/tmp/proj', 'change the greeting')) as { nextSteps: string[] }).nextSteps.join(' ');
+      expect(steps).not.toMatch(/search_code|get_map|get_subgraph/);
+      expect(steps).toContain('Search the code for identifier-style terms');
+    } finally {
+      clearActiveToolSurface();
+    }
+  });
+
   it('does not fabricate a near token for a foreign query', async () => {
     vi.mocked(VectorIndex.exists).mockReturnValue(true);
     vi.mocked(VectorIndex.search).mockResolvedValue([]);
@@ -753,6 +768,30 @@ describe('handleOrient', () => {
     const result = await handleOrient('/tmp/proj', 'foo task') as { callPaths: Array<{ function: string; callees: Array<{ name: string; via?: string }> }> };
     const callees = result.callPaths.find(p => p.function === 'doFoo')!.callees;
     expect(callees.map(c => [c.name, c.via])).toEqual([['doBar', undefined], ['onMsg', 'message-topology']]);
+  });
+
+  it('counts every distinct caller, lists five, and names a method\'s class (trust bar: names())', async () => {
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([makeSearchResult({ id: 'src/foo.ts::doFoo', name: 'doFoo', filePath: 'src/foo.ts' })]);
+    const node = (id: string) => ({ id, name: id.split('::')[1], filePath: id.split('::')[0], fanIn: 0, fanOut: 0, isAsync: false, language: 'TypeScript', startIndex: 0, endIndex: 50, ...(id.includes('c0') ? { className: 'Repo' } : {}) });
+    const callers = Array.from({ length: 8 }, (_, i) => ({ callerId: `src/c${i}.ts::c${i}`, calleeId: 'src/foo.ts::doFoo', calleeName: 'doFoo', confidence: 'import', line: i + 1 }));
+    // A repeated caller is one caller; an external node is not one at all.
+    callers.push({ ...callers[0], line: 99 }, { callerId: 'ext::lib', calleeId: 'src/foo.ts::doFoo', calleeName: 'doFoo', confidence: 'import', line: 100 });
+    vi.mocked(readCachedContext).mockResolvedValue({
+      edgeStore: {
+        getCallers: (id: string) => (id === 'src/foo.ts::doFoo' ? callers : []),
+        getCallees: () => [],
+        getNode: (id: string) => (id === 'ext::lib' ? { ...node('ext::lib'), isExternal: true } : id.includes('::') ? node(id) : null),
+        getDecisionsForFiles: () => [],
+        getProvenanceForFiles: () => [],
+      },
+    } as never);
+    const result = await handleOrient('/tmp/proj', 'foo task') as { callPaths: Array<{ function: string; callers: Array<{ name: string; className?: string }>; callerCount?: number; calleeCount?: number }> };
+    const path = result.callPaths.find(p => p.function === 'doFoo')!;
+    expect(path.callers).toHaveLength(5);
+    expect(path.callerCount).toBe(8);
+    expect(path.calleeCount).toBe(0);
+    expect(path.callers[0]).toMatchObject({ name: 'c0', className: 'Repo' });
   });
 
   it('surfaces local provenance (last author + PR) for relevant files (spec-18)', async () => {

@@ -1,6 +1,6 @@
 /** The anchor gate of the prompt briefing (change: anchor-gated-prompt-briefing). */
 import { describe, expect, it } from 'vitest';
-import { INJECTION_DEFAULTS, evaluateRelevanceGate, extractCodeAnchors, keepExactAnchors, userWords, type LeanOrientResult } from './orient-inject-render.js';
+import { INJECTION_DEFAULTS, evaluateRelevanceGate, extractCodeAnchors, keepExactAnchors, renderInjectionBlock, userWords, type LeanOrientResult } from './orient-inject-render.js';
 import { isOpenSpecProposalInvocation } from './proposal-context.js';
 
 describe('extractCodeAnchors', () => {
@@ -54,6 +54,21 @@ describe('keepExactAnchors', () => {
     expect(kept.regionStyle).toBeUndefined();
     expect(kept.parseHealth).toBeUndefined(); // it names a file that is not shown
     expect(kept.task).toBe('authMiddleware, warning');
+  });
+
+  it('keeps a spec domain linked to a kept function, and only that one (trust bar)', () => {
+    const linked: LeanOrientResult = {
+      ...result,
+      relevantFunctions: [
+        { name: 'authMiddleware', filePath: 'src/auth/mw.ts', linkedSpecs: [{ domain: 'auth' }] },
+        { name: 'main', filePath: 'src/index.ts', linkedSpecs: [{ domain: 'cli' }] },
+      ],
+      specDomains: [{ domain: 'auth', provenance: 'reviewed-corpus' }, { domain: 'cli', provenance: 'reviewed-corpus' }],
+    };
+    expect(keepExactAnchors(linked, ['authMiddleware'])!.specDomains).toEqual([{ domain: 'auth', provenance: 'reviewed-corpus' }]);
+    const out = renderInjectionBlock(keepExactAnchors(linked, ['authMiddleware'])!, { ...INJECTION_DEFAULTS, tokenBudget: 4000 });
+    expect(out).toContain('Spec domains [reviewed-corpus]: auth');
+    expect(out).not.toContain('cli');
   });
 
   it('a path anchor keeps that file and its functions', () => {
