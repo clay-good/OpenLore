@@ -56,6 +56,13 @@ describe('explainFailure', () => {
     expect(explainFailure('EMFILE: too many open files')).toContain('file descriptors');
   });
 
+  it('a link or a directory at the write target is named as one, not as a link outside the repository (trust bar)', () => {
+    const local = explainFailure('Path escape blocked: write target is not a regular file: "/r/CLAUDE.md"')!;
+    expect(local).toContain('symbolic link or a directory');
+    expect(local).not.toContain('outside');
+    expect(explainFailure('Path escape blocked: "CLAUDE.md" canonicalizes outside the project directory')).toContain('outside');
+  });
+
   it('adds nothing when there is nothing honest to add', () => {
     expect(explainFailure('Cannot read properties of undefined')).toBeNull();
   });

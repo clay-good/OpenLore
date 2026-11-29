@@ -964,6 +964,11 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
     : openaiCompatKey ? 'openai-compat'
     : 'openai';
   const provider = configuredProvider ?? envDetectedProvider;
+  // Nothing asks for an LLM (no provider configured, no provider key set): that is the normal state
+  // of a fresh repository, not a problem. Only `openlore generate` uses one (trust bar).
+  if (!configuredProvider && !anthropicKey && !geminiKey && !openaiCompatKey && !process.env.OPENAI_API_KEY) {
+    return { name: 'LLM connection', status: 'ok', detail: 'not set up (optional: only `openlore generate` uses an LLM)' };
+  }
 
   const defaultModels: Record<string, string> = {
     anthropic: DEFAULT_ANTHROPIC_MODEL,

@@ -20,6 +20,13 @@ import { sanitizeForTerminal } from '../utils/misc.js';
  * honest to add. Deliberately short: a cause and the choices, never a guess at intent.
  */
 export function explainFailure(message: string): string | null {
+  // A link or a directory where a file is written: say that, not "outside the repository" (a link
+  // inside it, such as CLAUDE.md -> AGENTS.md, is refused too).
+  if (/write target is not a regular file/.test(message)) {
+    return 'That path is a symbolic link or a directory, not a regular file, and OpenLore does not '
+      + 'write through a link or into a directory. Edit the file it points at directly, or wire the '
+      + 'other surfaces with `--agent <name>`.';
+  }
   if (/canonicalizes outside the project directory|Path escape blocked/.test(message)) {
     return 'That path, or one of its parent directories, is a symbolic link resolving outside '
       + 'this directory. OpenLore will not write through it. Point the link inside the '

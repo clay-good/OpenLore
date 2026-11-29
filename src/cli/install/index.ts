@@ -71,13 +71,18 @@ export function renderInstructionBlock(
   template: string,
   preset: string,
   tools: ReadonlySet<string> | null,
+  /** False for an agent OpenLore registers no MCP server for (Cline, a plain `AGENTS.md`). */
+  mcp = true,
 ): string {
-  const orient = tools === null || tools.has('orient')
+  const orient = mcp && (tools === null || tools.has('orient'))
     ? 'the `orient` tool (or `openlore orient "<task>"`)'
     : '`openlore orient "<task>"`';
   // LF on every platform, so a CRLF checkout writes the same block and the same fingerprint.
-  return `${template.replace(/\r\n/g, '\n').trimEnd().replace('{{orient}}', orient)}\n` +
-    `Wired MCP surface: \`${preset}\`; \`openlore install --preset <name>\` changes it.\n`;
+  const body = `${template.replace(/\r\n/g, '\n').trimEnd().replace('{{orient}}', orient)}\n`;
+  // An agent with no OpenLore MCP server is not told about one: it uses the CLI (trust bar).
+  return mcp
+    ? `${body}Wired MCP surface: \`${preset}\`; \`openlore install --preset <name>\` changes it.\n`
+    : `${body}These steps use the \`openlore\` CLI, which works whether or not an OpenLore MCP server is registered.\n`;
 }
 
 export interface InstallOptions {
@@ -495,13 +500,14 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
   // (change: align-generated-guidance-with-installed-preset).
   const guidancePreset = effectivePreset ?? LEAN_DEFAULT_PRESET;
   const instructionTemplate = renderInstructionBlock(template, guidancePreset, await presetToolNames(guidancePreset));
+  const cliOnlyTemplate = renderInstructionBlock(template, guidancePreset, null, false);
 
   // Adapters that de-duplicate against the user scope (Codex's proposal hook) must see it even
   // under --repo-only, which never WRITES there. Reading is fail-soft: no home, no de-duplication.
   const userScopeForReading = (): string => {
     try { return resolveUserScopeRoot(opts.home); } catch { return ''; }
   };
-  const contextFor = (root: string, scope: InstallScope): ApplyContext => ({
+  const contextFor = (root: string, scope: InstallScope, adapter?: Adapter): ApplyContext => ({
     root,
     scope,
     userScopeRoot: home || userScopeForReading() || undefined,
@@ -512,7 +518,7 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
       pathValue: process.env.PATH,
       cwd: process.cwd(),
     },
-    instructionTemplate,
+    instructionTemplate: adapter?.registersMcp === false ? cliOnlyTemplate : instructionTemplate,
     dryRun: !!opts.dryRun,
     force: !!opts.force,
     preset: effectivePreset,
@@ -604,14 +610,14 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
   if (wiringUserScope) {
     for (const agent of globalAgents) {
       const adapter = ADAPTERS[agent];
-      if (!await runAdapter(adapter, contextFor(home, 'user'))) {
+      if (!await runAdapter(adapter, contextFor(home, 'user', adapter))) {
         userScopeClean = false;
       }
     }
   }
 
   for (const surface of surfaces) {
-    await runAdapter(ADAPTERS[surface.agent], contextFor(surface.root, 'repo'));
+    await runAdapter(ADAPTERS[surface.agent], contextFor(surface.root, 'repo', ADAPTERS[surface.agent]));
   }
 
   // The verdict comes BEFORE the summary. A conflict that is reachable on an otherwise

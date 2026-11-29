@@ -29,6 +29,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+// Settings and config files are read through the FIFO-safe reader (not fs/promises): "absent"
+// too, so the suite stays independent of the repository's and the machine's own settings.
+vi.mock('../../core/services/hook-session.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/services/hook-session.js')>();
+  return { ...actual, readSettingsJson: vi.fn(() => undefined) };
+});
+
 // execFile is called via promisify — mock the whole module so the wrapper
 // function created at import time references our controllable vi.fn().
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
@@ -300,6 +307,17 @@ describe('doctor command', () => {
       }
     });
 
+    it('a fresh repository with no provider and no key is ok, not a warning (trust bar)', async () => {
+      const saved = clearLLMKeys();
+      try {
+        const llmCheck = (await runDoctorJson()).find(c => c.name === 'LLM connection')!;
+        expect(llmCheck.status).toBe('ok');
+        expect(llmCheck.detail).toContain('optional');
+      } finally {
+        restoreLLMKeys(saved);
+      }
+    });
+
     it('should detect gemini provider when GEMINI_API_KEY is set', async () => {
       const saved = clearLLMKeys();
       process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -388,6 +406,8 @@ describe('doctor command', () => {
 
     it('warns (not fails) when createLLMService throws (missing API key) — LLM is optional', async () => {
       const saved = clearLLMKeys();
+      // A provider is asked for (a key is set), so its failure is a warning; with none it is ok.
+      process.env.OPENAI_API_KEY = 'sk-test-openai';
       const llmService = await import('../../core/services/llm-service.js');
       vi.mocked(llmService.createLLMService).mockImplementationOnce(() => {
         throw new Error('No API key');
@@ -445,6 +465,8 @@ describe('doctor command', () => {
 
     it('should include a fix suggestion when degraded', async () => {
       const saved = clearLLMKeys();
+      // A provider is asked for (a key is set), so its failure is a warning; with none it is ok.
+      process.env.OPENAI_API_KEY = 'sk-test-openai';
       const llmService = await import('../../core/services/llm-service.js');
       vi.mocked(llmService.createLLMService).mockImplementationOnce(() => {
         throw new Error('No API key');
@@ -925,6 +947,7 @@ describe('doctor command', () => {
       const keyVars = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_COMPAT_API_KEY'];
       const saved: Record<string, string | undefined> = {};
       for (const k of keyVars) { saved[k] = process.env[k]; delete process.env[k]; }
+      process.env.OPENAI_API_KEY = 'sk-test-openai'; // a provider is asked for, and fails
 
       const llmService = await import('../../core/services/llm-service.js');
       vi.mocked(llmService.createLLMService).mockImplementationOnce(() => {
@@ -1021,7 +1044,7 @@ describe('doctor command', () => {
     it('non-JSON summary names the warned check, not a hardcoded "optional features" line (fix-cli-output-hygiene)', async () => {
       doctorCommand.setOptionValue('json', false);
 
-      // Valid config so nothing FAILS; drop every provider key so the LLM check WARNS.
+      // Valid config so nothing FAILS; a provider key that cannot be used makes the LLM check WARN.
       const configManager = await import('../../core/services/config-manager.js');
       vi.mocked(configManager.readOpenLoreConfig).mockResolvedValue({
         projectType: 'nodejs', createdAt: '2024-01-01T00:00:00Z', openspecPath: './openspec', maxFiles: 500,
@@ -1029,6 +1052,7 @@ describe('doctor command', () => {
       const keyVars = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENAI_COMPAT_API_KEY'];
       const saved: Record<string, string | undefined> = {};
       for (const k of keyVars) { saved[k] = process.env[k]; delete process.env[k]; }
+      process.env.OPENAI_API_KEY = 'sk-test-openai'; // a provider is asked for, and fails: a warning
 
       const llmService = await import('../../core/services/llm-service.js');
       vi.mocked(llmService.createLLMService).mockImplementationOnce(() => { throw new Error('No API key'); });

@@ -1,3 +1,4 @@
+import { runtimeDirOf } from '../runtime/analysis-ownership.js';
 import { FilePolicyResolver, repositoryPath } from '../configuration/policy.js';
 import type { FilePolicies } from '../configuration/types.js';
 import { join, relative, resolve } from 'node:path';
@@ -137,13 +138,32 @@ export function analysisConfigFingerprintInput(
 
 export function analysisGeneratedExcludes(rootPath: string, outputPath: string, openspecPath?: string): string[] {
   const root = resolve(rootPath);
-  const candidates = [resolve(outputPath), resolve(root, openspecPath ?? 'openspec')];
-  return [...new Set(candidates.flatMap(candidate => {
+  // A relative output is the repository's, not the process directory's.
+  const output = resolve(root, outputPath);
+  const candidates = [output, resolve(root, openspecPath ?? 'openspec')];
+  const relOf = (p: string) => relative(root, p).replace(/\\/g, '/');
+  const patterns = candidates.flatMap(candidate => {
     if (!isConfinedPath(root, candidate) || candidate === root) return [];
-    const rel = relative(root, candidate).replace(/\\/g, '/');
-    return [`${rel}/**`];
-  }))];
+    return [`${relOf(candidate)}/**`];
+  });
+  // The run's own runtime files sit BESIDE the output (`runtimeDirOf`): for `--output out`, in
+  // `runtime/` at the repository root, where the progress file changes during the run. Only the
+  // names OpenLore writes there are excluded, so a source folder named `runtime` is still read.
+  // The default (`.openlore/runtime`) is never read as source, so its patterns stay as they were and
+  // an existing index's configuration hash does not change.
+  const runtime = runtimeDirOf(output);
+  const rel = relOf(runtime);
+  if (isConfinedPath(root, runtime) && runtime !== root && rel !== '.openlore' && !rel.startsWith('.openlore/')) {
+    patterns.push(...ANALYSIS_RUNTIME_ENTRIES.map(name => `${rel}/${name}`));
+  }
+  return [...new Set(patterns)];
 }
+
+/** What an analysis writes into its runtime directory: files, and the folders under it. */
+const ANALYSIS_RUNTIME_ENTRIES = [
+  'analysis-progress.json', '.analysis-watchdog.cjs', '*.lock', 'seeded-generation', 'auto-build-attempt',
+  'partial-analysis/**',
+];
 
 /**
  * Run and atomically publish the analysis artifact set shared by CLI and API.

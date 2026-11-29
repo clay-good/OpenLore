@@ -84,6 +84,11 @@ export interface Adapter {
    */
   supportsGlobal?: boolean;
   /**
+   * False for an agent OpenLore registers no MCP server for: its block names the CLI, never an MCP
+   * tool or a "wired MCP surface". Absent means it registers one.
+   */
+  registersMcp?: false;
+  /**
    * Marker-based presence check for the USER scope, mirroring {@link isConnected}.
    * Only meaningful for an adapter with `supportsGlobal: true`.
    */

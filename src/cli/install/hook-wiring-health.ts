@@ -12,8 +12,9 @@
  * Claude Code runs an identical command string once, so only distinct commands count as
  * duplicates. Read-only.
  */
-import { access, readFile } from 'node:fs/promises';
-import { constants as fsConstants, readFileSync } from 'node:fs';
+import { readSettingsJson } from '../../core/services/hook-session.js';
+import { access } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import { isAbsolute, join, win32 } from 'node:path';
 import { isOpenloreCliEntryPath } from '../../utils/platform-command.js';
 
@@ -78,8 +79,8 @@ function isAbsolutePath(p: string): boolean {
 }
 
 async function readHooks(file: string): Promise<WiredHook[]> {
-  let parsed: { hooks?: Record<string, unknown> };
-  try { parsed = JSON.parse(await readFile(file, 'utf8')) as typeof parsed; } catch { return []; }
+  const parsed = readSettingsJson(file) as { hooks?: Record<string, unknown> } | undefined;
+  if (!parsed) return [];
   const out: WiredHook[] = [];
   for (const [event, groups] of Object.entries(parsed?.hooks ?? {})) {
     for (const g of Array.isArray(groups) ? groups : []) {
@@ -94,6 +95,27 @@ async function readHooks(file: string): Promise<WiredHook[]> {
     }
   }
   return out;
+}
+
+/**
+ * The OpenLore steps the hooks in these settings files run (`hook after-tools`, `orient --inject`),
+ * read the same way {@link assessHookWiring} reads them, so `status` and `doctor` agree.
+ */
+export function wiredOpenloreSteps(files: readonly string[]): Set<string> {
+  const steps = new Set<string>();
+  for (const file of files) {
+    const parsed = readSettingsJson(file) as { hooks?: Record<string, unknown> } | undefined;
+    for (const groups of Object.values(parsed?.hooks ?? {})) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of Array.isArray((g as { hooks?: unknown })?.hooks) ? (g as { hooks: unknown[] }).hooks : []) {
+          const command = (h as { command?: unknown })?.command;
+          const step = typeof command === 'string' ? openloreStep(command) : undefined;
+          if (step) steps.add(step);
+        }
+      }
+    }
+  }
+  return steps;
 }
 
 /** Assess the hooks in these settings files (user scope first, then project). */
@@ -138,8 +160,8 @@ export function isUserScopeCommand(command: string): boolean {
 export function repoWiresStep(dirs: ReadonlyArray<string | undefined>, step: string): boolean {
   for (const dir of new Set(dirs.filter((d): d is string => !!d))) {
     for (const name of ['settings.json', 'settings.local.json']) {
-      let parsed: { hooks?: Record<string, unknown> };
-      try { parsed = JSON.parse(readFileSync(join(dir, '.claude', name), 'utf8')) as typeof parsed; } catch { continue; }
+      const parsed = readSettingsJson(join(dir, '.claude', name)) as { hooks?: Record<string, unknown> } | undefined;
+      if (!parsed) continue;
       for (const groups of Object.values(parsed?.hooks ?? {})) {
         for (const g of Array.isArray(groups) ? groups : []) {
           for (const h of Array.isArray((g as { hooks?: unknown })?.hooks) ? (g as { hooks: unknown[] }).hooks : []) {

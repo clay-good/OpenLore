@@ -342,11 +342,21 @@ describe('openlore status — loop hook moments (change: hook-reliability)', () 
     await mkdir(join(root, '.openlore'), { recursive: true });
     await writeFile(join(root, '.openlore', 'config.json'), JSON.stringify(cfg));
   };
-  const wired = () => collectHookMoments(root).filter(m => m.wired).map(m => `${m.moment}${m.enabled ? '' : ' (off)'}`);
+  // An empty home: the user-scope settings on the machine running the tests must not count.
+  const wired = () => collectHookMoments(root, join(root, 'no-home')).filter(m => m.wired).map(m => `${m.moment}${m.enabled ? '' : ' (off)'}`);
 
   it('lists prompt-submitted first among the wired moments', async () => {
     await installed();
     expect(wired()).toEqual(['prompt-submitted', 'before-edit', 'before-stop']);
+  });
+
+  it('counts user-scope hooks, read as doctor reads them (trust bar)', async () => {
+    const home = join(root, 'home');
+    await mkdir(join(home, '.claude'), { recursive: true });
+    await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: '/usr/bin/node /x/node_modules/openlore/dist/cli/index.js hook before-stop --scope user' }] }],
+    } }));
+    expect(collectHookMoments(root, home).filter(m => m.wired).map(m => m.moment)).toEqual(['before-stop']);
   });
 
   it('a user hook on UserPromptSubmit is not the moment', async () => {
