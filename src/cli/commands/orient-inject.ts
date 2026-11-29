@@ -146,6 +146,69 @@ export async function readSlimDigest(directory: string): Promise<{ text: string;
 }
 
 /**
+ * How long the first prompt waits for the catch-up's worker. The moment as a whole has 3 s, and the
+ * index bootstrap, the digest, and the record writes share it.
+ */
+export const CATCH_UP_WAIT_MS = 1_500;
+
+/** The notice that marks the catch-up as given in a session. */
+export const CATCH_UP_NOTICE = 'session-catch-up';
+
+/**
+ * The catch-up since the previous session (change: add-session-catch-up-briefing) for a prompt of
+ * session `sessionId`, with the token budget it shares:
+ *   - `undefined` when there is nothing to print or decide now: injection off, no session id, the
+ *     catch-up already given, or its worker still running (a later prompt prints it);
+ *   - `{ lines }` when it is settled for this session: the worker's lines (possibly none), or none
+ *     because there is no previous session or the worker did not come back.
+ * The first prompt starts the worker and waits up to `waitMs` for it, without blocking; a later
+ * prompt only looks for its result. Never throws.
+ */
+export async function buildCatchUp(
+  directory: string,
+  sessionId: string | undefined,
+  waitMs = CATCH_UP_WAIT_MS,
+): Promise<{ lines: string[]; tokenBudget: number } | undefined> {
+  if (!sessionId) return undefined;
+  try {
+    let cfg: ReturnType<typeof resolveInjectionConfig>;
+    try { cfg = resolveInjectionConfig((await readOpenLoreConfig(directory))?.contextInjection); } catch { cfg = INJECTION_DEFAULTS; }
+    if (cfg.mode === 'off') return undefined;
+    const { currentHead, findingIdentity, ledgerSize, previousSessionMark, readSession, wasShown } = await import('../../core/services/hook-session.js');
+    if (wasShown(readSession(directory, sessionId), findingIdentity('notice', CATCH_UP_NOTICE).identity, 'agent')) return undefined;
+    const worker = await import('../../core/services/session-catch-up-worker.js');
+    const { start, result } = worker.catchUpPaths(directory, sessionId);
+    const settled = (lines: string[]) => ({ lines, tokenBudget: cfg.tokenBudget });
+    // Only the prompt that starts the worker waits for it; a later prompt only looks for its result.
+    let wait = 0;
+    if (worker.startMarkerAge(start) === undefined) {
+      // Read before this invocation writes the session record.
+      const mark = previousSessionMark(directory, sessionId);
+      if (!mark?.head) return settled([]);
+      // Nothing moved since then (no commit, no decision): there is nothing to rank. No worker.
+      if (await currentHead(directory) === mark.head && ledgerSize(directory) === mark.ledgerBytes) return settled([]);
+      // False when another hook of this session claimed it first: then this one only looks.
+      if (worker.startCatchUpWorker(directory, sessionId, mark)) wait = waitMs;
+    }
+    const deadline = Date.now() + wait;
+    for (;;) {
+      const lines = worker.readCatchUpResult(result);
+      if (lines) {
+        const { withLivePeers } = await import('../../core/services/session-catch-up.js');
+        return settled(await withLivePeers(directory, lines));
+      }
+      const age = worker.startMarkerAge(start);
+      // No marker (nothing could be started), or a worker that never came back: settled, silent.
+      if (age === undefined || age > worker.CATCH_UP_WORKER_STALE_MS) return settled([]);
+      if (Date.now() >= deadline) return undefined;
+      await new Promise(r => setTimeout(r, 50));
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Top-level injection builder. Returns the string to emit on stdout:
  *   - '' when injection is disabled (`mode: "off"`) — the caller emits nothing,
  *   - the full block when both gates pass,

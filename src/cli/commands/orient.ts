@@ -25,8 +25,9 @@ import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DIR } from '../../constants.js';
 import { DECISIONS_REVIEW_COMMAND, takeAutoAcceptsSinceLastSession } from '../../core/decisions/autopilot.js';
-import { buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest, type BriefingPushed } from './orient-inject.js';
-import { SILENCE_CONTRACT_LINE } from './orient-inject-render.js';
+import { CATCH_UP_NOTICE, buildCatchUp, buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest, type BriefingPushed } from './orient-inject.js';
+import { SILENCE_CONTRACT_LINE, isHarnessEvent } from './orient-inject-render.js';
+import { fitCatchUp, renderCatchUpBlock } from '../../core/services/session-catch-up.js';
 import {
   oneShotBuildNote,
   registerOneShotRepair,
@@ -52,6 +53,7 @@ interface OrientCliOptions {
   inject?: boolean;
   proposalOnly?: boolean;
   backgroundBuild?: boolean;
+  backgroundCatchUp?: boolean;
   backgroundRepair?: boolean;
   /** The install scope that wired this hook (`user` stands down for repo wiring). */
   scope?: string;
@@ -97,8 +99,12 @@ export async function injectOutput(
     // so stdout carries only the orientation block.
     const debug = process.env.OPENLORE_INJECT_DEBUG === '1';
     let withheld: string | undefined;
+    // The catch-up since the previous session runs beside the lookup, in the same quiet scope (two
+    // overlapping scopes would restore console.log in the wrong order). Not for a harness-written
+    // prompt, and not where nothing is recorded (change: add-session-catch-up-briefing).
+    const wantsCatchUp = !!sessionId && !silentWithoutIndex && !isHarnessEvent(prompt.trim()) && existsSync(join(directory, OPENLORE_DIR));
     // Quiet logger too: a hook writes nothing to stderr either ("[ok] Successfully validated…").
-    const block = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => buildInjection(directory, prompt, (evaluation) => {
+    const [block, catchUp] = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => Promise.all([buildInjection(directory, prompt, (evaluation) => {
       // A failed lookup is silent to the agent and counted for the operator.
       if (evaluation.reason === 'error' && run) { run.outcome = 'error'; if (evaluation.error) run.reason = evaluation.error; }
       withheld = evaluation.passes ? undefined : evaluation.reason;
@@ -109,7 +115,7 @@ export async function injectOutput(
         `passed=${evaluation.passedCriteria.join(',') || 'none'} ` +
         `failed=${evaluation.failedCriteria.join(',') || 'none'}\n`,
       );
-    }, delivery?.pushed)));
+    }, delivery?.pushed), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
     // Outside any git work tree (e.g. $HOME) with no index, say nothing: "run openlore
     // analyze" on every prompt there invites an agent to index the whole directory.
     // With a build in flight, "run openlore analyze" is the wrong remedy: say what is happening.
@@ -142,6 +148,7 @@ export async function injectOutput(
     // adopt-agent-context-interop). It needs a session id to be "once"; without one it is not
     // printed at all. A harness-written prompt is not a turn. The task block keeps the budget: when
     // both do not fit, the digest waits for a later prompt and is not marked delivered.
+    let digest = '';
     if (sessionId && withheld !== 'harness-event' && !silentWithoutIndex && existsSync(join(directory, OPENLORE_DIR))) {
       // Quiet like the lookup above: a config warning must not reach the hook's stderr.
       const slim = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => readSlimDigest(directory)));
@@ -154,10 +161,24 @@ export async function injectOutput(
           markFixed(session, 'slim-digest', [ARTIFACT_SLIM_DIGEST], new Set([identity]));
           markShown(session, identity, { code: 'notice', subject: 'slim-digest', check: 'slim-digest', file: ARTIFACT_SLIM_DIGEST }, 'prompt-submitted', 'agent');
           await writeSession(directory, sessionId, session);
-          out = combined;
+          digest = slim.text;
         }
       }
     }
+    // The catch-up, once per session, after the digest. The task block and the digest keep the
+    // budget; the catch-up drops lines to fit and says how many it cut.
+    let caught: string[] = [];
+    if (catchUp && sessionId && withheld !== 'harness-event') {
+      const assemble = (lines: readonly string[]) => [digest, renderCatchUpBlock(lines), out].filter(Boolean).join('\n\n');
+      caught = fitCatchUp(catchUp.lines, lines => estimateTokens(assemble(lines)) <= catchUp.tokenBudget);
+      // Not one line fit beside this prompt's output: it waits for a later prompt, unmarked.
+      if (caught.length || !catchUp.lines.length) {
+        const session = readSession(directory, sessionId);
+        markShown(session, findingIdentity('notice', CATCH_UP_NOTICE).identity, { code: 'notice', subject: CATCH_UP_NOTICE }, 'prompt-submitted', 'agent');
+        await writeSession(directory, sessionId, session);
+      }
+    }
+    out = [digest, renderCatchUpBlock(caught), out].filter(Boolean).join('\n\n');
     // Screened on the way out, whole-block: the framed part is already screened by
     // frameServedContent, but the pointer line and the build note are assembled here, and this is
     // the always-on UserPromptSubmit path. A bare console.log is invisible to the terminal-sink
@@ -454,6 +475,7 @@ export const orientCommand = new Command('orient')
   .option('--scope <scope>', 'the install scope that wired this hook; `user` stands down where the repository wires the same hook itself')
   .addOption(new Option('--background-build').hideHelp())
   .addOption(new Option('--background-repair').hideHelp())
+  .addOption(new Option('--background-catch-up').hideHelp())
   .addHelpText(
     'after',
     `
@@ -475,6 +497,15 @@ prints a short session-start primer (used by the install SessionStart hook).
     const task = (opts.task ?? taskArg)?.trim();
 
     // The detached supervisor a one-shot orient hands the build to (hidden).
+    // The detached worker the prompt hook hands the session catch-up to (hidden; change:
+    // add-session-catch-up-briefing). Nothing goes to stdout: its result is a file.
+    if (opts.backgroundCatchUp) {
+      const { runCatchUpWorker } = await import('../../core/services/session-catch-up-worker.js');
+      // Bounded: a worker past this has nothing to say (the prompt hook treats its marker as stale).
+      setTimeout(() => process.exit(0), 110_000).unref();
+      await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => runCatchUpWorker(resolve(directory))));
+      return;
+    }
     if (opts.backgroundBuild) {
       await runBackgroundIndexBuild(resolve(directory), { repair: opts.backgroundRepair });
       return;

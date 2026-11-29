@@ -57,7 +57,7 @@ trusts the answer.
 | 3 | `add-incremental-early-cutoff` (shipped; [archived](openspec/changes/archive/2026-11-28-add-incremental-early-cutoff)) | A comment or format edit no longer marks answers stale, so "stale" can be trusted | — |
 | 4 | `add-pushed-evidence-yield` (shipped; [archived](openspec/changes/archive/2026-11-28-add-pushed-evidence-yield)) | We see which pushed lines the agent uses, so dead weight is cut | — |
 | 5 | `add-first-touch-file-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-first-touch-file-briefing)) | The first read of a file shows its callers elsewhere, its decisions, and its contracts; its first edit shows its tests | — |
-| 6 | [`add-session-catch-up-briefing`](openspec/changes/add-session-catch-up-briefing) | A new session starts with what changed since the last one, only when it matters | 1 (shipped) |
+| 6 | `add-session-catch-up-briefing` (shipped; [archived](openspec/changes/archive/2026-11-28-add-session-catch-up-briefing)) | A new session starts with what changed since the last one, only when it matters | — |
 | 7 | [`add-verification-feedback-loop`](openspec/changes/add-verification-feedback-loop) group 4 and fold-ins | New breaks are handed back to the agent at stop, once, with proof; breaking exports, contract breaks, and still-set env keys join the receipt | — |
 | 8 | [`add-log-anchor-conclusions`](openspec/changes/add-log-anchor-conclusions) | A failed command's error points at the line that emitted it | — |
 | 9 | [`ship-claude-code-plugin`](openspec/changes/ship-claude-code-plugin) (finish) | One install, no setup: a week of daily use on three OS, the `doctor` double-wiring check, the directory submission | — |
@@ -121,7 +121,7 @@ path's `tasks.md`.
 | `add-effect-purity-inference` | A new analysis engine (effects, shared state across `await`); too large and too imprecise to meet the trust bar (ADR-0038) | `e6d63d915` |
 | `add-pushed-evidence-yield` task: record `subagent-start` lines | Claude Code does not document that a sub-agent's tool calls carry the parent's `session_id`, so their use cannot be matched exactly | `75261e58f` |
 | `add-pushed-evidence-yield` task 4.1: a week of yield, cut or fix the named kinds | Needs a week of daily use after this ships; moved to `add-first-touch-file-briefing` task 3.2 | `75261e58f` |
-| `add-first-touch-file-briefing` line 5: commits that changed the file since the previous session | Needs the previous-session head that `add-session-catch-up-briefing` records, which has not shipped; add the line with that change | `4f7aae752` |
+| `add-first-touch-file-briefing` line 5: commits that changed the file since the previous session | `add-session-catch-up-briefing` now records the previous session's head (`last-session.json`); the line is not in that change's tasks and is still unbuilt | `4f7aae752` |
 | `add-first-touch-file-briefing` task 3.2: a week of yield, cut or fix the named kinds | Needs a week of daily use after this ships; read `openlore status` then, and cut or fix each cut candidate it names | `4f7aae752` |
 | `add-resource-lifecycle-conclusions` | Path-sensitive bug finding that linters already cover; hard to make exact | `e6d63d915` |
 | `add-assumption-anchored-resolutions` | Mixes agent-written assumptions into deterministic answers, which weakens the trust bar | `e6d63d915` |

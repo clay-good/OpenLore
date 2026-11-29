@@ -77,6 +77,12 @@ export interface BriefingSinceInput {
   filePattern?: string;
   /** Bound on briefed symbols, highest-tier-first (default 50, capped 200). */
   maxResults?: number;
+  /**
+   * In-process callers only (never an MCP argument): receives the symbol changed-set the briefing
+   * narrowed with, so a caller can tell a proven symbol change from a file-granular fallback
+   * (change: add-session-catch-up-briefing).
+   */
+  onChangedSet?: (set: SymbolChangedSet | undefined) => void;
 }
 
 const MAX_RESULTS_DEFAULT = 50;
@@ -174,6 +180,7 @@ export async function handleBriefingSince(input: BriefingSinceInput): Promise<un
     ? diffEntries.filter(entry => (reframeRepoPath(entry.path, repoPrefix) ?? entry.path).includes(input.filePattern!))
     : diffEntries;
   const narrowed = await narrowToChangedSymbols(absDir, resolvedBase, scopedEntries, cg, fileSymbols);
+  input.onChangedSet?.(narrowed.set);
   const carried: CarriedSymbol[] = narrowed.set?.carried ?? [];
   const changedSymbols = fileSymbols.filter(n => {
     const change = narrowed.set?.byFile.get(n.filePath);
