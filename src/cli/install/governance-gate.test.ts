@@ -175,6 +175,22 @@ describe.skipIf(!launcherAvailable)('install wires the decision trail', () => {
     expect(claude).toContain('openlore decisions record --title');
   });
 
+  it('writes the gate playbook only when the gate can block (trust bar)', async () => {
+    await initGit();
+    await writeConfig(dir);
+    await runInstall({ cwd: dir, agent: 'claude-code', analyze: false, home });
+    const auto = await readFile(join(dir, 'CLAUDE.md'), 'utf8');
+    expect(auto).toContain('openlore decisions record --title');
+    expect(auto).not.toContain('When git commit is blocked by the decisions gate');
+    expect(auto).toContain('<!-- end-openlore-decisions-instructions -->');
+
+    await writeConfig(dir, { governance: { autopilot: false } });
+    await runInstall({ cwd: dir, agent: 'claude-code', analyze: false, home });
+    const blocking = await readFile(join(dir, 'CLAUDE.md'), 'utf8');
+    expect(blocking).toContain('When git commit is blocked by the decisions gate');
+    expect(blocking.match(/<!-- openlore-decisions-instructions -->/g), "one block, rewritten in place").toHaveLength(1);
+  });
+
   it('a re-install keeps user text after a decisions block whose end marker was removed', async () => {
     await initGit();
     await writeConfig(dir);

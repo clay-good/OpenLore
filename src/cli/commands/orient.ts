@@ -11,8 +11,9 @@
  * rather than failing on every session start.
  */
 
+import { readSettingsJson } from '../../core/services/hook-session.js';
 import { Command, Option } from 'commander';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { logger, withLoggerOptions } from '../../utils/logger.js';
 // Repo-derived values are printed here with bare console.log (not via logger), so
@@ -278,7 +279,7 @@ export async function withinLimit(work: () => Promise<string>, limitMs: number):
 /** Whether `hooks.prompt-submitted` is `false` in `.openlore/config.json` (an unreadable config is "on"). */
 export function promptSubmittedOff(root: string): boolean {
   try {
-    const cfg = JSON.parse(readFileSync(join(root, OPENLORE_DIR, 'config.json'), 'utf-8')) as { hooks?: Record<string, unknown> };
+    const cfg = (readSettingsJson(join(root, OPENLORE_DIR, 'config.json')) ?? {}) as { hooks?: Record<string, unknown> };
     return cfg?.hooks?.['prompt-submitted'] === false;
   } catch {
     return false;

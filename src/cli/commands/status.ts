@@ -11,6 +11,8 @@
  * Read-only by construction: it opens no lock, writes no artifact, and starts no build.
  */
 
+import { readSettingsJson } from '../../core/services/hook-session.js';
+import { claudeSettingsFiles, wiredOpenloreSteps } from '../install/hook-wiring-health.js';
 import { Command } from 'commander';
 import { formatAge } from '../../utils/command-helpers.js';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
@@ -275,22 +277,17 @@ export type SessionStatus =
  * prompt-submitted moment (`openlore orient --inject`) is the plain `_openlore` group on
  * `UserPromptSubmit`; the others carry their moment in `_openloreHook` (change: hook-reliability).
  */
-export function collectHookMoments(rootPath: string): Array<{ moment: string; wired: boolean; enabled: boolean }> {
+export function collectHookMoments(rootPath: string, home: string = process.env.OPENLORE_HOME || homedir()): Array<{ moment: string; wired: boolean; enabled: boolean }> {
+  // The same settings files and the same reading as `doctor`'s hook check (user scope, project,
+  // project-local), so the two never disagree about what is wired.
   const wired = new Set<string>();
-  try {
-    const settings = JSON.parse(readFileSync(join(rootPath, '.claude', 'settings.json'), 'utf-8')) as { hooks?: Record<string, unknown> };
-    for (const [event, groups] of Object.entries(settings?.hooks ?? {})) {
-      for (const g of Array.isArray(groups) ? groups : []) {
-        if (!g || typeof g !== 'object') continue;
-        const m = (g as Record<string, unknown>)._openloreHook;
-        if (typeof m === 'string') wired.add(m);
-        else if (event === 'UserPromptSubmit' && (g as Record<string, unknown>)._openlore === true) wired.add('prompt-submitted');
-      }
-    }
-  } catch { /* no settings: nothing wired */ }
+  for (const step of wiredOpenloreSteps(claudeSettingsFiles(rootPath, home))) {
+    if (step === 'orient --inject') wired.add('prompt-submitted');
+    else if (step.startsWith('hook ')) wired.add(step.slice('hook '.length));
+  }
   let cfg: { hooks?: Record<string, unknown>; contextInjection?: { mode?: unknown } } = {};
   try {
-    cfg = (JSON.parse(readFileSync(join(rootPath, OPENLORE_DIR, 'config.json'), 'utf-8')) as typeof cfg) ?? {};
+    cfg = (readSettingsJson(join(rootPath, OPENLORE_DIR, 'config.json')) as typeof cfg | undefined) ?? {};
   } catch { /* unreadable config: every moment on */ }
   const off = cfg.hooks ?? {};
   const injectionOff = cfg.contextInjection?.mode === 'off';

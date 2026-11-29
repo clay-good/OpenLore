@@ -185,6 +185,22 @@ export function readSmallRegularFile(path: string, maxBytes: number, opts: { fol
   }
 }
 
+/**
+ * A settings or config file's JSON object, or undefined: absent, unreadable, not an object, or not a
+ * small regular file. Links are followed (`~/.claude` is often a dotfiles link); a FIFO or a device
+ * is refused without blocking, so a hostile repository cannot hang `status`, `doctor`, or a hook.
+ */
+export function readSettingsJson(path: string): Record<string, unknown> | undefined {
+  const text = readSmallRegularFile(path, MAX_CONFIG_BYTES, { followLink: true });
+  if (text === undefined) return undefined;
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Largest `.openlore/config.json` the off switch reads. */
 const MAX_CONFIG_BYTES = 1024 * 1024;
 

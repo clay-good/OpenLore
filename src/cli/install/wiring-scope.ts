@@ -10,7 +10,8 @@
  * writes nothing. Only an explicit, human-run command writes the user scope.
  */
 
-import { access, readFile } from 'node:fs/promises';
+import { readSettingsJson } from '../../core/services/hook-session.js';
+import { access } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { isAbsolute, join, win32 } from 'node:path';
 import { openloreCliEntry } from '../../utils/platform-command.js';
@@ -37,14 +38,8 @@ export interface WiringAssessment {
 const REPO_WIRING_FILES = ['.mcp.json', '.claude/settings.json'] as const;
 
 async function readJsonObject(path: string): Promise<Record<string, unknown> | null> {
-  try {
-    const parsed = JSON.parse(await readFile(path, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  // A FIFO or a device at a settings path is refused without blocking.
+  return readSettingsJson(path) ?? null;
 }
 
 /** The managed-paths meta (`.mcp.json`), or a hook group marked `_openlore: true` (settings). */

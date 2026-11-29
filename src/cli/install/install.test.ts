@@ -165,7 +165,7 @@ describe('openlore install (end-to-end)', () => {
     expect(code).toBe(0);
     const md = await readFile(join(dir, 'AGENTS.md'), 'utf8');
     expect(md).toContain('BEGIN OPENLORE');
-    expect(md).toContain('the `orient` tool');
+    expect(md).toContain('`openlore orient "<task>"`');
   });
 
   // skipIf(win32): the premise is a symlink, and creating one there needs elevated
@@ -321,7 +321,7 @@ describe('openlore install (end-to-end)', () => {
   it('refuses to overwrite hand-edited block without --force', async () => {
     await runInstall({ cwd: dir, agent: 'agents-md', analyze: false });
     const md = await readFile(join(dir, 'AGENTS.md'), 'utf8');
-    const tampered = md.replace('the `orient` tool', 'OOPS-EDITED');
+    const tampered = md.replace('`openlore orient "<task>"`', 'OOPS-EDITED');
     await writeFile(join(dir, 'AGENTS.md'), tampered, 'utf8');
 
     const code = await runInstall({ cwd: dir, agent: 'agents-md', analyze: false });
@@ -332,14 +332,14 @@ describe('openlore install (end-to-end)', () => {
   it('--force overwrites hand-edited block', async () => {
     await runInstall({ cwd: dir, agent: 'agents-md', analyze: false });
     const md = await readFile(join(dir, 'AGENTS.md'), 'utf8');
-    const tampered = md.replace('the `orient` tool', 'OOPS-EDITED');
+    const tampered = md.replace('`openlore orient "<task>"`', 'OOPS-EDITED');
     await writeFile(join(dir, 'AGENTS.md'), tampered, 'utf8');
 
     const code = await runInstall({ cwd: dir, agent: 'agents-md', force: true, analyze: false });
     expect(code).toBe(0);
     const after = await readFile(join(dir, 'AGENTS.md'), 'utf8');
     expect(after).not.toContain('OOPS-EDITED');
-    expect(after).toContain('the `orient` tool');
+    expect(after).toContain('`openlore orient "<task>"`');
   });
 
   it('--uninstall restores a pre-existing CLAUDE.md byte-for-byte', async () => {
@@ -802,11 +802,32 @@ describe('install writes the short block in both scopes', () => {
   });
 
   it('a re-install with another preset rewrites a block that git checked out with CRLF', async () => {
-    expect(await runInstall({ cwd: dir, agent: 'agents-md', analyze: false, home, repoOnly: true })).toBe(0);
-    const lf = await readFile(join(dir, 'AGENTS.md'), 'utf8');
-    await writeFile(join(dir, 'AGENTS.md'), lf.split('\n').join('\r\n'));
-    expect(await runInstall({ cwd: dir, agent: 'agents-md', analyze: false, home, repoOnly: true, preset: 'navigation' })).toBe(0);
-    expect(managedBody(await readFile(join(dir, 'AGENTS.md'), 'utf8'))).toContain('Wired MCP surface: `navigation`');
+    expect(await runInstall({ cwd: dir, agent: 'claude-code', analyze: false, home, repoOnly: true })).toBe(0);
+    const lf = await readFile(join(dir, 'CLAUDE.md'), 'utf8');
+    await writeFile(join(dir, 'CLAUDE.md'), lf.split('\n').join('\r\n'));
+    expect(await runInstall({ cwd: dir, agent: 'claude-code', analyze: false, home, repoOnly: true, preset: 'navigation' })).toBe(0);
+    expect(managedBody(await readFile(join(dir, 'CLAUDE.md'), 'utf8'))).toContain('Wired MCP surface: `navigation`');
+  });
+
+  it('a .clinerules directory gets .clinerules/openlore.md, and its other files stay (trust bar)', async () => {
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(join(dir, '.clinerules'));
+    await writeFile(join(dir, '.clinerules', 'project.md'), '# mine\n');
+    expect(await runInstall({ cwd: dir, agent: 'cline', analyze: false, home, repoOnly: true })).toBe(0);
+    expect(managedBody(await readFile(join(dir, '.clinerules', 'openlore.md'), 'utf8'))).toContain('`openlore orient "<task>"`');
+    expect(await readFile(join(dir, '.clinerules', 'project.md'), 'utf8')).toBe('# mine\n');
+    expect(await runInstall({ cwd: dir, agent: 'cline', analyze: false, home, repoOnly: true, uninstall: true })).toBe(0);
+    await expect(readFile(join(dir, '.clinerules', 'openlore.md'), 'utf8')).rejects.toThrow();
+  });
+
+  it('AGENTS.md and .clinerules name the CLI, never an MCP tool or surface (trust bar)', async () => {
+    for (const [agent, file] of [['agents-md', 'AGENTS.md'], ['cline', '.clinerules']] as const) {
+      expect(await runInstall({ cwd: dir, agent, analyze: false, home, repoOnly: true })).toBe(0);
+      const body = managedBody(await readFile(join(dir, file), 'utf8'));
+      expect(body, file).toContain('`openlore orient "<task>"`');
+      expect(body, file).not.toContain('the `orient` tool');
+      expect(body, file).not.toContain('Wired MCP surface');
+    }
   });
 
   it('a re-install replaces an old long block inside its markers and keeps the text around it', async () => {

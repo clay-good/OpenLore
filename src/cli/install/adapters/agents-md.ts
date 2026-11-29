@@ -11,6 +11,8 @@ const FILE_NAME = 'AGENTS.md';
 
 export const agentsMdAdapter: Adapter = {
   name: 'agents-md',
+  // OpenLore registers no MCP server here: the block names the CLI.
+  registersMcp: false,
   isConnected: (root) => hasManagedBlock(root, FILE_NAME),
   async apply(ctx: ApplyContext) {
     return applyMarkdownBlock(ctx, {

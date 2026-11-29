@@ -94,12 +94,26 @@ const AGENT_INSTRUCTIONS_END_MARKER = '<!-- end-openlore-decisions-instructions 
  * preset-aware text `ai-config-generator` writes, so the block never tells an
  * agent to call `record_decision` on a surface that does not expose it.
  */
-const agentInstructionsBlock = (decisionsGuidance: string): string => `${AGENT_INSTRUCTIONS_MARKER}
+/**
+ * The decisions block for agent files. The gate playbook is written only when the gate can block
+ * (blocking review is on): under the default autopilot the gate records and never blocks, so the
+ * playbook would be about 2 KB of standing text for something that cannot happen (trust bar).
+ */
+const agentInstructionsBlock = (decisionsGuidance: string, gateBlocks = true): string => gateBlocks
+  ? `${AGENT_INSTRUCTIONS_MARKER}
 ## Architectural decisions
 
 ${decisionsGuidance}
 
-## When git commit is blocked by the decisions gate
+${GATE_PLAYBOOK}`
+  : `${AGENT_INSTRUCTIONS_MARKER}
+## Architectural decisions
+
+${decisionsGuidance}
+<!-- end-openlore-decisions-instructions -->
+`;
+
+const GATE_PLAYBOOK = `## When git commit is blocked by the decisions gate
 
 If \`git commit\` fails and the output is JSON with \`"gated": true\`, do NOT retry silently.
 Check the \`reason\` field and act accordingly:
@@ -285,8 +299,11 @@ async function ensureDecisionSupportFiles(rootPath: string): Promise<void> {
     { path: safeJoin(rootPath, '.vibe/skills/openlore.md'), label: '.vibe/skills/openlore.md' },
   ];
   const { preset } = await resolveWiredPreset(rootPath);
+  const { resolveAutopilotMode } = await import('../../core/decisions/autopilot.js');
+  const config = await readOpenLoreConfig(rootPath).catch(() => null);
+  const gateBlocks = !(await resolveAutopilotMode(rootPath, config)).autopilot;
   const block = agentInstructionsBlock(buildDecisionsGuidance(
-    preset, await presetToolNames(preset), await enablingCommandFor('record_decision', preset)));
+    preset, await presetToolNames(preset), await enablingCommandFor('record_decision', preset)), gateBlocks);
   for (const { path: filePath, label } of agentFiles) {
     const result = await injectAgentInstructions(rootPath, filePath, block);
     if (result === 'injected') logger.discovery(`  → record_decision instructions added to ${label}`);
