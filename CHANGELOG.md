@@ -5,6 +5,31 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-11-29
+
+Your agent now gets short, exact facts when it needs them, and much less standing text every turn.
+No breaking changes.
+
+### Highlights
+
+- **First-read briefing.** The first read or edit of a file says who calls it, which decisions
+  govern it, and which tests check it. Turn off with `hooks.after-read: false`. (#827)
+- **Session catch-up.** A new session starts with what changed since the last one. (#829)
+- **Hand-back at stop.** New breaks in the diff (pasted secrets, import cycles, broken exports) go
+  back to the agent before it stops. (#830)
+- **Log line to code.** A printed error line is traced to the code that prints it. (#832)
+- **Calls across languages.** Rust called from TypeScript or Python (napi-rs, wasm-bindgen, pyo3)
+  now has callers in the graph. (#835, #836)
+- **Less context.** Standing agent instructions drop from about 13 KB to a few lines. (#822, #823)
+
+### Fixes
+
+- Recovers on its own after a killed process: no stuck locks or half-built index. (#816, #818)
+- No out-of-memory crash in `search_code` on very large repos; faster watcher. (#817, #824)
+- `get_function_body`, `doctor`, `status`, and MCP errors now report the truth. (#813, #814, #834)
+- On Windows, parallel hooks no longer lose session state. (#837, #839)
+- New: `openlore analyze --directory <path>`. (#812)
+
 ## [3.8.0] - 2026-11-22
 
 OpenLore now tells an agent whether a test actually checks a function, not only whether it reaches
