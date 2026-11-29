@@ -521,13 +521,10 @@ describe('spec — lean default surface + breadth pointer (via SDK Client over s
     expect(existsSync(MCP_BIN), 'run `npm run build` before the MCP boundary suite').toBe(true);
     const dir = mkdtempSync(join(tmpdir(), 'openlore-preset-fallback-'));
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const daemon = await startServe({
-      directory: dir,
-      port: '0',
-      watch: false,
-      preset: 'navigation',
-      idleTimeout: '0.03', // 1.8s
-    });
+    // The MCP session starts (a cold Node process) BEFORE the daemon: the daemon's idle clock runs
+    // from its own start, and a slow runner's cold start inside that 1.8 s window let it idle out
+    // before any request (a flake: the exit spy fired with no eviction at all). The session finds
+    // the daemon per call, so the order changes nothing else.
     const t = new StdioClientTransport({
       command: 'node',
       args: [MCP_BIN, 'mcp', '--preset', 'full', '--no-watch-auto'],
@@ -535,6 +532,13 @@ describe('spec — lean default surface + breadth pointer (via SDK Client over s
     });
     const c = new Client({ name: 'preset-fallback-probe', version: '1.0.0' });
     await c.connect(t);
+    const daemon = await startServe({
+      directory: dir,
+      port: '0',
+      watch: false,
+      preset: 'navigation',
+      idleTimeout: '0.03', // 1.8s
+    });
     try {
       // The narrow daemon returns 403; the wider MCP session is authorized and
       // executes this call locally without evicting the live endpoint.
