@@ -28,14 +28,22 @@ HEAD at the previous session's last record write, kept after older records are p
 The catch-up SHALL name only changed symbols in the `surprising-change`, `hub-change`, or
 `chokepoint-change` tiers that the symbol changed-set proved changed or added, decisions recorded or
 rejected after the decision ledger's size at the base write, remembered facts anchored in a changed
-file that now read drifted or orphaned, and, beside one of those, live peers of other worktrees. Its fact lines SHALL be
-framed as untrusted data with their provenance.
+file that now read drifted or orphaned, and, beside one of those, live peers of other worktrees read when
+it is printed. Symbols and memories SHALL be assessed only against an index built at HEAD from a
+clean tree; otherwise the symbols SHALL be stated as not assessed. Its fact lines SHALL be framed as
+untrusted data with their provenance.
 
 #### Scenario: Only the module level of a hub's file changed
 
 - **GIVEN** commits after the base that change only module-level code in a hub's file
 - **WHEN** the catch-up of a new session is computed
 - **THEN** the hub is not named
+
+#### Scenario: The index predates HEAD
+
+- **GIVEN** commits after the base, and an index built before them
+- **WHEN** the catch-up of a new session is computed
+- **THEN** one line says the changed symbols are not assessed and why, and no symbol is named
 
 ### Requirement: CatchUpIsQuietOrSaysNotAssessed
 

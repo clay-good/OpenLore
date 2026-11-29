@@ -79,6 +79,7 @@ const s1ThenHubChange = async (name = 'hub'): Promise<string> => {
   say('s1');
   await injectOutput(root, undefined);
   commitFile('src/hub.ts', 'export function hub() { return 1; }\n');
+  writeFileSync(join(analysis(), 'fingerprint.json'), JSON.stringify({ commit: git('rev-parse', 'HEAD'), sourceTreeState: 'clean' }));
   briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
     input.onChangedSet?.({ byFile: new Map([['src/hub.ts', { granularity: 'symbol', changed: [`src/hub.ts::${name}`], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [] }]]), carried: [] });
     return { baseRef: base, briefing: [{ id: `src/hub.ts::${name}`, name: name, file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } };

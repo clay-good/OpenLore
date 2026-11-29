@@ -28,6 +28,9 @@ beforeEach(() => {
   base = git('rev-parse', 'HEAD');
   writeFileSync(join(root, 'src/hub.ts'), 'b');
   git('commit', '-q', '-am', 'two');
+  // The index was built at this HEAD, from a clean tree.
+  mkdirSync(join(root, '.openlore', 'analysis'), { recursive: true });
+  writeFileSync(join(root, '.openlore', 'analysis', 'fingerprint.json'), JSON.stringify({ commit: git('rev-parse', 'HEAD'), sourceTreeState: 'clean' }));
   briefing.mockReset();
   briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
     input.onChangedSet?.({ byFile: new Map([['src/hub.ts', { granularity: 'symbol', changed: [`src/hub.ts::${'hub'}`], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [] }]]), carried: [] });

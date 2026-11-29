@@ -14,10 +14,10 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
+import { ARTIFACT_FINGERPRINT, DECISIONS_LEDGER_FILE, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { gitPathArgs } from '../../utils/git-args.js';
-import type { SessionMark } from './hook-session.js';
+import { ledgerIdentity, readSmallRegularFile, type SessionMark } from './hook-session.js';
 import { frameServedContent, type ServedContentProvenance } from './served-content.js';
 
 /** The tiers a catch-up names; every other changed symbol is only counted. */
@@ -118,7 +118,13 @@ async function symbolLine(root: string, base: string, committed: Set<string>, di
     moreNotable > 0 ? `${notableCapped ? 'at least ' : ''}${moreNotable} more in these tiers` : notableCapped ? 'more in these tiers past the list cap' : '',
     others > 0 ? `${capped ? 'at least ' : ''}${others} other changed symbol(s)` : capped ? 'more changed symbols past the list cap' : '',
   ].filter(Boolean).join(', ');
-  return `- Changed: ${named.map(c => `${c.tier} ${clean(c.name, 80)} (${clean(c.file, 120)})`).join('; ')}${tail ? `; ${tail}` : ''}.`;
+  // A rename or move the changed-set matched is said as one: its body may be the same.
+  const movedFrom = new Map(changedSet.carried.map(p => [p.to, p.from.split('::')[0]]));
+  const where = (c: Briefed) => {
+    const from = movedFrom.get(c.id);
+    return from && from !== c.file ? `${clean(c.file, 120)}, moved from ${clean(from, 120)}` : clean(c.file, 120);
+  };
+  return `- Changed: ${named.map(c => `${c.tier} ${clean(c.name, 80)} (${where(c)})`).join('; ')}${tail ? `; ${tail}` : ''}.`;
 }
 
 interface LedgerLine { id: string; title: string; from: string | null; to: string }
@@ -161,8 +167,11 @@ function ledgerSince(root: string, offset: number): LedgerLine[] | undefined {
 }
 
 /** The decision line: decisions recorded or rejected after the ledger cursor. */
-async function decisionLine(root: string, ledgerBytes: number | undefined): Promise<string | undefined> {
+async function decisionLine(root: string, mark: SessionMark): Promise<string | undefined> {
+  const ledgerBytes = mark.ledgerBytes;
   if (ledgerBytes === undefined) return undefined;
+  // A cursor into a ledger that was replaced since (and grew past it) would read old lines as new.
+  if (ledgerBytes > 0 && (!mark.ledgerId || ledgerIdentity(root) !== mark.ledgerId)) return undefined;
   const entries = ledgerSince(root, ledgerBytes);
   if (!entries?.length) return undefined;
   // What a new decision supersedes is in the store, not the ledger line.
@@ -190,7 +199,7 @@ async function decisionLine(root: string, ledgerBytes: number | undefined): Prom
 }
 
 /** The memory line: remembered facts anchored in a file the commits changed that now read drifted or orphaned. */
-async function memoryLine(root: string, committed: Set<string>, dirty: Set<string>): Promise<string | undefined> {
+async function memoryLine(root: string, committed: Set<string>, dirty: Set<string>, head: string): Promise<string | undefined> {
   const [{ loadMemoryStore }, { AnchorContext }, { memoryFreshness, isStaleRegionOnly }, { isWellFormedMemory }] = await Promise.all([
     import('../decisions/memory-store.js'),
     import('../decisions/anchor-adapter.js'),
@@ -221,7 +230,7 @@ async function memoryLine(root: string, committed: Set<string>, dirty: Set<strin
   }
   if (!stale.length) return undefined;
   const more = stale.length - MAX_MEMORIES;
-  return `- Remembered facts anchored in files changed since then that now read stale: ${stale.length} (${stale.slice(0, MAX_MEMORIES).join(', ')}${more > 0 ? `, ${more} more` : ''}); check them with recall.`;
+  return `- Remembered facts anchored in files changed since then that read stale at ${head.slice(0, 12)}: ${stale.length} (${stale.slice(0, MAX_MEMORIES).join(', ')}${more > 0 ? `, ${more} more` : ''}); check them with recall.`;
 }
 
 /** The peer line: live board entries of other worktrees of this clone. */
@@ -263,15 +272,36 @@ export function catchUpProvenance(lines: readonly string[]): ServedContentProven
  */
 export function renderCatchUpBlock(lines: readonly string[]): string {
   if (lines.length <= 1) return lines.join('\n');
-  // The cut notice is this module's own text: it stays outside the frame.
-  const cut = CUT_LINE.test(lines[lines.length - 1]) ? lines[lines.length - 1] : undefined;
-  const facts = lines.slice(1, cut ? -1 : undefined);
+  // This module's own lines (the cut notice, a not-assessed line) carry no repository text: they
+  // stay outside the frame, after it.
+  const own = lines.slice(1).filter(l => OWN_LINES.some(re => re.test(l)));
+  const facts = lines.slice(1).filter(l => !own.includes(l));
   const provenance = catchUpProvenance(facts);
   const framed = facts.length ? frameServedContent(facts.join('\n'), provenance.length ? provenance : 'local-unreviewed', 'session-catch-up') : '';
-  return [lines[0], framed, cut].filter(Boolean).join('\n');
+  return [lines[0], framed, ...own].filter(Boolean).join('\n');
 }
 
-const CUT_LINE = /^- \d+ catch-up line\(s\) cut \(token budget\)\.$/;
+const OWN_LINES = [/^- \d+ catch-up line\(s\) cut \(token budget\)\.$/, /^- Changed symbols: not assessed; the index was built [^\n]*\(`openlore analyze` rebuilds it\)\.$/];
+
+/** The commit the index was built at, and whether the tree was clean then; undefined when unreadable. */
+function indexBuild(root: string): { commit?: string; clean: boolean } | undefined {
+  const raw = readSmallRegularFile(join(root, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_FINGERPRINT), 256 * 1024);
+  if (raw === undefined) return undefined;
+  try {
+    const v = JSON.parse(raw) as { commit?: unknown; sourceTreeState?: unknown };
+    return { ...(typeof v.commit === 'string' && COMMIT_RE.test(v.commit) ? { commit: v.commit } : {}), clean: v.sourceTreeState === 'clean' };
+  } catch { return undefined; }
+}
+
+/**
+ * The catch-up as printed now: the worker's lines plus the live peers read at this moment (the
+ * board changes while a result waits). Peers are added only to a catch-up that has a change.
+ */
+export async function withLivePeers(root: string, lines: readonly string[]): Promise<string[]> {
+  if (lines.length < 2 || lines.length >= MAX_CATCH_UP_LINES) return [...lines];
+  const peers = await orNothing(() => peerLine(root));
+  return peers ? [...lines, peers] : [...lines];
+}
 
 /** One part that fails is left out; it never fails the catch-up. */
 async function orNothing(work: () => Promise<string | undefined>): Promise<string | undefined> {
@@ -289,22 +319,31 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     const short = base.slice(0, 12);
     const check = await checkBase(root, base);
     if (!check) return [];
-    if (!check.ok) return [`OpenLore catch-up since the last session: not assessed. HEAD was ${short} at its last hook, and ${check.reason}.`];
+    if (!check.ok) {
+      // The decision cursor is a ledger offset, not a commit: it stays exact without the base.
+      const decisions = await orNothing(() => decisionLine(root, mark));
+      return [`OpenLore catch-up since the last session: commits not assessed. HEAD was ${short} at its last hook, and ${check.reason}.`, ...(decisions ? [decisions] : [])];
+    }
     let committed = new Set<string>();
     let dirty = new Set<string>();
     if (check.commits > 0) {
       [committed, dirty] = await Promise.all([changedPaths(root, [base, check.head]), changedPaths(root, ['HEAD'])]);
     }
-    const [symbols, decisions, memories, peers] = await Promise.all([
-      check.commits > 0 && committed.size ? orNothing(() => symbolLine(root, base, committed, dirty)) : undefined,
-      orNothing(() => decisionLine(root, mark.ledgerBytes)),
-      check.commits > 0 && committed.size ? orNothing(() => memoryLine(root, committed, dirty)) : undefined,
-      orNothing(() => peerLine(root)),
+    // Tiers, fan-in, and memory verdicts come from the index: only an index built at this HEAD, from
+    // a clean tree, states them as facts about this range.
+    const ranged = check.commits > 0 && committed.size > 0;
+    const built = ranged ? indexBuild(root) : undefined;
+    const indexAtHead = built?.commit === check.head && built.clean;
+    const [symbols, decisions, memories] = await Promise.all([
+      !ranged ? undefined : indexAtHead ? orNothing(() => symbolLine(root, base, committed, dirty))
+        : Promise.resolve(`- Changed symbols: not assessed; the index was built ${built?.commit ? `at ${built.commit.slice(0, 12)}${built.clean ? '' : ' with uncommitted edits'}` : 'at an unknown commit'}, not at HEAD (\`openlore analyze\` rebuilds it).`),
+      orNothing(() => decisionLine(root, mark)),
+      ranged && indexAtHead ? orNothing(() => memoryLine(root, committed, dirty, check.head)) : undefined,
     ]);
     const changes = [symbols, decisions, memories].filter((l): l is string => !!l);
     if (!changes.length) return [];
     // The commit count is as of HEAD now, named so a result printed prompts later stays exact.
-    return [`OpenLore catch-up since the last session (HEAD was ${short} at its last hook; ${check.commits} commit(s) since, to ${check.head.slice(0, 12)}):`, ...changes, ...(peers ? [peers] : [])];
+    return [`OpenLore catch-up since the last session (HEAD was ${short} at its last hook; ${check.commits} commit(s) since, to ${check.head.slice(0, 12)}):`, ...changes];
   } catch {
     return [];
   }

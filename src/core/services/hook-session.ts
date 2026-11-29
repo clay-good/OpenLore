@@ -602,7 +602,11 @@ export async function writeSession(root: string, sessionId: string | undefined, 
  * One session's place at its last write: the session id (hashed, as the record's file name is),
  * the commit HEAD named, and the size of the append-only decision ledger.
  */
-export interface SessionMark { session: string; head?: string; ledgerBytes?: number }
+export interface SessionMark {
+  session: string; head?: string; ledgerBytes?: number;
+  /** Hash of the ledger's first line: the cursor points into this file only while it is the same. */
+  ledgerId?: string;
+}
 
 /** What `last-session.json` holds: the newest writer, and the different session before it. */
 interface LastSessionFile { last: SessionMark; prior?: SessionMark }
@@ -616,12 +620,13 @@ function sessionHash(sessionId: string): string {
 
 function readMark(v: unknown): SessionMark | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-  const m = v as { session?: unknown; head?: unknown; ledgerBytes?: unknown };
+  const m = v as { session?: unknown; head?: unknown; ledgerBytes?: unknown; ledgerId?: unknown };
   if (typeof m.session !== 'string' || !SESSION_HASH_RE.test(m.session)) return undefined;
   return {
     session: m.session,
     ...(typeof m.head === 'string' && COMMIT_RE.test(m.head) ? { head: m.head } : {}),
     ...(typeof m.ledgerBytes === 'number' && Number.isSafeInteger(m.ledgerBytes) && m.ledgerBytes >= 0 ? { ledgerBytes: m.ledgerBytes } : {}),
+    ...(typeof m.ledgerId === 'string' && /^[0-9a-f]{16}$/.test(m.ledgerId) ? { ledgerId: m.ledgerId } : {}),
   };
 }
 
@@ -662,6 +667,28 @@ export function ledgerSize(root: string): number | undefined {
 }
 
 /**
+ * The identity of the ledger file: a hash of its first line (read from at most its first 4 KB).
+ * Undefined for an empty or absent ledger, or one whose first line is longer than that.
+ */
+export function ledgerIdentity(root: string): string | undefined {
+  const path = join(root, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR, DECISIONS_LEDGER_FILE);
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(4096);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const end = buf.subarray(0, n).indexOf(0x0a);
+    if (end <= 0) return undefined;
+    return createHash('sha256').update(buf.subarray(0, end)).digest('hex').slice(0, 16);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+/**
  * Record this session as the newest writer. The different session the file named before is kept as
  * `prior`, so a session whose first write came from another moment still finds the session before
  * it. Best-effort: a failed write leaves the older mark.
@@ -669,9 +696,10 @@ export function ledgerSize(root: string): number | undefined {
 async function writeLastSession(root: string, sessionId: string, head: string | undefined): Promise<void> {
   const session = sessionHash(sessionId);
   const ledgerBytes = ledgerSize(root);
+  const ledgerId = ledgerBytes ? ledgerIdentity(root) : undefined;
   const before = readLastSessionFile(root);
   const prior = before ? (before.last.session === session ? before.prior : before.last) : undefined;
-  const last: SessionMark = { session, ...(head ? { head } : {}), ...(ledgerBytes !== undefined ? { ledgerBytes } : {}) };
+  const last: SessionMark = { session, ...(head ? { head } : {}), ...(ledgerBytes !== undefined ? { ledgerBytes } : {}), ...(ledgerId ? { ledgerId } : {}) };
   await atomicWriteFile(join(deliveredDir(root), LAST_SESSION_FILE), JSON.stringify({ last, ...(prior ? { prior } : {}) }));
 }
 

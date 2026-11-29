@@ -193,7 +193,10 @@ export async function buildCatchUp(
     const deadline = Date.now() + wait;
     for (;;) {
       const lines = worker.readCatchUpResult(result);
-      if (lines) return settled(lines);
+      if (lines) {
+        const { withLivePeers } = await import('../../core/services/session-catch-up.js');
+        return settled(await withLivePeers(directory, lines));
+      }
       const age = worker.startMarkerAge(start);
       // No marker (nothing could be started), or a worker that never came back: settled, silent.
       if (age === undefined || age > worker.CATCH_UP_WORKER_STALE_MS) return settled([]);

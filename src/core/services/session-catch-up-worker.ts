@@ -18,7 +18,7 @@ import { OPENLORE_DIR } from '../../constants.js';
 import { childEnvWithoutScopedTlsRelaxation } from './tls-scope.js';
 
 /** The environment variables that hand the worker its job (never repository-controlled). */
-export const CATCH_UP_ENV = { base: 'OPENLORE_CATCH_UP_BASE', ledger: 'OPENLORE_CATCH_UP_LEDGER', out: 'OPENLORE_CATCH_UP_OUT' } as const;
+export const CATCH_UP_ENV = { base: 'OPENLORE_CATCH_UP_BASE', ledger: 'OPENLORE_CATCH_UP_LEDGER', ledgerId: 'OPENLORE_CATCH_UP_LEDGER_ID', out: 'OPENLORE_CATCH_UP_OUT' } as const;
 
 /** A worker that has not written its result after this long is not coming back. */
 export const CATCH_UP_WORKER_STALE_MS = 120_000;
@@ -83,6 +83,7 @@ export function startCatchUpWorker(directory: string, sessionId: string, mark: S
         ...childEnvWithoutScopedTlsRelaxation(),
         [CATCH_UP_ENV.base]: mark.head,
         [CATCH_UP_ENV.ledger]: mark.ledgerBytes === undefined ? '' : String(mark.ledgerBytes),
+        [CATCH_UP_ENV.ledgerId]: mark.ledgerId ?? '',
         [CATCH_UP_ENV.out]: result,
       },
     });
@@ -108,8 +109,9 @@ export async function runCatchUpWorker(directory: string, env: NodeJS.ProcessEnv
     if (!COMMIT_RE.test(base) || !recordDirIsPlain(root)) return;
     if (dirname(out) !== deliveredDir(root) || !/^\.[0-9a-f]{24}\.catch-up\.json$/.test(basename(out))) return;
     const ledgerBytes = /^\d{1,15}$/.test(ledgerRaw) ? Number(ledgerRaw) : undefined;
+    const ledgerId = /^[0-9a-f]{16}$/.test(env[CATCH_UP_ENV.ledgerId] ?? '') ? env[CATCH_UP_ENV.ledgerId] : undefined;
     const { renderCatchUp } = await import('./session-catch-up.js');
-    const lines = await renderCatchUp(root, { session: '0'.repeat(24), head: base, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}) });
+    const lines = await renderCatchUp(root, { session: '0'.repeat(24), head: base, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}), ...(ledgerId ? { ledgerId } : {}) });
     await atomicWriteFile(out, JSON.stringify({ lines }));
   } catch { /* no result: the stale marker ends the wait */ }
 }

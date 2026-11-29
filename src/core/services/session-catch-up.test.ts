@@ -34,7 +34,8 @@ vi.mock('../decisions/anchor.js', () => ({
 }));
 vi.mock('./footprint-board.js', () => ({ readBoard: async () => stubs.board }));
 
-import { catchUpProvenance, fitCatchUp, renderCatchUp, renderCatchUpBlock } from './session-catch-up.js';
+import { catchUpProvenance, fitCatchUp, renderCatchUp, renderCatchUpBlock, withLivePeers } from './session-catch-up.js';
+import { ledgerIdentity } from './hook-session.js';
 
 let root = '';
 const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' }).trim();
@@ -45,14 +46,21 @@ const commitFile = (file: string, text: string): string => {
   git('commit', '-q', '-m', `edit ${file}`);
   return git('rev-parse', 'HEAD');
 };
-const mark = (head: string, ledgerBytes?: number) => ({ session: 'f'.repeat(24), head, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}) });
+/** A mark at `head`; a ledger cursor carries the ledger's identity as it is now, as a real write would. */
+const mark = (head: string, ledgerBytes?: number, ledgerId = ledgerBytes ? ledgerIdentity(root) : undefined) =>
+  ({ session: 'f'.repeat(24), head, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}), ...(ledgerId ? { ledgerId } : {}) });
+/** Record the index as built at the current HEAD (or at `commit`), from a clean or dirty tree. */
+const indexBuiltAt = (commit = git('rev-parse', 'HEAD'), sourceTreeState = 'clean') => {
+  mkdirSync(join(root, '.openlore', 'analysis'), { recursive: true });
+  writeFileSync(join(root, '.openlore', 'analysis', 'fingerprint.json'), JSON.stringify({ commit, sourceTreeState }));
+};
 /**
  * The stubbed briefing, and the changed-set it narrowed with: every listed symbol proven changed in
  * a symbol-granular file, unless its file is in `fileGranular` (judged only as a whole).
  */
 const briefed = (
   base: string, list: Array<{ name: string; file: string; tier: string }>, extra: Record<string, unknown> = {}, fileGranular: string[] = [],
-) => stubs.briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
+) => { indexBuiltAt(); return stubs.briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
   const briefing = list.map(c => ({ id: `${c.file}::${c.name}`, ...c }));
   const byFile = new Map<string, unknown>();
   for (const c of briefing) {
@@ -63,7 +71,7 @@ const briefed = (
   }
   input.onChangedSet?.({ byFile, carried: [] });
   return { baseRef: base, briefing, truncation: { omitted: 0 }, ...extra };
-});
+}); };
 const ledger = () => join(root, '.openlore', 'decisions', 'ledger.jsonl');
 const ledgerLine = (id: string, title: string, from: string | null, to: string) => JSON.stringify({ id, title, from, to, actor: 'agent', at: '2026-11-28T00:00:00Z' }) + '\n';
 
@@ -127,6 +135,7 @@ describe('renderCatchUp', () => {
 
   it('names only a symbol the changed-set lists as changed or added, never one that only references it', async () => {
     commitFile('src/hub.ts', 'x');
+    indexBuiltAt();
     stubs.briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
       input.onChangedSet?.({ byFile: new Map([['src/hub.ts', { granularity: 'symbol', changed: [], appeared: ['src/hub.ts::fresh'], disappeared: [], referencing: ['src/hub.ts::caller'], dynamicDispatch: [] }]]), carried: [] });
       return { baseRef: base, truncation: { omitted: 0 }, briefing: [
@@ -176,8 +185,40 @@ describe('renderCatchUp', () => {
     git('checkout', '-q', 'main');
     briefed(side, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
     const lines = await renderCatchUp(root, mark(side));
-    expect(lines).toEqual([`OpenLore catch-up since the last session: not assessed. HEAD was ${side.slice(0, 12)} at its last hook, and that commit is not an ancestor of HEAD (a rebase, a reset, or another branch).`]);
+    expect(lines).toEqual([`OpenLore catch-up since the last session: commits not assessed. HEAD was ${side.slice(0, 12)} at its last hook, and that commit is not an ancestor of HEAD (a rebase, a reset, or another branch).`]);
     expect(stubs.briefing).not.toHaveBeenCalled();
+    // The decision cursor is not a commit: a decision recorded since is still named.
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('22222222', 'use sqlite', null, 'draft'));
+    expect((await renderCatchUp(root, mark(side, 0)))[1]).toBe('- Decisions: recorded 22222222 "use sqlite".');
+  });
+
+  it('an index not built at HEAD says the symbols are not assessed, and names no memory', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts' }] }];
+    stubs.freshness.set('src/hub.ts', 'drifted');
+    indexBuiltAt(base);
+    expect(await renderCatchUp(root, mark(base))).toEqual([
+      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
+      `- Changed symbols: not assessed; the index was built at ${base.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it).`,
+    ]);
+    indexBuiltAt(git('rev-parse', 'HEAD'), 'dirty');
+    expect((await renderCatchUp(root, mark(base)))[1]).toContain('with uncommitted edits, not at HEAD');
+    rmSync(join(root, '.openlore', 'analysis', 'fingerprint.json'));
+    expect((await renderCatchUp(root, mark(base)))[1]).toContain('at an unknown commit');
+    expect(stubs.briefing).not.toHaveBeenCalled();
+  });
+
+  it('names a moved symbol as moved', async () => {
+    commitFile('src/kernel.ts', 'export function hub() {}\n');
+    indexBuiltAt();
+    stubs.briefing.mockImplementation(async (input: { onChangedSet?: (s: unknown) => void }) => {
+      input.onChangedSet?.({ byFile: new Map([['src/kernel.ts', { granularity: 'symbol', changed: [], appeared: ['src/kernel.ts::hub'], disappeared: [], referencing: [], dynamicDispatch: [] }]]),
+        carried: [{ from: 'src/hub.ts::hub', to: 'src/kernel.ts::hub', reason: 'moved', basis: 'body' }] });
+      return { baseRef: base, truncation: { omitted: 0 }, briefing: [{ id: 'src/kernel.ts::hub', name: 'hub', file: 'src/kernel.ts', tier: 'chokepoint-change' }] };
+    });
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: chokepoint-change hub (src/kernel.ts, moved from src/hub.ts).');
   });
 
   it('a base this clone does not have gets the not-assessed line with that reason', async () => {
@@ -227,6 +268,19 @@ describe('renderCatchUp', () => {
     expect(await renderCatchUp(root, mark(base, 0))).toHaveLength(2);
   });
 
+  it('a ledger replaced since the cursor, and grown past it, names no decision', async () => {
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('11111111', 'first', null, 'draft'));
+    const cursor = mark(base, statSync(ledger()).size);
+    // Replaced: a different first line, and long enough that the old cursor lands on a line start.
+    writeFileSync(ledger(), ledgerLine('99999999', 'other', null, 'draft') + ledgerLine('22222222', 'old elsewhere', null, 'draft'));
+    expect(await renderCatchUp(root, cursor)).toEqual([]);
+    // The same file appended to: named.
+    writeFileSync(ledger(), ledgerLine('11111111', 'first', null, 'draft'));
+    appendFileSync(ledger(), ledgerLine('33333333', 'new', null, 'draft'));
+    expect((await renderCatchUp(root, cursor))[1]).toBe('- Decisions: recorded 33333333 "new".');
+  });
+
   it('counts remembered facts anchored in a changed file that now read stale', async () => {
     commitFile('src/hub.ts', 'x');
     briefed(base, []);
@@ -238,7 +292,7 @@ describe('renderCatchUp', () => {
     stubs.freshness.set('src/hub.ts', 'drifted');
     // leaf.ts is stale too, but no commit since the base changed it.
     stubs.freshness.set('src/leaf.ts', 'orphaned');
-    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Remembered facts anchored in files changed since then that now read stale: 1 (m1 hub (drifted)); check them with recall.');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe(`- Remembered facts anchored in files changed since then that read stale at ${git('rev-parse', 'HEAD').slice(0, 12)}: 1 (m1 hub (drifted)); check them with recall.`);
     // A second anchor with an uncommitted edit: that edit could be what made it stale.
     stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }, { filePath: 'src/leaf.ts' }] }];
     writeFileSync(join(root, 'src/leaf.ts'), 'dirty');
@@ -250,10 +304,8 @@ describe('renderCatchUp', () => {
     expect(await renderCatchUp(root, mark(base))).toEqual([]);
   });
 
-  it('counts live peers of other worktrees, never this one, and never as the only fact', async () => {
+  it('adds live peers of other worktrees at print time, never this one, and never as the only fact', async () => {
     const top = git('rev-parse', '--show-toplevel');
-    commitFile('src/hub.ts', 'x');
-    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
     stubs.board = {
       live: [
         { entry: { worktree: top, branch: 'main' }, moved: [] },
@@ -262,13 +314,18 @@ describe('renderCatchUp', () => {
       ],
       ended: [], unreadable: 0, boundaries: [],
     };
-    expect((await renderCatchUp(root, mark(base)))[2]).toBe('- Live peers on the board: 2 (feat/x, fix/y).');
+    expect(await withLivePeers(root, ['header', '- Changed: x.'])).toEqual(['header', '- Changed: x.', '- Live peers on the board: 2 (feat/x, fix/y).']);
+    // Never on their own, and never past 6 lines.
+    expect(await withLivePeers(root, [])).toEqual([]);
+    expect(await withLivePeers(root, ['header'])).toEqual(['header']);
+    expect(await withLivePeers(root, ['h', '1', '2', '3', '4', '5'])).toHaveLength(6);
     stubs.board = { live: [{ entry: { worktree: top, branch: 'main' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
-    expect(await renderCatchUp(root, mark(base))).toHaveLength(2);
-    // Peers alone are a standing fact, not a change since the last session: nothing.
+    expect(await withLivePeers(root, ['header', '- Changed: x.'])).toEqual(['header', '- Changed: x.']);
+    // The worker's own lines never carry peers: the board is read when the catch-up is printed.
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
     stubs.board = { live: [{ entry: { worktree: '/elsewhere/wt1', branch: 'feat/x' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
-    briefed(base, [{ name: 'leaf', file: 'src/hub.ts', tier: 'ordinary-change' }]);
-    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    expect(await renderCatchUp(root, mark(base))).toHaveLength(2);
   });
 
   it('never prints more than 6 lines', async () => {
@@ -279,7 +336,7 @@ describe('renderCatchUp', () => {
     stubs.board = { live: [{ entry: { worktree: '/elsewhere', branch: 'b' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
     mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
     writeFileSync(ledger(), ledgerLine('22222222', 'x', null, 'draft'));
-    const lines = await renderCatchUp(root, mark(base, 0));
+    const lines = await withLivePeers(root, await renderCatchUp(root, mark(base, 0)));
     expect(lines).toHaveLength(5);
     expect(fitCatchUp(lines, l => l.length <= 3)).toHaveLength(3);
   });
@@ -308,6 +365,14 @@ describe('renderCatchUpBlock', () => {
     expect(block).toContain('- Live peers on the board: 1 (b).');
     expect(catchUpProvenance(['- Decisions: x'])).toEqual(['local-unreviewed']);
   });
+  it('keeps its own not-assessed and cut lines outside the frame', () => {
+    const own = '- Changed symbols: not assessed; the index was built at abc, not at HEAD (`openlore analyze` rebuilds it).';
+    expect(renderCatchUpBlock(['header', own])).toBe(`header\n${own}`);
+    const block = renderCatchUpBlock(['header', '- Decisions: recorded x "y".', own, '- 1 catch-up line(s) cut (token budget).']);
+    expect(block.split('\n').slice(-2)).toEqual([own, '- 1 catch-up line(s) cut (token budget).']);
+    expect(block).toContain('Provenance: local-unreviewed.');
+  });
+
   it('leaves a lone not-assessed line, and nothing, as they are', () => {
     expect(renderCatchUpBlock(['not assessed'])).toBe('not assessed');
     expect(renderCatchUpBlock([])).toBe('');

@@ -547,6 +547,9 @@ describe('the previous session\'s last commit (change: add-session-catch-up-brie
     const second = JSON.parse(readFileSync(lastFile(root), 'utf8'));
     expect(second.last.head).toBe(two);
     expect(second.last.ledgerBytes).toBe(18);
+    // The ledger's identity: a hash of its first line, so a replaced ledger is told apart.
+    expect(second.last.ledgerId).toMatch(/^[0-9a-f]{16}$/);
+    expect(first.last.ledgerId).toBeUndefined();
     // The same session writing again keeps no prior of itself.
     expect(second.prior).toBeUndefined();
   });
