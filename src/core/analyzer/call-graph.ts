@@ -6046,7 +6046,11 @@ export class CallGraphBuilder {
         if (LOG_TEMPLATE_LANGUAGES.has(file.language) && !result.grammarUnavailable && !result.grammarUnavailableAll?.length) {
           logTemplateFilesScanned[file.language] = (logTemplateFilesScanned[file.language] ?? 0) + 1;
         }
-        if (result.logTemplates) logTemplatesByFile.set(file.path, { ...result.logTemplates, language: file.language });
+        // Only a file of a template language is recorded: a script container (`.vue`, `.svelte`) is
+        // neither counted in `filesScanned` nor kept live by the watcher, so it is not assessed.
+        if (result.logTemplates && LOG_TEMPLATE_LANGUAGES.has(file.language)) {
+          logTemplatesByFile.set(file.path, { ...result.logTemplates, language: file.language });
+        }
         if (result.httpDegradations) pass1HttpDegradations.push(...result.httpDegradations);
       } catch (error) {
         // A throw is never memoized either (see above), so it re-extracts on every run —

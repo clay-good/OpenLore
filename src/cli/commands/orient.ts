@@ -25,7 +25,7 @@ import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DIR } from '../../constants.js';
 import { DECISIONS_REVIEW_COMMAND, takeAutoAcceptsSinceLastSession } from '../../core/decisions/autopilot.js';
-import { CATCH_UP_NOTICE, buildCatchUp, buildInjection, buildProposalOnlyInjection, extractPrompt, pointerLineFor, readSlimDigest, type BriefingPushed } from './orient-inject.js';
+import { CATCH_UP_NOTICE, buildCatchUp, buildInjection, buildProposalOnlyInjection, extractPrompt, markOriginsShown, pointerLineFor, readSlimDigest, type BriefingPushed, type LogOriginDelivery } from './orient-inject.js';
 import { SILENCE_CONTRACT_LINE, isHarnessEvent } from './orient-inject-render.js';
 import { fitCatchUp, renderCatchUpBlock } from '../../core/services/session-catch-up.js';
 import {
@@ -104,6 +104,8 @@ export async function injectOutput(
     // prompt, and not where nothing is recorded (change: add-session-catch-up-briefing).
     const wantsCatchUp = !!sessionId && !silentWithoutIndex && !isHarnessEvent(prompt.trim()) && existsSync(join(directory, OPENLORE_DIR));
     // Quiet logger too: a hook writes nothing to stderr either ("[ok] Successfully validated…").
+    // The log origins the block states: marked shown by the caller once it is printed.
+    const shownOrigins: LogOriginDelivery['shown'] = [];
     const [block, catchUp] = await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => Promise.all([buildInjection(directory, prompt, (evaluation) => {
       // A failed lookup is silent to the agent and counted for the operator.
       if (evaluation.reason === 'error' && run) { run.outcome = 'error'; if (evaluation.error) run.reason = evaluation.error; }
@@ -115,7 +117,8 @@ export async function injectOutput(
         `passed=${evaluation.passedCriteria.join(',') || 'none'} ` +
         `failed=${evaluation.failedCriteria.join(',') || 'none'}\n`,
       );
-    }, delivery?.pushed, sessionId), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
+    }, delivery?.pushed, { sessionId, shown: shownOrigins }), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
+    if (delivery && shownOrigins.length) delivery.origins = shownOrigins;
     // Outside any git work tree (e.g. $HOME) with no index, say nothing: "run openlore
     // analyze" on every prompt there invites an agent to index the whole directory.
     // With a build in flight, "run openlore analyze" is the wrong remedy: say what is happening.
@@ -195,10 +198,15 @@ export async function injectOutput(
  * What the prompt-submitted moment printed that names code, for the evidence-yield record (change:
  * add-pushed-evidence-yield). Recorded by the caller only once the text is printed.
  */
-export interface PromptDelivery { sessionId?: string; pushed: BriefingPushed[] }
+export interface PromptDelivery {
+  sessionId?: string; pushed: BriefingPushed[];
+  /** The log origins the printed block states, marked shown once it is printed (change: add-log-anchor-conclusions). */
+  origins?: LogOriginDelivery['shown'];
+}
 
 /** Record the printed briefing lines in the session record. Best-effort; never throws. */
 export async function recordPromptDelivery(root: string, delivery: PromptDelivery): Promise<void> {
+  if (delivery.sessionId && delivery.origins?.length) await markOriginsShown(root, delivery.sessionId, delivery.origins);
   if (!delivery.sessionId || !delivery.pushed.length || !existsSync(join(root, OPENLORE_DIR))) return;
   try {
     const session = readSession(root, delivery.sessionId);

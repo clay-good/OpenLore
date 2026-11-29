@@ -744,11 +744,19 @@ describe('log origins at prompt submission (change: add-log-anchor-conclusions)'
   });
 
   it('stated once per session, and only inside the token budget', async () => {
-    const first = await buildInjection(dir, PROMPT, undefined, undefined, 'sess-1');
+    const { markOriginsShown } = await import('./orient-inject.js');
+    const delivery = { sessionId: 'sess-1', shown: [] as Array<{ identity: string; subject: string }> };
+    const first = await buildInjection(dir, PROMPT, undefined, undefined, delivery);
     expect(first).toContain('src/pay.ts:2');
-    expect(await buildInjection(dir, PROMPT, undefined, undefined, 'sess-1')).not.toContain('src/pay.ts:2');
+    expect(delivery.shown.map(s => s.subject)).toEqual(['src/pay.ts:2']);
+    // Not printed yet (a passed limit): nothing is marked, so the next prompt states it again.
+    expect(await buildInjection(dir, PROMPT, undefined, undefined, { sessionId: 'sess-1', shown: [] })).toContain('src/pay.ts:2');
+    await markOriginsShown(dir, 'sess-1', delivery.shown);
+    expect(await buildInjection(dir, PROMPT, undefined, undefined, { sessionId: 'sess-1', shown: [] })).not.toContain('src/pay.ts:2');
+    // A sub-agent's task gets none.
+    expect(await buildInjection(dir, PROMPT, undefined, undefined, false)).not.toContain('Log origins');
     await config({ tokenBudget: MIN_INJECTION_TOKEN_BUDGET });
-    const tight = await buildInjection(dir, PROMPT, undefined, undefined, 'sess-2');
+    const tight = await buildInjection(dir, PROMPT, undefined, undefined, { sessionId: 'sess-2', shown: [] });
     expect(estimateTokens(tight)).toBeLessThanOrEqual(MIN_INJECTION_TOKEN_BUDGET);
   });
 

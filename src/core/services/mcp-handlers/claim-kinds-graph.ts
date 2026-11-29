@@ -352,15 +352,18 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
   const index = await lo.loadLogTemplateIndex(root);
   if (index.status === 'absent') return unverifiable('No log template index: run `openlore analyze` to index the message templates of TypeScript, JavaScript, and Python files.');
   if (index.status === 'unreadable') return unverifiable(`The log template index cannot be read: ${emittedText(index.reason)}.`);
-  const line = lo.inputLines(subject)[0];
+  const lines = lo.inputLines(subject);
+  const line = lines[0];
   if (!line) return unverifiable('The subject holds no printed line to match (it is empty, or it reads as source code rather than output).');
+  // One line is judged: a multi-line subject says which.
+  const judged = subject.trim().includes('\n') ? ` (judged: the first printed line, "${emittedText(line.trim().slice(0, 120))}")` : '';
   const counts = {
     templates: index.templates.length, unmatchable: index.unmatchable, underFloor: index.underFloor,
     filesScanned: index.filesScanned, ...(index.truncatedFiles.length ? { truncatedFiles: index.truncatedFiles.slice(0, 5).map(emittedText) } : {}),
   };
   const scope = `Templates are indexed for ${index.languages.join(', ')} only; ${index.unmatchable} message(s) have no constant text and ${index.underFloor} have under ${lo.MIN_TEMPLATE_CONSTANT_CHARS} constant characters, so they match nothing. A line printed by another version of the code, or by code in another language, is not visible here.`;
   const { candidates } = lo.matchLine(line, index.templates);
-  if (!candidates.length) return unverifiable(`No indexed message template matches this line. ${scope}`, counts);
+  if (!candidates.length) return unverifiable(`No indexed message template matches this line${judged}. ${scope}`, counts);
   const checked = candidates.slice(0, MAX_CHECKED_ORIGINS);
   const held = await Promise.all(checked.map(c => lo.confirmOnDisk(root, c)));
   const shown = (c: (typeof candidates)[number], i: number) => ({
@@ -374,7 +377,7 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
     const c = candidates[0];
     return {
       claim, verdict: 'confirmed' as Verdict,
-      reason: `Exactly one indexed message template matches: ${emittedText(lo.describeOrigin(c))}, constant parts ${emittedText(lo.describeParts(c.parts))}; the file still holds them on those lines. ${scope}`,
+      reason: `Exactly one indexed message template matches${judged}: ${emittedText(lo.describeOrigin(c))}, constant parts ${emittedText(lo.describeParts(c.parts))}; the file still holds them on those lines. ${scope}`,
       receipt: { indexCommit, origin: shown(c, 0), ...counts },
       confidenceBoundary: assembleBoundary({ staleness }),
     };
@@ -382,7 +385,7 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
   const changed = held.filter(h => !h).length;
   const why = candidates.length === 1
     ? 'The one matching template is no longer on its recorded lines: its file changed since `analyze`.'
-    : `${candidates.length} indexed message templates match this line${changed ? ` (${changed} of them are no longer on their recorded lines)` : ''}, so the emitter is not settled.`;
+    : `${candidates.length} indexed message templates match this line${judged}${changed ? ` (${changed} of them are no longer on their recorded lines)` : ''}, so the emitter is not settled.`;
   return unverifiable(`${why} ${scope}`, { indexCommit, candidates: candidates.slice(0, 5).map(shown), candidateCount: candidates.length, ...counts });
 }
 

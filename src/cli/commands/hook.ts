@@ -1093,6 +1093,8 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
   // A shell command (after-tools sees them too): count it and record a test run, nothing else, so a
   // shell call stays cheap.
   if (moment === 'after-tools' && payload.command !== undefined && !files.length) {
+    // One time limit for the whole moment: the origins get what the record keeping left.
+    const shellDeadline = Date.now() + (opts.timeoutMs ?? TIMEOUT_MS[moment]);
     if (payload.sessionId) {
       const { recordShellCommand } = await import('../../core/services/test-run-ledger.js');
       await withLoggerOptions({ quiet: true }, async () => recordShellCommand(root, payload.sessionId!, payload.command!, payload.exit, payload.interrupted === true)).catch(() => undefined);
@@ -1110,7 +1112,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     }
     // A failed command: the log lines it printed, resolved to the code that emits them. A
     // successful one has no output tail, so nothing is matched (change: add-log-anchor-conclusions).
-    if (payload.outputTail) return failedCommandOrigins(root, payload, opts.timeoutMs ?? TIMEOUT_MS[moment], report);
+    if (payload.outputTail) return failedCommandOrigins(root, payload, Math.max(0, shellDeadline - Date.now()), report);
     return silent;
   }
   if (moment === 'before-edit' && !files.length) return silent;

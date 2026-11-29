@@ -113,7 +113,8 @@ export async function subagentBriefing(root: string, prompt: string | undefined,
   let block = '';
   if (prompt) {
     const { buildInjection } = await import('../../cli/commands/orient-inject.js');
-    block = (await buildInjection(root, prompt).catch(() => '')).trim();
+    // No log origins: a sub-agent's task is the parent's text, and a cut below must not split a frame.
+    block = (await buildInjection(root, prompt, undefined, undefined, false).catch(() => '')).trim();
     // No usable index: a hook says nothing about it (change: hook-reliability). The pointer line
     // goes; a proposal instruction after it stays.
     const { pointerLineFor } = await import('../../cli/commands/orient-inject-render.js');

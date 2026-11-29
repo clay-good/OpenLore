@@ -1381,4 +1381,16 @@ describe('log origins of a failed shell command (change: add-log-anchor-conclusi
   it('no index: silent', async () => {
     expect((await runHook('after-tools', failure(repo({ 'src/pay.ts': PAY })))).stdout).toBe('');
   });
+
+  it('a credential in the printed line is redacted whole before the line is cut (review round 1)', async () => {
+    const TOKEN_SRC = 'export function t(id: string, tok: string) {\n  logger.error(`payment ${id} failed after all retries with token ${tok}`);\n}\n';
+    const root = await indexed({ 'src/tok.ts': TOKEN_SRC });
+    const secret = `ghp_${'A'.repeat(36)}`;
+    const line = `payment ${'x'.repeat(40)} failed after all retries with token ${secret}`;
+    expect(line.indexOf(secret)).toBeLessThan(99);
+    expect(line.indexOf(secret) + secret.length).toBeGreaterThan(99);
+    const out = context((await runHook('after-tools', failure(root, 'tok1', `Exit code 1\n${line}`))).stdout)?.additionalContext ?? '';
+    expect(out).toContain('src/tok.ts:2');
+    expect(out).not.toContain('ghp_A');
+  });
 });

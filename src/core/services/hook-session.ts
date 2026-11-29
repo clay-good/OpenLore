@@ -220,7 +220,7 @@ export const PUSHED_KINDS = [
   'handoff-touched', 'handoff-tests',
   // The first-touch briefing (after-read, before-edit): caller files, and asserting test files.
   'first-touch-callers', 'first-touch-tests',
-  // The emitter of a printed log line (after-tools, a failed shell command).
+  // The emitter of a printed log line (after-tools, a failed shell command; prompt-submitted).
   'log-origin',
 ] as const;
 export type PushedKind = typeof PUSHED_KINDS[number];

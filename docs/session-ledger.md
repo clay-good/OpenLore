@@ -116,7 +116,7 @@ followed by that same edit, only by a later one.
 | Moment | Kinds |
 |--------|-------|
 | `prompt-submitted` | `briefing-function`, `briefing-files`, `log-origin` |
-| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change`, `log-origin` (a failing command; names the emitting file) |
+| `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change`, `log-origin` (`after-tools` only, a failing command; names the emitting file) |
 | `before-stop` | `phantom-reference`, `check-weakening`, `test-evidence`, `public-surface`, `service-contract`, `test-runs` (the test files it names) |
 | `after-compact` | `handoff-touched`, `handoff-tests` (only a test named by its file path) |
 
@@ -153,8 +153,9 @@ nothing. OpenLore states the line's emitter instead (change: `add-log-anchor-con
 or template literal in `.openlore/analysis/log-templates.json`: the message's ordered constant parts,
 its file and lines, and the enclosing function. The records ride the per-file facts, so an edited
 file re-extracts only its own templates, with no extra parse. Every part is a verbatim piece of the
-source: an interpolation, an escape, a printf or `str.format` placeholder, or a non-literal operand
-is a gap between parts. A message with no constant part (`logger.info(buildMessage(ctx))`) is
+source: an interpolation, an escape, a `str.format` field, a non-literal operand, or a printf
+placeholder where the runtime formats it (Python's `%` operator; Node and Python `logging` only when
+arguments follow the message, and only their own conversions) is a gap between parts. A message with no constant part (`logger.info(buildMessage(ctx))`) is
 counted per file as unmatchable.
 
 **The match.** A template matches a line when all its parts appear in the line, in order. Matches
@@ -164,15 +165,17 @@ be on the recorded lines, or nothing is stated.
 
 | Moment | When | What is added |
 |--------|------|---------------|
-| `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32 KB of its output, last 200 lines | per matched line: `file:line`, the enclosing function, the logger or error, and the matched parts |
+| `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32,768 characters of its output, last 200 lines | per matched line: `file:line`, the enclosing function, the logger or error, and the matched parts |
 | `prompt-submitted` | the prompt holds a matching line | the same, as a `Log origins` block after the task block, inside the same token budget |
 | `verify_claim` kind `log-origin` | you ask (subject: the line) | `confirmed` when exactly one template matches and still holds on disk; else `unverifiable`, with the candidates or the counts |
 
-Each origin is stated once per session, across both moments, and is advisory: it never blocks. A
+Each origin is stated once per session, across both moments (marked only once it is printed), and
+is advisory: it never blocks. The printed line is shown with credentials redacted. A
 command that exits zero runs no matching. Nothing is tailed, stored, or sent: only the text the hook
 already received is read.
 
-Limits: TypeScript, JavaScript, and Python only; other languages yield no templates and no counts.
+Limits: TypeScript, JavaScript, and Python files only; other languages, and scripts inside `.vue`,
+`.svelte`, or HTML files, yield no templates and no counts. A sub-agent's task gets no origins.
 Loggers are found through a closed table (`console`, `logger`, `log`, `logging`, `winston`, `pino`,
 `bunyan`, `consola`, `signale`, `loglevel`, or a receiver ending in `logger`, with a method such as
 `error`, `warn`, `info`, `debug`); a custom wrapper is missed. The hooks state one origin, or up to

@@ -58,6 +58,31 @@ describe('log-template extractor', () => {
     ]);
   });
 
+  it('a % is a placeholder only where the runtime formats it (review round 1)', async () => {
+    // No argument follows: Node and Python logging print the text as written.
+    expect((await js('function f() { console.log("Progress: 50% done with the migration"); }'))?.records[0]?.parts)
+      .toEqual(['Progress: 50% done with the migration']);
+    expect((await py('def f():\n    logger.info("Progress: 50% done with the migration", extra={"a": 1})\n'))?.records[0]?.parts)
+      .toEqual(['Progress: 50% done with the migration']);
+    // Node formats only its own conversions: `% d` is not one of them.
+    expect((await js('function f(n) { console.log("Progress: 50% done, %d rows copied", n); }'))?.records[0]?.parts)
+      .toEqual(['Progress: 50% done, ', ' rows copied']);
+    // Python's `%` operator always formats.
+    expect((await py('def f(x):\n    raise ValueError("bad %s value" % x)\n'))?.records[0]?.parts).toEqual(['bad ', ' value']);
+  });
+
+  it('a nested format spec is one gap (review round 1)', async () => {
+    const r = await py('def f(x, n):\n    log.info("{0:>{1}} items are left in the queue".format(x, n))\n');
+    expect(r?.records[0]?.parts).toEqual([' items are left in the queue']);
+  });
+
+  it('a level name before the message is skipped (review round 1)', async () => {
+    const r = await js('function f() { logger.log("error", "the payment gateway timed out"); }');
+    expect(r?.records[0]?.parts).toEqual(['the payment gateway timed out']);
+    // Only for `log`: `logger.info("error", x)` keeps its first string.
+    expect((await js('function f(x) { logger.info("error rate above limit", x); }'))?.records[0]?.parts).toEqual(['error rate above limit']);
+  });
+
   it('a concatenation keeps its literal operands as parts', async () => {
     const r = await ts('function h(x) { log.warn("retrying " + x + " in 5s"); }');
     expect(r?.records[0]?.parts).toEqual(['retrying ', ' in 5s']);

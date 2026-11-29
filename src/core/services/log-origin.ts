@@ -75,7 +75,13 @@ export function containsInOrder(text: string, parts: readonly string[]): boolean
  * A line that is source text, not output: a template's own source holds every part in order too
  * (a code frame, a grep hit, a `cat`), and it is not a printed message.
  */
-const SOURCE_LINE_RE = /\$\{|\bthrow\s+new\b|\braise\s+[A-Za-z_][\w.]*\(|\b(?:console|logger|logging|log|this\.logger|self\.logger)\.[a-z]+\(/;
+const SOURCE_LINE_RE = new RegExp([
+  '\\$\\{',
+  '\\bthrow\\s+(?:new\\s+)?[A-Za-z_$][\\w$.]*\\(',
+  '\\braise\\s+[A-Za-z_][\\w.]*\\(',
+  // A logger call as written, on a console, logger, or log receiver (`this._logger`, `auditLogger`, `self._log`).
+  '(?:^|[^A-Za-z0-9])[_$]*(?:console|logger|logging|log|winston|pino|bunyan|consola|signale|loglevel|[A-Za-z0-9]*Logger)\\s*\\.\\s*[a-z]+\\(',
+].join('|'));
 
 /** The lines of `text` that are matched: the last {@link MAX_INPUT_LINES}, bounded, once each. */
 export function inputLines(text: string): string[] {
@@ -85,8 +91,9 @@ export function inputLines(text: string): string[] {
   const seen = new Set<string>();
   for (const raw of tail) {
     // Terminal escape sequences (colored test output) and control characters are not printed text.
-    const line = sanitizeForTerminal(raw.slice(0, MAX_LINE_CHARS * 2)).slice(0, MAX_LINE_CHARS).trim();
-    if (!line || seen.has(line) || SOURCE_LINE_RE.test(line)) continue;
+    // Trailing whitespace only: a part may begin with the indentation the message itself prints.
+    const line = sanitizeForTerminal(raw.slice(0, MAX_LINE_CHARS * 2)).slice(0, MAX_LINE_CHARS).trimEnd();
+    if (!line.trim() || seen.has(line) || SOURCE_LINE_RE.test(line)) continue;
     seen.add(line);
     out.push(line);
   }
@@ -313,7 +320,10 @@ export async function originStatements(root: string, text: string): Promise<Orig
     const { redactSecretString } = await import('./secret-redaction.js');
     return (await statedOrigins(root, text, index.templates)).map(s => {
       const where = s.origins.map(describeOrigin).join('; ');
-      const printed = redactSecretString(s.text.length > 100 ? `${s.text.slice(0, 99)}…` : s.text);
+      // Redacted whole, then cut: a cut first could leave part of a credential that no longer
+      // looks like one.
+      const whole = redactSecretString(s.text.trim());
+      const printed = whole.length > 100 ? `${whole.slice(0, 99)}…` : whole;
       const head = s.origins.length === 1
         ? `Printed line "${printed}" matches the message template at ${where}`
         : `Printed line "${printed}" matches ${s.origins.length} tied message templates: ${where}`;

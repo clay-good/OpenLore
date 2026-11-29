@@ -2836,14 +2836,6 @@ export class McpWatcher {
   }
 
   /**
-   * Keep parse-health.json live for the changed (and deleted) files (change:
-   * add-parse-health-boundary-disclosure). Unlike the style fingerprint (which every supported repo
-   * has), this artifact is ABSENT on a clean repo — so this lane must be able to CREATE it when a
-   * changed file newly degrades, and DELETE it when the last degraded file is repaired or removed.
-   * Re-tally each changed file with the same dispatch the full build uses; a changed file that is
-   * now clean drops its entry. Best-effort + atomic; never throws into the batch.
-   */
-  /**
    * Keep `log-templates.json` live for changed and deleted files (change: add-log-anchor-conclusions).
    * Only an index `analyze` wrote is updated: without one, nothing is indexed and nothing is created
    * here. A changed file is re-extracted with the same dispatch the full build uses, so its entry is
@@ -2853,8 +2845,10 @@ export class McpWatcher {
   private async updateLogTemplates(changedFiles: ChangedFile[], deletedRels: string[] = []): Promise<void> {
     const path = join(this.outputPath, ARTIFACT_LOG_TEMPLATES);
     try {
-      const raw = await readFile(path, 'utf-8').catch(() => null);
-      if (raw === null) return;
+      // Bounded like every reader of this artifact (a symlink, FIFO, or oversized file is no index).
+      const read = await readArtifactBounded(path).catch(() => null);
+      if (!read) return;
+      const raw = read.text;
       const { LOG_TEMPLATE_LANGUAGES, LOG_TEMPLATE_SCHEMA_VERSION, buildLogTemplateReport } = await import('../analyzer/log-template-extractor.js');
       const existing = JSON.parse(raw) as import('../analyzer/log-template-extractor.js').LogTemplateReport;
       if (existing?.version !== LOG_TEMPLATE_SCHEMA_VERSION || !Array.isArray(existing.files)) return;
@@ -2866,8 +2860,12 @@ export class McpWatcher {
         if (!LOG_TEMPLATE_LANGUAGES.has(language)) continue;
         let t;
         try { t = await extractFileLogTemplates({ path: f.rel, content: f.content, language }); } catch { t = undefined; }
-        if (t) { byFile.set(f.rel, { ...t, language }); touched = true; }
-        else if (byFile.delete(f.rel)) touched = true;
+        // Written only when the file's entry changed: most saves leave its templates as they were.
+        const before = byFile.get(f.rel);
+        const next = t ? { language, records: t.records, unmatchable: t.unmatchable, ...(t.truncated ? { truncated: true as const } : {}) } : undefined;
+        if (JSON.stringify(before ?? null) === JSON.stringify(next ?? null)) continue;
+        if (next) byFile.set(f.rel, next); else byFile.delete(f.rel);
+        touched = true;
       }
       if (!touched) return;
       const report = buildLogTemplateReport(byFile, existing.filesScanned);
@@ -2877,6 +2875,14 @@ export class McpWatcher {
     }
   }
 
+  /**
+   * Keep parse-health.json live for the changed (and deleted) files (change:
+   * add-parse-health-boundary-disclosure). Unlike the style fingerprint (which every supported repo
+   * has), this artifact is ABSENT on a clean repo — so this lane must be able to CREATE it when a
+   * changed file newly degrades, and DELETE it when the last degraded file is repaired or removed.
+   * Re-tally each changed file with the same dispatch the full build uses; a changed file that is
+   * now clean drops its entry. Best-effort + atomic; never throws into the batch.
+   */
   private async updateParseHealth(changedFiles: ChangedFile[], deletedRels: string[] = []): Promise<void> {
     const phPath = join(this.outputPath, ARTIFACT_PARSE_HEALTH);
     try {

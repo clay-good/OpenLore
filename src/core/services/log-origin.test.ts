@@ -68,6 +68,21 @@ describe('log-origin matching', () => {
   it('a source line (a code frame or grep hit) is not a printed message', () => {
     const t = templates(report([rec('src/pay.ts', 42, ['payment ', ' failed after ', ' retries'])]));
     expect(resolveLogLines('  42 |   logger.error(`payment ${id} failed after ${n} retries`);', t)).toEqual([]);
+    // Review round 1: these source shapes are skipped too.
+    for (const src of [
+      'src/a.ts:3:    this._logger.error("payment " + id + " failed after " + n + " retries");',
+      'auditLogger.warn("payment %s failed after %d retries", id, n)',
+      'throw Error("payment " + id + " failed after " + n + " retries")',
+      'self._log.error("payment %s failed after %d retries", id, n)',
+      'winston.error("payment " + id + " failed after " + n + " retries")',
+    ]) expect(resolveLogLines(src, t), src).toEqual([]);
+    // A printed line that merely mentions a word like "catalog" is still matched.
+    expect(resolveLogLines('catalog: payment 1 failed after 2 retries', t)).toHaveLength(1);
+  });
+
+  it('leading indentation of a printed line is kept for matching', () => {
+    const t = templates(report([rec('src/pay.ts', 1, ['    second indented line here'])]));
+    expect(resolveLogLines('first\n    second indented line here', t)).toHaveLength(1);
   });
 });
 

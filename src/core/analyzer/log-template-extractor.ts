@@ -101,19 +101,26 @@ export function logTemplateQueryFor(language: string): string | undefined {
 const GAP = Symbol('gap');
 type Segment = string | typeof GAP;
 
-/** How a literal's text is split into parts beyond escapes. */
-interface SplitRules { printf: boolean; braces: boolean }
+/**
+ * How a literal's text is split into parts beyond escapes. `printf` names the placeholder syntax
+ * the runtime formats, and is set only where it formats: Node's `util.format` and Python `logging`
+ * format only when arguments follow the message; Python's `%` operator always does.
+ */
+interface SplitRules { printf: false | 'node' | 'python'; braces: boolean }
 
 // An escape sequence, consumed whole so no escape character leaks into a part.
 const ESCAPE_RE = /\\(?:u\{[0-9a-fA-F]*\}?|u[0-9a-fA-F]{0,4}|U[0-9a-fA-F]{0,8}|x[0-9a-fA-F]{0,2}|N\{[^}]*\}?|[0-7]{1,3}|\r\n|[\s\S])?/g;
-// A printf-style placeholder (C, Node `util.format`, Python `%` and `logging`), `%%` included.
-const PRINTF_RE = /%(?:\([^)]*\))?[-#0 +']*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlLqjzt]*[a-zA-Z%]/g;
+// Node `util.format` placeholders: exactly the conversions it formats, `%%` included.
+const NODE_PRINTF_RE = /%[sdifjoOc%]/g;
+// Python %-format conversions (`logging` and the `%` operator), with key, flags, width, precision.
+const PY_PRINTF_RE = /%(?:\([^)]*\))?[-#0 +]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa%]/g;
 // A `str.format` field, or a doubled brace (a literal brace in an f-string or a format string).
-const BRACE_RE = /\{\{|\}\}|\{[^{}]*\}/g;
+// One level of nesting covers a nested format spec (`{0:>{1}}`).
+const BRACE_RE = /\{\{|\}\}|\{(?:[^{}]|\{[^{}]*\})*\}/g;
 
 function splitText(text: string, rules: SplitRules): Segment[] {
   const out: Segment[] = [];
-  const res = [ESCAPE_RE, ...(rules.printf ? [PRINTF_RE] : []), ...(rules.braces ? [BRACE_RE] : [])];
+  const res = [ESCAPE_RE, ...(rules.printf === 'node' ? [NODE_PRINTF_RE] : rules.printf === 'python' ? [PY_PRINTF_RE] : []), ...(rules.braces ? [BRACE_RE] : [])];
   let pieces: Segment[] = [text];
   for (const re of res) {
     const next: Segment[] = [];
@@ -197,7 +204,7 @@ function messageSegments(node: LogTemplateNode, language: string, rules: SplitRu
     // `"bad %s" % x`: the left literal with printf placeholders as gaps.
     if (op === '%') {
       const left = node.childForFieldName('left');
-      const s = left ? messageSegments(left, language, { ...rules, printf: true }) : undefined;
+      const s = left ? messageSegments(left, language, { ...rules, printf: 'python' }) : undefined;
       return s ? [...s, GAP] : undefined;
     }
     return undefined;
@@ -234,13 +241,21 @@ function partsOf(segments: Segment[]): string[] {
   return parts;
 }
 
-/** The message argument: the first string-like one of the first two, else undefined. */
-function messageArgument(args: LogTemplateNode, language: string, rules: SplitRules): { segments?: Segment[]; present: boolean } {
-  const named = args.namedChildren.filter(c => c.type !== 'comment');
+const LEVEL_NAME_RE = /^(['"`])(?:error|warn|warning|info|debug|trace|fatal|verbose|silly|http|notice|critical)\1$/i;
+
+/**
+ * The message argument: the first string-like one of the first two, else undefined. A level name
+ * first (`logger.log('error', msg)`) is skipped. `rulesFor` gets whether positional arguments follow
+ * the message, which decides whether the runtime formats its placeholders.
+ */
+function messageArgument(args: LogTemplateNode, language: string, rulesFor: (argsFollow: boolean) => SplitRules, levelFirst = false): { segments?: Segment[]; present: boolean } {
+  let named = args.namedChildren.filter(c => c.type !== 'comment');
   if (!named.length) return { present: false };
-  for (const a of named.slice(0, 2)) {
-    const s = messageSegments(a, language, rules);
-    if (s) return { segments: s, present: true };
+  if (levelFirst && named.length > 1 && LEVEL_NAME_RE.test(named[0].text)) named = named.slice(1);
+  for (let i = 0; i < Math.min(2, named.length); i++) {
+    if (!messageSegments(named[i], language, { printf: false, braces: false })) continue;
+    const argsFollow = named.slice(i + 1).some(a => a.type !== 'keyword_argument' && a.type !== 'dictionary_splat');
+    return { segments: messageSegments(named[i], language, rulesFor(argsFollow)), present: true };
   }
   return { present: true };
 }
@@ -301,7 +316,7 @@ export function extractLogTemplates(
       const args = value.childForFieldName('arguments');
       if (!ctor || !args) continue;
       const name = ctor.text.length > 60 ? `${ctor.text.slice(0, 59)}…` : ctor.text;
-      add(throwNode, 'throw', isNew ? `new ${name}` : name, messageArgument(args, language, rules));
+      add(throwNode, 'throw', isNew ? `new ${name}` : name, messageArgument(args, language, () => rules));
       continue;
     }
     const call = m.captures.find(c => c.name === 'call')?.node;
@@ -312,8 +327,11 @@ export function extractLogTemplates(
     if (!isLoggerCall(recv.text, method.text)) continue;
     if (seen.has(call.startIndex)) continue;
     seen.add(call.startIndex);
-    // Loggers format printf placeholders (Node `util.format`, Python `logging`), so they are gaps.
-    add(call, 'log', `${receiverKey(recv.text)}.${method.text}`, messageArgument(args, language, { printf: true, braces: false }));
+    // A logger formats printf placeholders (Node `util.format`, Python `logging`) only when arguments
+    // follow the message; then they are gaps. With none, a `%` is printed as written.
+    const printf = language === 'Python' ? 'python' as const : 'node' as const;
+    add(call, 'log', `${receiverKey(recv.text)}.${method.text}`,
+      messageArgument(args, language, argsFollow => ({ printf: argsFollow ? printf : false, braces: false }), method.text === 'log'));
   }
   if (!records.length && !unmatchable) return undefined;
   return { records, unmatchable, ...(truncated ? { truncated: true as const } : {}) };
