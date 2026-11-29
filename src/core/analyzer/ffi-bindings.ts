@@ -68,6 +68,11 @@ export interface FfiBindingFact {
   /** A method of a bound class: joined only when the call names `className`, as the other language sees it. */
   member?: true;
   className?: string;
+  /**
+   * A `#[pymodule]` init function: Python's import machinery calls it (as `PyInit_<boundName>`), never
+   * a Python call by name. Disclosed like any binding, joined to nothing.
+   */
+  moduleEntry?: true;
   /** The crate the binding is compiled in (the directory above its `src/`): an import must reach it. */
   crate: string;
 }
@@ -256,7 +261,10 @@ export function extractRustBindings(root: FfiNode, nodeAt: (startIndex: number) 
         } else if (a.name === 'pyfunction') {
           add('pyo3', item, pyName(attrs, a) ?? ident);
         } else if (a.name === 'pymodule') {
-          pyModules.push(pyName(attrs, a) ?? ident);
+          const module = pyName(attrs, a) ?? ident;
+          pyModules.push(module);
+          const id = nodeAt(item.startIndex);
+          if (id) out.push({ kind: 'pyo3', boundName: module, nodeId: id, line: item.startPosition.row + 1, crate, moduleEntry: true });
           // The functions a module body declares: `#[pymodule] fn m(...) { #[pyfunction] fn f() {} }`.
           const body = item.childForFieldName('body');
           for (const { item: inner, attrs: innerAttrs } of itemsWithAttrs(body?.children ?? [])) {
@@ -370,7 +378,27 @@ export interface FfiJoinEdge {
   callType?: string;
   synthesizedBy?: string;
 }
-export interface FfiJoinNode { id: string; language: string; isExternal?: boolean; externalKind?: string; name: string }
+export interface FfiJoinNode { id: string; language: string; isExternal?: boolean; externalKind?: string; name: string; filePath?: string; className?: string }
+
+/** The path of `file` inside the crate directory, or undefined when it lies outside it. */
+function inCrateOf(file: string, crate: string): string | undefined {
+  const v = file.replace(/\\/g, '/').replace(/^\.\//, '');
+  return crate === '' ? v : v === crate ? '' : v.startsWith(`${crate}/`) ? v.slice(crate.length + 1) : undefined;
+}
+
+/**
+ * Whether `node` is the binding's own declaration in a type file the binding tool generates for the
+ * crate: napi-rs `index.d.ts`, or a `.d.ts` in wasm-pack's `pkg/`. A TypeScript call resolves to that
+ * declaration rather than leaving an external leaf; the declaration IS the binding, by name and class.
+ */
+function generatedDeclarationOf(node: FfiJoinNode, b: FfiBindingFact): boolean {
+  if ((b.kind !== 'napi' && b.kind !== 'wasm-bindgen') || node.isExternal || !node.filePath) return false;
+  const rel = inCrateOf(node.filePath, b.crate);
+  if (rel === undefined || !(rel === 'index.d.ts' || (rel.startsWith('pkg/') && rel.endsWith('.d.ts')))) return false;
+  const name = node.name.includes('.') ? node.name.slice(node.name.lastIndexOf('.') + 1) : node.name;
+  if (name !== b.boundName) return false;
+  return b.member ? node.className === b.className : !node.className;
+}
 
 /** An external call the join could not tie to one binding: the candidates are named, nothing is bound. */
 export interface FfiAmbiguity { callerId: string; calleeName: string; calleeObject?: string; line?: number; candidateIds: string[] }
@@ -384,25 +412,22 @@ export interface FfiJoinContext {
   pyModulesByCrate: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
-const lastSegment = (spec: string) => spec.split(/[./]/).filter(Boolean).pop() ?? '';
-
 /**
- * Whether an import reaches the binding's crate. TypeScript/JavaScript: a path inside the crate's
- * directory (its generated `index.js`, `*.node`, or wasm-pack `pkg/`), or a package named after the
- * crate directory (`native`, `@scope/native`); a crate at the repository root is reached only through
- * those generated files. Python: a module the crate declares with `#[pymodule]`.
+ * Whether an import reaches the binding's crate, decided only where it is certain.
+ * TypeScript/JavaScript: a relative path to the crate directory itself or to one of the files the
+ * binding tools generate there: `index` (napi-rs `index.js`), a `*.node` addon, or wasm-pack's
+ * `pkg/`. A package specifier is never evidence: a crate directory's name (`core`, `utils`) says
+ * nothing about which npm package `@nestjs/core` is, and the crate's own package name is not read.
+ * Python: a top-level import of exactly a module the crate declares with `#[pymodule]` (`import
+ * native`, `from native import f`); a dotted path (`a.b._rust`) may be any package's module.
  */
 function importReaches(ev: FfiImportEvidence, b: FfiBindingFact, ctx: FfiJoinContext): boolean {
-  if (b.kind === 'pyo3') return ctx.pyModulesByCrate.get(b.crate)?.has(lastSegment(ev.value)) === true;
-  if (ev.kind === 'path') {
-    const v = ev.value.replace(/\\/g, '/').replace(/^\.\//, '');
-    const inCrate = b.crate === '' ? v : v === b.crate ? '' : v.startsWith(`${b.crate}/`) ? v.slice(b.crate.length + 1) : undefined;
-    if (inCrate === undefined) return false;
-    if (b.crate !== '') return true;
-    return inCrate === 'index' || inCrate.endsWith('.node') || inCrate === 'pkg' || inCrate.startsWith('pkg/');
-  }
-  const base = b.crate.split('/').pop() ?? '';
-  return base !== '' && (ev.value === base || ev.value.endsWith(`/${base}`));
+  if (b.kind === 'pyo3') return ev.kind === 'package' && !ev.value.includes('.') && ctx.pyModulesByCrate.get(b.crate)?.has(ev.value) === true;
+  if (ev.kind !== 'path') return false;
+  const v = ev.value.replace(/\\/g, '/').replace(/^\.\//, '');
+  const inCrate = b.crate === '' ? v : v === b.crate ? '' : v.startsWith(`${b.crate}/`) ? v.slice(b.crate.length + 1) : undefined;
+  if (inCrate === undefined) return false;
+  return (inCrate === '' && b.crate !== '') || inCrate === 'index' || inCrate.endsWith('.node') || inCrate === 'pkg' || inCrate.startsWith('pkg/');
 }
 
 /**
@@ -424,19 +449,44 @@ export function joinFfiEdges(
   const ambiguous: FfiAmbiguity[] = [];
   const byName = new Map<string, FfiBindingFact[]>();
   for (const b of bindings) {
-    if (b.kind === 'cgo') continue;
+    if (b.kind === 'cgo' || b.moduleEntry) continue;
     const list = byName.get(b.boundName);
     if (list) list.push(b); else byName.set(b.boundName, [b]);
   }
   if (!byName.size) return { added, ambiguous };
   const seen = new Set<string>();
   for (const e of edges) {
+    if (e.confidence === 'synthesized' || (e.kind && e.kind !== 'calls')) continue;
+    const callee = node(e.calleeId);
+    if (!callee) continue;
+    // A call that resolved to the crate's generated declaration (`native/index.d.ts`) is a call of
+    // the binding that declaration was generated from.
+    if (!callee.isExternal) {
+      const caller = node(e.callerId);
+      const declName = callee.name.includes('.') ? callee.name.slice(callee.name.lastIndexOf('.') + 1) : callee.name;
+      const decl = caller && FFI_CALLER_LANGUAGES.napi.includes(caller.language)
+        ? (byName.get(declName) ?? []).filter(b => generatedDeclarationOf(callee, b)) : [];
+      const ids = [...new Set(decl.map(b => b.nodeId))].sort();
+      const key = `${e.callerId}\0${e.line ?? -1}\0${callee.id}`;
+      if (!ids.length || seen.has(key)) continue;
+      seen.add(key);
+      if (ids.length > 1) {
+        ambiguous.push({ callerId: e.callerId, calleeName: e.calleeName, ...(e.line !== undefined ? { line: e.line } : {}), candidateIds: ids });
+        continue;
+      }
+      added.push({
+        callerId: e.callerId, calleeId: ids[0], calleeName: e.calleeName,
+        ...(e.line !== undefined ? { line: e.line } : {}),
+        confidence: 'synthesized', kind: 'calls', callType: e.callType ?? 'direct',
+        synthesizedBy: `ffi-${decl[0].kind}`,
+      });
+      continue;
+    }
     if (e.confidence !== 'external') continue;
     const candidates = byName.get(e.calleeName);
     if (!candidates) continue;
     const caller = node(e.callerId);
-    const callee = node(e.calleeId);
-    if (!caller || !callee?.isExternal) continue;
+    if (!caller) continue;
     if (callee.externalKind && callee.externalKind !== 'unknown') continue;
     // The receiver as written: `native.addNumbers` → `native`; a bare call has none.
     const dot = callee.name.lastIndexOf('.');
@@ -510,7 +560,8 @@ export function parseFfiReport(text: string): FfiReport | undefined {
     if (!r || r.version !== FFI_REPORT_VERSION || !Array.isArray(r.files)) return undefined;
     const okBinding = (b: FfiBindingFact) => b && (FFI_BINDING_KINDS as readonly string[]).includes(b.kind)
       && typeof b.boundName === 'string' && typeof b.nodeId === 'string' && Number.isInteger(b.line) && typeof b.crate === 'string'
-      && (b.className === undefined || typeof b.className === 'string');
+      && (b.className === undefined || typeof b.className === 'string')
+      && (b.moduleEntry === undefined || b.moduleEntry === true);
     const okSite = (s: FfiUnresolvedSite) => s && (s.kind === 'dlsym' || s.kind === 'ctypes-getattr') && Number.isInteger(s.line);
     if (!r.files.every(f => f && typeof f.file === 'string' && Array.isArray(f.bindings) && f.bindings.every(okBinding) && Array.isArray(f.unresolved) && f.unresolved.every(okSite)
       && (f.pyModules === undefined || (Array.isArray(f.pyModules) && f.pyModules.every(m => typeof m === 'string')))

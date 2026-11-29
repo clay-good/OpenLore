@@ -63,7 +63,18 @@ describe('verify_claim across a binding', () => {
     expect((await claim('dead', 'exported_only')).verdict).toBe('confirmed');
   });
 
-  it('a computed foreign name bounds only what it can reach: a C-ABI export (review round 1)', async () => {
+  it('a #[pymodule] init function is not confirmed dead: Python imports call it (review round 2)', async () => {
+    const PY = { path: 'pyext/src/lib.rs', language: 'Rust', content: '#[pymodule]\nfn native(m: &Bound<PyModule>) -> PyResult<()> { Ok(()) }\n#[pyfunction]\nfn compute(x: i64) -> i64 { x }\nfn native_helper() {}\n' };
+    // A Python call named like the module joins nothing: the entry is disclosed, never an edge target.
+    const CALLER = { path: 'app/use.py', language: 'Python', content: 'import native\ndef go():\n    return native(1)\n' };
+    await index([PY, CALLER]);
+    const r = await claim('dead', 'native');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('the init function of Python module "native"');
+    expect((await claim('dead', 'native_helper')).verdict).toBe('confirmed');
+  });
+
+    it('a computed foreign name bounds only what it can reach: a C-ABI export (review round 1)', async () => {
     const loader = { path: 'c/loader.c', language: 'C', content: '#include <dlfcn.h>\nvoid* load(void* h, const char* n) { return dlsym(h, n); }\nvoid exported_c(void) {}\nstatic void hidden_c(void) {}\n' };
     const tsOrphan = { path: 'src/unused.ts', language: 'TypeScript', content: 'export function unusedTs() { return 1; }\n' };
     await index([LIB, APP, loader, tsOrphan]);

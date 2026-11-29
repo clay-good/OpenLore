@@ -82,8 +82,11 @@ describe('binding sites (one fixture per kind)', () => {
       ['renamed', 'original', ''],
       ['gated', 'gated', ''],
       ['inc', 'Counter.increment', 'PyCounter'],
+      ['native', 'native', ''],
       ['inner_fn', 'inner_fn', ''],
     ]);
+    // The module's init function is a binding Python's import machinery calls, never a call by name.
+    expect(f?.bindings.filter(b => b.moduleEntry).map(b => b.nodeId.split('::')[1])).toEqual(['native']);
     expect(f?.pyModules).toEqual(['native']);
     expect(f?.bindings.every(b => b.crate === 'py')).toBe(true);
   });
@@ -146,13 +149,18 @@ describe('the join needs import evidence (review round 1)', () => {
     ])).toEqual(['src/a.ts::a>native/src/lib.rs::add_numbers', 'src/b.ts::b>native/src/lib.rs::add_numbers']);
   });
 
-  it('a package named after the crate joins; another package or an unrelated receiver does not', async () => {
-    expect(await ffiEdges([NAPI,
+  it('a package, another path in the crate, or an unrelated receiver does not join (review round 2)', async () => {
+    const CORE = { path: 'crates/core/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn create_app() {}\n' };
+    expect(await ffiEdges([NAPI, CORE,
+      // A package is never evidence: `@acme/native` or `@nestjs/core` may be any package.
       { path: 'src/a.ts', language: 'TypeScript', content: "import { addNumbers } from '@acme/native';\nexport function a() { return addNumbers(1); }\n" },
+      { path: 'src/n.ts', language: 'TypeScript', content: "import { createApp } from '@nestjs/core';\nexport function n() { return createApp(); }\n" },
+      // A TS file in the crate that does not define the name: not the binding.
+      { path: 'native/src/helper.ts', language: 'TypeScript', content: "import { addNumbers } from './other';\nexport function h() { return addNumbers(1); }\n" },
       { path: 'src/b.ts', language: 'TypeScript', content: "import { runJob } from 'some-queue';\nexport function b() { return runJob(); }\n" },
       { path: 'src/c.ts', language: 'TypeScript', content: 'export function c(x: any) { return x.addNumbers(1); }\n' },
       { path: 'src/d.ts', language: 'TypeScript', content: 'export function d() { return addNumbers(1); }\n' },
-    ])).toEqual(['src/a.ts::a>native/src/lib.rs::add_numbers']);
+    ])).toEqual([]);
   });
 
   it('Python joins only through the crate\'s #[pymodule], never through an arbitrary receiver', async () => {
@@ -160,6 +168,8 @@ describe('the join needs import evidence (review round 1)', () => {
       { path: 'app/a.py', language: 'Python', content: 'import native\ndef a():\n    return native.compute(1)\n' },
       { path: 'app/b.py', language: 'Python', content: 'from native import compute\ndef b():\n    return compute(1)\n' },
       { path: 'app/c.py', language: 'Python', content: 'import numpy as np\ndef c(x, df):\n    x.compute()\n    df.compute()\n    return np.compute(1)\n' },
+      // A dotted module whose last segment is the pymodule name may be any package's (review round 2).
+      { path: 'app/d.py', language: 'Python', content: 'import other.pkg.native as n\ndef d():\n    return n.compute(1)\n' },
     ])).toEqual(['app/a.py::a>pyext/src/lib.rs::compute_impl', 'app/b.py::b>pyext/src/lib.rs::compute_impl']);
   });
 });

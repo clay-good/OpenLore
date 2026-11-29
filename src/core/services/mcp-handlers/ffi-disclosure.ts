@@ -55,7 +55,9 @@ const KIND_LABEL: Record<FfiUnresolvedSite['kind'], string> = { dlsym: 'dlsym', 
  */
 function abiReachable(index: FfiIndex, s: { id: string; language?: string; signature?: string }): boolean {
   if (s.language === 'Rust') return index.abiExports.has(s.id);
-  if (s.language === 'C' || s.language === 'C++') return !/^\s*(?:inline\s+)?static\b/.test(s.signature ?? '');
+  // `static` anywhere in the declaration before its parameter list (`static inline`, `inline static`,
+  // `__attribute__((unused)) static`, `MY_API static`). A miss only over-discloses "may reach".
+  if (s.language === 'C' || s.language === 'C++') return !/(?:^|\s)static\b/.test((s.signature ?? '').split('(')[0]);
   return false;
 }
 
@@ -76,7 +78,9 @@ export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: strin
     return {
       kind: 'ffi-boundary',
       count: 1,
-      detail: `"${emittedText(subject.name)}" is declared as a cross-language binding (ffi-${bound.kind}, bound name "${emittedText(bound.boundName)}"): other languages call it, possibly from code outside this repository, so its in-repo callers are a lower bound.`,
+      detail: bound.moduleEntry
+        ? `"${emittedText(subject.name)}" is the init function of Python module "${emittedText(bound.boundName)}" (ffi-pyo3 \`#[pymodule]\`): Python's import machinery calls it, so its in-repo callers are a lower bound.`
+        : `"${emittedText(subject.name)}" is declared as a cross-language binding (ffi-${bound.kind}, bound name "${emittedText(bound.boundName)}"): other languages call it, possibly from code outside this repository, so its in-repo callers are a lower bound.`,
     };
   }
   if (index.unresolved.length && abiReachable(index, subject)) {

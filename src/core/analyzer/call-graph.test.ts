@@ -2537,3 +2537,21 @@ describe('cross-language binding edges (change: add-ffi-boundary-edges)', () => 
     expect(pick((await new CallGraphBuilder({ ffiJoin: false }).build([RUST, TS])).edges)).toEqual([]);
   });
 });
+
+describe('a dynamic-language call does not bind across languages by name alone (change: add-ffi-boundary-edges, review round 2)', () => {
+  it('TypeScript and Python calls stay external; C still binds a Go export by name', async () => {
+    const r = await new CallGraphBuilder().build([
+      { path: 'w/src/lib.rs', language: 'Rust', content: 'pub fn greet() {}\npub fn compute() {}\n' },
+      { path: 'go/x.go', language: 'Go', content: 'package main\nimport "C"\n//export GoAdd\nfunc GoAdd() {}\n' },
+      { path: 'web/a.js', language: 'JavaScript', content: "import { greet } from 'unrelated-pkg';\nexport function hello() { return greet(); }\n" },
+      { path: 'py/m.py', language: 'Python', content: 'def run():\n    return compute()\n' },
+      { path: 'c/m.c', language: 'C', content: 'void GoAdd(void);\nint main(void) { GoAdd(); return 0; }\n' },
+      { path: 'web/b.ts', language: 'TypeScript', content: "export function local() {}\nexport function use() { return local(); }\n" },
+    ]);
+    const to = (caller: string) => r.edges.filter(e => e.callerId === caller).map(e => `${e.calleeId}:${e.confidence}`);
+    expect(to('web/a.js::hello')).toEqual(['external::greet:external']);
+    expect(to('py/m.py::run')).toEqual(['external::compute:external']);
+    expect(to('c/m.c::main')).toContain('go/x.go::GoAdd:name_only');
+    expect(to('web/b.ts::use')).toEqual(['web/b.ts::local:same_file']);
+  });
+});

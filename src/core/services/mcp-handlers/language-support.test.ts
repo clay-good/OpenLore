@@ -118,6 +118,19 @@ describe('get_language_support — repo mode (coverage over detected languages)'
     expect(res.languages[0].supported).toContain('callGraph');
     expect(res.parseHealth?.grammarUnavailable?.[0]).toContain('4 files indexed for search but not graphed');
   });
+  it('claims ffiBridges only when the other side of a bridge is in the repository (change: add-ffi-boundary-edges)', async () => {
+    // An earlier test may leave a queued one-shot value: start from a clean mock.
+    vi.mocked(readCachedContext).mockReset();
+    vi.mocked(loadParseHealthReport).mockReset();
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: graph([node({ id: 'r', language: 'Rust' })]) } as never);
+    const rustOnly = await run({ directory: '/p' });
+    expect(rustOnly.languages[0].supported).not.toContain('ffiBridges');
+    expect(rustOnly.languages[0].unsupported).toContain('ffiBridges');
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: graph([node({ id: 'r', language: 'Rust' }), node({ id: 't', language: 'TypeScript' })]) } as never);
+    const both = await run({ directory: '/p' });
+    expect(both.languages.map(l => [l.language, l.supported.includes('ffiBridges')])).toEqual([['Rust', true], ['TypeScript', true]]);
+  });
+
   it('reports the matrix over the languages detected in the index', async () => {
     vi.mocked(readCachedContext).mockResolvedValue({
       callGraph: graph([

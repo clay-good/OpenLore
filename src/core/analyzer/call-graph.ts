@@ -2288,6 +2288,15 @@ async function extractJavaGraph(
  * for the grammar. C++ grammar has many edge cases (templates, operators,
  * pointer declarators) that can make certain queries fail.
  */
+/**
+ * The language family a dynamic-language caller's name-only fallback stays inside (change:
+ * add-ffi-boundary-edges): TypeScript and JavaScript call each other, Python calls Python. A
+ * language absent here keeps the fallback across languages (C and C++, or a C call to a cgo export).
+ */
+const NAME_ONLY_SCOPED_FAMILY: ReadonlyMap<string, string> = new Map([
+  ['TypeScript', 'js'], ['JavaScript', 'js'], ['Python', 'py'],
+]);
+
 /** A query match as the FFI collectors read it (native and WASM nodes both satisfy it). */
 interface FfiMatch { captures: Array<{ name: string; node: { type: string; text: string; startPosition: { row: number }; namedChildren: Array<{ type: string; text: string }> } }> }
 
@@ -6732,7 +6741,11 @@ export class CallGraphBuilder {
               /^[A-Z]/.test(raw.calleeObject)) &&
             !ambiguousInferredBindingsByCaller.get(callerNode.id)?.has(raw.calleeObject)))
       ) {
-        const candidates = trie.findBySimpleName(raw.calleeName);
+        // A TypeScript/JavaScript or Python call cannot reach a function of another language by its
+        // name alone: crossing a language takes a binding, which the cross-language join decides
+        // with import evidence (change: add-ffi-boundary-edges). Binding it here would guess.
+        const candidates = trie.findBySimpleName(raw.calleeName)
+          .filter(c => !NAME_ONLY_SCOPED_FAMILY.has(callerNode.language) || NAME_ONLY_SCOPED_FAMILY.get(callerNode.language) === NAME_ONLY_SCOPED_FAMILY.get(c.language));
         if (candidates.length === 0) {
           // A synthesized super(...) edge whose parent class is not in the
           // analyzed code (e.g. `extends RuntimeException`) is dropped rather
@@ -6828,7 +6841,9 @@ export class CallGraphBuilder {
           const pkg = fileImports.get(`${EXTERNAL_QUALIFIER_PREFIX}${name}`) ?? fileImports.get(`${EXTERNAL_IMPORT_PREFIX}${name}`);
           return pkg !== undefined ? { kind: 'package', value: pkg } : undefined;
         };
-        const { added, ambiguous } = joinFfiEdges(edges, id => allNodes.get(id), bindings, { importOf, pyModulesByCrate: modules });
+        // A subset rebuild resolves calls to nodes of files outside it (the generated `index.d.ts`).
+        const seeded = resolutionNodes?.length ? new Map(resolutionNodes.map(n => [n.id, n])) : undefined;
+        const { added, ambiguous } = joinFfiEdges(edges, id => allNodes.get(id) ?? seeded?.get(id), bindings, { importOf, pyModulesByCrate: modules });
         edges.push(...(added as CallEdge[]));
         for (const a of ambiguous) {
           ambiguousSites.push({
