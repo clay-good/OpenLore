@@ -135,10 +135,16 @@ describe('log-template extractor', () => {
     expect(r?.records[0]?.via).toBe('new errors.PaymentError');
   });
 
-  it('scripts inside a .vue file are not recorded: not assessed, as documented', async () => {
+  it('scripts inside a .vue or HTML file are not recorded: not assessed, as documented', async () => {
     const { CallGraphBuilder } = await import('./call-graph.js');
     const vue = '<template><p/></template>\n<script>\nexport default { m() { console.error("checkout widget failed to mount"); } }\nfunction f() { console.error("checkout widget failed to mount"); }\n</script>\n';
-    const r = await new CallGraphBuilder().build([{ path: 'src/W.vue', content: vue, language: 'Vue' }, { path: 'src/a.ts', content: 'function f() { console.error("checkout widget failed to mount"); }', language: 'TypeScript' }]);
+    // An HTML file reaches Pass 1 as its blanked inline scripts, labeled JavaScript (review round 4).
+    const html = ' '.repeat(40) + '\nfunction h() { console.error("checkout widget failed to mount"); }\n';
+    const r = await new CallGraphBuilder().build([
+      { path: 'src/W.vue', content: vue, language: 'Vue' },
+      { path: 'src/page.html', content: html, language: 'JavaScript' },
+      { path: 'src/a.ts', content: 'function f() { console.error("checkout widget failed to mount"); }', language: 'TypeScript' },
+    ]);
     expect([...(r.logTemplatesByFile?.keys() ?? [])]).toEqual(['src/a.ts']);
     expect(r.logTemplateFilesScanned).toEqual({ TypeScript: 1 });
   });

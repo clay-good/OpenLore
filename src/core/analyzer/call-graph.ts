@@ -111,7 +111,7 @@ import {
 // Per-file parse budget (change: fix-analyze-native-abort-and-file-cost-budget). Bounds the one
 // synchronous native call nothing else can interrupt.
 import { parseWithBudget as rawParseWithBudget, extractionBudgetOverrunMs, checkExtractionBudget, runWithExtractionBudget, type BudgetableParser } from './extraction-budget.js';
-import { usesTsxGrammar } from './language-detection.js';
+import { detectLanguage, usesTsxGrammar } from './language-detection.js';
 import { extractScriptContainer, SCRIPT_CONTAINER_FORMATS } from './sfc-script-extractor.js';
 // Pass-1 extraction lane (change: optimize-parallel-extraction-pool). The pool holds no
 // extraction logic of its own — it dispatches `dispatchFileExtract` to worker threads and
@@ -6044,12 +6044,14 @@ export class CallGraphBuilder {
         }
         if (result.dynamicDispatch) dynamicDispatchFacts.push(result.dynamicDispatch);
         if (result.httpCalls) httpCallFacts.set(file.path, result.httpCalls);
-        if (LOG_TEMPLATE_LANGUAGES.has(file.language) && !result.grammarUnavailable && !result.grammarUnavailableAll?.length) {
+        // Only a file whose OWN language is a template language is recorded and counted. A script
+        // container (`.vue`, `.svelte`) or an HTML file reaches here as blanked script text, whose
+        // hash is not the file's on disk, and the watcher does not keep it live: not assessed.
+        const templateFile = LOG_TEMPLATE_LANGUAGES.has(file.language) && detectLanguage(file.path) === file.language;
+        if (templateFile && !result.grammarUnavailable && !result.grammarUnavailableAll?.length) {
           logTemplateFilesScanned[file.language] = (logTemplateFilesScanned[file.language] ?? 0) + 1;
         }
-        // Only a file of a template language is recorded: a script container (`.vue`, `.svelte`) is
-        // neither counted in `filesScanned` nor kept live by the watcher, so it is not assessed.
-        if (result.logTemplates && LOG_TEMPLATE_LANGUAGES.has(file.language)) {
+        if (result.logTemplates && templateFile) {
           logTemplatesByFile.set(file.path, { ...result.logTemplates, language: file.language });
         }
         if (result.httpDegradations) pass1HttpDegradations.push(...result.httpDegradations);

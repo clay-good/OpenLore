@@ -372,7 +372,7 @@ async function logOrigin(root: string, subject: string): Promise<unknown> {
   const shown = (c: (typeof candidates)[number], i: number) => ({
     file: emittedText(c.file), line: c.line, endLine: c.endLine, ...(c.symbol ? { symbol: emittedText(c.symbol) } : {}),
     via: emittedText(c.via), kind: c.kind, parts: c.parts.map(emittedText), matchedConstantChars: c.score,
-    ...(i < checked.length ? { onDisk: held[i] ? 'holds' : 'changed-since-analyze' } : {}),
+    ...(i < checked.length ? { onDisk: held[i] ? 'holds' : 'changed-since-indexed' } : {}),
   });
   const { readIndexCommit } = await import('./claim-verification.js');
   const indexCommit = await readIndexCommit(root);

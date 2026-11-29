@@ -179,7 +179,8 @@ command that exits zero runs no matching. Nothing is tailed, stored, or sent: on
 already received is read.
 
 Limits: TypeScript, JavaScript, and Python files only; other languages, and scripts inside `.vue`,
-`.svelte`, or HTML files, yield no templates and no counts. A sub-agent's task gets no origins.
+`.svelte`, or HTML files, yield no templates and no counts (they are analyzed as blanked script
+text, which is not the file on disk). A sub-agent's task gets no origins.
 Loggers are found through a closed table (`console`, `logger`, `log`, `logging`, `winston`, `pino`,
 `bunyan`, `consola`, `signale`, `loglevel`, or a receiver ending in `logger`, with a method such as
 `error`, `warn`, `info`, `debug`); a custom wrapper is missed. The hooks state one origin, or up to
