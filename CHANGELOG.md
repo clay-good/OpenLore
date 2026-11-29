@@ -27,7 +27,7 @@ No breaking changes.
 - Recovers on its own after a killed process: no stuck locks or half-built index. (#816, #818)
 - No out-of-memory crash in `search_code` on very large repos; faster watcher. (#817, #824)
 - `get_function_body`, `doctor`, `status`, and MCP errors now report the truth. (#813, #814, #834)
-- On Windows, parallel hooks no longer lose session state. (#837)
+- On Windows, parallel hooks no longer lose session state. (#837, #839)
 - New: `openlore analyze --directory <path>`. (#812)
 
 ## [3.8.0] - 2026-11-22
