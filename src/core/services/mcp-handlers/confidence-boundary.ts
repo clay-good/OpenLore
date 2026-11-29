@@ -558,6 +558,11 @@ const countOf = (v: unknown): number => (Array.isArray(v) ? v.length : typeof v 
  */
 export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
   {path:'disclosures',fires:nonEmptyArray,detail:() => 'Configuration coverage or effects are partial; read the structured disclosures.'},
+  // change: add-verification-feedback-loop — verify_change names each composed check that failed,
+  // timed out, or ran only partly (a cap, a skipped file), so its silence is never read as clean.
+  {path:'checksIncomplete',fires:nonEmptyArray,detail:(v) => `These checks did not fully assess the diff, so a missing item from them is not a clean result: ${(v as string[]).join(', ')}.`},
+  // blast_radius names the parts it did not fully assess (the env-var check, test evidence past its cap).
+  {path:'incomplete',fires:v => !!v && typeof v === 'object' && Object.keys(v as object).length > 0,detail:() => 'Part of the briefing was not fully assessed; read `incomplete`.'},
   {path:'outcome',fires:v => typeof v === 'string' && ['blocked','stale-plan','needs-input','failed','partially-verified','applied-pending-verification'].includes(v),detail:() => 'An operation is incomplete or unverified; read its phase receipt.'},
   {
     path: 'verdict',

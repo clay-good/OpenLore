@@ -282,6 +282,11 @@ export interface BlastRadiusBriefing {
     removedReads: string[];
     stillSet: Array<{ name: string; sites: Array<{ ecosystem: string; resource: string; file: string; line: number }> }>;
   };
+  /**
+   * Parts of the briefing that were not fully assessed, by name, so a caller never reads their
+   * absence as clean (change: add-verification-feedback-loop). Absent when every part ran fully.
+   */
+  incomplete?: { envDeclarations?: string; testEvidenceOmitted?: number };
   /** Present only when the requested base did not resolve; names both refs (fix-cli-conclusion-honesty). */
   baseRefFallback?: { requested: string; resolved: string };
   /** Index-staleness disclosure: a risk headline computed over a graph that predates the
@@ -544,12 +549,14 @@ export async function computeBlastRadius(
   // ── 4e. Env vars the diff stops reading, still set by infrastructure (change: add-iac-code-binding) ──
   let envRenames: import('../env-rename-check.js').EnvRenameCheck | null = null;
   let envNote: string | null = null;
+  let envError: string | undefined;
   try {
     const { checkEnvRenames } = await import('../env-rename-check.js');
     envRenames = await checkEnvRenames(absDir, resolvedBaseRef, diffEntries);
     if (envRenames.boundaries.length) envNote = [...new Set(envRenames.boundaries)].join(' ');
   } catch (err) {
-    envNote = `Env-var reads the diff removed could not be checked: ${err instanceof Error ? err.message : String(err)}`;
+    envError = err instanceof Error ? err.message : String(err);
+    envNote = `Env-var reads the diff removed could not be checked: ${envError}`;
   }
 
   // ── 4f. OpenAPI operations served by routes in the changed files (change: add-contract-graph-projection) ──
@@ -750,6 +757,12 @@ export async function computeBlastRadius(
     ...(changedContracts ? { changedContracts } : {}),
     ...(envRenames?.removedReads.length
       ? { envDeclarations: { removedReads: envRenames.removedReads, stillSet: envRenames.stillSet } }
+      : {}),
+    ...(envError !== undefined || envRenames?.boundaries.length || testEvidenceOmitted > 0
+      ? { incomplete: {
+        ...(envError !== undefined ? { envDeclarations: envError } : envRenames?.boundaries.length ? { envDeclarations: envRenames.boundaries.join(' ') } : {}),
+        ...(testEvidenceOmitted > 0 ? { testEvidenceOmitted } : {}),
+      } }
       : {}),
     headline: '',
     posture: 'advisory',

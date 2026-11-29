@@ -126,6 +126,8 @@ export interface SessionRecord {
   briefed?: string[];
   /** Files whose asserting-tests line (the edit moment's own line) was stated this session. */
   testsStated?: string[];
+  /** Whether the last stop was held by the hand-back (change: add-verification-feedback-loop). */
+  lastStop?: 'held' | 'free';
 }
 
 /** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
@@ -494,6 +496,7 @@ export function readSession(root: string, sessionId: string | undefined): Sessio
       ...(typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt)) ? { startedAt } : {}),
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
+      ...(!Array.isArray(v) && ((v as { lastStop?: unknown }).lastStop === 'held' || (v as { lastStop?: unknown }).lastStop === 'free') ? { lastStop: (v as { lastStop: 'held' | 'free' }).lastStop } : {}),
     };
   } catch {
     return { keys: new Set(), findings: {} };
@@ -633,6 +636,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
+      ...((rec.lastStop ?? now.lastStop) ? { lastStop: rec.lastStop ?? now.lastStop } : {}),
     }));
     await writeLastSession(root, sessionId, head);
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;

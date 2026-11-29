@@ -105,6 +105,11 @@ export interface ResolveOptions {
   extensions?: string[];
   /** Java package declaration of the source file (used to locate source root) */
   sourcePackage?: string;
+  /**
+   * Whether a candidate path is a file. Default: the file system. A caller resolving a file as it
+   * was at another revision passes that revision's file list (change: add-verification-feedback-loop).
+   */
+  isFile?: (absPath: string) => Promise<boolean> | boolean;
 }
 
 // ============================================================================
@@ -1211,7 +1216,7 @@ export async function resolveImport(
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     try {
-      if ((await stat(candidate)).isFile()) return candidate;
+      if (options.isFile ? await options.isFile(candidate) : (await stat(candidate)).isFile()) return candidate;
     } catch {
       // Not found, try next
     }

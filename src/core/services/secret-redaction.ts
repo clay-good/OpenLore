@@ -111,6 +111,15 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
   { pattern: /([?&]key=)[A-Za-z0-9\-_]{8,}/gi, kind: 'api-key', replacement: '$1$MARKER' },
 ];
 
+/** The opening line of a PEM private-key block. */
+const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
+
+/** A token body that mixes letters and digits with at least 10 distinct characters. */
+function looksRandom(token: string): boolean {
+  const body = token.replace(/^(?:sk-ant-|sk-|rk_|sk_|gh[pousr]_|AKIA|AIza|eyJ)/, '');
+  return /[0-9]/.test(body) && /[A-Za-z]/.test(body) && new Set(body).size >= 10;
+}
+
 /** A credential found in a text by its own shape: where it starts, and its kind. Never its value. */
 export interface DetectedSecret { index: number; kind: SecretKind }
 
@@ -124,12 +133,19 @@ export interface DetectedSecret { index: number; kind: SecretKind }
 export function detectSelfIdentifyingSecrets(text: string): DetectedSecret[] {
   const out: DetectedSecret[] = [];
   const taken: Array<[number, number]> = [];
-  for (const { pattern, kind, selfIdentifying } of SECRET_VALUE_PATTERNS) {
-    if (!selfIdentifying) continue;
+  // A key block spans lines; text read line by line still holds its opening line.
+  const patterns: ReadonlyArray<Pick<SecretPattern, 'pattern' | 'kind'>> = [
+    ...SECRET_VALUE_PATTERNS.filter(p => p.selfIdentifying),
+    { pattern: PRIVATE_KEY_HEADER, kind: 'private-key' },
+  ];
+  for (const { pattern, kind } of patterns) {
     for (const m of text.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`))) {
       const start = m.index ?? 0;
       const end = start + m[0].length;
       if (start > 0 && /[A-Za-z0-9_-]/.test(text[start - 1])) continue;
+      // A placeholder (`sk-xxxxxxxx…`) or a slug (`sk-learn-preprocessing-…`) is not a key: a key
+      // body mixes letters and digits and repeats few characters.
+      if (kind !== 'private-key' && !looksRandom(m[0])) continue;
       // Broadest pattern first: `sk-ant-…` is one key, not also an `sk-` key.
       if (taken.some(([a, b]) => start < b && end > a)) continue;
       taken.push([start, end]);

@@ -93,10 +93,11 @@ describe('before-stop', () => {
     mockStop('', { file: 'src/f.ts', consumers: ['src/g.ts'] });
     const root = repo();
     const { runHook } = await import('./hook.js');
-    // Handed back to the agent: new findings at the first stop.
-    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string };
-    expect(out.reason).toContain('Tests that reach them: src/f.test.ts › a');
+    // The export is handed back to the agent; the test-run line is the user's, beside it.
+    const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string; systemMessage: string };
     expect(out.reason).toContain('exported f (src/f.ts) removed');
+    expect(out.reason).not.toContain('Tests that reach them');
+    expect(out.systemMessage).toContain('Tests that reach them: src/f.test.ts › a');
     const lines = await pushed(root);
     expect(lines).toEqual(expect.arrayContaining([
       expect.objectContaining({ moment: 'before-stop', kind: 'test-runs', tests: ['src/f.test.ts'], files: [] }),

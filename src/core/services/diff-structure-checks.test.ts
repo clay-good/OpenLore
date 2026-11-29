@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
-import { addedSecrets, introducedCycles, type ImportEdgeDelta } from './diff-structure-checks.js';
+import { addedLineText, addedSecrets, introducedCycles, parseAddedLines, unquoteGitPath, type DiffFile, type ImportEdgeDelta } from './diff-structure-checks.js';
 import { detectSelfIdentifyingSecrets } from './secret-redaction.js';
 
 /** A delta from a working-tree adjacency list and the edges the diff added. */
@@ -12,6 +16,7 @@ function delta(head: Record<string, Array<string | [string, 'type']>>, added: Ar
   return {
     head: adj,
     added: added.map(([from, to, t]) => ({ from, to, typeOnly: t === 'type' })),
+    runtimeAdded: added.filter(([, , t]) => t !== 'type').map(([from, to]) => ({ from, to })),
     nodes: [...new Set([...Object.keys(head), ...Object.values(head).flat().map(t => (Array.isArray(t) ? t[0] : t))])].sort(),
     notAssessed: [],
   };
@@ -81,9 +86,17 @@ describe('detectSelfIdentifyingSecrets', () => {
     expect(detectSelfIdentifyingSecrets("headers: { Authorization: `Bearer ${this.apiToken}` }")).toEqual([]);
   });
 
-  it('recognizes an AWS access key id and a private-key block', () => {
-    expect(detectSelfIdentifyingSecrets(`id = ${['AKIA', 'ABCDEFGHIJKLMNOP'].join('')}`).map(f => f.kind)).toEqual(['cloud-credential']);
+  it('recognizes an AWS access key id, and a private-key block from its opening line alone', () => {
+    expect(detectSelfIdentifyingSecrets(`id = ${['AKIA', 'Q7RT2VX9MK4PL8NB'].join('')}`).map(f => f.kind)).toEqual(['cloud-credential']);
     expect(detectSelfIdentifyingSecrets('-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----').map(f => f.kind)).toEqual(['private-key']);
+    // Scanned line by line, a key block still shows on its first line.
+    expect(detectSelfIdentifyingSecrets('-----BEGIN OPENSSH PRIVATE KEY-----').map(f => f.kind)).toEqual(['private-key']);
+  });
+
+  it('a placeholder or a slug with a key prefix is not a key', () => {
+    expect(detectSelfIdentifyingSecrets('OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx')).toEqual([]);
+    expect(detectSelfIdentifyingSecrets('see /docs/sk-learn-preprocessing-standard-scaler')).toEqual([]);
+    expect(detectSelfIdentifyingSecrets(`token: ${['gh', 'p_', 'x'.repeat(36)].join('')}`)).toEqual([]);
   });
 });
 
@@ -95,15 +108,94 @@ describe('addedSecrets (secret-added)', () => {
       ['src/k.ts', [{ line: 1, text: 'export const x = 1;' }, { line: 2, text: `export const t = '${key}';` }]],
       ['src/k.test.ts', [{ line: 4, text: `const fixture = '${key}';` }]],
     ]);
-    const r = addedSecrets(added, f => f.endsWith('.test.ts'));
-    expect(r.findings.map(f => [f.code, f.subject, f.discriminator, f.location])).toEqual([['secret-added', 'src/k.ts:2', 'api-key', { path: 'src/k.ts', line: 2 }]]);
+    const r = addedSecrets({ lines: added, notRead: [] }, f => f.endsWith('.test.ts'));
+    expect(r.findings.map(f => [f.code, f.subject, f.discriminator?.split(':')[0], f.location])).toEqual([['secret-added', 'src/k.ts', 'api-key', { path: 'src/k.ts', line: 2 }]]);
+    expect(r.findings[0].message).toBe('src/k.ts:2 adds text that matches the api-key credential pattern (the value is not repeated here).');
+    expect(r.partial).toBe(true);
     expect(JSON.stringify(r)).not.toContain(key);
     expect(r.boundaries).toEqual(['Added lines in 1 test file(s) were not scanned for credentials.']);
   });
 
   it('a line too long to scan is disclosed, not read as clean', () => {
-    const r = addedSecrets(new Map([['dist/app.js', [{ line: 1, text: 'x'.repeat(5000) }]]]), () => false);
+    const r = addedSecrets({ lines: new Map([['dist/app.js', [{ line: 1, text: 'x'.repeat(5000) }]]]), notRead: [] }, () => false);
     expect(r.findings).toEqual([]);
     expect(r.boundaries[0]).toContain('1 added line(s) over 4096 characters were not scanned');
+  });
+});
+
+describe('addedLineText: the lines this diff adds, against the merge-base (review round 1)', () => {
+  const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+  const git = (root: string, ...args: string[]) => String(execFileSync('git', args, { cwd: root, env: GIT_ENV }));
+  const put = (root: string, rel: string, text: string) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
+  const repo = (files: Record<string, string>) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'oladded-')));
+    dirs.push(root);
+    for (const [rel, text] of Object.entries(files)) put(root, rel, text);
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'base');
+    return root;
+  };
+  const changed = (root: string, base: string): DiffFile[] => git(root, '-c', 'core.quotePath=false', 'diff', '--name-status', '-M', base).trim().split('\n').filter(Boolean).map(l => {
+    const [st, a, b] = l.split('\t');
+    return st.startsWith('R') ? { path: b, oldPath: a, status: 'renamed' } : { path: a, status: st === 'D' ? 'deleted' : st === 'A' ? 'added' : 'modified' };
+  });
+  const texts = (r: Awaited<ReturnType<typeof addedLineText>>) => Object.fromEntries([...r.lines].map(([f, ls]) => [f, ls.map(l => `${l.line}:${l.text}`)]));
+
+  it('a line the base branch removed after the fork is not this diff\'s', async () => {
+    const root = repo({ 'c.ts': 'const a = 1;\nconst keep = 2;\n' });
+    const fork = git(root, 'rev-parse', 'HEAD').trim();
+    git(root, 'checkout', '-q', '-b', 'work');
+    // main moves on and drops a line the branch still has.
+    git(root, 'checkout', '-q', 'main');
+    put(root, 'c.ts', 'const a = 1;\n');
+    git(root, 'commit', '-qam', 'main drops keep');
+    git(root, 'checkout', '-q', 'work');
+    put(root, 'c.ts', 'const a = 10;\nconst keep = 2;\n');
+    expect(texts(await addedLineText(root, fork, [{ path: 'c.ts', status: 'modified' }], []))).toEqual({ 'c.ts': ['1:const a = 10;'] });
+  });
+
+  it('a renamed file adds only its edited lines; a file moved without git sees none of its moved lines', async () => {
+    const root = repo({ 'old.ts': 'const one = 1;\nconst two = 2;\n', 'gone.ts': 'export const x = 1;\nexport const y = 2;\n' });
+    git(root, 'mv', 'old.ts', 'renamed.ts');
+    put(root, 'renamed.ts', 'const one = 1;\nconst two = 2;\nconst three = 3;\n');
+    // An unstaged move: delete plus an untracked file with the same lines and one new one.
+    renameSync(join(root, 'gone.ts'), join(root, 'moved.ts'));
+    put(root, 'moved.ts', 'export const x = 1;\nexport const y = 2;\nexport const z = 3;\n');
+    const files = [...changed(root, 'HEAD'), { path: 'moved.ts', status: 'added' }];
+    expect(texts(await addedLineText(root, 'HEAD', files, ['moved.ts']))).toEqual({ 'renamed.ts': ['3:const three = 3;'], 'moved.ts': ['3:export const z = 3;'] });
+  });
+
+  it('reads the lines whatever the content and the user\'s git config', async () => {
+    const root = repo({ 'a b.ts': 'x\n', 'café.ts': 'x\n', 'evil.ts': 'x\n' });
+    put(root, 'a b.ts', 'x\nspaced\n');
+    put(root, 'café.ts', 'x\naccent\n');
+    // An added line that starts with "++ b/" is content, not a file header.
+    put(root, 'evil.ts', 'x\n++ b/other.ts\nafter\n');
+    git(root, 'config', 'diff.mnemonicPrefix', 'true');
+    git(root, 'config', 'diff.noprefix', 'true');
+    const r = await addedLineText(root, 'HEAD', changed(root, 'HEAD'), []);
+    expect(texts(r)).toEqual({ 'a b.ts': ['2:spaced'], 'café.ts': ['2:accent'], 'evil.ts': ['2:++ b/other.ts', '3:after'] });
+    expect(r.notRead).toEqual([]);
+  });
+
+  it('a file it cannot read is listed, never dropped', async () => {
+    const root = repo({ 'a.ts': 'x\n' });
+    put(root, 'big.txt', 'y'.repeat(1024 * 1024 + 10));
+    put(root, 'bin.dat', 'a\0b');
+    const r = await addedLineText(root, 'HEAD', [], ['big.txt', 'bin.dat']);
+    expect(r.notRead.map(n => n.file).sort()).toEqual(['big.txt', 'bin.dat']);
+  });
+});
+
+describe('parseAddedLines', () => {
+  it('ends a hunk by its counts, so a +++ content line is not a header', () => {
+    const diff = ['diff --git a/x.ts b/x.ts', '--- a/x.ts', '+++ b/x.ts', '@@ -1,0 +2,2 @@', '+++ b/fake.ts', '+real', '@@ -5 +7 @@', '-old', '+new'].join('\n');
+    expect([...parseAddedLines(diff).lines]).toEqual([['x.ts', [{ line: 2, text: '++ b/fake.ts' }, { line: 3, text: 'real' }, { line: 7, text: 'new' }]]]);
+  });
+  it('unquotes a C-quoted path', () => {
+    expect(unquoteGitPath('"caf\\303\\251 \\"q\\".ts"')).toBe('café "q".ts');
   });
 });

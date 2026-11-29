@@ -85,7 +85,7 @@ What happened to a finding the hooks showed, as `openlore status` counts it:
 
 | State | Rule |
 |-------|------|
-| `fixed` | after an agent edit to its file, the same check ran to completion on that file and did not report it; or, for a finding handed back at stop, a later stop's receipt ran its check to completion, was not cut by its cap, and did not report it |
+| `fixed` | after an agent edit to its file, the same check ran to completion on that file and did not report it; or, for a finding handed back at stop, a later stop's receipt ran its check fully (not failed, timed out, capped, or with a file skipped: `checksIncomplete`), was not cut by its item cap, and did not report it |
 | `decided` | a decision's title, rationale, or consequences cites its id (`f:1a2b3c4d`); joined when `openlore status` runs |
 | `open` | the session's stop receipt still reported it |
 | `not assessed` | none of the above: the check did not run again |

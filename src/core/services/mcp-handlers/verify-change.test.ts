@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BlastRadiusBriefing } from './blast-radius.js';
-import { projectVerifyReceipt } from './verify-change.js';
+import { projectContractFacts, projectVerifyReceipt } from './verify-change.js';
 
 /** A minimal briefing with the fields projectVerifyReceipt reads; everything else is inert. */
 const briefing = (over: Record<string, unknown>): BlastRadiusBriefing => ({
@@ -356,7 +356,7 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
     boundaries: [],
   };
   const specs = { willGoStale: 1, items: [{ kind: 'stale', message: 'Pricing requirement', domain: 'shop', specPath: null, provenance: {} }] };
-  type R = Receipt & { findings?: Array<{ code: string; enforcementClass: string }>; gated?: boolean; checksNotRun: string[]; schemaVersion: number };
+  type R = Receipt & { findings?: Array<{ code: string; enforcementClass: string }>; gated?: boolean; checksIncomplete: string[]; schemaVersion: number };
 
   it('a narrowed export is an error above spec drift, names its consumers, and replaces structural_diff\'s line for it', () => {
     const r = projectVerifyReceipt(briefing({ specs }), { signatureChanged: [{ name: 'price', file: 'src/pricing.ts' }, { name: 'other', file: 'src/o.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: surface }) as unknown as R & { items: Array<{ consumers?: string[] }> };
@@ -371,6 +371,12 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
     expect(r.items.some(i => i.subject === 'signature changed: other (src/o.ts)')).toBe(true);
     expect(r.summary.exportsBreaking).toBe(1);
     expect(r.findings?.map(f => f.code)).toEqual(['param-type-narrowed']);
+  });
+
+  it('below a monorepo root, the repository path of the surface and the root path of structural_diff are one export', () => {
+    const mono = { ...surface, findings: [{ ...surface.findings[0], subject: 'packages/app/src/pricing.ts::price' }], changes: [{ ...surface.changes[0], file: 'packages/app/src/pricing.ts' }] };
+    const r = projectVerifyReceipt(briefing({}), { signatureChanged: [{ name: 'price', file: 'src/pricing.ts' }] }, undefined, undefined, undefined, undefined, { publicSurface: mono }) as unknown as R;
+    expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
   });
 
   it('an unprovable export is a warning that says compatibility is not proven', () => {
@@ -390,11 +396,11 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
       expect(r.boundaries).toContain(b);
     }
     expect([r.summary.exportsBreaking, r.summary.contractFindings, r.summary.architectureViolationsAdded, r.summary.secretsAdded, r.summary.cyclesIntroduced]).toEqual([null, null, null, null, null]);
-    expect(r.checksNotRun).toEqual(['check_weakening', 'public_surface', 'service_contract', 'architecture', 'secret_added', 'import_cycles']);
+    expect(r.checksIncomplete).toEqual(['check_weakening', 'public_surface', 'service_contract', 'architecture', 'secret_added', 'import_cycles']);
     // Every check ran: nothing is listed as not run.
     const ok = projectVerifyReceipt(briefing({}), { checkWeakening: { findings: [] } }, { facts: [], findings: [], boundaries: [] }, undefined, { findings: [], notAssessed: [], boundaries: [], summary: { filesChecked: 0, referencesChecked: 0 } }, { findings: [], boundaries: [], notAssessed: 0 },
       { publicSurface: { findings: [], changes: [], boundaries: [] }, contract: { findings: [], boundaries: [] }, architecture: { findings: [], boundaries: [] }, secrets: { findings: [], boundaries: [] }, cycles: { findings: [], omitted: 0, boundaries: [] } }) as unknown as R;
-    expect(ok.checksNotRun).toEqual([]);
+    expect(ok.checksIncomplete).toEqual([]);
     expect(ok.summary.secretsAdded).toBe(0);
   });
 
@@ -446,5 +452,33 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
     // Every family is present, so the check is not vacuous.
     expect(new Set(all.map(i => i.check))).toEqual(new Set(['blast_radius', 'public_surface', 'structural_diff', 'generated_file_guard', 'phantom_references', 'contract_payload', 'service_contract', 'test_evidence', 'check_weakening', 'check_spec_drift']));
     for (const i of all) expect(i.nextAction, `${i.check}: ${i.nextAction}`).not.toMatch(IMPERATIVE);
+  });
+});
+
+describe('projectContractFacts (review round 1)', () => {
+  const f = (code: string, subject: string, path: string) => ({ code, severity: 'warning' as const, source: 'service-contract', subject, message: `${code} ${subject}`, location: { path } });
+
+  it('keeps breaks and the unimplemented operations this diff declares; an older parity gap is not this diff\'s', () => {
+    const r = projectContractFacts({
+      findings: [
+        f('contract-breaking', 'DELETE /v1/orders/{id}', 'api/openapi.yaml'),
+        f('contract-declared-unimplemented', 'GET /v1/new', 'api/openapi.yaml'),
+        f('contract-declared-unimplemented', 'GET /v1/old', 'api/openapi.yaml'),
+        f('contract-implemented-undeclared', 'src/server.ts::GET /x', 'src/server.ts'),
+        f('contract-payload-missing-required', 'src/c.ts:1', 'src/c.ts'),
+      ],
+      changes: { items: [{ rule: 'operation-added', address: 'GET /v1/new' }, { rule: 'operation-removed', address: 'DELETE /v1/orders/{id}' }] },
+    }, new Set(['api/openapi.yaml', 'src/server.ts']));
+    expect(r.findings.map(x => x.subject)).toEqual(['DELETE /v1/orders/{id}', 'GET /v1/new']);
+    expect(r.boundaries[0]).toMatch(/^1 route\(s\) in the changed files serve an operation the specification does not declare; whether this diff added them is not assessed/);
+    expect(r.partial).toBeUndefined();
+  });
+
+  it('a cap or an unread specification makes the answer partial, and an omitted list does not throw', () => {
+    expect(projectContractFacts({ findings: [], findingsOmitted: 4 }, new Set()).partial).toBe(true);
+    expect(projectContractFacts({ findings: [], changes: { items: [], omitted: 2 } }, new Set()).partial).toBe(true);
+    const r = projectContractFacts({ findings: [], notAssessedOmitted: 3 }, new Set());
+    expect(r.partial).toBe(true);
+    expect(r.boundaries).toEqual(['3 specification file(s) or element(s) were not assessed by the service-contract check.']);
   });
 });

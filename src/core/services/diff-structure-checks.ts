@@ -5,18 +5,22 @@
  *
  * - `newArchitectureViolations`: the declared edge rules (`layers`, `forbidden`, `allowedOnly`)
  *   broken by an import edge the diff adds. A violation already present at the base is not one.
- * - `introducedCycles` (`cycle-introduced`): a runtime import cycle that contains an import edge
- *   the diff adds. A cycle with an edge that did not exist at the base cannot have existed there,
- *   so the claim is exact; a cycle that only re-uses base edges is never reported.
+ * - `introducedCycles` (`cycle-introduced`): a runtime import cycle that contains a runtime import
+ *   edge the base did not have. Such a cycle cannot have existed at the base, so the claim is exact;
+ *   a cycle that only re-uses base edges is never reported.
  * - `addedSecrets` (`secret-added`): the self-identifying credential patterns of
  *   `secret-redaction.ts` on lines the diff adds. The finding names file, line, and pattern kind,
  *   never the value.
  *
- * Edges come from the index's dependency graph for files the diff does not change, and from the
- * import parser on the base blob and on the working-tree file for files it does change, resolved
- * with the same resolver the dependency graph uses. Read-only and offline.
+ * Every comparison is against the merge-base (the commit the diff is taken from). A file the diff
+ * renames is compared with its base path, both for its lines and for the import edges into it, so a
+ * move is never read as new code. Edges come from the index's dependency graph for files the diff
+ * does not change, and from the import parser on the base blob and on the working-tree file for
+ * files it does change. Whatever could not be compared is returned as `notAssessed` / `partial`,
+ * never as clean. Read-only and offline.
  */
 
+import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GovernanceFinding } from './mcp-handlers/enforcement-policy.js';
@@ -25,7 +29,7 @@ import { detectSelfIdentifyingSecrets } from './secret-redaction.js';
 /** A changed file, root-relative. `oldPath`: its base path when the diff renames it. */
 export interface DiffFile { path: string; status: 'added' | 'modified' | 'deleted' | 'renamed' | string; oldPath?: string }
 
-/** Changed code files whose imports are compared; past it the rest are disclosed. */
+/** Changed files compared (imports, added lines); past it the rest are disclosed. */
 const MAX_PARSED_FILES = 500;
 /** Bytes of one file read for its imports or its added lines. */
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -40,8 +44,13 @@ type Adjacency = Map<string, Map<string, { typeOnly: boolean }>>;
 export interface ImportEdgeDelta {
   /** The working-tree import graph: unchanged files from the index, changed files re-parsed. */
   head: Adjacency;
-  /** Edges (from → to, root-relative) present in the working tree and absent at the base. */
+  /**
+   * Edges (from → to, root-relative) whose target the base file did not import at all. A file the
+   * diff moved is compared under its base path, so a move adds no edge.
+   */
   added: Array<{ from: string; to: string; typeOnly: boolean }>;
+  /** Runtime edges the base did not have as runtime edges (new, or a type-only import made runtime). */
+  runtimeAdded: Array<{ from: string; to: string }>;
   /** Every file the working-tree graph knows (index nodes, plus added files, minus deleted ones). */
   nodes: string[];
   /** Changed code files whose imports could not be compared, with the reason. */
@@ -59,10 +68,34 @@ function addEdge(adj: Adjacency, from: string, to: string, typeOnly: boolean): v
 }
 
 /**
+ * Pair each file the diff deletes with a file it adds that has the same content (a move git did
+ * not record as a rename: `mv` without `git add`). Returns new path → base path.
+ */
+async function contentMoves(root: string, baseCommit: string, files: readonly DiffFile[]): Promise<Map<string, string>> {
+  const deleted = files.filter(f => f.status === 'deleted').map(f => f.path);
+  const added = files.filter(f => f.status === 'added').map(f => f.path);
+  const moves = new Map<string, string>();
+  if (!deleted.length || !added.length) return moves;
+  const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
+  const { readFileConfined } = await import('../../utils/path-confinement.js');
+  let blobs: Map<string, string>;
+  try { blobs = await readBlobsAtRef(root, baseCommit, deleted); } catch { blobs = await readBlobsPerFile(root, baseCommit, deleted).catch(() => new Map()); }
+  const byText = new Map<string, string[]>();
+  for (const [path, text] of blobs) (byText.get(text) ?? byText.set(text, []).get(text)!).push(path);
+  for (const a of added) {
+    const text = await readFileConfined(root, a, MAX_FILE_BYTES).catch(() => undefined);
+    const from = text === undefined ? undefined : byText.get(text);
+    // Only an unambiguous pair: one deleted file with exactly this content.
+    if (from?.length === 1) moves.set(a, from[0]);
+  }
+  return moves;
+}
+
+/**
  * The import edges the diff adds. Null when the index has no dependency graph (nothing to compare
  * the changed files against). `baseCommit` is the commit the diff is taken from.
  */
-export async function importEdgeDelta(root: string, baseCommit: string, files: readonly DiffFile[]): Promise<ImportEdgeDelta | null> {
+export async function importEdgeDelta(root: string, baseCommit: string, input: readonly DiffFile[]): Promise<ImportEdgeDelta | null> {
   const { loadDepGraph } = await import('./mcp-handlers/architecture.js');
   const graph = await loadDepGraph(root);
   if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return null;
@@ -78,35 +111,57 @@ export async function importEdgeDelta(root: string, baseCommit: string, files: r
   const parser = new ImportExportParser();
   const canonRoot = await realpath(root).catch(() => root);
 
+  // A delete + add pair with identical content is a move: graded as a rename.
+  const moves = await contentMoves(root, baseCommit, input);
+  const movedFrom = new Set(moves.values());
+  const files: DiffFile[] = input
+    .filter(f => !(f.status === 'deleted' && movedFrom.has(f.path)))
+    .map(f => (moves.has(f.path) ? { path: f.path, status: 'renamed', oldPath: moves.get(f.path)! } : f));
+  /** Base path → working-tree path, for every rename: a base edge into a moved file is that file. */
+  const renamed = new Map(files.filter(f => f.oldPath && f.oldPath !== f.path).map(f => [f.oldPath!, f.path]));
+  const toHead = (basePath: string) => renamed.get(basePath) ?? basePath;
+
   const deleted = new Set(files.filter(f => f.status === 'deleted').map(f => f.path));
-  const renamedFrom = new Set(files.filter(f => f.oldPath && f.oldPath !== f.path).map(f => f.oldPath!));
   const notAssessed: Array<{ file: string; reason: string }> = [];
   // A code file the analyzer reads (a language it detects): the others have no imports to compare.
   const code = files.filter(f => detectLanguage(f.path) !== 'unknown' || (f.oldPath && detectLanguage(f.oldPath) !== 'unknown'));
   const parsed = code.slice(0, MAX_PARSED_FILES);
   for (const f of code.slice(MAX_PARSED_FILES)) notAssessed.push({ file: f.path, reason: `past the first ${MAX_PARSED_FILES} changed code files` });
+  // An added code file while another code file was deleted, not paired as a move: it may be a
+  // moved and edited file, so its edges (and the edges into it) are not claimed as new.
+  const unpairedDeletes = [...deleted].some(d => detectLanguage(d) !== 'unknown');
+  const ambiguous = new Set(unpairedDeletes ? parsed.filter(f => f.status === 'added').map(f => f.path) : []);
+  for (const a of ambiguous) notAssessed.push({ file: a, reason: 'added while another code file was deleted, so it may be a moved file; its imports were not compared' });
 
-  const headNodes = new Set(indexed);
+  const headNodes = new Set([...indexed].filter(p => !renamed.has(p)));
   for (const f of parsed) if (f.status !== 'deleted') headNodes.add(f.path);
   for (const d of deleted) headNodes.delete(d);
-  for (const o of renamedFrom) headNodes.delete(o);
   const baseNodes = new Set(indexed);
   for (const f of parsed) {
     if (f.status === 'added') baseNodes.delete(f.path);
     else baseNodes.add(f.oldPath ?? f.path);
+    if (f.oldPath && f.oldPath !== f.path) baseNodes.delete(f.path);
   }
-  for (const f of parsed) if (f.oldPath && f.oldPath !== f.path) baseNodes.delete(f.path);
 
   const abs = (rel: string) => join(canonRoot, rel);
   const relFromAbs = (a: string) => slash(a.startsWith(canonRoot) ? a.slice(canonRoot.length).replace(/^[\\/]/, '') : a);
   const headSet = new Set([...headNodes].map(abs));
   const baseSet = new Set([...baseNodes].map(abs));
-  const edgesOf = async (rel: string, content: string, set: ReadonlySet<string>): Promise<Array<{ to: string; typeOnly: boolean }> | string> => {
+  // The files of the base commit: a base import resolves against them, not against the working
+  // tree, where a file the diff moved or deleted is gone.
+  const baseTree = new Set<string>();
+  {
+    const { execFileGit } = await import('../../utils/git-exec.js');
+    const { gitPathArgs } = await import('../../utils/git-args.js');
+    const { stdout } = await execFileGit('git', gitPathArgs('ls-tree', '-r', '-z', '--name-only', baseCommit), { cwd: root, maxBuffer: 256 * 1024 * 1024 });
+    for (const p of String(stdout).split('\0')) if (p) baseTree.add(abs(p));
+  }
+  const edgesOf = async (rel: string, content: string, set: ReadonlySet<string>, isFile?: (p: string) => boolean): Promise<Array<{ to: string; typeOnly: boolean }> | string> => {
     // Kotlin resolves only through the package index of the whole graph, which is not rebuilt here.
     if (/\.kts?$/i.test(rel)) return 'Kotlin imports resolve through the package index, which this comparison does not build';
     try {
       const analysis = parser.parseContent(abs(rel), content);
-      const out = await computeFileImportEdges(abs(rel), analysis, set as Set<string>, canonRoot);
+      const out = await computeFileImportEdges(abs(rel), analysis, set as Set<string>, canonRoot, undefined, undefined, undefined, isFile);
       return out.map(e => ({ to: relFromAbs(e.target), typeOnly: e.isTypeOnly === true }));
     } catch (e) {
       return e instanceof Error ? e.message.split('\n')[0] : String(e);
@@ -119,9 +174,11 @@ export async function importEdgeDelta(root: string, baseCommit: string, files: r
   try { blobs = await readBlobsAtRef(root, baseCommit, basePaths); } catch { blobs = await readBlobsPerFile(root, baseCommit, basePaths).catch(() => new Map()); }
 
   const headEdges = new Map<string, Array<{ to: string; typeOnly: boolean }>>();
-  const baseEdges = new Map<string, Array<{ to: string; typeOnly: boolean }>>();
+  /** Per working-tree path: the base file's targets, mapped through the renames. */
+  const baseTargets = new Map<string, Map<string, boolean>>();
   const comparable = new Set<string>();
   for (const f of parsed) {
+    if (ambiguous.has(f.path)) continue;
     let head: Array<{ to: string; typeOnly: boolean }> | string = [];
     if (f.status !== 'deleted') {
       const text = await readFileConfined(root, f.path, MAX_FILE_BYTES).catch((e: unknown) => ({ error: e instanceof Error ? e.message.split('\n')[0] : String(e) }));
@@ -130,7 +187,7 @@ export async function importEdgeDelta(root: string, baseCommit: string, files: r
     let base: Array<{ to: string; typeOnly: boolean }> | string = [];
     if (f.status !== 'added') {
       const text = blobs.get(f.oldPath ?? f.path);
-      base = text === undefined ? 'the base revision could not be read' : await edgesOf(f.oldPath ?? f.path, text, baseSet);
+      base = text === undefined ? 'the base revision could not be read' : await edgesOf(f.oldPath ?? f.path, text, baseSet, p => baseTree.has(p));
     }
     if (typeof head === 'string' || typeof base === 'string') {
       // Neither side is guessed: the file's index edges stand for both, so no delta is claimed.
@@ -139,34 +196,47 @@ export async function importEdgeDelta(root: string, baseCommit: string, files: r
     }
     comparable.add(f.path);
     headEdges.set(f.path, head);
-    baseEdges.set(f.oldPath ?? f.path, base);
+    const targets = new Map<string, boolean>();
+    // target → whether the base imported it only as a type.
+    for (const e of base) targets.set(toHead(e.to), (targets.get(toHead(e.to)) ?? true) && e.typeOnly);
+    baseTargets.set(f.path, targets);
   }
 
   // The working-tree graph: every index import edge whose source the diff did not re-parse, then
-  // the re-parsed edges. HTTP and call-synthesized edges are not imports.
+  // the re-parsed edges. HTTP and call-synthesized edges are not imports. An index edge into a file
+  // the diff renamed is the same import of the moved file.
   const head: Adjacency = new Map();
   for (const e of graph.edges as Array<{ source: string; target: string; isTypeOnly?: boolean; httpEdge?: unknown; isCallEdge?: boolean }>) {
     if (e.httpEdge !== undefined || e.isCallEdge === true) continue;
-    const from = relOf.get(e.source);
-    const to = relOf.get(e.target);
-    if (!from || !to || comparable.has(from) || !headNodes.has(from) || !headNodes.has(to)) continue;
+    const fromBase = relOf.get(e.source);
+    const toBase = relOf.get(e.target);
+    if (!fromBase || !toBase) continue;
+    const from = toHead(fromBase);
+    const to = toHead(toBase);
+    if (comparable.has(from) || ambiguous.has(from) || !headNodes.has(from) || !headNodes.has(to)) continue;
     addEdge(head, from, to, e.isTypeOnly === true);
   }
   const added: ImportEdgeDelta['added'] = [];
   for (const [from, edges] of headEdges) {
-    const f = parsed.find(x => x.path === from)!;
-    const before = new Set((baseEdges.get(f.oldPath ?? f.path) ?? []).map(e => e.to));
     for (const e of edges) {
+      if (ambiguous.has(e.to)) continue;
       addEdge(head, from, e.to, e.typeOnly);
-      if (!before.has(e.to)) added.push({ from, to: e.to, typeOnly: e.typeOnly });
+      if (!baseTargets.get(from)!.has(e.to)) added.push({ from, to: e.to, typeOnly: e.typeOnly });
     }
   }
-  // One entry per edge: a file importing the same target twice adds one edge.
-  const seen = new Set<string>();
-  const unique = added.filter(e => { const k = `${e.from}\0${e.to}`; if (seen.has(k)) return false; seen.add(k); return true; })
-    .map(e => ({ ...e, typeOnly: head.get(e.from)?.get(e.to)?.typeOnly ?? e.typeOnly }))
-    .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
-  return { head, added: unique, nodes: [...headNodes].sort(), notAssessed };
+  const unique = new Map<string, { from: string; to: string; typeOnly: boolean }>();
+  for (const e of added) unique.set(`${e.from}\0${e.to}`, { ...e, typeOnly: head.get(e.from)?.get(e.to)?.typeOnly ?? e.typeOnly });
+  const runtimeAdded: ImportEdgeDelta['runtimeAdded'] = [];
+  for (const [from, out] of head) {
+    const base = baseTargets.get(from);
+    if (!base) continue;
+    for (const [to, info] of out) {
+      // New at runtime: not imported at the base, or imported there only as a type.
+      if (!info.typeOnly && (!base.has(to) || base.get(to) === true)) runtimeAdded.push({ from, to });
+    }
+  }
+  const order = (a: { from: string; to: string }, b: { from: string; to: string }) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+  return { head, added: [...unique.values()].sort(order), runtimeAdded: runtimeAdded.sort(order), nodes: [...headNodes].sort(), notAssessed };
 }
 
 /** The edge-rule kinds a single added edge can break. */
@@ -174,9 +244,10 @@ const EDGE_RULE_KINDS = new Set(['layers', 'forbidden', 'allowedOnly']);
 
 /**
  * Architecture-rule violations on the import edges the diff adds. Inert (no findings, no
- * boundary) when no rule is declared.
+ * boundary) when no rule is declared. When rules are declared but the edges or the rules could not
+ * be read, the answer is an error; when some changed files were not compared, it is `partial`.
  */
-export async function newArchitectureViolations(root: string, delta: ImportEdgeDelta | { error: string }): Promise<{ findings: GovernanceFinding[]; boundaries: string[] }> {
+export async function newArchitectureViolations(root: string, delta: ImportEdgeDelta | { error: string }): Promise<{ findings: GovernanceFinding[]; boundaries: string[]; partial?: true } | { error: string }> {
   const { readOpenLoreConfig } = await import('./config-manager.js');
   const { confinedOpenspecRel } = await import('../../utils/openspec-dir.js');
   const { loadArchitectureRules } = await import('../architecture/rules.js');
@@ -184,44 +255,90 @@ export async function newArchitectureViolations(root: string, delta: ImportEdgeD
   const { architectureViolationFindings } = await import('./mcp-handlers/architecture.js');
   const config = await readOpenLoreConfig(root).catch(() => null);
   const rules = await loadArchitectureRules(root, { openspecPath: confinedOpenspecRel(root, config?.openspecPath) });
-  const boundaries: string[] = [];
   if (rules.assessmentComplete === false) {
-    return { findings: [], boundaries: ['The architecture rules could not be fully read, so new architecture violations were not assessed; check_architecture names the problem.'] };
+    return { error: 'the architecture rules could not be fully read (check_architecture names the problem)' };
   }
+  const boundaries: string[] = [];
   const edgeRules = rules.rules.filter(r => EDGE_RULE_KINDS.has(r.kind));
   const other = [...new Set(rules.rules.filter(r => !EDGE_RULE_KINDS.has(r.kind)).map(r => r.kind))];
   if (other.length) boundaries.push(`Architecture rules of kind ${other.join(', ')} are not graded per diff here; check_architecture reports them for the whole repository.`);
   if (!edgeRules.length) return { findings: [], boundaries };
-  if ('error' in delta) return { findings: [], boundaries: [...boundaries, `New architecture violations were not assessed: ${delta.error}.`] };
-  if (delta.notAssessed.length) boundaries.push(`Imports of ${delta.notAssessed.length} changed file(s) were not compared, so an architecture violation they add is not assessed.`);
-  if (!delta.added.length) return { findings: [], boundaries };
+  if ('error' in delta) return { error: delta.error };
+  const partial = delta.notAssessed.length > 0;
+  if (partial) boundaries.push(`Imports of ${delta.notAssessed.length} changed file(s) were not compared, so an architecture violation they add is not assessed.`);
+  if (!delta.added.length) return { findings: [], boundaries, ...(partial ? { partial: true as const } : {}) };
   // Only the added edges: every violation found is one this diff adds.
   const graph = {
     nodes: delta.nodes.map(p => ({ id: p, file: { path: p, absolutePath: p }, metrics: { inDegree: 0, outDegree: 0 } })),
     edges: delta.added.map(e => ({ source: e.from, target: e.to, isTypeOnly: e.typeOnly })),
   } as unknown as Parameters<typeof scanViolations>[0];
   const scan = scanViolations(graph, { ...rules, rules: edgeRules });
-  return { findings: architectureViolationFindings(scan.violations), boundaries };
+  return { findings: architectureViolationFindings(scan.violations), boundaries, ...(partial ? { partial: true as const } : {}) };
+}
+
+/** Strongly connected components of the runtime edges (iterative Tarjan): node → component id. */
+function runtimeComponents(adj: Adjacency): Map<string, number> {
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const comp = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  let next = 0;
+  let compId = 0;
+  const runtimeOut = (n: string) => [...(adj.get(n) ?? new Map())].filter(([, i]) => !i.typeOnly).map(([t]) => t);
+  for (const start of adj.keys()) {
+    if (index.has(start)) continue;
+    const frames: Array<{ node: string; out: string[]; i: number }> = [{ node: start, out: runtimeOut(start), i: 0 }];
+    index.set(start, next); low.set(start, next); next++; stack.push(start); onStack.add(start);
+    while (frames.length) {
+      const f = frames[frames.length - 1];
+      if (f.i < f.out.length) {
+        const w = f.out[f.i++];
+        if (!index.has(w)) {
+          index.set(w, next); low.set(w, next); next++; stack.push(w); onStack.add(w);
+          frames.push({ node: w, out: runtimeOut(w), i: 0 });
+        } else if (onStack.has(w)) low.set(f.node, Math.min(low.get(f.node)!, index.get(w)!));
+        continue;
+      }
+      frames.pop();
+      if (frames.length) { const p = frames[frames.length - 1].node; low.set(p, Math.min(low.get(p)!, low.get(f.node)!)); }
+      if (low.get(f.node) === index.get(f.node)) {
+        let w: string;
+        do { w = stack.pop()!; onStack.delete(w); comp.set(w, compId); } while (w !== f.node);
+        compId++;
+      }
+    }
+  }
+  return comp;
 }
 
 /**
- * `cycle-introduced`: for each runtime import edge u → v the diff adds, the shortest runtime path
- * v → … → u in the working-tree graph closes a cycle that did not exist at the base (it holds an
- * edge the base did not have). Type-only imports are not runtime edges and close no cycle here.
+ * `cycle-introduced`: for each runtime import edge u → v that is new at runtime, the shortest
+ * runtime path v → … → u in the working-tree graph closes a cycle that did not exist at the base
+ * (it holds an edge the base did not have at runtime). Only edges whose ends share a strongly
+ * connected component are searched, and the search stays inside that component.
  */
 export function introducedCycles(delta: ImportEdgeDelta): { findings: GovernanceFinding[]; omitted: number } {
+  const comp = runtimeComponents(delta.head);
+  const sortedOut = new Map<string, string[]>();
+  const outOf = (n: string): string[] => {
+    let o = sortedOut.get(n);
+    if (!o) { o = [...(delta.head.get(n) ?? new Map())].filter(([, i]) => !i.typeOnly).map(([t]) => t).sort(); sortedOut.set(n, o); }
+    return o;
+  };
   const cycles = new Map<string, string[]>();
-  for (const e of delta.added) {
-    if (e.typeOnly || e.from === e.to) continue;
-    // Breadth-first from v to u over runtime edges: the shortest path, deterministic by sorted order.
+  for (const e of delta.runtimeAdded) {
+    if (e.from === e.to) continue;
+    const c = comp.get(e.from);
+    if (c === undefined || comp.get(e.to) !== c) continue;
+    // Breadth-first from v to u over runtime edges inside the component: the shortest path.
     const prev = new Map<string, string>([[e.to, '']]);
     const queue = [e.to];
     let found = false;
     for (let qi = 0; qi < queue.length && !found; qi++) {
-      const n = queue[qi];
-      for (const [next, info] of [...(delta.head.get(n) ?? new Map())].sort((a, b) => a[0].localeCompare(b[0]))) {
-        if (info.typeOnly || prev.has(next)) continue;
-        prev.set(next, n);
+      for (const next of outOf(queue[qi])) {
+        if (prev.has(next) || comp.get(next) !== c) continue;
+        prev.set(next, queue[qi]);
         if (next === e.from) { found = true; break; }
         queue.push(next);
       }
@@ -230,9 +347,9 @@ export function introducedCycles(delta: ImportEdgeDelta): { findings: Governance
     const path: string[] = [];
     for (let n: string | undefined = e.from; n; n = prev.get(n) || undefined) path.unshift(n);
     // path: v … u, so the cycle is u → v → … → u. Rotated to start at its smallest path, so one
-    // cycle closed by two added edges is reported once.
+    // cycle closed by two new edges is reported once.
     const open = [e.from, ...path.slice(0, -1)];
-    const min = open.reduce((m, c) => (c < m ? c : m), open[0]);
+    const min = open.reduce((m, x) => (x < m ? x : m), open[0]);
     const i = open.indexOf(min);
     const rotated = [...open.slice(i), ...open.slice(0, i), min];
     const key = rotated.join('\0');
@@ -251,29 +368,38 @@ export function introducedCycles(delta: ImportEdgeDelta): { findings: Governance
   return { findings, omitted: Math.max(0, all.length - MAX_CYCLES) };
 }
 
+/** Added lines of each changed file, and the files whose lines could not be read. */
+export interface AddedLines {
+  lines: Map<string, Array<{ line: number; text: string }>>;
+  notRead: Array<{ file: string; reason: string }>;
+}
+
 /**
- * `secret-added`: a self-identifying credential on a line the diff adds. `added` maps each
- * root-relative file to its added lines (line number and text). Test files are not scanned (their
- * fixtures hold example keys); the count left out is disclosed.
+ * `secret-added`: a self-identifying credential on a line the diff adds. Test files are not
+ * scanned (their fixtures hold example keys); what is skipped is disclosed and makes the answer
+ * `partial`. The subject is the file and the discriminator the kind and a hash of the line, so the
+ * finding keeps one identity when lines are added above it; the value is never in the finding.
  */
-export function addedSecrets(added: ReadonlyMap<string, ReadonlyArray<{ line: number; text: string }>>, isTest: (file: string) => boolean): { findings: GovernanceFinding[]; boundaries: string[] } {
+export function addedSecrets(added: AddedLines, isTest: (file: string) => boolean): { findings: GovernanceFinding[]; boundaries: string[]; partial?: true } {
   const findings: GovernanceFinding[] = [];
   const boundaries: string[] = [];
   let testFiles = 0;
   let longLines = 0;
-  for (const [file, lines] of [...added].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [file, lines] of [...added.lines].sort((a, b) => a[0].localeCompare(b[0]))) {
     if (!lines.length) continue;
     if (isTest(file)) { testFiles++; continue; }
     for (const { line, text } of lines) {
       if (text.length > MAX_SCANNED_LINE) { longLines++; continue; }
       const kinds = [...new Set(detectSelfIdentifyingSecrets(text).map(d => d.kind))];
+      if (!kinds.length) continue;
+      const lineHash = createHash('sha256').update(text.trim()).digest('hex').slice(0, 16);
       for (const kind of kinds) {
         findings.push({
           code: 'secret-added',
           severity: 'error',
           source: 'diff-structure',
-          subject: `${file}:${line}`,
-          discriminator: kind,
+          subject: file,
+          discriminator: `${kind}:${lineHash}`,
           message: `${file}:${line} adds text that matches the ${kind} credential pattern (the value is not repeated here).`,
           location: { path: file, line },
         });
@@ -282,38 +408,118 @@ export function addedSecrets(added: ReadonlyMap<string, ReadonlyArray<{ line: nu
   }
   if (testFiles) boundaries.push(`Added lines in ${testFiles} test file(s) were not scanned for credentials.`);
   if (longLines) boundaries.push(`${longLines} added line(s) over ${MAX_SCANNED_LINE} characters were not scanned for credentials.`);
-  return { findings, boundaries };
+  if (added.notRead.length) boundaries.push(`The added lines of ${added.notRead.length} changed file(s) were not read (${added.notRead.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${added.notRead.length > 3 ? '; …' : ''}), so they were not scanned for credentials.`);
+  const partial = testFiles > 0 || longLines > 0 || added.notRead.length > 0;
+  return { findings, boundaries, ...(partial ? { partial: true as const } : {}) };
+}
+
+/** Undo git's C-style quoting of a path (`"caf\303\251.ts"`); unquoted paths pass through. */
+export function unquoteGitPath(p: string): string {
+  if (!p.startsWith('"') || !p.endsWith('"')) return p;
+  const body = p.slice(1, -1);
+  const bytes: number[] = [];
+  const esc: Record<string, number> = { n: 10, t: 9, r: 13, '"': 34, '\\': 92, a: 7, b: 8, f: 12, v: 11 };
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== '\\') { bytes.push(...Buffer.from(ch, 'utf8')); continue; }
+    const n = body[i + 1];
+    if (/[0-7]/.test(n ?? '')) { bytes.push(parseInt(body.slice(i + 1, i + 4), 8)); i += 3; continue; }
+    if (n !== undefined && n in esc) { bytes.push(esc[n]); i++; continue; }
+    bytes.push(92);
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 
 /**
- * Per root-relative file, the lines (number and text) the diff against `base` adds in the working
- * tree. `git diff -U0` gives the added lines of tracked files; a file not yet added to git is all
- * added. Bounded per file.
+ * Parse `git diff -U0` output into the added lines per working-tree path. Headers are read only
+ * between hunks; inside a hunk the line counts of its `@@` header decide where it ends, so an added
+ * line that starts with `+++` is content, not a header.
  */
-export async function addedLineText(root: string, base: string, tracked: readonly string[], untracked: readonly string[]): Promise<Map<string, Array<{ line: number; text: string }>>> {
-  const out = new Map<string, Array<{ line: number; text: string }>>();
-  if (tracked.length) {
+export function parseAddedLines(diff: string): { lines: Map<string, Array<{ line: number; text: string }>>; binary: string[] } {
+  const lines = new Map<string, Array<{ line: number; text: string }>>();
+  const binary: string[] = [];
+  let file: string | undefined;
+  let oldLeft = 0;
+  let newLeft = 0;
+  let next = 0;
+  for (const raw of diff.split('\n')) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (raw.startsWith('\\')) continue; // "\ No newline at end of file"
+      if (raw.startsWith('+')) {
+        newLeft--;
+        if (file !== undefined) (lines.get(file) ?? lines.set(file, []).get(file)!).push({ line: next, text: raw.slice(1) });
+        next++;
+      } else if (raw.startsWith('-')) oldLeft--;
+      else { oldLeft--; newLeft--; next++; } // context (none with -U0)
+      continue;
+    }
+    if (raw.startsWith('diff --git ')) { file = undefined; continue; }
+    if (raw.startsWith('+++ ')) {
+      const name = unquoteGitPath(raw.slice(4).replace(/\t$/, ''));
+      file = name === '/dev/null' ? undefined : name.replace(/^b\//, '');
+      continue;
+    }
+    if (raw.startsWith('Binary files ')) {
+      const m = / and (?:"?b\/)(.+?)"? differ$/.exec(raw);
+      if (m) binary.push(unquoteGitPath(m[1]));
+      continue;
+    }
+    const h = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
+    if (h) {
+      oldLeft = h[1] === undefined ? 1 : Number(h[1]);
+      next = Number(h[2]);
+      newLeft = h[3] === undefined ? 1 : Number(h[3]);
+    }
+  }
+  return { lines, binary };
+}
+
+/**
+ * Per root-relative file, the lines (number and text) the diff from `baseCommit` (the merge-base)
+ * adds in the working tree. A file the diff renames is compared with its base path, so a move adds
+ * no line. A file not yet added to git is all added, except lines it shares with a file the diff
+ * deletes (a move git cannot see). Files it cannot read are listed in `notRead`, never dropped.
+ */
+export async function addedLineText(root: string, baseCommit: string, files: readonly DiffFile[], untracked: readonly string[]): Promise<AddedLines> {
+  const lines = new Map<string, Array<{ line: number; text: string }>>();
+  const notRead: AddedLines['notRead'] = [];
+  const untrackedSet = new Set(untracked);
+  const tracked = files.filter(f => f.status !== 'deleted' && !untrackedSet.has(f.path));
+  const deleted = files.filter(f => f.status === 'deleted').map(f => f.path);
+  const kept = tracked.slice(0, MAX_PARSED_FILES);
+  for (const f of tracked.slice(MAX_PARSED_FILES)) notRead.push({ file: f.path, reason: `past the first ${MAX_PARSED_FILES} changed files` });
+  if (kept.length) {
     const { execFileGit } = await import('../../utils/git-exec.js');
     const { gitPathArgs } = await import('../../utils/git-args.js');
-    const { stdout } = await execFileGit('git', gitPathArgs('diff', '-U0', '--no-color', '--relative', '--no-ext-diff', '--no-renames', base, '--', ...tracked.slice(0, MAX_PARSED_FILES)), { cwd: root, maxBuffer: 64 * 1024 * 1024 });
-    let file: string | undefined;
-    let next = 0;
-    for (const line of String(stdout).split('\n')) {
-      if (line.startsWith('+++ ')) { const m = /^\+\+\+ b\/(.+)$/.exec(line); file = m?.[1]; continue; }
-      if (line.startsWith('--- ')) continue;
-      const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (h) { next = Number(h[1]); continue; }
-      if (file && line.startsWith('+')) {
-        (out.get(file) ?? out.set(file, []).get(file)!).push({ line: next, text: line.slice(1) });
-        next++;
-      }
-    }
+    // The base side of every pair: the old path of a rename, and the deleted files a rename may
+    // come from, so git pairs them.
+    const paths = [...new Set([...kept.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]), ...deleted])];
+    // Fixed output whatever the user's git config: prefixes, unquoted paths (gitPathArgs), no external diff.
+    const args = gitPathArgs('diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '-M',
+      '--src-prefix=a/', '--dst-prefix=b/', '--relative', baseCommit, '--', ...paths);
+    const { stdout } = await execFileGit('git', args, { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+    const parsed = parseAddedLines(String(stdout));
+    const want = new Set(kept.map(f => f.path));
+    for (const [f, ls] of parsed.lines) if (want.has(f)) lines.set(f, ls);
+    for (const b of parsed.binary) if (want.has(b)) notRead.push({ file: b, reason: 'a binary file' });
+  }
+  // Lines of the files the diff deletes: a line an untracked file shares with one is moved, not new.
+  let deletedLines = new Set<string>();
+  if (deleted.length && untracked.length) {
+    const { readBlobsAtRef, readBlobsPerFile } = await import('../../utils/git-blobs.js');
+    let blobs: Map<string, string>;
+    try { blobs = await readBlobsAtRef(root, baseCommit, deleted); } catch { blobs = await readBlobsPerFile(root, baseCommit, deleted).catch(() => new Map()); }
+    deletedLines = new Set([...blobs.values()].flatMap(t => t.split(/\r?\n/).map(l => l.trim()).filter(Boolean)));
   }
   const { readFileConfined } = await import('../../utils/path-confinement.js');
   for (const f of untracked.slice(0, MAX_PARSED_FILES)) {
-    const text = await readFileConfined(root, f, MAX_FILE_BYTES).catch(() => undefined);
-    if (text === undefined || text.includes('\0')) continue;
-    out.set(f, text.split(/\r?\n/).map((t, i) => ({ line: i + 1, text: t })));
+    const text = await readFileConfined(root, f, MAX_FILE_BYTES).catch((e: unknown) => ({ error: e instanceof Error ? e.message.split('\n')[0] : String(e) }));
+    if (typeof text !== 'string') { notRead.push({ file: f, reason: `it could not be read (${text.error})` }); continue; }
+    if (text.includes('\0')) { notRead.push({ file: f, reason: 'a binary file' }); continue; }
+    const all = text.split(/\r?\n/);
+    if (all.length && all[all.length - 1] === '') all.pop(); // the final newline ends a line, it starts none
+    lines.set(f, all.map((t, i) => ({ line: i + 1, text: t })).filter(l => !deletedLines.has(l.text.trim())));
   }
-  return out;
+  for (const f of untracked.slice(MAX_PARSED_FILES)) notRead.push({ file: f, reason: `past the first ${MAX_PARSED_FILES} untracked files` });
+  return { lines, notRead };
 }

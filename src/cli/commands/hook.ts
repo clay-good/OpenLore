@@ -90,6 +90,11 @@ export interface HookItem {
   pushed?: PushedRefs & { kind: PushedKind };
   /** A first-touch briefing line: stated once per file, never again, so it is not a shown finding. */
   once?: true;
+  /**
+   * The stop may hand it back to the agent: an exact, registered finding (or a still-set env key)
+   * whose identity holds while the agent works. Everything else is the user's line.
+   */
+  handBack?: true;
 }
 
 /** A finding item states its evidence: a file, a cited line, or a receipt discriminator. */
@@ -117,6 +122,8 @@ export interface HookPayload {
   /** The shell call was interrupted before it finished. */
   interrupted?: boolean;
   stopHookActive: boolean;
+  /** Whether the payload carries `stop_hook_active` at all (a harness may not send it). */
+  stopHookActiveKnown?: boolean;
   /** An Agent/Task tool call: the sub-agent's task and type. */
   agentPrompt?: string;
   subagentType?: string;
@@ -160,6 +167,7 @@ export function parseHookPayload(raw: string): HookPayload {
     ...(typeof p.tool_name === 'string' ? { toolName: p.tool_name } : {}),
     files: files.slice(0, patch !== undefined ? MAX_PATCH_FILES : 1),
     stopHookActive: p.stop_hook_active === true,
+    stopHookActiveKnown: typeof p.stop_hook_active === 'boolean',
     ...(typeof input.prompt === 'string' && input.prompt ? { agentPrompt: input.prompt } : {}),
     ...(typeof input.subagent_type === 'string' && input.subagent_type ? { subagentType: input.subagent_type } : {}),
     ...(typeof p.agent_type === 'string' && p.agent_type ? { agentType: p.agent_type } : {}),
@@ -616,7 +624,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     items?: Array<{ subject: string; check: string; severity: string; nextAction: string; finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } }; consumers?: string[] }>;
     findings?: Array<{ code: string; subject: string; message: string; enforcementClass?: string; remediation?: string; discriminator?: string; location?: { path: string; line?: number } }>;
     gated?: boolean;
-    checksNotRun?: string[];
+    checksIncomplete?: string[];
     truncated?: { omitted: number };
   };
   const certified = (await certificates).flat();
@@ -634,15 +642,23 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     // An item that states a registered finding takes that finding's identity, the same one the
     // after-edit hook gave it: one problem is one finding, so its outcome is counted once.
     const f = i.finding;
+    // A still-set env key is exact (file and line of the site) and keyed by its name.
+    if (i.check === 'env_declarations') item.handBack = true;
     if (f) {
       const check = SAME_FINDING[i.check] ?? i.check;
-      const lineText = check === 'phantom' && f.location?.line ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
+      // A located finding is identified by the text of its line, not the line number, so lines
+      // added above it do not make it new. A credential's line is never read back (its value would
+      // be the proof): its discriminator already holds a hash of the line.
+      const lineText = f.location?.line && i.check !== 'secret_added' ? await citedLine(root, prefix, f.location.path, f.location.line) : undefined;
       const file = rel(f.location?.path);
+      // An unproven export is not a break, so it stays the user's line.
+      if (f.code !== 'signature-unprovable') item.handBack = true;
       const kind = PUSHED_KIND[i.check];
       // A file a public-surface line names: the export's own, then its consumers (at most three).
       const named = [...(file ? [file] : []), ...(i.consumers ?? []).slice(0, 3)];
       Object.assign(item, {
-        code: f.code, subject: f.subject, check, file,
+        // `file:12` subjects drop the number when the cited line stands for it.
+        code: f.code, subject: lineText !== undefined && f.subject === `${f.location!.path}:${f.location!.line}` ? f.location!.path : f.subject, check, file,
         ...(kind && named.length ? { pushed: { kind, files: named, ...(i.check === 'public_surface' && file ? { symbols: [{ name: f.subject.slice(f.subject.lastIndexOf('::') + 2), file }] } : {}) } } : {}),
         ...(RAISE_CODES.has(f.code) ? { action: 'raise' as const } : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
@@ -658,7 +674,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
   const settled = r.truncated?.omitted ? new Set<string>() : new Set(
     ['structural_diff', 'check_weakening', 'generated_file_guard', 'phantom_references', 'contract_payload', 'public_surface', 'service_contract',
       'architecture', 'secret_added', 'import_cycles', 'test_evidence', 'check_spec_drift', 'env_declarations']
-      .filter(c => !(r.checksNotRun ?? []).includes(c)).map(c => SAME_FINDING[c] ?? c),
+      .filter(c => !(r.checksIncomplete ?? []).includes(c)).map(c => SAME_FINDING[c] ?? c),
   );
   const blocking = (r.findings ?? []).filter(f => f.enforcementClass === 'blocking');
   if (!r.gated || !blocking.length) return { items, settled };
@@ -673,12 +689,13 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
 export const HAND_BACK_NOTE = 'These findings are new since the last stop. action fix: the repair is in this diff. action decide: a trade-off; a decision that cites the [f:id] records it (`openlore decisions record`). action raise: only a human can accept it, so it belongs in the final message or the pull-request body. This holds the stop once; it is not enforcement.';
 
 /**
- * The items a stop hands back to the agent (design.md): an open finding with an action, not handed
- * back before in this session (or fixed since and back). The risk summary of blast_radius is a
- * weight, not a break, and a disclosure carries no action: neither is handed back.
+ * The items a stop hands back to the agent (design.md): an exact, registered finding (or a
+ * still-set env key) with an action, not handed back before in this session (or fixed since and
+ * back). The risk summary, removed or re-signed functions whose callers the receipt does not check,
+ * spec drift, the test-run line, the impact certificate, and disclosures stay the user's line.
  */
 export function handBackItems<T extends HookItem & { identity: string }>(session: SessionRecord, items: readonly T[]): T[] {
-  return items.filter(i => !i.once && i.action && i.severity !== 'info' && i.check !== 'blast_radius' && !wasHandedBack(session, i.identity));
+  return items.filter(i => i.handBack && !i.once && i.action && i.severity !== 'info' && !wasHandedBack(session, i.identity));
 }
 
 /**
@@ -917,6 +934,16 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
   }
   report.root = root;
   if (momentDisabled(root, moment)) return silent;
+  // The stop the hand-back held: never held again, and its lines were given with the hold. A harness
+  // that does not say (`stop_hook_active` absent) is taken at its word only through the record: the
+  // stop right after a held one is the held one's retry.
+  if (moment === 'before-stop') {
+    if (payload.stopHookActive) return silent;
+    if (!payload.stopHookActiveKnown && payload.sessionId) {
+      const rec = readSession(root, payload.sessionId);
+      if (rec.lastStop === 'held') { rec.lastStop = 'free'; await writeSession(root, payload.sessionId, rec); return silent; }
+    }
+  }
   if (moment === 'after-compact') {
     // A compaction drops the slim digest and the silence contract from the agent's context: the
     // next prompt states them again (change: adopt-agent-context-interop). Best-effort.
@@ -1030,11 +1057,6 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       if (used || briefStarted) await writeSession(root, payload.sessionId, session);
       return silent;
     }
-    // Never twice in a row: a stop the hook already held (`stop_hook_active`) is not held again.
-    if ('block' in done && done.block && !payload.stopHookActive) {
-      if (used) await writeSession(root, payload.sessionId, session);
-      return { stdout: JSON.stringify({ decision: 'block', reason: done.block }), exitCode: 0 };
-    }
     // Once per session per audience: the before-stop receipt is the user's, every other moment
     // speaks to the agent (design section 3).
     const audience = moment === 'before-stop' ? 'user' : 'agent';
@@ -1056,19 +1078,31 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       if ('settled' in done && done.settled) markSettledAtStop(session, done.settled, reported);
       markOpen(session, reported);
       // The hand-back (design.md): open findings new since the last stop go to the agent once, as
-      // the reason of a block. Never on a stop the hook already held, so it cannot loop.
-      const handBack = payload.stopHookActive ? [] : handBackItems(session, all);
-      const { text, shown } = renderShown(moment, handBack);
-      if (text) {
-        report.shown = shown.length;
-        for (const i of shown as Array<HookItem & { identity: string }>) {
+      // the reason of a block; a policy block joins it. The stop it holds returns at once (above).
+      const back = renderShown(moment, handBackItems(session, all));
+      const policy = 'block' in done ? done.block : undefined;
+      if (back.text || policy) {
+        const handed = new Set<string>();
+        for (const i of back.shown as Array<HookItem & { identity: string }>) {
           session.keys.add(i.key);
           markHandedBack(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file });
+          handed.add(i.identity);
         }
-        recordPushed(session, moment, shown, files);
+        // The user's line rides with the block: the held stop prints nothing more.
+        const user = renderShown(moment, all.filter(i => !wasShown(session, i.identity, 'user')));
+        for (const i of user.shown as Array<HookItem & { identity: string }>) {
+          session.keys.add(i.key);
+          markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, 'user');
+        }
+        // One pushed record per line, whoever it was shown to.
+        recordPushed(session, moment, [...back.shown, ...user.shown.filter(i => !handed.has((i as HookItem & { identity: string }).identity))], files);
+        session.lastStop = 'held';
+        report.shown = back.shown.length;
         await writeSession(root, payload.sessionId, session);
-        return { stdout: JSON.stringify({ decision: 'block', reason: `${text}\n${HAND_BACK_NOTE}` }), exitCode: 0 };
+        const reason = [policy, back.text && `${back.text}\n${HAND_BACK_NOTE}`].filter(Boolean).join('\n');
+        return { stdout: JSON.stringify({ decision: 'block', reason, ...(user.text ? { systemMessage: user.text } : {}) }), exitCode: 0 };
       }
+      session.lastStop = 'free';
     }
     const fresh = all.filter(i => !wasShown(session, i.identity, audience));
     const { text, shown } = renderShown(moment, fresh);

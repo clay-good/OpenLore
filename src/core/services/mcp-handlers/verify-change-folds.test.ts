@@ -58,7 +58,7 @@ type Receipt = {
   findings?: Array<{ code: string; subject: string; message: string }>;
   summary: Record<string, unknown>;
   boundaries: string[];
-  checksNotRun: string[];
+  checksIncomplete: string[];
   staged?: boolean;
 };
 
@@ -117,7 +117,7 @@ describe('verify_change folds in every diff check (add-verification-feedback-loo
     expect(r.error).toBeUndefined();
     expect(r.schemaVersion).toBe(1);
     // The fixture has no spec corpus, so spec drift is the one check not assessed, and it says so.
-    expect(r.checksNotRun).toEqual(['check_spec_drift']);
+    expect(r.checksIncomplete).toEqual(['check_spec_drift']);
     if (process.env.VC_DUMP) writeFileSync(process.env.VC_DUMP, JSON.stringify(r, null, 1));
   });
 
@@ -153,8 +153,8 @@ describe('verify_change folds in every diff check (add-verification-feedback-loo
 
   it('2.2 a pasted key is a secret-added finding with file and line, and the key is in no output', () => {
     const f = r.findings?.filter(x => x.code === 'secret-added') ?? [];
-    expect(f.map(x => x.subject)).toEqual(['src/keys.ts:1']);
-    expect(f[0].message).toContain('api-key');
+    expect(f.map(x => x.subject)).toEqual(['src/keys.ts']);
+    expect(f[0].message).toBe('src/keys.ts:1 adds text that matches the api-key credential pattern (the value is not repeated here).');
     expect(JSON.stringify(r)).not.toContain(KEY);
     expect(JSON.stringify(r)).not.toContain(KEY.slice(4, 20));
   });
@@ -205,6 +205,43 @@ describe('verify_change staged input (task 3.2)', () => {
       const refused = await handleVerifyChange({ directory: dir, staged: true }) as unknown as Receipt;
       expect(refused.error).toMatch(/^staged: 2 file\(s\) differ from the index \(unstaged or untracked: src\/y\.ts, notes\.txt\)/);
       expect(refused.items).toBeUndefined();
+
+      // A file git is told not to look at is still beyond the index.
+      git(dir, 'checkout', '--', 'src/y.ts');
+      execFileGitSync('git', ['clean', '-fq', 'notes.txt'], { cwd: dir, env: GIT_ENV });
+      git(dir, 'update-index', '--skip-worktree', 'src/y.ts');
+      write(dir, 'src/y.ts', "import { x } from './x.js';\n\nexport const y = x(3);\n");
+      const hidden = await handleVerifyChange({ directory: dir, staged: true }) as unknown as Receipt;
+      expect(hidden.error).toMatch(/^staged: 1 file\(s\) differ from the index \(unstaged or untracked: src\/y\.ts\)/);
+    } finally {
+      removeFixture(dir);
+    }
+  }, 240_000);
+});
+
+describe('a move is not a new import edge (review round 1)', () => {
+  it('renaming a file that is in a base cycle reports no new cycle and no new violation', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'olvcr-')));
+    try {
+      write(dir, 'package.json', JSON.stringify({ name: 'r', private: true, type: 'module' }));
+      write(dir, 'src/a.ts', "import { c } from './c.js';\n\nexport const a = (): number => c();\n");
+      write(dir, 'src/c.ts', "import { a } from './a.js';\n\nexport const c = (): number => (a ? 1 : 0);\n");
+      git(dir, 'init', '-q', '-b', 'main');
+      const { openloreInit } = await import('../../../api/init.js');
+      const { openloreAnalyze } = await import('../../../api/analyze.js');
+      const { withLoggerOptions } = await import('../../../utils/logger.js');
+      await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: dir }));
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'base');
+      await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: dir }));
+      // a.ts → b.ts (recorded by git), and c.ts follows the move.
+      git(dir, 'mv', 'src/a.ts', 'src/b.ts');
+      write(dir, 'src/c.ts', "import { a } from './b.js';\n\nexport const c = (): number => (a ? 1 : 0);\n");
+      const r = await handleVerifyChange({ directory: dir }) as unknown as Receipt;
+      expect(r.error).toBeUndefined();
+      expect(r.findings?.filter(f => f.code === 'cycle-introduced') ?? []).toEqual([]);
+      expect(r.summary.cyclesIntroduced).toBe(0);
+      expect(r.checksIncomplete).not.toContain('import_cycles');
     } finally {
       removeFixture(dir);
     }
