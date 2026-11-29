@@ -2592,6 +2592,35 @@ describe('a binding joins only a call that names it as itself (change: add-ffi-b
   });
 });
 
+describe('an import bound across languages is not overridden by a guess (change: add-ffi-boundary-edges, review round 5)', () => {
+  const RUST = { path: 'native/src/lib.rs', language: 'Rust', content: '#[napi]\npub fn add(a: i32, b: i32) -> i32 { a + b }\n' };
+  const OTHER = { path: 'other/math.ts', language: 'TypeScript', content: 'export function add(a: number, b: number) { return a - b; }\n' };
+  const APP = { path: 'app/main.ts', language: 'TypeScript', content: "import { add } from '../native';\nexport function run() { return add(1, 2); }\n" };
+  const from = async (files: Array<{ path: string; language: string; content: string }>, caller: string) =>
+    (await new CallGraphBuilder().build(files)).edges.filter(e => e.callerId === caller).map(e => `${e.calleeId}:${e.synthesizedBy ?? e.confidence}`).sort();
+
+  it('a call imported from the crate joins the binding, never an unrelated homonym by name', async () => {
+    expect(await from([RUST, OTHER, APP], 'app/main.ts::run')).toEqual(['external::add:external', 'native/src/lib.rs::add:ffi-napi']);
+    const INDEX = { path: 'native/index.js', language: 'JavaScript', content: "const b = require('./native.node');\nmodule.exports.add = b.add;\n" };
+    expect((await from([RUST, OTHER, APP, INDEX], 'app/main.ts::run')).some(e => e.startsWith('other/math.ts'))).toBe(false);
+  });
+
+  it('an inferred receiver type of another language binds nothing', async () => {
+    const RS = { path: 'native/src/lib.rs', language: 'Rust', content: 'pub struct Counter {}\nimpl Counter {\n  pub fn reset(&mut self) {}\n}\n' };
+    const TS = { path: 'app/main.ts', language: 'TypeScript', content: "import { Counter } from '../native';\nexport function run() { const c = new Counter(); c.reset(); }\n" };
+    const PY = { path: 'app/m.py', language: 'Python', content: 'from native import Counter\n\ndef run():\n    c = Counter()\n    c.reset()\n' };
+    expect((await from([RS, TS], 'app/main.ts::run')).some(e => e.startsWith('native/src/lib.rs'))).toBe(false);
+    expect((await from([RS, PY], 'app/m.py::run')).some(e => e.startsWith('native/src/lib.rs'))).toBe(false);
+  });
+
+  it('the same import repeated is one place: both calls still join', async () => {
+    const PYRS = { path: 'py/src/lib.rs', language: 'Rust', content: '#[pymodule]\nfn native(m: &PyModule) {}\n#[pyfunction]\nfn add(a: i32) -> i32 { a }\n' };
+    const APPPY = { path: 'app.py', language: 'Python', content: 'from native import add\n\ndef go():\n    return add(1)\n\ndef h():\n    from native import add\n    return add(2)\n' };
+    const r = await new CallGraphBuilder().build([PYRS, APPPY]);
+    expect(r.edges.filter(e => e.synthesizedBy === 'ffi-pyo3').map(e => e.callerId).sort()).toEqual(['app.py::go', 'app.py::h']);
+  });
+});
+
 describe('a dynamic-language call does not bind across languages by name alone (change: add-ffi-boundary-edges, review round 2)', () => {
   it('TypeScript and Python calls stay external; C still binds a Go export by name', async () => {
     const r = await new CallGraphBuilder().build([

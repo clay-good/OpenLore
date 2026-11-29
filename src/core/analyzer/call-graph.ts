@@ -6496,6 +6496,11 @@ export class CallGraphBuilder {
       if (!callerNode) continue;
 
       let calleeNode: FunctionNode | undefined;
+      // The caller imports this name from a path whose only definition is in another language
+      // family (TypeScript importing the `native` crate directory): the name is bound, just not
+      // to anything this resolver may pick. No name-only guess may override that import; the call
+      // stays an external leaf for the cross-language join to decide (change: add-ffi-boundary-edges).
+      let importBoundAcrossFamily = false;
       let confidence: EdgeConfidence = 'name_only';
 
       // Strategy 0n — `new C(...)` (TS/JS) binds only to class C's own `constructor`, declared in
@@ -6640,7 +6645,8 @@ export class CallGraphBuilder {
             : inferredTypes.get(raw.calleeObject);
           if (inferredClass) {
             const picked = pickByAffinity(
-              trie.findByQualifiedName(inferredClass, raw.calleeName),
+              // A class of another language family is reached only through a binding.
+              trie.findByQualifiedName(inferredClass, raw.calleeName).filter(n => inCallerFamily(callerNode, n)),
               callerNode.filePath,
               inferredClass,
             );
@@ -6702,6 +6708,9 @@ export class CallGraphBuilder {
             // the established `same_file` tier below.
             (!packageScopeTarget || n.filePath !== callerNode.filePath),
           );
+          if (!candidates.length && importedCandidates.some(n => matchesImportedTarget(n.filePath, importedFile) && !inCallerFamily(callerNode, n))) {
+            importBoundAcrossFamily = true;
+          }
           const requiresUniqueTarget = UNIQUE_IMPORT_BINDING_LANGUAGES.has(callerNode.language);
           if (candidates.length > 0 && (!requiresUniqueTarget || candidates.length === 1)) {
             const viaReExport = Boolean(viaName) &&
@@ -6726,13 +6735,16 @@ export class CallGraphBuilder {
           const sameFile = inits.filter(n => n.filePath === callerNode.filePath);
           const importedFile = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
           const imported = importedFile ? inits.filter(n => matchesImportedTarget(n.filePath, importedFile) && inCallerFamily(callerNode, n)) : [];
+          if (importedFile && !imported.length && inits.some(n => matchesImportedTarget(n.filePath, importedFile) && !inCallerFamily(callerNode, n))) {
+            importBoundAcrossFamily = true;
+          }
           if (sameFile.length === 1) { calleeNode = sameFile[0]; confidence = 'same_file'; }
           else if (sameFile.length === 0 && imported.length === 1) { calleeNode = imported[0]; confidence = 'import'; }
           // An absolute in-project import records no binding (see buildBaseImportMap), which is
           // why a plain function reached that way binds by its unique name below. A class gets the
           // same policy — the one in-repo `C.__init__` — unless the file imported `C` from a
           // module outside the repository, which the source has just contradicted.
-          else if (sameFile.length === 0 && imported.length === 0 && inits.length === 1
+          else if (sameFile.length === 0 && imported.length === 0 && inits.length === 1 && !importBoundAcrossFamily
             && !callImportMap.get(callerNode.filePath)?.has(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`)) {
             calleeNode = inits[0];
             confidence = 'name_only';
@@ -6755,7 +6767,7 @@ export class CallGraphBuilder {
         // A TypeScript/JavaScript or Python call cannot reach a function of another language by its
         // name alone: crossing a language takes a binding, which the cross-language join decides
         // with import evidence (change: add-ffi-boundary-edges). Binding it here would guess.
-        const candidates = trie.findBySimpleName(raw.calleeName)
+        const candidates = importBoundAcrossFamily ? [] : trie.findBySimpleName(raw.calleeName)
           .filter(c => inCallerFamily(callerNode, c));
         if (candidates.length === 0) {
           // A synthesized super(...) edge whose parent class is not in the
@@ -6845,13 +6857,14 @@ export class CallGraphBuilder {
           ...ffiByFile.entries(),
         ]);
         // Names each caller file imports under their own name (`import { f }`, `from m import f`).
-        // A name more than one import binds (`from numpy import add` in one function, `from native
-        // import add` in another) is never evidence: the import map keeps one of them.
-        const ownNamesByFile = new Map<string, { own: Set<string>; bound: Map<string, number> }>();
-        const ownNames = (file: string): { own: Set<string>; bound: Map<string, number> } => {
+        // A name imports from more than one place bind (`from numpy import add` in one function,
+        // `from native import add` in another) is never evidence: the import map keeps one of them.
+        // The same import repeated (top level and again in a function) is one place.
+        const ownNamesByFile = new Map<string, { own: Set<string>; bound: Map<string, Set<string>> }>();
+        const ownNames = (file: string): { own: Set<string>; bound: Map<string, Set<string>> } => {
           let r = ownNamesByFile.get(file);
           if (r) return r;
-          r = { own: new Set<string>(), bound: new Map<string, number>() };
+          r = { own: new Set<string>(), bound: new Map<string, Set<string>>() };
           const content = fileContents.get(file);
           if (content !== undefined) {
             const py = /\.pyi?$/.test(file);
@@ -6859,7 +6872,9 @@ export class CallGraphBuilder {
               for (const imp of py ? parsePythonImports(content) : parseJSImports(content)) {
                 const sources = new Set(imp.importedSourceNames ?? []);
                 for (const n of imp.importedNames) {
-                  r.bound.set(n, (r.bound.get(n) ?? 0) + 1);
+                  const places = r.bound.get(n) ?? new Set<string>();
+                  places.add(`${imp.source}\0${sources.has(n) ? 'own' : 'renamed'}`);
+                  r.bound.set(n, places);
                   if (sources.has(n)) r.own.add(n);
                 }
               }
@@ -6872,7 +6887,7 @@ export class CallGraphBuilder {
           const fileImports = callImportMap.get(callerFile);
           if (!fileImports) return undefined;
           const names = ownNames(callerFile);
-          if ((names.bound.get(name) ?? 0) > 1) return undefined;
+          if ((names.bound.get(name)?.size ?? 0) > 1) return undefined;
           const own = names.own.has(name);
           if (form === 'named' && (!own || reExportedNames.has(`${callerFile}\0${name}`))) return undefined;
           if (form === 'namespace' && own) return undefined;
