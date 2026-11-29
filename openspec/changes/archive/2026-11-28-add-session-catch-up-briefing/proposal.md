@@ -55,9 +55,10 @@ the decision store has dates and supersessions, and `recall` knows which memorie
   already reports background changes to files the agent was served.
 - On a large diff the catch-up arrives on the second or a later prompt, not the first.
 - Live peers are named only beside another fact: alone they are a standing fact, not a change.
-- Symbols and memories are assessed only against an index built at HEAD while no tracked source
-  file has an uncommitted edit; right after a merge, before the index is rebuilt, or with source
-  edits in progress, the symbol line says it is not assessed and why.
+- Symbols and memories are assessed only against an index that holds HEAD (built at HEAD, its
+  content fingerprint matching the working tree, no source path differing from HEAD); right after a
+  merge, before the index is rebuilt, or with source edits in progress, the symbol line says it is
+  not assessed and why.
 - The decision cursor is a ledger byte offset plus a hash of the ledger's first line, so a replaced
   ledger names nothing.
 - A remembered fact that was already stale before the last session is named again when a commit

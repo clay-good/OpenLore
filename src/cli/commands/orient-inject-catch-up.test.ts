@@ -15,6 +15,8 @@ const stdin = vi.hoisted(() => ({ raw: '' }));
 const briefing = vi.hoisted(() => vi.fn());
 /** How the stubbed worker behaves: run at once, or start and never write a result. */
 const worker = vi.hoisted(() => ({ mode: 'run' as 'run' | 'hang', starts: 0 }));
+// The index's content fingerprint matches the working tree (its own tests are in src/api).
+vi.mock('../../api/index-state.js', () => ({ openloreIndexState: async () => ({ matchesWorkingTree: true }) }));
 vi.mock('../../utils/stdin.js', () => ({ readStdin: async () => stdin.raw }));
 vi.mock('../../core/services/mcp-handlers/briefing-since.js', () => ({ handleBriefingSince: briefing }));
 vi.mock('../../core/services/session-catch-up-worker.js', async (importActual) => {

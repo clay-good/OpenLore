@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const briefing = vi.hoisted(() => vi.fn());
+// The index's content fingerprint matches the working tree (its own tests are in src/api).
+vi.mock('../../api/index-state.js', () => ({ openloreIndexState: async () => ({ matchesWorkingTree: true }) }));
 vi.mock('./mcp-handlers/briefing-since.js', () => ({ handleBriefingSince: briefing }));
 
 import { CATCH_UP_ENV, catchUpPaths, readCatchUpResult, runCatchUpWorker, startCatchUpWorker } from './session-catch-up-worker.js';

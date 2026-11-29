@@ -29,8 +29,9 @@ The catch-up SHALL name only changed symbols in the `surprising-change`, `hub-ch
 `chokepoint-change` tiers that the symbol changed-set proved changed or added, decisions recorded or
 rejected after the decision ledger's size at the base write, remembered facts anchored in a changed
 file that now read drifted or orphaned, and, beside one of those, live peers of other worktrees read when
-it is printed. Symbols and memories SHALL be assessed only against an index built at HEAD while no tracked source
-file has an uncommitted edit; otherwise the symbols SHALL be stated as not assessed, with the reason. Its fact lines SHALL be framed as
+it is printed. Symbols and memories SHALL be assessed only against an index that holds HEAD: built at HEAD, its
+content fingerprint matching the working tree, and no source path in the working tree differing from
+HEAD; otherwise the symbols SHALL be stated as not assessed, with the reason. Its fact lines SHALL be framed as
 untrusted data with their provenance.
 
 #### Scenario: Only the module level of a hub's file changed

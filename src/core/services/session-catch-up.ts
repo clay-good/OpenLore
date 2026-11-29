@@ -282,7 +282,21 @@ export function renderCatchUpBlock(lines: readonly string[]): string {
   return [lines[0], framed, ...own].filter(Boolean).join('\n');
 }
 
-const OWN_LINES = [/^- \d+ catch-up line\(s\) cut \(token budget\)\.$/, /^- Changed symbols: not assessed; [^\n]*\.$/];
+/** The reasons the symbol line can be not assessed: fixed shapes, holding only commit hex and counts. */
+const NOT_ASSESSED_REASONS = {
+  unrecorded: 'the commit the index was built at is not recorded (`openlore analyze` records it)',
+  otherCommit: (c: string) => `the index was built at ${c.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it)`,
+  workingTree: (n: number) => `${n} source path(s) in the working tree differ from HEAD, and the index is built from the working tree`,
+  notMatching: 'the index does not match the working tree (`openlore analyze` rebuilds it)',
+} as const;
+
+const OWN_LINES = [
+  /^- \d+ catch-up line\(s\) cut \(token budget\)\.$/,
+  /^- Changed symbols: not assessed; the commit the index was built at is not recorded \(`openlore analyze` records it\)\.$/,
+  /^- Changed symbols: not assessed; the index was built at [0-9a-f]{12}, not at HEAD \(`openlore analyze` rebuilds it\)\.$/,
+  /^- Changed symbols: not assessed; \d+ source path\(s\) in the working tree differ from HEAD, and the index is built from the working tree\.$/,
+  /^- Changed symbols: not assessed; the index does not match the working tree \(`openlore analyze` rebuilds it\)\.$/,
+];
 
 /** The commit the index was last fully built at; undefined when unreadable or not recorded. */
 function indexBuildCommit(root: string): string | undefined {
@@ -294,20 +308,25 @@ function indexBuildCommit(root: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** A path the analyzer parses as code (an untracked file, a README, or a lockfile is not one). */
+/** A path the analyzer parses as code (a README, a lockfile, or a config file is not one). */
 const isSource = (path: string): boolean => detectLanguage(path) !== 'unknown';
 
 /**
  * Why the index cannot state tiers, fan-in, and memory verdicts for this range, or undefined when
- * it can: it was built at HEAD and no tracked source file differs from HEAD (the analyzer, and the
- * watcher after it, index the working tree, so an uncommitted edit to any source file can be in it).
+ * it holds exactly HEAD: built at HEAD, its content fingerprint matches the working tree, and no
+ * source path in the working tree (tracked or untracked) differs from HEAD. The analyzer and the
+ * watcher index the working tree, so all three are needed.
  */
-function indexNotAtHead(root: string, head: string, dirty: Set<string>): string | undefined {
+async function indexNotAtHead(root: string, head: string, dirty: Set<string>): Promise<string | undefined> {
   const commit = indexBuildCommit(root);
-  if (!commit) return 'the commit the index was built at is not recorded (`openlore analyze` records it)';
-  if (commit !== head) return `the index was built at ${commit.slice(0, 12)}, not at HEAD (\`openlore analyze\` rebuilds it)`;
-  const edited = [...dirty].filter(isSource).length;
-  return edited ? `${edited} source file(s) have uncommitted edits the index may hold` : undefined;
+  if (!commit) return NOT_ASSESSED_REASONS.unrecorded;
+  if (commit !== head) return NOT_ASSESSED_REASONS.otherCommit(commit);
+  const untracked = (await git(root, gitPathArgs('ls-files', '--others', '--exclude-standard', '-z'))).split('\0').filter(Boolean);
+  const differing = [...dirty, ...untracked].filter(isSource).length;
+  if (differing) return NOT_ASSESSED_REASONS.workingTree(differing);
+  const { openloreIndexState } = await import('../../api/index-state.js');
+  const state = await openloreIndexState({ rootPath: root });
+  return state.matchesWorkingTree ? undefined : NOT_ASSESSED_REASONS.notMatching;
 }
 
 /**
@@ -352,7 +371,7 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
     // a clean tree, states them as facts about this range.
     // Only a range that changed source code can have changed symbols to name or assess.
     const ranged = check.commits > 0 && [...committed].some(isSource);
-    const notAtHead = ranged ? indexNotAtHead(root, check.head, dirty) : undefined;
+    const notAtHead = ranged ? await indexNotAtHead(root, check.head, dirty) : undefined;
     const [symbols, decisions, memories] = await Promise.all([
       !ranged ? undefined : !notAtHead ? orNothing(() => symbolLine(root, base, committed, dirty))
         : Promise.resolve(`- Changed symbols: not assessed; ${notAtHead}.`),
