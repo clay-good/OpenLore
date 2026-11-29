@@ -1,0 +1,234 @@
+/**
+ * The catch-up since the previous session (change: add-session-catch-up-briefing). Real git for the
+ * base, the commit range, and the working tree; the ranked briefing, the memory store, and the peer
+ * board are stubbed so each line's rule is tested on its own.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const stubs = vi.hoisted(() => ({
+  briefing: vi.fn(),
+  memories: [] as unknown[],
+  freshness: new Map<string, 'fresh' | 'drifted' | 'orphaned'>(),
+  anchorContext: true,
+  board: { live: [] as unknown[], ended: [], unreadable: 0, boundaries: [] },
+  decisions: [] as unknown[],
+}));
+
+vi.mock('./mcp-handlers/briefing-since.js', () => ({ handleBriefingSince: stubs.briefing }));
+vi.mock('../decisions/memory-store.js', () => ({ loadMemoryStore: async () => ({ memories: stubs.memories }) }));
+vi.mock('../decisions/store.js', () => ({ loadDecisionStore: async () => ({ decisions: stubs.decisions }) }));
+vi.mock('./mcp-handlers/memory-triggers.js', () => ({ isWellFormedMemory: () => true }));
+vi.mock('../decisions/anchor-adapter.js', () => ({
+  AnchorContext: { open: () => (stubs.anchorContext ? { freshnessView: () => ({}), close: () => undefined } : null) },
+}));
+vi.mock('../decisions/anchor.js', () => ({
+  memoryFreshness: (anchors: Array<{ filePath: string }>) => {
+    const f = stubs.freshness.get(anchors[0].filePath) ?? 'fresh';
+    return { freshness: f, verdicts: [{ freshness: f }], anchored: true };
+  },
+  isStaleRegionOnly: () => false,
+}));
+vi.mock('./footprint-board.js', () => ({ readBoard: async () => stubs.board }));
+
+import { fitCatchUp, renderCatchUp } from './session-catch-up.js';
+
+let root = '';
+const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' }).trim();
+const commitFile = (file: string, text: string): string => {
+  mkdirSync(join(root, file, '..'), { recursive: true });
+  writeFileSync(join(root, file), text);
+  git('add', '.');
+  git('commit', '-q', '-m', `edit ${file}`);
+  return git('rev-parse', 'HEAD');
+};
+const mark = (head: string, ledgerBytes?: number) => ({ session: 'f'.repeat(24), head, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}) });
+const briefed = (base: string, briefing: Array<{ name: string; file: string; tier: string }>, extra: Record<string, unknown> = {}) =>
+  stubs.briefing.mockResolvedValue({ baseRef: base, briefing, truncation: { omitted: 0 }, ...extra });
+const ledger = () => join(root, '.openlore', 'decisions', 'ledger.jsonl');
+const ledgerLine = (id: string, title: string, from: string | null, to: string) => JSON.stringify({ id, title, from, to, actor: 'agent', at: '2026-11-28T00:00:00Z' }) + '\n';
+
+let base = '';
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'olcatchup-')));
+  git('init', '-q', '-b', 'main');
+  commitFile('src/hub.ts', 'export function hub() {}\n');
+  commitFile('src/leaf.ts', 'export function leaf() {}\n');
+  base = git('rev-parse', 'HEAD');
+  stubs.briefing.mockReset();
+  stubs.memories = [];
+  stubs.freshness.clear();
+  stubs.anchorContext = true;
+  stubs.board = { live: [], ended: [], unreadable: 0, boundaries: [] };
+  stubs.decisions = [];
+});
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+describe('renderCatchUp', () => {
+  it('names a hub changed since the base, with the base and the commit count', async () => {
+    commitFile('src/hub.ts', 'export function hub() { return 1; }\n');
+    commitFile('src/leaf.ts', 'export function leaf() { return 2; }\n');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }, { name: 'leaf', file: 'src/leaf.ts', tier: 'ordinary-change' }]);
+    const lines = await renderCatchUp(root, mark(base));
+    expect(lines).toEqual([
+      `OpenLore catch-up since the last session (its last commit ${base.slice(0, 12)}; 2 commit(s) since):`,
+      '- Changed: hub-change hub (src/hub.ts); 1 other changed symbol(s).',
+    ]);
+    // The briefing was asked about exactly this base.
+    expect(stubs.briefing).toHaveBeenCalledWith(expect.objectContaining({ directory: root, baseRef: base }));
+  });
+
+  it('prints nothing when only ordinary changes happened', async () => {
+    commitFile('src/leaf.ts', 'export function leaf() { return 2; }\n');
+    briefed(base, [{ name: 'leaf', file: 'src/leaf.ts', tier: 'ordinary-change' }]);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+  });
+
+  it('names at most 3 notable symbols and counts the rest', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, ['a', 'b', 'c', 'd'].map(n => ({ name: n, file: 'src/hub.ts', tier: 'surprising-change' })));
+    const [, line] = await renderCatchUp(root, mark(base));
+    expect(line).toBe('- Changed: surprising-change a (src/hub.ts); surprising-change b (src/hub.ts); surprising-change c (src/hub.ts); 1 more in these tiers.');
+  });
+
+  it('leaves out a symbol whose file the commits did not change, or the working tree changed since', async () => {
+    commitFile('src/hub.ts', 'x');
+    // Uncommitted: the briefing sees it, the commit range does not.
+    writeFileSync(join(root, 'src/leaf.ts'), 'dirty');
+    briefed(base, [{ name: 'leaf', file: 'src/leaf.ts', tier: 'hub-change' }, { name: 'other', file: 'src/other.ts', tier: 'hub-change' }]);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    // A committed hub file edited again in the working tree is not "since the base" either.
+    writeFileSync(join(root, 'src/hub.ts'), 'dirty again');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+  });
+
+  it('says nothing about symbols when the briefing fell back to another base or failed', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }], { baseRefFallback: { requested: base, resolved: 'main' } });
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    stubs.briefing.mockResolvedValue({ error: 'Call graph not available.' });
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    stubs.briefing.mockRejectedValue(new Error('boom'));
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+  });
+
+  it('a base that is not an ancestor of HEAD gets one not-assessed line and no symbols', async () => {
+    commitFile('src/hub.ts', 'on main');
+    git('checkout', '-q', '-b', 'side', base);
+    const side = commitFile('src/hub.ts', 'on side');
+    git('checkout', '-q', 'main');
+    briefed(side, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    const lines = await renderCatchUp(root, mark(side));
+    expect(lines).toEqual([`OpenLore catch-up since the last session: not assessed. Its last commit ${side.slice(0, 12)}: that commit is not an ancestor of HEAD (a rebase, a reset, or another branch).`]);
+    expect(stubs.briefing).not.toHaveBeenCalled();
+  });
+
+  it('a base this clone does not have gets the not-assessed line with that reason', async () => {
+    const gone = '0123456789abcdef0123456789abcdef01234567';
+    const lines = await renderCatchUp(root, mark(gone));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('not assessed');
+    expect(lines[0]).toContain('not in this clone');
+  });
+
+  it('no base, no HEAD, or the base at HEAD with nothing else: nothing', async () => {
+    expect(await renderCatchUp(root, undefined)).toEqual([]);
+    expect(await renderCatchUp(root, { session: 'f'.repeat(24) })).toEqual([]);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    expect(stubs.briefing).not.toHaveBeenCalled();
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), 'olcatchup-empty-')));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: empty });
+      expect(await renderCatchUp(empty, mark(base))).toEqual([]);
+    } finally { rmSync(empty, { recursive: true, force: true }); }
+  });
+
+  it('names decisions recorded, superseded, or rejected after the ledger cursor, never before it', async () => {
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('11111111', 'old one', null, 'draft'));
+    const cursor = statSync(ledger()).size;
+    appendFileSync(ledger(), ledgerLine('22222222', 'use sqlite', null, 'draft'));
+    appendFileSync(ledger(), ledgerLine('22222222', 'use sqlite', 'draft', 'approved'));
+    appendFileSync(ledger(), ledgerLine('33333333', 'drop lance', null, 'draft'));
+    appendFileSync(ledger(), ledgerLine('11111111', 'old one', 'draft', 'rejected'));
+    stubs.decisions = [{ id: '33333333', supersedes: '11111111' }];
+    const lines = await renderCatchUp(root, mark(base, cursor));
+    expect(lines).toEqual([
+      `OpenLore catch-up since the last session (its last commit ${base.slice(0, 12)}; 0 commit(s) since):`,
+      '- Decisions: recorded 22222222 "use sqlite"; superseded 11111111 with 33333333 "drop lance"; rejected 11111111 "old one".',
+    ]);
+  });
+
+  it('a ledger smaller than the cursor (replaced) or with no cursor names no decision', async () => {
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('22222222', 'use sqlite', null, 'draft'));
+    expect(await renderCatchUp(root, mark(base, 10_000))).toEqual([]);
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    // A cursor in the middle of a line is not this file's line boundary.
+    expect(await renderCatchUp(root, mark(base, 5))).toEqual([]);
+    // From the start: the line is new.
+    expect(await renderCatchUp(root, mark(base, 0))).toHaveLength(2);
+  });
+
+  it('counts remembered facts anchored in a changed file that now read stale', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, []);
+    stubs.memories = [
+      { id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }] },
+      { id: 'm2', anchors: [{ filePath: 'src/leaf.ts', symbolName: 'leaf' }] },
+      { id: 'm3', anchors: [{ filePath: 'src/hub.ts' }], invalidatedAt: '2026-11-01T00:00:00Z' },
+    ];
+    stubs.freshness.set('src/hub.ts', 'drifted');
+    // leaf.ts is stale too, but no commit since the base changed it.
+    stubs.freshness.set('src/leaf.ts', 'orphaned');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Remembered facts now stale: 1 (m1 hub (drifted)); check them with recall.');
+    // Without an analysis to check against: nothing is said.
+    stubs.anchorContext = false;
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+  });
+
+  it('counts live peers of other worktrees, never this one', async () => {
+    const top = git('rev-parse', '--show-toplevel');
+    stubs.board = {
+      live: [
+        { entry: { worktree: top, branch: 'main' }, moved: [] },
+        { entry: { worktree: '/elsewhere/wt1', branch: 'feat/x' }, moved: [] },
+        { entry: { worktree: '/elsewhere/wt2', branch: 'fix/\u001b[31my' }, moved: [] },
+      ],
+      ended: [], unreadable: 0, boundaries: [],
+    };
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Live peers on the board: 2 (feat/x, fix/y).');
+    stubs.board = { live: [{ entry: { worktree: top, branch: 'main' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+  });
+
+  it('never prints more than 6 lines', async () => {
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
+    stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts' }] }];
+    stubs.freshness.set('src/hub.ts', 'orphaned');
+    stubs.board = { live: [{ entry: { worktree: '/elsewhere', branch: 'b' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(ledger(), ledgerLine('22222222', 'x', null, 'draft'));
+    const lines = await renderCatchUp(root, mark(base, 0));
+    expect(lines).toHaveLength(5);
+    expect(fitCatchUp(lines, l => l.length <= 3)).toHaveLength(3);
+  });
+});
+
+describe('fitCatchUp', () => {
+  const lines = ['header', '- a', '- b', '- c'];
+  it('keeps every line when they fit', () => {
+    expect(fitCatchUp(lines, () => true)).toEqual(lines);
+  });
+  it('drops lines from the end and says how many it cut', () => {
+    expect(fitCatchUp(lines, l => !l.includes('- c'))).toEqual(['header', '- a', '- b', '- 1 catch-up line(s) cut (token budget).']);
+  });
+  it('prints nothing when not even the header and the cut notice fit', () => {
+    expect(fitCatchUp(lines, () => false)).toEqual([]);
+  });
+});

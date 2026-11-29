@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import {
-  HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
+  HOOK_MOMENTS, LOOP_MOMENTS, PUSHED_KINDS, LAST_SESSION_FILE, deliveredDir, previousSessionHead, previousSessionMark, commandNamesPath, deliveredPath, findingIdentity, markPushed, markShown, markUsed,
   armWait, awaitsEdit, markBriefed, readEvidenceYield, readSession, rearmWaits, releaseAwaitedEdits, wasBriefed, wasShown, writeSession,
   type SessionRecord,
 } from './hook-session.js';
@@ -511,5 +511,108 @@ describe('the record lock is bounded (review round 3)', () => {
     expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
     // Not ours: the other holder's lock stays.
     expect(existsSync(lockOf(root, 's1'))).toBe(true);
+  });
+});
+
+describe('the previous session\'s last commit (change: add-session-catch-up-briefing)', () => {
+  /** A git repository with one commit; returns its sha. */
+  const repo = (root: string): string => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    writeFileSync(join(root, 'a.txt'), '1');
+    git('add', '.');
+    git('commit', '-q', '-m', 'one');
+    return git('rev-parse', 'HEAD');
+  };
+  const commit = (root: string, file: string): string => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' }).trim();
+    writeFileSync(join(root, file), String(Math.random()));
+    git('add', '.');
+    git('commit', '-q', '-m', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const lastFile = (root: string) => join(deliveredDir(root), LAST_SESSION_FILE);
+
+  it('each write records the head at that write and the ledger size', async () => {
+    const root = fresh();
+    const one = repo(root);
+    await writeSession(root, 's1', rec(['a']));
+    const first = JSON.parse(readFileSync(lastFile(root), 'utf8'));
+    expect(first.last.head).toBe(one);
+    expect(first.last.ledgerBytes).toBe(0);
+    const two = commit(root, 'b.txt');
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(join(root, '.openlore', 'decisions', 'ledger.jsonl'), '{"id":"abcd1234"}\n');
+    await writeSession(root, 's1', rec(['b']));
+    const second = JSON.parse(readFileSync(lastFile(root), 'utf8'));
+    expect(second.last.head).toBe(two);
+    expect(second.last.ledgerBytes).toBe(18);
+    // The same session writing again keeps no prior of itself.
+    expect(second.prior).toBeUndefined();
+  });
+
+  it('a prune of week-old records leaves the file in place', async () => {
+    const root = fresh();
+    const one = repo(root);
+    await writeSession(root, 'old', rec(['x']));
+    const monthAgo = (Date.now() - 30 * 24 * 3600 * 1000) / 1000;
+    utimesSync(deliveredPath(root, 'old'), monthAgo, monthAgo);
+    utimesSync(lastFile(root), monthAgo, monthAgo);
+    // A different session's write prunes; a read for a third session still finds a base.
+    const raw = readFileSync(lastFile(root), 'utf8');
+    await writeSession(root, 'new', rec(['y']));
+    expect(existsSync(deliveredPath(root, 'old'))).toBe(false);
+    expect(existsSync(lastFile(root))).toBe(true);
+    expect(JSON.parse(raw).last.head).toBe(one);
+    expect(previousSessionHead(root, 'new')).toBe(one);
+  });
+
+  it('a new session gets the old head; the same session gets nothing', async () => {
+    const root = fresh();
+    const one = repo(root);
+    await writeSession(root, 's1', rec(['a']));
+    commit(root, 'b.txt');
+    expect(previousSessionHead(root, 's2')).toBe(one);
+    expect(previousSessionHead(root, 's1')).toBeUndefined();
+    expect(previousSessionHead(root, undefined)).toBeUndefined();
+  });
+
+  it('a session whose first write came before its first prompt still finds the session before it', async () => {
+    const root = fresh();
+    const one = repo(root);
+    await writeSession(root, 's1', rec(['a']));
+    const two = commit(root, 'b.txt');
+    await writeSession(root, 's2', rec(['b']));
+    expect(previousSessionHead(root, 's2')).toBe(one);
+    // A third session sees the newest writer.
+    expect(previousSessionHead(root, 's3')).toBe(two);
+    expect(previousSessionMark(root, 's3')?.ledgerBytes).toBe(0);
+  });
+
+  it('a missing or malformed file gets nothing', async () => {
+    const root = fresh();
+    repo(root);
+    expect(previousSessionHead(root, 's2')).toBeUndefined();
+    mkdirSync(deliveredDir(root), { recursive: true });
+    for (const bad of ['{', '[]', '{"last":{"session":"x","head":"' + 'a'.repeat(40) + '"}}', JSON.stringify({ last: { session: 'f'.repeat(24), head: 'HEAD~1' } })]) {
+      writeFileSync(lastFile(root), bad);
+      expect(previousSessionHead(root, 's2')).toBeUndefined();
+    }
+  });
+
+  it('outside a git repository the mark has no head', async () => {
+    const root = fresh();
+    await writeSession(root, 's1', rec(['a']));
+    expect(previousSessionMark(root, 's2')).toBeDefined();
+    expect(previousSessionHead(root, 's2')).toBeUndefined();
+  });
+
+  it('is never read through a symlinked record directory', async () => {
+    const root = fresh();
+    const elsewhere = fresh();
+    writeFileSync(join(elsewhere, LAST_SESSION_FILE), JSON.stringify({ last: { session: 'f'.repeat(24), head: 'a'.repeat(40) } }));
+    mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+    symlinkSync(elsewhere, join(root, '.openlore', 'session-ledger', 'hook-delivered'));
+    expect(previousSessionHead(root, 's2')).toBeUndefined();
   });
 });

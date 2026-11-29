@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
-import { OPENLORE_DIR } from '../../constants.js';
+import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 
 /** The moments `openlore hook <moment>` serves. */
 export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
@@ -26,7 +26,13 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim|\.last-session\.json\.tmp-\d+-\d+)$/;
+
+/**
+ * Where the newest session last wrote its record (change: add-session-catch-up-briefing): kept
+ * beside the records and never pruned, so a session after a long gap still has a base.
+ */
+export const LAST_SESSION_FILE = 'last-session.json';
 
 /**
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a
@@ -578,6 +584,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
     }));
+    await writeLastSession(root, sessionId);
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
     for (const n of readdirSync(deliveredDir(root))) {
       // Only the records this module writes are pruned, never another file that sits there.
@@ -587,6 +594,101 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   } catch { /* dedupe is best-effort: at worst a fact is said twice */ } finally {
     release();
   }
+}
+
+/**
+ * One session's place at its last write: the session id (hashed, as the record's file name is),
+ * the commit HEAD named, and the size of the append-only decision ledger.
+ */
+export interface SessionMark { session: string; head?: string; ledgerBytes?: number }
+
+/** What `last-session.json` holds: the newest writer, and the different session before it. */
+interface LastSessionFile { last: SessionMark; prior?: SessionMark }
+
+const COMMIT_RE = /^[0-9a-f]{40,64}$/;
+const SESSION_HASH_RE = /^[0-9a-f]{24}$/;
+
+function sessionHash(sessionId: string): string {
+  return createHash('sha256').update(sessionId).digest('hex').slice(0, 24);
+}
+
+function readMark(v: unknown): SessionMark | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const m = v as { session?: unknown; head?: unknown; ledgerBytes?: unknown };
+  if (typeof m.session !== 'string' || !SESSION_HASH_RE.test(m.session)) return undefined;
+  return {
+    session: m.session,
+    ...(typeof m.head === 'string' && COMMIT_RE.test(m.head) ? { head: m.head } : {}),
+    ...(typeof m.ledgerBytes === 'number' && Number.isSafeInteger(m.ledgerBytes) && m.ledgerBytes >= 0 ? { ledgerBytes: m.ledgerBytes } : {}),
+  };
+}
+
+function readLastSessionFile(root: string): LastSessionFile | undefined {
+  if (!recordDirIsPlain(root)) return undefined;
+  const raw = readSmallRegularFile(join(deliveredDir(root), LAST_SESSION_FILE), 4096);
+  if (raw === undefined) return undefined;
+  try {
+    const v = JSON.parse(raw) as { last?: unknown; prior?: unknown };
+    const last = readMark(v?.last);
+    if (!last) return undefined;
+    const prior = readMark(v.prior);
+    return { last, ...(prior && prior.session !== last.session ? { prior } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The commit HEAD names, or undefined (no git, no commit yet). */
+async function currentHead(root: string): Promise<string | undefined> {
+  try {
+    const { execFileGit } = await import('../../utils/git-exec.js');
+    const sha = String((await execFileGit('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root })).stdout).trim();
+    return COMMIT_RE.test(sha) ? sha : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The decision ledger's size in bytes: a cursor into an append-only file. Absent file: 0. */
+function ledgerSize(root: string): number | undefined {
+  try {
+    const st = lstatSync(join(root, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR, DECISIONS_LEDGER_FILE));
+    return st.isFile() ? st.size : undefined;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : undefined;
+  }
+}
+
+/**
+ * Record this session as the newest writer. The different session the file named before is kept as
+ * `prior`, so a session whose first write came from another moment still finds the session before
+ * it. Best-effort: a failed write leaves the older mark.
+ */
+async function writeLastSession(root: string, sessionId: string): Promise<void> {
+  const session = sessionHash(sessionId);
+  const head = await currentHead(root);
+  const ledgerBytes = ledgerSize(root);
+  const before = readLastSessionFile(root);
+  const prior = before ? (before.last.session === session ? before.prior : before.last) : undefined;
+  const last: SessionMark = { session, ...(head ? { head } : {}), ...(ledgerBytes !== undefined ? { ledgerBytes } : {}) };
+  await atomicWriteFile(join(deliveredDir(root), LAST_SESSION_FILE), JSON.stringify({ last, ...(prior ? { prior } : {}) }));
+}
+
+/**
+ * Where the session before `sessionId` last wrote its record: the newest mark of a different
+ * session in `last-session.json`, or undefined (no other session, or an unreadable file).
+ */
+export function previousSessionMark(root: string, sessionId: string | undefined): SessionMark | undefined {
+  if (!sessionId) return undefined;
+  const file = readLastSessionFile(root);
+  if (!file) return undefined;
+  const me = sessionHash(sessionId);
+  return file.last.session !== me ? file.last : file.prior;
+}
+
+/** The head where the session before `sessionId` last wrote its record, or undefined. */
+export function previousSessionHead(root: string, sessionId: string | undefined): string | undefined {
+  return previousSessionMark(root, sessionId)?.head;
 }
 
 /** How long a hook waits for a sibling's write of the same session record (the write takes a few ms). */

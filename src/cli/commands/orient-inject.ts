@@ -145,6 +145,45 @@ export async function readSlimDigest(directory: string): Promise<{ text: string;
   }
 }
 
+/** The longest the catch-up may run; the prompt-submitted moment as a whole has 3 s. */
+export const CATCH_UP_LIMIT_MS = 2_000;
+
+/** The notice that marks the catch-up as given in a session. */
+export const CATCH_UP_NOTICE = 'session-catch-up';
+
+/**
+ * The catch-up since the previous session (change: add-session-catch-up-briefing), for the first
+ * prompt of session `sessionId`, with the token budget it shares. `undefined` when injection is
+ * off, the catch-up was already given in this session, or there is no session id. `abandoned` is
+ * set when it ran past {@link CATCH_UP_LIMIT_MS}: its work is still running and the caller exits.
+ * Never throws.
+ */
+export async function buildCatchUp(
+  directory: string,
+  sessionId: string | undefined,
+  limitMs = CATCH_UP_LIMIT_MS,
+): Promise<{ lines: string[]; tokenBudget: number; abandoned?: boolean } | undefined> {
+  if (!sessionId) return undefined;
+  try {
+    let cfg: ReturnType<typeof resolveInjectionConfig>;
+    try { cfg = resolveInjectionConfig((await readOpenLoreConfig(directory))?.contextInjection); } catch { cfg = INJECTION_DEFAULTS; }
+    if (cfg.mode === 'off') return undefined;
+    const { findingIdentity, previousSessionMark, readSession, wasShown } = await import('../../core/services/hook-session.js');
+    if (wasShown(readSession(directory, sessionId), findingIdentity('notice', CATCH_UP_NOTICE).identity, 'agent')) return undefined;
+    // Read before this invocation writes the session record.
+    const mark = previousSessionMark(directory, sessionId);
+    if (!mark?.head) return { lines: [], tokenBudget: cfg.tokenBudget };
+    const { renderCatchUp } = await import('../../core/services/session-catch-up.js');
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<undefined>(r => { timer = setTimeout(() => r(undefined), limitMs); timer.unref?.(); });
+    const lines = await Promise.race([renderCatchUp(directory, mark), late]);
+    clearTimeout(timer);
+    return lines === undefined ? { lines: [], tokenBudget: cfg.tokenBudget, abandoned: true } : { lines, tokenBudget: cfg.tokenBudget };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Top-level injection builder. Returns the string to emit on stdout:
  *   - '' when injection is disabled (`mode: "off"`) — the caller emits nothing,
