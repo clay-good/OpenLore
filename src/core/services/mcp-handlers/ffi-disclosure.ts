@@ -94,20 +94,24 @@ export function ffiCrossingFor(index: FfiIndex | undefined, subject: { id: strin
 }
 
 /**
- * One crossing for a set of symbols (a change's radius): the bound ones and, when computed-name sites
+ * One crossing for a set of symbols (a change's radius, a dead-code list): the bound ones and, when computed-name sites
  * exist, those in an exporting language. Undefined when none applies.
  */
-export function ffiCrossingForSet(index: FfiIndex | undefined, symbols: ReadonlyArray<{ id: string; name: string; language?: string; signature?: string }>): KnownUnknowableCrossing | undefined {
+export function ffiCrossingForSet(
+  index: FfiIndex | undefined,
+  symbols: ReadonlyArray<{ id: string; name: string; language?: string; signature?: string }>,
+  noun = 'changed symbol(s)',
+): KnownUnknowableCrossing | undefined {
   if (!index) return undefined;
   const bound = symbols.filter(s => index.boundById.has(s.id));
   const reachable = index.unresolved.length ? symbols.filter(s => !index.boundById.has(s.id) && abiReachable(index, s)) : [];
   if (!bound.length && !reachable.length) return undefined;
   const parts: string[] = [];
   if (bound.length) {
-    parts.push(`${bound.length} changed symbol(s) are cross-language bindings (${bound.slice(0, 3).map(s => `"${emittedText(s.name)}" (ffi-${index.boundById.get(s.id)!.kind})`).join(', ')}${bound.length > 3 ? ` and ${bound.length - 3} more` : ''}), called from other languages possibly outside this repository`);
+    parts.push(`${bound.length} ${noun} are cross-language bindings (${bound.slice(0, 3).map(s => `"${emittedText(s.name)}" (ffi-${index.boundById.get(s.id)!.kind})`).join(', ')}${bound.length > 3 ? ` and ${bound.length - 3} more` : ''}), called from other languages possibly outside this repository`);
   }
   if (reachable.length) {
-    parts.push(`${index.unresolved.length} site(s) load a foreign function by a name computed at run time (${sitesPhrase(index.unresolved)}) and may reach ${reachable.length} changed symbol(s) without a graph edge`);
+    parts.push(`${index.unresolved.length} site(s) load a foreign function by a name computed at run time (${sitesPhrase(index.unresolved)}) and may reach ${reachable.length} ${noun} without a graph edge`);
   }
   return { kind: 'ffi-boundary', count: bound.length + reachable.length, detail: `${parts.join('; ')}: the callers shown are a lower bound.` };
 }

@@ -293,7 +293,8 @@ export function extractRustBindings(root: FfiNode, nodeAt: (startIndex: number) 
         add('napi', m, attrString(own.args, 'js_name') ?? napiCamelCase(ident), rename.napi ?? type);
       } else if (implKind.name === 'wasm_bindgen') {
         // Every `pub` method of a `#[wasm_bindgen]` impl is exported, under `js_class` when given.
-        if (!m.namedChildren.some(c => c.type === 'visibility_modifier')) continue;
+        // Plain `pub` only: wasm-bindgen exports nothing restricted (`pub(crate)`, `pub(super)`).
+        if (!m.namedChildren.some(c => c.type === 'visibility_modifier' && c.text === 'pub')) continue;
         const own = mAttrs.find(a => a.name === 'wasm_bindgen');
         if (own && (ACCESSOR_FLAGS.some(f => attrFlag(own.args, f)) || attrFlag(own.args, 'skip'))) continue;
         add('wasm-bindgen', m, (own && attrString(own.args, 'js_name')) ?? ident, attrString(implKind.args, 'js_class') ?? rename.wasm ?? type);
@@ -343,6 +344,9 @@ export interface FfiCallSite { callee: string; args: FfiNode[]; line: number }
 
 const C_STRING_TYPES = new Set(['string_literal', 'concatenated_string', 'raw_string_literal']);
 const PY_STRING_TYPES = new Set(['string', 'concatenated_string']);
+/** An f-string is a `string` node too, but its value is computed: `f"op_{op}"`. */
+const PY_FSTRING = /(?:^|[\s(])[rRbBuU]?[fF][rRbB]?['"]/;
+const isPyLiteral = (a: { type: string; text: string }) => PY_STRING_TYPES.has(a.type) && !PY_FSTRING.test(a.text);
 
 /** `dlsym(h, name)` / `GetProcAddress(h, name)` with a name that is not a string literal (C, C++). */
 export function cUnresolvedSites(calls: readonly FfiCallSite[]): FfiUnresolvedSite[] {
@@ -361,7 +365,7 @@ export function pythonUnresolvedSites(calls: readonly FfiCallSite[], loads: Read
   const libs = new Set([...loads].filter(([, loader]) => CTYPES_LOADERS.test(loader)).map(([name]) => name));
   if (!libs.size) return [];
   return calls
-    .filter(c => c.callee === 'getattr' && c.args.length >= 2 && libs.has(c.args[0].text) && !PY_STRING_TYPES.has(c.args[1].type))
+    .filter(c => c.callee === 'getattr' && c.args.length >= 2 && libs.has(c.args[0].text) && !isPyLiteral(c.args[1]))
     .map(c => ({ kind: 'ctypes-getattr' as const, line: c.line }));
 }
 
@@ -386,6 +390,24 @@ function inCrateOf(file: string, crate: string): string | undefined {
   return crate === '' ? v : v === crate ? '' : v.startsWith(`${crate}/`) ? v.slice(crate.length + 1) : undefined;
 }
 
+/** Whether `file` is a type file a binding tool generates for `crate` (napi-rs `index.d.ts`, wasm-pack `pkg/*.d.ts`). */
+export function isGeneratedDeclarationFile(file: string, crate: string): boolean {
+  const rel = inCrateOf(file, crate);
+  return rel !== undefined && (rel === 'index.d.ts' || (rel.startsWith('pkg/') && rel.endsWith('.d.ts')));
+}
+
+/**
+ * What a file's facts contribute to the join, without line numbers: two files with the same
+ * signature join the same calls. An incremental update whose signature changed must re-join every
+ * caller of the crate, not only callers of a bound name that came or went (a renamed class or
+ * `#[pymodule]` changes the join with every bound name kept).
+ */
+export function ffiJoinSignature(facts: FileFfiFacts | undefined): string {
+  if (!facts) return '';
+  const bindings = facts.bindings.map(b => [b.kind, b.boundName, b.nodeId, b.className ?? '', b.member ? 1 : 0, b.moduleEntry ? 1 : 0, b.crate].join('\u0000')).sort();
+  return JSON.stringify([bindings, [...(facts.pyModules ?? [])].sort()]);
+}
+
 /**
  * Whether `node` is the binding's own declaration in a type file the binding tool generates for the
  * crate: napi-rs `index.d.ts`, or a `.d.ts` in wasm-pack's `pkg/`. A TypeScript call resolves to that
@@ -393,8 +415,7 @@ function inCrateOf(file: string, crate: string): string | undefined {
  */
 function generatedDeclarationOf(node: FfiJoinNode, b: FfiBindingFact): boolean {
   if ((b.kind !== 'napi' && b.kind !== 'wasm-bindgen') || node.isExternal || !node.filePath) return false;
-  const rel = inCrateOf(node.filePath, b.crate);
-  if (rel === undefined || !(rel === 'index.d.ts' || (rel.startsWith('pkg/') && rel.endsWith('.d.ts')))) return false;
+  if (!isGeneratedDeclarationFile(node.filePath, b.crate)) return false;
   const name = node.name.includes('.') ? node.name.slice(node.name.lastIndexOf('.') + 1) : node.name;
   if (name !== b.boundName) return false;
   return b.member ? node.className === b.className : !node.className;
@@ -408,15 +429,20 @@ export type FfiImportEvidence = { kind: 'path' | 'package'; value: string };
 
 /** What the join needs beyond the edges: each caller file's imports, and each crate's Python modules. */
 export interface FfiJoinContext {
-  importOf(callerFile: string, name: string): FfiImportEvidence | undefined;
+  /**
+   * Where `callerFile` imports `name` from. `named`: the name is imported under its own name
+   * (`import { f }`, `from m import f`), never through an alias or a re-export, which may rename.
+   * `namespace`: the name binds a module (`import * as m`, `import m`), not a named export.
+   */
+  importOf(callerFile: string, name: string, form: 'named' | 'namespace'): FfiImportEvidence | undefined;
   pyModulesByCrate: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /**
  * Whether an import reaches the binding's crate, decided only where it is certain.
  * TypeScript/JavaScript: a relative path to the crate directory itself or to one of the files the
- * binding tools generate there: `index` (napi-rs `index.js`), a `*.node` addon, or wasm-pack's
- * `pkg/`. A package specifier is never evidence: a crate directory's name (`core`, `utils`) says
+ * binding tools generate there: for napi-rs `index` (`index.js`) or a `*.node` addon directly in
+ * the crate directory, for wasm-bindgen wasm-pack's `pkg/`. A package specifier is never evidence: a crate directory's name (`core`, `utils`) says
  * nothing about which npm package `@nestjs/core` is, and the crate's own package name is not read.
  * Python: a top-level import of exactly a module the crate declares with `#[pymodule]` (`import
  * native`, `from native import f`); a dotted path (`a.b._rust`) may be any package's module.
@@ -427,7 +453,11 @@ function importReaches(ev: FfiImportEvidence, b: FfiBindingFact, ctx: FfiJoinCon
   const v = ev.value.replace(/\\/g, '/').replace(/^\.\//, '');
   const inCrate = b.crate === '' ? v : v === b.crate ? '' : v.startsWith(`${b.crate}/`) ? v.slice(b.crate.length + 1) : undefined;
   if (inCrate === undefined) return false;
-  return (inCrate === '' && b.crate !== '') || inCrate === 'index' || inCrate.endsWith('.node') || inCrate === 'pkg' || inCrate.startsWith('pkg/');
+  if (inCrate === '' && b.crate !== '') return true;
+  // What each tool generates in the crate directory itself: napi-rs `index.js` and `<name>.node`
+  // beside it, wasm-pack `pkg/`. A `.node` file deeper down (`build/Release/x.node`) is another addon.
+  if (b.kind === 'napi') return inCrate === 'index' || (inCrate.endsWith('.node') && !inCrate.includes('/'));
+  return inCrate === 'pkg' || inCrate.startsWith('pkg/');
 }
 
 /**
@@ -464,8 +494,12 @@ export function joinFfiEdges(
     if (!callee.isExternal) {
       const caller = node(e.callerId);
       const declName = callee.name.includes('.') ? callee.name.slice(callee.name.lastIndexOf('.') + 1) : callee.name;
-      const decl = caller && FFI_CALLER_LANGUAGES.napi.includes(caller.language)
-        ? (byName.get(declName) ?? []).filter(b => generatedDeclarationOf(callee, b)) : [];
+      // Only a call the resolver bound through the caller's own import of that name: a name-only
+      // guess, an alias, or a re-export is not evidence that the call means this binding.
+      const callerFile = e.callerId.slice(0, e.callerId.indexOf('::'));
+      const decl = caller && e.confidence === 'import' && FFI_CALLER_LANGUAGES.napi.includes(caller.language)
+        ? (byName.get(declName) ?? []).filter(b => generatedDeclarationOf(callee, b)
+          && ctx.importOf(callerFile, b.member ? b.className! : declName, 'named') !== undefined) : [];
       const ids = [...new Set(decl.map(b => b.nodeId))].sort();
       const key = `${e.callerId}\0${e.line ?? -1}\0${callee.id}`;
       if (!ids.length || seen.has(key)) continue;
@@ -495,7 +529,9 @@ export function joinFfiEdges(
     const fits = candidates.filter(b => {
       if (!FFI_CALLER_LANGUAGES[b.kind].includes(caller.language)) return false;
       if (b.member && receiver !== b.className) return false;
-      const ev = ctx.importOf(callerFile, receiver ?? e.calleeName);
+      // A bare call needs the name imported as itself; a method call, its class; a free function
+      // called on a receiver, a module the receiver names (`native.f()`), never a class (`C.f()`).
+      const ev = ctx.importOf(callerFile, receiver ?? e.calleeName, receiver === undefined || b.member ? 'named' : 'namespace');
       return ev !== undefined && importReaches(ev, b, ctx);
     });
     if (!fits.length) continue;

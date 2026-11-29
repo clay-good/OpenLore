@@ -167,6 +167,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
 import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pyModulesByCrate, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiImportEvidence, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
+import { parseJSImports, parsePythonImports } from './import-parser.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -6833,9 +6834,31 @@ export class CallGraphBuilder {
           ...this.ffiExtraFacts.filter(([file]) => !builtFiles.has(file)),
           ...ffiByFile.entries(),
         ]);
-        const importOf = (callerFile: string, name: string): FfiImportEvidence | undefined => {
+        // Names each caller file imports under their own name (`import { f }`, `from m import f`).
+        const ownNamesByFile = new Map<string, Set<string>>();
+        const ownNames = (file: string): Set<string> => {
+          let own = ownNamesByFile.get(file);
+          if (own) return own;
+          own = new Set<string>();
+          const content = fileContents.get(file);
+          if (content !== undefined) {
+            const py = /\.pyi?$/.test(file);
+            if (py || /\.[cm]?[jt]sx?$/.test(file)) {
+              for (const imp of py ? parsePythonImports(content) : parseJSImports(content)) {
+                const sources = new Set(imp.importedSourceNames ?? []);
+                for (const n of imp.importedNames) if (sources.has(n)) own.add(n);
+              }
+            }
+          }
+          ownNamesByFile.set(file, own);
+          return own;
+        };
+        const importOf = (callerFile: string, name: string, form: 'named' | 'namespace'): FfiImportEvidence | undefined => {
           const fileImports = callImportMap.get(callerFile);
           if (!fileImports) return undefined;
+          const own = ownNames(callerFile).has(name);
+          if (form === 'named' && (!own || reExportedNames.has(`${callerFile}\0${name}`))) return undefined;
+          if (form === 'namespace' && own) return undefined;
           const path = fileImports.get(name);
           if (path !== undefined) return { kind: 'path', value: path };
           const pkg = fileImports.get(`${EXTERNAL_QUALIFIER_PREFIX}${name}`) ?? fileImports.get(`${EXTERNAL_IMPORT_PREFIX}${name}`);

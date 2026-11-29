@@ -668,7 +668,7 @@ export async function computeBlastRadius(
   // Cross-language bindings among the changed symbols, and computed foreign names that may reach them
   // (change: add-ffi-boundary-edges): their callers outside the graph make the radius a lower bound.
   const { loadFfiIndex, ffiCrossingForSet } = await import('./ffi-disclosure.js');
-  const ffiCrossing = ffiCrossingForSet(await loadFfiIndex(absDir), seeds);
+  const ffiCrossing = ffiCrossingForSet(await loadFfiIndex(absDir), seeds.filter(s => !narrowed.unchangedSeedIds?.has(s.id)));
   const extraCrossings = [...synthesizedCrossings, ...(dynamicCrossing ? [dynamicCrossing] : []), ...(ffiCrossing ? [ffiCrossing] : [])];
   const confidenceBoundary = assembleBoundary({
     staleness,

@@ -284,6 +284,43 @@ describe('incremental watch converges to analyze --force (parity oracle)', () =>
       expect(existsSync(join(outputPath, 'ffi-bindings.json'))).toBe(false);
     });
 
+    // Changes that keep every bound name but change the join (review round 3).
+    const PYMOD = '#[pymodule]\nfn native(m: &PyModule) -> PyResult<()> { Ok(()) }\n';
+    const PYFUNCS = '#[pyfunction]\npub fn compute(a: i32) -> i32 { a }\n';
+    const PYAPP = 'from native import compute\n\ndef run():\n    return compute(1)\n';
+    it('a #[pymodule] renamed in another file of the crate drops the join', async () => {
+      const r = await editAndCompare({ 'native/src/lib.rs': PYMOD, 'native/src/funcs.rs': PYFUNCS, 'app.py': PYAPP },
+        { 'native/src/lib.rs': PYMOD.replace('fn native', 'fn native2') }, 'native/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual([]);
+    });
+
+    it('a #[pymodule] that comes to match the import adds the join', async () => {
+      const r = await editAndCompare({ 'native/src/lib.rs': PYMOD.replace('fn native', 'fn other'), 'native/src/funcs.rs': PYFUNCS, 'app.py': PYAPP },
+        { 'native/src/lib.rs': PYMOD }, 'native/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual(['app.py::run>native/src/funcs.rs::compute']);
+    });
+
+    it('a #[pyclass] renamed to the name the caller uses adds the join', async () => {
+      const LIB = '#[pyclass]\npub struct Acc {}\n#[pymethods]\nimpl Acc {\n  #[staticmethod]\n  fn make() -> i32 { 1 }\n}\n#[pymodule]\nfn pmod(m: &PyModule) {}\n';
+      const APP = 'from pmod import Renamed\n\ndef run():\n    return Renamed.make()\n';
+      const r = await editAndCompare({ 'p/src/lib.rs': LIB, 'app.py': APP },
+        { 'p/src/lib.rs': LIB.replace('#[pyclass]', '#[pyclass(name = "Renamed")]') }, 'p/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual(['app.py::run>p/src/lib.rs::Acc.make']);
+    });
+
+    it('a binding added behind a generated .d.ts joins the caller that resolved to the declaration', async () => {
+      const LIB = '#[napi]\npub fn add_numbers(a: i32) -> i32 { a }\npub fn plain_helper() -> i32 { 1 }\n';
+      const DTS = 'export declare function addNumbers(a: number): number\nexport declare function plainHelper(): number\n';
+      const APP = "import { plainHelper } from '../native/index';\nexport function run() { return plainHelper(); }\n";
+      const r = await editAndCompare({ 'native/src/lib.rs': LIB, 'native/index.d.ts': DTS, 'src/app.ts': APP },
+        { 'native/src/lib.rs': LIB.replace('pub fn plain_helper', '#[napi]\npub fn plain_helper') }, 'native/src/lib.rs');
+      expect(r.store).toEqual(r.oracle);
+      expect(r.ffiEdges).toEqual(['src/app.ts::run>native/src/lib.rs::plain_helper']);
+    });
+
     it('a binding renamed away drops the join, as a fresh analyze does', async () => {
       const r = await editAndCompare({ 'native/src/lib.rs': RUST, 'src/app.ts': TS },
         { 'native/src/lib.rs': RUST.replace('#[napi]', '#[napi(js_name = "sum")]') }, 'native/src/lib.rs');

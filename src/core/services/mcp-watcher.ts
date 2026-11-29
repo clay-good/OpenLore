@@ -1723,6 +1723,7 @@ export class McpWatcher {
           // Re-resolving runs them alongside the changed file so the new edge (or the
           // new ambiguity) resolves exactly as `analyze --force` would.
           const addedIdByName = new Map<string, string>(); // added name → lowest new id
+          const ffiDeclarationCallers = new Set<string>(); // callers of a generated `.d.ts` to re-join
           for (const n of sub.nodes) {
             if (oldNames.has(n.name)) continue;
             const cur = addedIdByName.get(n.name);
@@ -1738,11 +1739,36 @@ export class McpWatcher {
             const after = new Map((sub.ffi?.bindings ?? []).map(b => [b.boundName, b.nodeId]));
             for (const [name, id] of after) if (!before.has(name) && !addedIdByName.has(name)) addedIdByName.set(name, id);
             for (const [name, id] of before) if (!after.has(name) && !addedIdByName.has(name)) addedIdByName.set(name, id);
+            // Any other change to what this file feeds the join (a renamed class or `#[pymodule]`, a
+            // binding added behind a generated `.d.ts`) changes it for every caller of the crate, with
+            // every bound name kept: re-join the callers of each of the crate's bound names, and the
+            // callers of its generated declarations (those calls resolve, so no external row names them).
+            const { ffiJoinSignature, isGeneratedDeclarationFile, crateOf } = await import('../analyzer/ffi-bindings.js');
+            if (ffiJoinSignature(ffiFacts.get(f.rel)) !== ffiJoinSignature(sub.ffi)) {
+              const crate = crateOf(f.rel);
+              const crateBindings = [...ffiFacts.entries()].filter(([file]) => file !== f.rel).flatMap(([, x]) => x.bindings)
+                .concat(ffiFacts.get(f.rel)?.bindings ?? [], sub.ffi?.bindings ?? []).filter(b => b.crate === crate && !b.moduleEntry);
+              for (const b of crateBindings) {
+                if (!addedIdByName.has(b.boundName)) addedIdByName.set(b.boundName, b.nodeId);
+                const declNames = b.className ? [b.boundName, `${b.className}.${b.boundName}`] : [b.boundName];
+                for (const decl of declNames.flatMap(n => store.getInternalNodesByName(n))) {
+                  if (decl.filePath && isGeneratedDeclarationFile(decl.filePath, crate)) {
+                    for (const cf of store.getCallerFiles(decl.filePath)) ffiDeclarationCallers.add(cf);
+                  }
+                }
+              }
+            }
             if (sub.ffi) ffiFacts.set(f.rel, sub.ffi); else ffiFacts.delete(f.rel);
             await this.saveFfiFacts(ffiFacts);
           }
-          if (addedIdByName.size > 0) {
+          if (addedIdByName.size > 0 || ffiDeclarationCallers.size > 0) {
             const extra = new Set<string>();
+            for (const cf of ffiDeclarationCallers) {
+              const memberIndex = batchMemberIndex.get(cf);
+              if (memberIndex !== undefined && memberIndex > itemIndex) deferredToSelf.add(cf);
+              if (cf !== f.rel && cf !== 'external' &&
+                  (memberIndex === undefined || memberIndex < itemIndex) && !directCallerSet.has(cf)) extra.add(cf);
+            }
             for (const [name, addedId] of addedIdByName) {
               // `external` consumers were unresolved — they always rebind to the new symbol.
               for (const cf of store.getExternalConsumerFiles(name)) {

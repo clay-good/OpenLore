@@ -374,6 +374,31 @@ export async function runShardScopedAnalysis(args: {
       const boundBefore = new Set([...ffiSidecar.facts].filter(([file]) => selectedFileSet.has(file)).flatMap(([, f]) => f.bindings.map(b => b.boundName)));
       const boundAfter = new Set([...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings.map(b => b.boundName)));
       for (const name of [...boundBefore, ...boundAfter]) if (boundBefore.has(name) !== boundAfter.has(name)) changedNames.add(name);
+      // Any other change to what a selected file feeds the join (a renamed class or `#[pymodule]`, a
+      // binding added behind a generated `.d.ts`) changes it for every caller of the crate: every
+      // bound name of the crate re-resolves, and so do the callers of its generated declarations.
+      const ffiDeclarationCallers = new Set<string>();
+      {
+        const { ffiJoinSignature, isGeneratedDeclarationFile, crateOf } = await import('./ffi-bindings.js');
+        const changedCrates = new Set<string>();
+        for (const file of new Set([...selectedFileSet].filter(f => ffiSidecar.facts.has(f) || firstGraph.ffiByFile?.has(f)))) {
+          if (ffiJoinSignature(ffiSidecar.facts.get(file)) !== ffiJoinSignature(firstGraph.ffiByFile?.get(file))) changedCrates.add(crateOf(file));
+        }
+        if (changedCrates.size) {
+          const all = [...ffiSidecar.facts.values(), ...(firstGraph.ffiByFile?.values() ?? [])].flatMap(f => f.bindings)
+            .filter(b => changedCrates.has(b.crate) && !b.moduleEntry);
+          for (const b of all) {
+            changedNames.add(b.boundName);
+            const declNames = b.className ? [b.boundName, `${b.className}.${b.boundName}`] : [b.boundName];
+            for (const decl of declNames.flatMap(n => store.getInternalNodesByName(n))) {
+              if (decl.filePath && isGeneratedDeclarationFile(decl.filePath, b.crate)) {
+                for (const cf of store.getCallerFiles(decl.filePath)) ffiDeclarationCallers.add(cf);
+              }
+            }
+          }
+        }
+      }
+      for (const file of ffiDeclarationCallers) if (!selectedFileSet.has(file) && file !== 'external') frontier.add(file);
 
       // Classes 2 and 3, conservatively for both additions and removals. External
       // rows preserve unresolved ambiguous sites, so removals that restore uniqueness

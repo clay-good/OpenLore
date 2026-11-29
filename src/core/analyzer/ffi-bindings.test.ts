@@ -49,6 +49,7 @@ describe('binding sites (one fixture per kind)', () => {
       '  pub fn draw_frame(&self) {}',
       '  #[wasm_bindgen(skip)]', '  pub fn hidden(&self) {}',
       '  fn private_helper(&self) {}',
+      '  pub(crate) fn crate_only(&self) {}',
       '}',
     ].join('\n'))).toEqual([
       ['wasm-bindgen', 'greet_user', 'w/src/lib.rs::greet_user'],
@@ -132,8 +133,10 @@ describe('computed foreign names: counted, never a fact', () => {
       'class W:', '    def __init__(self):', '        self.lib = ctypes.cdll.LoadLibrary("x")',
       '    def call(self, n):', '        getattr(self.lib, n)()',
       'def f(name):', '    getattr(lib, name)()', '    getattr(lib, "known")()', '    getattr(other, name)()',
+      // An f-string is computed (review round 3); a raw or byte string is not.
+      '    getattr(lib, f"op_{name}")()', "    getattr(lib, rf'op_{name}')()", '    getattr(lib, r"op_x")()',
     ].join('\n'));
-    expect(py?.unresolved).toEqual([{ kind: 'ctypes-getattr', line: 8 }, { kind: 'ctypes-getattr', line: 10 }]);
+    expect(py?.unresolved).toEqual([{ kind: 'ctypes-getattr', line: 8 }, { kind: 'ctypes-getattr', line: 10 }, { kind: 'ctypes-getattr', line: 13 }, { kind: 'ctypes-getattr', line: 14 }]);
   });
 });
 
@@ -211,8 +214,16 @@ describe('the join (unit)', () => {
     const root = napi('addNumbers', 'src/lib.rs::add_numbers', '');
     const r = (path: string) => joinFfiEdges([edge('external::addNumbers', 'addNumbers')], id => nodes.get(id), [root], ctx({ addNumbers: path })).added.length;
     expect(r('index')).toBe(1);
-    expect(r('pkg/my_crate')).toBe(1);
+    expect(r('my_crate.node')).toBe(1);
     expect(r('src/helpers')).toBe(0);
+    // Each tool's own output only, directly in the crate directory (review round 3).
+    expect(r('pkg/my_crate')).toBe(0);
+    expect(r('build/Release/cpp_addon.node')).toBe(0);
+    const wasm: FfiBindingFact = { ...root, kind: 'wasm-bindgen' };
+    const w = (path: string) => joinFfiEdges([edge('external::addNumbers', 'addNumbers')], id => nodes.get(id), [wasm], ctx({ addNumbers: path })).added.length;
+    expect(w('pkg/my_crate')).toBe(1);
+    expect(w('index')).toBe(0);
+    expect(w('my_crate.node')).toBe(0);
   });
 
   it('cgo bindings are not joined: a C call to the export resolves by name', () => {

@@ -99,6 +99,27 @@ describe('find_dead_code across a binding', () => {
     // Called from TypeScript through the binding: live, not listed.
     expect(r.candidateDead.map(c => c.name)).not.toContain('add_numbers');
   });
+
+  it('the hedge is a declared crossing, not prose only, in both modes (review round 3)', async () => {
+    type B = { confidenceBoundary: { complete: boolean; knownUnknowable?: Array<{ kind: string; detail: string }> } };
+    const ffiKinds = (r: B) => (r.confidenceBoundary.knownUnknowable ?? []).filter(k => k.kind === 'ffi-boundary');
+    await index([LIB, APP]);
+    const listed = await handleFindDeadCode({ directory: root }) as B;
+    expect(listed.confidenceBoundary.complete).toBe(false);
+    expect(ffiKinds(listed)[0]?.detail).toContain('listed symbol(s) are cross-language bindings ("exported_only" (ffi-napi))');
+    // Delete-impact: a binding orphaned in-repo may still be called from another language.
+    const RS = { path: 'native/src/lib.rs', language: 'Rust', content: 'pub fn wrapper(a: i32) -> i32 { compute(a) }\n#[pyfunction]\npub fn compute(a: i32) -> i32 { a }\n#[pymodule]\nfn native(m: &PyModule) {}\n' };
+    const MAIN = { path: 'native/src/main.rs', language: 'Rust', content: 'fn main() { wrapper(1); }\n' };
+    await index([RS, MAIN]);
+    const del = await handleFindDeadCode({ directory: root, ifDeleted: 'wrapper' }) as B & { becomesDeadIfDeleted: Array<{ name: string }> };
+    expect(del.becomesDeadIfDeleted.map(n => n.name)).toEqual(['compute']);
+    expect(del.confidenceBoundary.complete).toBe(false);
+    expect(ffiKinds(del)[0]?.detail).toContain('"compute" (ffi-pyo3)');
+    // Without the binding index the same answer claims to be complete: the index is what changes it.
+    await index([RS, MAIN], true);
+    const bare = await handleFindDeadCode({ directory: root, ifDeleted: 'wrapper' }) as B;
+    expect(ffiKinds(bare)).toEqual([]);
+  });
 });
 
 describe('the crossing a change carries', () => {

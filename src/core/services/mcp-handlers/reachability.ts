@@ -540,7 +540,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   const unboundContract = unboundContractSymbols(cg);
   // Cross-language bindings (change: add-ffi-boundary-edges): a declared binding or a function a
   // computed foreign name may reach is never high-confidence dead — its callers may sit outside the graph.
-  const { loadFfiIndex, ffiCrossingFor } = await import('./ffi-disclosure.js');
+  const { loadFfiIndex, ffiCrossingFor, ffiCrossingForSet } = await import('./ffi-disclosure.js');
   const ffiIndex = await loadFfiIndex(absDir);
 
   // ── Roots (liveness seeds) — conservative: prefer false-live over false-dead ──
@@ -610,10 +610,11 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     if (!target) return { error: `Symbol "${input.ifDeleted}" not found in the code graph.` };
 
     const liveWithout = traversal.reachAll(seedIds, 'forward', edgeFilter, target.id);
-    const becomesDead = [...live]
+    const becomesDeadNodes = [...live]
       .filter(id => id !== target.id && !liveWithout.has(id))
       .map(id => nodeMap.get(id))
-      .filter((n): n is FunctionNode => !!n && isCodeNode(n) && !n.isTest)
+      .filter((n): n is FunctionNode => !!n && isCodeNode(n) && !n.isTest);
+    const becomesDead = becomesDeadNodes
       .map(n => ({ name: n.name, file: n.filePath, language: n.language, fanIn: n.fanIn }))
       .sort((a, b) => a.file.localeCompare(b.file) || a.name.localeCompare(b.name));
 
@@ -634,10 +635,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       soundness: deadCodeSoundness(exportSignal, languages, wiring.report, unboundContract),
       confidenceBoundary: assembleBoundary({
         ...boundaryParts,
-        extraCrossings: crossingsOf(dynamicBoundaryCrossing(
-          dynamicReport,
-          [target.filePath, ...becomesDead.map(n => n.file)],
-        )),
+        extraCrossings: [
+          ...crossingsOf(dynamicBoundaryCrossing(
+            dynamicReport,
+            [target.filePath, ...becomesDead.map(n => n.file)],
+          )),
+          // A listed binding may be called from another language, so "becomes dead" is not established.
+          ...crossingsOf(ffiCrossingForSet(ffiIndex, becomesDeadNodes, 'listed symbol(s)')),
+        ],
       }),
     };
   }
@@ -691,6 +696,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     codeNodes.filter(n => n.className && live.has(n.id)).map(n => `${n.filePath}::${n.className}`),
   );
 
+  const ffiHedged: FunctionNode[] = [];
   const ranked = candidates
     .map(n => {
       const noCaller = (n.fanIn ?? 0) === 0;
@@ -739,6 +745,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
 
       const ffi = ffiCrossingFor(ffiIndex, n);
       if (ffi) {
+        ffiHedged.push(n);
         confidence = 'low';
         reasons.push(ffi.detail);
       }
@@ -1032,10 +1039,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     ...(parseHealthNote ? { parseHealthBoundary: parseHealthNote } : {}),
     confidenceBoundary: assembleBoundary({
       ...boundaryParts,
-      extraCrossings: crossingsOf(dynamicBoundaryCrossing(
-        dynamicReport,
-        finalRanked.map(r => r.file),
-      )),
+      extraCrossings: [
+        ...crossingsOf(dynamicBoundaryCrossing(
+          dynamicReport,
+          finalRanked.map(r => r.file),
+        )),
+        // The listed bindings, and exported symbols a computed foreign name may reach.
+        ...crossingsOf(ffiCrossingForSet(ffiIndex, ffiHedged.filter(n => finalRanked.some(r => r.name === n.name && r.file === n.filePath)), 'listed symbol(s)')),
+      ],
     }),
   };
 }
