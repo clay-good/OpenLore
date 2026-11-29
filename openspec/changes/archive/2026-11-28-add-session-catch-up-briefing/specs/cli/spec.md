@@ -28,7 +28,7 @@ HEAD at the previous session's last record write, kept after older records are p
 The catch-up SHALL name only changed symbols in the `surprising-change`, `hub-change`, or
 `chokepoint-change` tiers that the symbol changed-set proved changed or added, decisions recorded or
 rejected after the decision ledger's size at the base write, remembered facts anchored in a changed
-file that now read drifted or orphaned, and live peers of other worktrees. Its fact lines SHALL be
+file that now read drifted or orphaned, and, beside one of those, live peers of other worktrees. Its fact lines SHALL be
 framed as untrusted data with their provenance.
 
 #### Scenario: Only the module level of a hub's file changed

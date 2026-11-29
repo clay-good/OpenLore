@@ -54,6 +54,11 @@ the decision store has dates and supersessions, and `recall` knows which memorie
 - Uncommitted changes from a previous session are not in the commit range. The session ledger
   already reports background changes to files the agent was served.
 - On a large diff the catch-up arrives on the second or a later prompt, not the first.
+- Live peers are named only beside another fact: alone they are a standing fact, not a change.
+- A remembered fact that was already stale before the last session is named again when a commit
+  since then touched its anchor file; the line says "anchored in files changed since then".
+- A worktree seeded from a sibling has no `last-session.json` of its own, so its first session
+  gets no catch-up.
 - The block counts against the injection token budget. When the task block and the catch-up do
   not both fit, the task block is kept and the catch-up says how many lines were cut.
 

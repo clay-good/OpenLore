@@ -44,7 +44,7 @@ describe('runCatchUpWorker', () => {
     await runCatchUpWorker(root, env(result));
     const lines = readCatchUpResult(result);
     expect(lines).toEqual([
-      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since):`,
+      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
       '- Changed: hub-change hub (src/hub.ts).',
     ]);
   });
@@ -106,3 +106,23 @@ describe('startCatchUpWorker', () => {
     expect(existsSync(start) || existsSync(result)).toBe(false);
   });
 });
+
+describe('the worker process (the built CLI)', () => {
+  const cli = join(__dirname, '..', '..', '..', 'dist', 'cli', 'index.js');
+  it('orient --background-catch-up reads its job from the environment and writes the result', () => {
+    expect(existsSync(cli), 'run `npm run build` first: this spawns the built entry').toBe(true);
+    // No index here: the symbol line is not assessable, so the fact is a decision after the cursor.
+    mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
+    writeFileSync(join(root, '.openlore', 'decisions', 'ledger.jsonl'),
+      JSON.stringify({ id: 'abcd1234', title: 'use sqlite', from: null, to: 'draft', actor: 'agent', at: '2026-11-28T00:00:00Z' }) + '\n');
+    const { result } = catchUpPaths(root, 's2');
+    execFileSync(process.execPath, [cli, 'orient', '--background-catch-up', '--directory', '.'], {
+      cwd: root, stdio: 'ignore', timeout: 60_000,
+      env: { ...process.env, [CATCH_UP_ENV.base]: base, [CATCH_UP_ENV.ledger]: '0', [CATCH_UP_ENV.out]: result },
+    });
+    const lines = readCatchUpResult(result);
+    expect(lines?.[0]).toBe(`OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`);
+    expect(lines).toContain('- Decisions: recorded abcd1234 "use sqlite".');
+  });
+});
+

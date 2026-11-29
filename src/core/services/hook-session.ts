@@ -641,7 +641,7 @@ function readLastSessionFile(root: string): LastSessionFile | undefined {
 }
 
 /** The commit HEAD names, or undefined (no git, no commit yet). */
-async function currentHead(root: string): Promise<string | undefined> {
+export async function currentHead(root: string): Promise<string | undefined> {
   try {
     const { execFileGit } = await import('../../utils/git-exec.js');
     const sha = String((await execFileGit('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root })).stdout).trim();
@@ -652,7 +652,7 @@ async function currentHead(root: string): Promise<string | undefined> {
 }
 
 /** The decision ledger's size in bytes: a cursor into an append-only file. Absent file: 0. */
-function ledgerSize(root: string): number | undefined {
+export function ledgerSize(root: string): number | undefined {
   try {
     const st = lstatSync(join(root, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR, DECISIONS_LEDGER_FILE));
     return st.isFile() ? st.size : undefined;

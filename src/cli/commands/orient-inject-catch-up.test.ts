@@ -84,7 +84,7 @@ const s1ThenHubChange = async (name = 'hub'): Promise<string> => {
     return { baseRef: base, briefing: [{ id: `src/hub.ts::${name}`, name: name, file: 'src/hub.ts', tier: 'hub-change' }], truncation: { omitted: 0 } };
   });
   lastLines = [
-    `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since):`,
+    `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 1 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
     `- Changed: hub-change ${name} (src/hub.ts).`,
   ];
   return renderCatchUpBlock(lastLines);
@@ -131,11 +131,35 @@ describe('session catch-up at the prompt-submitted moment', () => {
     expect(await injectOutput(root, undefined)).toBe(keep);
   });
 
-  it('with no room for even the header, only the task block is printed', async () => {
-    await s1ThenHubChange();
+  it('with no room for even the header, only the task block is printed, and a later prompt gets the catch-up', async () => {
+    const catchUp = await s1ThenHubChange();
     writeConfig({ tokenBudget: estimateTokens(SILENCE_CONTRACT_LINE) });
     say('s2');
     expect(await injectOutput(root, undefined)).toBe(SILENCE_CONTRACT_LINE);
+    writeConfig({});
+    say('s2');
+    expect(await injectOutput(root, undefined)).toBe(`${slim().replace(/\n$/, '')}\n\n${catchUp}`);
+    say('s2');
+    expect(await injectOutput(root, undefined)).toBe('');
+  });
+
+  it('starts no worker when nothing moved since the last session (same HEAD, same ledger)', async () => {
+    say('s1');
+    await injectOutput(root, undefined);
+    say('s2');
+    expect(await injectOutput(root, undefined)).toBe(`${slim().replace(/\n$/, '')}\n\n${SILENCE_CONTRACT_LINE}`);
+    expect(worker.starts).toBe(0);
+    expect(briefing).not.toHaveBeenCalled();
+  });
+
+  it('a relative directory names the same files as the worker', async () => {
+    const catchUp = await s1ThenHubChange();
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      expect(await buildCatchUp('.', 's2')).toMatchObject({ lines: lastLines });
+      expect(catchUp).toContain('hub-change hub');
+    } finally { process.chdir(cwd); }
   });
 
   it('a harness-written prompt neither prints nor uses up the catch-up', async () => {

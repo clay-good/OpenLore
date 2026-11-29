@@ -90,7 +90,7 @@ describe('renderCatchUp', () => {
     briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }, { name: 'leaf', file: 'src/leaf.ts', tier: 'ordinary-change' }]);
     const lines = await renderCatchUp(root, mark(base));
     expect(lines).toEqual([
-      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 2 commit(s) since):`,
+      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 2 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
       '- Changed: hub-change hub (src/hub.ts); 1 other changed symbol(s).',
     ]);
     // The briefing was asked about exactly this base.
@@ -200,7 +200,7 @@ describe('renderCatchUp', () => {
     } finally { rmSync(empty, { recursive: true, force: true }); }
   });
 
-  it('names decisions recorded, superseded, or rejected after the ledger cursor, never before it', async () => {
+  it('names decisions recorded or rejected after the ledger cursor, never before it', async () => {
     mkdirSync(join(root, '.openlore', 'decisions'), { recursive: true });
     writeFileSync(ledger(), ledgerLine('11111111', 'old one', null, 'draft'));
     const cursor = statSync(ledger()).size;
@@ -211,7 +211,7 @@ describe('renderCatchUp', () => {
     stubs.decisions = [{ id: '33333333', supersedes: '11111111' }];
     const lines = await renderCatchUp(root, mark(base, cursor));
     expect(lines).toEqual([
-      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 0 commit(s) since):`,
+      `OpenLore catch-up since the last session (HEAD was ${base.slice(0, 12)} at its last hook; 0 commit(s) since, to ${git('rev-parse', 'HEAD').slice(0, 12)}):`,
       '- Decisions: recorded 22222222 "use sqlite"; recorded 33333333 "drop lance" (its record names it as superseding 11111111); rejected 11111111 "old one".',
     ]);
   });
@@ -239,13 +239,21 @@ describe('renderCatchUp', () => {
     // leaf.ts is stale too, but no commit since the base changed it.
     stubs.freshness.set('src/leaf.ts', 'orphaned');
     expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Remembered facts anchored in files changed since then that now read stale: 1 (m1 hub (drifted)); check them with recall.');
+    // A second anchor with an uncommitted edit: that edit could be what made it stale.
+    stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }, { filePath: 'src/leaf.ts' }] }];
+    writeFileSync(join(root, 'src/leaf.ts'), 'dirty');
+    expect(await renderCatchUp(root, mark(base))).toEqual([]);
+    git('checkout', '--', 'src/leaf.ts');
+    stubs.memories = [{ id: 'm1', anchors: [{ filePath: 'src/hub.ts', symbolName: 'hub' }] }];
     // Without an analysis to check against: nothing is said.
     stubs.anchorContext = false;
     expect(await renderCatchUp(root, mark(base))).toEqual([]);
   });
 
-  it('counts live peers of other worktrees, never this one', async () => {
+  it('counts live peers of other worktrees, never this one, and never as the only fact', async () => {
     const top = git('rev-parse', '--show-toplevel');
+    commitFile('src/hub.ts', 'x');
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }]);
     stubs.board = {
       live: [
         { entry: { worktree: top, branch: 'main' }, moved: [] },
@@ -254,8 +262,12 @@ describe('renderCatchUp', () => {
       ],
       ended: [], unreadable: 0, boundaries: [],
     };
-    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Live peers on the board: 2 (feat/x, fix/y).');
+    expect((await renderCatchUp(root, mark(base)))[2]).toBe('- Live peers on the board: 2 (feat/x, fix/y).');
     stubs.board = { live: [{ entry: { worktree: top, branch: 'main' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
+    expect(await renderCatchUp(root, mark(base))).toHaveLength(2);
+    // Peers alone are a standing fact, not a change since the last session: nothing.
+    stubs.board = { live: [{ entry: { worktree: '/elsewhere/wt1', branch: 'feat/x' }, moved: [] }], ended: [], unreadable: 0, boundaries: [] };
+    briefed(base, [{ name: 'leaf', file: 'src/hub.ts', tier: 'ordinary-change' }]);
     expect(await renderCatchUp(root, mark(base))).toEqual([]);
   });
 

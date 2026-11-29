@@ -174,7 +174,7 @@ export async function buildCatchUp(
     let cfg: ReturnType<typeof resolveInjectionConfig>;
     try { cfg = resolveInjectionConfig((await readOpenLoreConfig(directory))?.contextInjection); } catch { cfg = INJECTION_DEFAULTS; }
     if (cfg.mode === 'off') return undefined;
-    const { findingIdentity, previousSessionMark, readSession, wasShown } = await import('../../core/services/hook-session.js');
+    const { currentHead, findingIdentity, ledgerSize, previousSessionMark, readSession, wasShown } = await import('../../core/services/hook-session.js');
     if (wasShown(readSession(directory, sessionId), findingIdentity('notice', CATCH_UP_NOTICE).identity, 'agent')) return undefined;
     const worker = await import('../../core/services/session-catch-up-worker.js');
     const { start, result } = worker.catchUpPaths(directory, sessionId);
@@ -185,6 +185,8 @@ export async function buildCatchUp(
       // Read before this invocation writes the session record.
       const mark = previousSessionMark(directory, sessionId);
       if (!mark?.head) return settled([]);
+      // Nothing moved since then (no commit, no decision): there is nothing to rank. No worker.
+      if (await currentHead(directory) === mark.head && ledgerSize(directory) === mark.ledgerBytes) return settled([]);
       // False when another hook of this session claimed it first: then this one only looks.
       if (worker.startCatchUpWorker(directory, sessionId, mark)) wait = waitMs;
     }

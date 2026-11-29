@@ -3,8 +3,9 @@
  * add-session-catch-up-briefing).
  *
  * At most 6 lines, and silent unless one of them states a notable fact: a changed symbol in the
- * `surprising-change`, `hub-change`, or `chokepoint-change` tier, a decision recorded, superseded,
- * or rejected, a remembered fact that went stale, or a live peer. The base is the commit where the
+ * `surprising-change`, `hub-change`, or `chokepoint-change` tier, a decision recorded or rejected,
+ * or a remembered fact that went stale. Live peers are added to a catch-up that has one of those,
+ * never printed alone: a peer is a standing fact, not a change. The base is the commit where the
  * previous session last wrote its record (`last-session.json`); the decision cursor is the size of
  * the append-only decision ledger at that write. Never wall-clock time. Local git only, no LLM.
  *
@@ -159,7 +160,7 @@ function ledgerSince(root: string, offset: number): LedgerLine[] | undefined {
   }
 }
 
-/** The decision line: decisions recorded, superseded, or rejected after the ledger cursor. */
+/** The decision line: decisions recorded or rejected after the ledger cursor. */
 async function decisionLine(root: string, ledgerBytes: number | undefined): Promise<string | undefined> {
   if (ledgerBytes === undefined) return undefined;
   const entries = ledgerSince(root, ledgerBytes);
@@ -199,7 +200,9 @@ async function memoryLine(root: string, committed: Set<string>, dirty: Set<strin
   let notes;
   try {
     notes = (await loadMemoryStore(root, { readOnly: true })).memories.filter(isWellFormedMemory)
-      .filter(m => !m.invalidatedAt && m.anchors.some(a => committed.has(a.filePath) && !dirty.has(a.filePath)));
+      .filter(m => !m.invalidatedAt && m.anchors.some(a => committed.has(a.filePath))
+        // An uncommitted edit to any of its anchors could be what made it stale: not in the range.
+        && !m.anchors.some(a => dirty.has(a.filePath)));
   } catch { return undefined; }
   if (!notes.length) return undefined;
   const ctx = AnchorContext.open(root);
@@ -298,9 +301,10 @@ export async function renderCatchUp(root: string, mark: SessionMark | undefined)
       check.commits > 0 && committed.size ? orNothing(() => memoryLine(root, committed, dirty)) : undefined,
       orNothing(() => peerLine(root)),
     ]);
-    const facts = [symbols, decisions, memories, peers].filter((l): l is string => !!l);
-    if (!facts.length) return [];
-    return [`OpenLore catch-up since the last session (HEAD was ${short} at its last hook; ${check.commits} commit(s) since):`, ...facts];
+    const changes = [symbols, decisions, memories].filter((l): l is string => !!l);
+    if (!changes.length) return [];
+    // The commit count is as of HEAD now, named so a result printed prompts later stays exact.
+    return [`OpenLore catch-up since the last session (HEAD was ${short} at its last hook; ${check.commits} commit(s) since, to ${check.head.slice(0, 12)}):`, ...changes, ...(peers ? [peers] : [])];
   } catch {
     return [];
   }

@@ -11,7 +11,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { deliveredDir, plainDirs, readSmallRegularFile, type SessionMark } from './hook-session.js';
 import { OPENLORE_DIR } from '../../constants.js';
@@ -28,7 +28,9 @@ const MAX_LINES = 6;
 const MAX_LINE_CHARS = 2_000;
 
 /** The start marker and the result file of one session's catch-up, beside its record. */
-export function catchUpPaths(root: string, sessionId: string): { start: string; result: string } {
+export function catchUpPaths(directory: string, sessionId: string): { start: string; result: string } {
+  // Resolved here and in the worker alike, so a relative `--directory` names the same files.
+  const root = resolve(directory);
   const id = createHash('sha256').update(sessionId).digest('hex').slice(0, 24);
   return { start: join(deliveredDir(root), `.${id}.catch-up.start`), result: join(deliveredDir(root), `.${id}.catch-up.json`) };
 }
@@ -61,7 +63,8 @@ export function startMarkerAge(path: string, now = Date.now()): number | undefin
  * Claim this session's catch-up (an exclusive-create start marker) and start the worker. Returns
  * false when another hook of the session claimed it first, or nothing could be started.
  */
-export function startCatchUpWorker(root: string, sessionId: string, mark: SessionMark, cliPath = process.argv[1]): boolean {
+export function startCatchUpWorker(directory: string, sessionId: string, mark: SessionMark, cliPath = process.argv[1]): boolean {
+  const root = resolve(directory);
   if (!cliPath || !mark.head || !COMMIT_RE.test(mark.head) || !recordDirIsPlain(root)) return false;
   const { start, result } = catchUpPaths(root, sessionId);
   try {
@@ -96,8 +99,9 @@ export function startCatchUpWorker(root: string, sessionId: string, mark: Sessio
  * The worker's whole job: compute the catch-up and write its result. The result path must be a
  * catch-up file in this root's record folder; anything else is refused. Never throws.
  */
-export async function runCatchUpWorker(root: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function runCatchUpWorker(directory: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   try {
+    const root = resolve(directory);
     const base = env[CATCH_UP_ENV.base] ?? '';
     const ledgerRaw = env[CATCH_UP_ENV.ledger] ?? '';
     const out = env[CATCH_UP_ENV.out] ?? '';

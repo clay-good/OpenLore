@@ -171,9 +171,12 @@ export async function injectOutput(
     if (catchUp && sessionId && withheld !== 'harness-event') {
       const assemble = (lines: readonly string[]) => [digest, renderCatchUpBlock(lines), out].filter(Boolean).join('\n\n');
       caught = fitCatchUp(catchUp.lines, lines => estimateTokens(assemble(lines)) <= catchUp.tokenBudget);
-      const session = readSession(directory, sessionId);
-      markShown(session, findingIdentity('notice', CATCH_UP_NOTICE).identity, { code: 'notice', subject: CATCH_UP_NOTICE }, 'prompt-submitted', 'agent');
-      await writeSession(directory, sessionId, session);
+      // Not one line fit beside this prompt's output: it waits for a later prompt, unmarked.
+      if (caught.length || !catchUp.lines.length) {
+        const session = readSession(directory, sessionId);
+        markShown(session, findingIdentity('notice', CATCH_UP_NOTICE).identity, { code: 'notice', subject: CATCH_UP_NOTICE }, 'prompt-submitted', 'agent');
+        await writeSession(directory, sessionId, session);
+      }
     }
     out = [digest, renderCatchUpBlock(caught), out].filter(Boolean).join('\n\n');
     // Screened on the way out, whole-block: the framed part is already screened by
