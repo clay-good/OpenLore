@@ -550,9 +550,11 @@ export function markHandedBack(rec: SessionRecord, identity: string, f: { code: 
  * produced by one of those checks, and no longer reported is fixed. A check that did not finish
  * proves nothing, so its findings keep their state.
  */
-export function markSettledAtStop(rec: SessionRecord, settled: ReadonlySet<string>, reported: ReadonlySet<string>): number {
+export function markSettledAtStop(rec: SessionRecord, settled: ReadonlySet<string>, reported: ReadonlySet<string>, off: ReadonlySet<string> = new Set()): number {
   let n = 0;
   for (const [identity, f] of Object.entries(rec.findings)) {
+    // A code the policy turned off is still found, just not shown: not fixed.
+    if (off.has(f.code)) continue;
     if (f.handedBackAt && f.state !== 'fixed' && f.check && settled.has(f.check) && !reported.has(identity)) { f.state = 'fixed'; n++; }
   }
   return n;

@@ -196,10 +196,10 @@ describe('before-stop', () => {
     const out = JSON.parse(r.stdout) as { decision?: string; reason?: string; systemMessage?: string; hookSpecificOutput?: unknown };
     expect(out.hookSpecificOutput).toBeUndefined();
     expect(out.decision).toBe('block');
-    expect(out.reason).toContain('(next action: The test no longer runs.; action: decide; proof: src/f.test.ts)');
+    expect(out.reason).toContain('(fact: The test no longer runs.; action: decide; proof: src/f.test.ts)');
     expect(out.reason).toContain('This holds the stop once; it is not enforcement.');
-    // The user's line rides with the block.
-    expect(out.systemMessage).toContain('The test no longer runs.');
+    // The user sees the reason; the user's line rides with it without repeating what is handed back.
+    expect(out.systemMessage).toBeUndefined();
     // The stop it held: never held again, nothing printed, nothing recomputed.
     const calls = vi.mocked((await import('../../core/services/mcp-handlers/verify-change.js')).handleVerifyChange).mock.calls.length;
     expect(await stopOut(root, { stop_hook_active: true })).toEqual({});
@@ -289,8 +289,9 @@ describe('before-stop', () => {
     expect(out.block).toMatch(/GET \/users removed.*action: raise/);
     expect(out.block).toContain('env DATABASE_URL');
     for (const not of ['affected caller', 'removed helper', 'Pricing requirement', 'signature-unprovable']) expect(out.block).not.toContain(not);
-    // They reach the user, with the hold.
-    for (const all of ['affected caller', 'removed helper', 'Pricing requirement', 'signature-unprovable', 'GET /users']) expect(out.user).toContain(all);
+    // They reach the user, with the hold; what is handed back is not repeated there.
+    for (const all of ['affected caller', 'removed helper', 'Pricing requirement', 'signature-unprovable']) expect(out.user).toContain(all);
+    expect(out.user).not.toContain('GET /users');
   });
 
   it('a policy block and the hand-back are one block', async () => {
@@ -342,6 +343,52 @@ describe('before-stop', () => {
     expect((await stopOut(root)).block).toContain('docker-compose.yml:4');
     verify.result = env(5);
     expect(await stopOut(root)).toEqual({});
+  });
+
+  it('a broken export edited without being fixed is the same finding (round 3)', async () => {
+    const root = repo();
+    const surface = (sig: string) => ({ items: [{ subject: `exported add (src/math.ts) signature: breaks param-required-added`, check: 'public_surface', severity: 'error', nextAction: `now ${sig}`,
+      finding: { code: 'param-required-added', subject: 'src/math.ts::add', discriminator: 'param-required-added', location: { path: 'src/math.ts' } } }], findings: [], checksIncomplete: [] });
+    verify.result = surface('add(a, b, c: number)');
+    expect((await stopOut(root)).block).toContain('exported add');
+    verify.result = surface('add(a, b, c: string)');
+    expect(await stopOut(root)).toEqual({});
+    expect(Object.values(readSession(root, 's1').findings).map(f => f.state)).toEqual(['open']);
+  });
+
+  it('an env key still set somewhere is the same finding until no site sets it (round 3)', async () => {
+    const root = repo();
+    const env = (files: string[]) => ({ items: files.length ? [{ subject: `env FOO_URL is no longer read, but is still set in ${files.join(', ')}`, check: 'env_declarations', severity: 'warning', nextAction: 'n', env: { name: 'FOO_URL', files } }] : [], findings: [], checksIncomplete: [] });
+    verify.result = env(['docker-compose.yml:3', 'main.tf:9']);
+    expect((await stopOut(root)).block).toContain('FOO_URL');
+    verify.result = env(['docker-compose.yml:3']);
+    expect(await stopOut(root)).toEqual({});
+    expect(Object.values(readSession(root, 's1').findings)[0].state).toBe('open');
+    verify.result = env([]);
+    await stopOut(root);
+    expect(Object.values(readSession(root, 's1').findings)[0].state).toBe('fixed');
+  });
+
+  it('a code the policy turned off is not fixed; a user-line finding shown on a held stop is open (round 3)', async () => {
+    const root = repo();
+    verify.result = { items: [phantom, { subject: '2 changed symbol(s), up to 9 affected caller(s)', check: 'blast_radius', severity: 'warning', nextAction: 'n' }], findings: [], checksIncomplete: [] };
+    expect((await stopOut(root)).block).toBeDefined();
+    const states = () => Object.values(readSession(root, 's1').findings).map(f => [f.code, f.state]);
+    expect(states()).toEqual(expect.arrayContaining([['unresolved-internal-import', 'open'], ['blast_radius', 'open']]));
+    verify.result = { items: [], findings: [], checksIncomplete: [], codesOff: ['unresolved-internal-import'] };
+    await stopOut(root);
+    expect(states()).toEqual(expect.arrayContaining([['unresolved-internal-import', 'open']]));
+  });
+
+  it('a generated file edited by hand has one identity at the edit and at the stop (round 3)', async () => {
+    const root = repo({ 'gen/order.pb.go': GENERATED });
+    write(root, 'gen/order.pb.go', `${GENERATED}// edited\n`);
+    const after = context((await runHook('after-tools', payload(root, 'gen/order.pb.go'))).stdout)!.additionalContext;
+    const id = after.match(/\[f:([0-9a-f]{8})\]/)![1];
+    verify.result = { items: [{ subject: 'gen/order.pb.go is generated and was edited', check: 'generated_file_guard', severity: 'warning', nextAction: 'Its source is order.proto.',
+      finding: { code: 'generated-file-edited', subject: 'gen/order.pb.go', discriminator: 'generated', location: { path: 'gen/order.pb.go' } } }], findings: [], checksIncomplete: [] };
+    expect((await stopOut(root)).block).toContain(`[f:${id}]`);
+    expect(Object.values(readSession(root, 's1').findings).filter(f => f.code.startsWith('generated'))).toHaveLength(1);
   });
 
   it('with no session id, nothing is handed back (nothing could remember it), and the user line stays (round 2)', async () => {
@@ -819,8 +866,8 @@ describe('proof and action on every finding (change: reframe-governance-as-agent
     ], findings: [] };
     // Neither is a hand-back (the receipt does not check a removed function's callers).
     const text = (await stopOut(root)).user!;
-    expect(text).toContain('[blast_radius] (next action: Review callers.; action: decide)');
-    expect(text).toContain('[structural_diff] (next action: Confirm no caller still references it.; action: fix)');
+    expect(text).toContain('[blast_radius] (fact: Review callers.; action: decide)');
+    expect(text).toContain('[structural_diff] (fact: Confirm no caller still references it.; action: fix)');
   });
 });
 

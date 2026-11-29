@@ -7,7 +7,7 @@
 The opt-in `verify_change` tool SHALL grade the working-tree diff against a base and return one
 advisory receipt composed from existing checks: `blast_radius` (with tests to run and spec drift),
 `structural_diff` (with check weakening), the generated-file guard, phantom references, and request
-bodies. Each item SHALL name its subject, check, severity, and next action. Items SHALL be sorted by
+bodies. Each item SHALL name its subject, check, severity, and the fact behind it. Items SHALL be sorted by
 severity and capped, with the omitted count stated.
 
 #### Scenario: A change gets one ordered list
@@ -16,7 +16,7 @@ severity and capped, with the omitted count stated.
   touches code a requirement links to
 - **WHEN** `verify_change` runs
 - **THEN** the receipt lists the removed function first, the spec drift next, and the deprecated
-  call last, each with its subject, check, severity, and next action, and it names the tests to run
+  call last, each with its subject, check, severity, and the fact behind it, and it names the tests to run
 
 #### Scenario: The receipt is capped, not a dump
 
@@ -56,7 +56,7 @@ severity and capped, with the omitted count stated.
 keys the diff stops reading that an IaC site still sets, new architecture-rule violations,
 `secret-added`, and `cycle-introduced`. Each `nextAction` SHALL state a fact, not an order, and the
 receipt SHALL carry a `schemaVersion` field. A folded-in check that fails or passes its time limit
-SHALL be a boundary and SHALL be named in `checksNotRun`, never read as "no findings".
+SHALL be a boundary and SHALL be named in `checksIncomplete`, never read as "no findings".
 
 #### Scenario: Only a new violation is reported
 

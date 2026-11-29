@@ -184,7 +184,8 @@ export async function readFindingOutcomes(root: string, now = Date.now()): Promi
   try {
     const { loadDecisionStore } = await import('../decisions/store.js');
     const store = await loadDecisionStore(root, { readOnly: true });
-    decisionText = store.decisions.map(d => `${d.title}\n${d.rationale}\n${d.consequences}`).join('\n');
+    // A rejected decision decided nothing.
+    decisionText = store.decisions.filter(d => d.status !== 'rejected').map(d => `${d.title}\n${d.rationale}\n${d.consequences}`).join('\n');
   } catch { /* no decisions to join */ }
   for (const [identity, f] of findings) {
     const back = handBackOutcome(identity, { code: '', subject: '', moment: '', shownAt: '', audiences: [], ...(f.state === 'fixed' || f.state === 'open' ? { state: f.state } : {}), ...(f.handedBackAt ? { handedBackAt: f.handedBackAt } : {}) }, decisionText);

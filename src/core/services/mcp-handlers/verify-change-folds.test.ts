@@ -301,6 +301,15 @@ describe('exact and new, under review round 2', () => {
     } finally { removeFixture(top); }
   }, 240_000);
 
+  it('a file the agent created and has not added to git is checked for phantom imports (round 3)', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': 'export const a = 1;\n' });
+    try {
+      write(top, 'src/b.ts', "import { zz } from './gone.js';\n\nexport const b = zz;\n");
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect((r.findings ?? []).filter(f => f.code === 'unresolved-internal-import').map(f => f.subject)).toEqual(['./gone.js']);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
   it('below a monorepo root: a moved key is not added, and an import-only edit removes no export', async () => {
     const key = ['gh', 'p_', 'Zq7RtY2vX9mK4pL8nB3cD6fG1hJ5kW0sA2eU'].join('');
     const { top, root } = await analyzed({ 'package.json': PKG, 'src/keys.ts': `export const k = '${key}';\n`, 'src/math.ts': 'export function add(a: number, b: number): number {\n  return a + b;\n}\n', 'src/other.ts': 'export const o = 1;\n' }, 'pkg');
@@ -313,6 +322,98 @@ describe('exact and new, under review round 2', () => {
       expect((r.findings ?? []).filter(f => f.code === 'secret-added')).toEqual([]);
       expect(r.items.filter(i => i.check === 'public_surface' && i.subject.includes('add'))).toEqual([]);
       expect(r.checksIncomplete).not.toContain('import_cycles');
+    } finally { removeFixture(top); }
+  }, 240_000);
+});
+
+describe('exact and new, under review round 3', () => {
+  async function analyzed(files: Record<string, string>, sub = ''): Promise<{ top: string; root: string }> {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'olvc3-')));
+    const root = sub ? join(top, sub) : top;
+    for (const [rel, text] of Object.entries(files)) write(root, rel, text);
+    git(top, 'init', '-q', '-b', 'main');
+    const { openloreInit } = await import('../../../api/init.js');
+    const { openloreAnalyze } = await import('../../../api/analyze.js');
+    const { withLoggerOptions } = await import('../../../utils/logger.js');
+    await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: root }));
+    git(top, 'add', '-A');
+    git(top, 'commit', '-qm', 'base');
+    await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: root }));
+    return { top, root };
+  }
+  const PKG = JSON.stringify({ name: 'p', private: true, type: 'module' });
+  const cycles = (r: Receipt) => (r.findings ?? []).filter(f => f.code === 'cycle-introduced').map(f => f.subject);
+  const surfaceLine = (r: Receipt, name: string) => r.items.find(i => i.check === 'public_surface' && i.subject.includes(`exported ${name} `));
+
+  it('below a monorepo root, a removed export names the consumer that still calls it', async () => {
+    const { top, root } = await analyzed({ 'package.json': PKG, 'src/a.ts': 'export function gone(): number {\n  return 1;\n}\n\nexport const keep = 2;\n', 'src/user.ts': "import { gone } from './a.js';\n\nexport function user(): number {\n  return gone();\n}\n" }, 'packages/app');
+    try {
+      write(root, 'src/a.ts', 'export const keep = 2;\n');
+      const r = await handleVerifyChange({ directory: root }) as unknown as Receipt;
+      expect(surfaceLine(r, 'gone')?.nextAction).toBe('Used in this repository by src/user.ts:3 (user); consumers outside it are not assessed.');
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('a consumer the diff also changed is read again, not taken from the index', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': 'export function legacy(): number {\n  return 1;\n}\n\nexport const keep = 2;\n', 'src/c.ts': "import { legacy } from './a.js';\n\nexport const c = (): number => legacy();\n" });
+    try {
+      write(top, 'src/a.ts', 'export const keep = 2;\n');
+      write(top, 'src/c.ts', 'export const c = (): number => 1;\n');
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(surfaceLine(r, 'legacy')?.nextAction).toBe('No file in this repository uses it; consumers outside it are not assessed.');
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('an import that does not run at load time closes no cycle: dynamic, inline type, TYPE_CHECKING, function-local', async () => {
+    const { top } = await analyzed({
+      'package.json': PKG,
+      'src/a.ts': "import { b } from './b.js';\n\nexport const a = (): number => b();\n", 'src/b.ts': 'export const b = (): number => 1;\n',
+      'src/t.ts': "import { u } from './u.js';\n\nexport type T = { n: number };\nexport const t = u;\n", 'src/u.ts': 'export const u = 1;\n',
+      'app/__init__.py': '', 'app/x.py': 'from app.y import Y\n\nclass X(Y):\n    pass\n', 'app/y.py': 'class Y:\n    pass\n',
+    });
+    try {
+      write(top, 'src/b.ts', "export const b = async (): Promise<number> => {\n  const { a } = await import('./a.js');\n  return a ? 1 : 0;\n};\n");
+      write(top, 'src/u.ts', "import { type T } from './t.js';\n\nexport const u: T | number = 1;\n");
+      write(top, 'app/y.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from app.x import X\n\n\nclass Y:\n    def make(self):\n        from app.x import X\n        return X\n');
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual([]);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('a changed file whose imports are not resolved to files makes the import checks incomplete, never clean', async () => {
+    const { top } = await analyzed({
+      'package.json': PKG, 'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
+      'go.mod': 'module m\n\ngo 1.22\n', 'pkg/a/a.go': 'package a\n\nfunc A() int { return 1 }\n', 'src/x.ts': 'export const x = 1;\n',
+    });
+    try {
+      write(top, 'pkg/a/a.go', 'package a\n\nimport "m/pkg/b"\n\nfunc A() int { return b.B() }\n');
+      write(top, 'src/x.ts', "import { y } from '@/y';\n\nexport const x = y;\n");
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(r.checksIncomplete).toEqual(expect.arrayContaining(['import_cycles']));
+      expect(r.summary.cyclesIntroduced).toBeNull();
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('an index older than the base still sees a cycle through a file added after it was built', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/q.ts': 'export const q = 1;\n' });
+    try {
+      // p.ts lands on main after the index was built, so the diff does not change it.
+      write(top, 'src/p.ts', "import { q } from './q.js';\n\nexport const p = q;\n");
+      git(top, 'add', '-A');
+      git(top, 'commit', '-qm', 'p');
+      write(top, 'src/q.ts', "import { p } from './p.js';\n\nexport const q = p ? 1 : 0;\n");
+      const r = await handleVerifyChange({ directory: top }) as unknown as Receipt;
+      expect(cycles(r)).toEqual(['src/p.ts → src/q.ts → src/p.ts']);
+    } finally { removeFixture(top); }
+  }, 240_000);
+
+  it('a deadline already passed returns the receipt at once, every folded check named incomplete', async () => {
+    const { top } = await analyzed({ 'package.json': PKG, 'src/a.ts': 'export const a = 1;\n' });
+    try {
+      write(top, 'src/a.ts', 'export const a = 2;\n');
+      const r = await handleVerifyChange({ directory: top, deadline: Date.now() }) as unknown as Receipt;
+      expect(r.error).toBeUndefined();
+      expect(r.checksIncomplete).toEqual(expect.arrayContaining(['structural_diff', 'public_surface', 'service_contract', 'import_cycles', 'secret_added']));
     } finally { removeFixture(top); }
   }, 240_000);
 });

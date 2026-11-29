@@ -136,6 +136,12 @@ describe('readFindingOutcomes (task 7.2)', () => {
     });
     const o = await readFindingOutcomes(root);
     expect(o.handedBack).toEqual({ total: 3, fixed: 1, decided: 1, open: 1 });
+    // A rejected decision decided nothing (round 3).
+    await saveDecisionStore(root, {
+      version: '1', sessionId: 's', updatedAt: new Date().toISOString(),
+      decisions: [{ id: 'dec00002', status: 'rejected', title: 'Keep the cycle', rationale: `Accepted as f:${ids[2].slice(0, 8)}.`, consequences: '', proposedRequirement: null, affectedDomains: [], affectedFiles: [] } as never],
+    });
+    expect((await readFindingOutcomes(root)).handedBack).toEqual({ total: 3, fixed: 1, decided: 0, open: 2 });
     // Not handed back: counted among all findings only.
     expect(o.total).toBe(4);
     // No hand-back recorded: no hand-back counts.

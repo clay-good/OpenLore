@@ -86,6 +86,8 @@ export type HookAction = 'fix' | 'decide' | 'raise';
 // carries no action.
 export interface HookItem {
   key: string; severity: string; text: string; next?: string; action?: HookAction; code?: string; subject?: string; proof?: FindingProof; id?: string; check?: string; file?: string;
+  /** The fact behind the finding (verify_change's `nextAction`), printed as `fact:` beside its action. */
+  fact?: string;
   /** The line's kind and what it names, for the evidence-yield record (change: add-pushed-evidence-yield). */
   pushed?: PushedRefs & { kind: PushedKind };
   /** A first-touch briefing line: stated once per file, never again, so it is not a shown finding. */
@@ -244,7 +246,7 @@ function renderShown(moment: HookMoment, items: HookItem[], budgetChars = BUDGET
   const shown: HookItem[] = [];
   for (const it of sorted) {
     // Proof and action are labeled data beside the next action, never an imperative of the hook's own.
-    const labels = [it.next && `next action: ${it.next}`, it.action && `action: ${it.action}`, proofLabel(it)].filter(Boolean);
+    const labels = [it.next && `next action: ${it.next}`, it.fact && `fact: ${it.fact}`, it.action && `action: ${it.action}`, proofLabel(it)].filter(Boolean);
     const line = sanitizeForTerminal(`- ${it.text}${labels.length ? ` (${labels.join('; ')})` : ''}${it.id && !it.once ? ` [f:${it.id}]` : ''}`);
     if (used + line.length + 1 > budgetChars) { if (it.once) omittedOnce++; else omitted++; continue; }
     lines.push(line);
@@ -606,7 +608,7 @@ const RAISE_CODES = new Set(['contract-breaking', 'secret-added']);
  * The verify_change checks whose items the after-edit hook also states, under the check name it
  * records (so one problem keeps one identity and one outcome; change: hook-reliability, task 7.2).
  */
-const SAME_FINDING: Record<string, string> = { phantom_references: 'phantom', check_weakening: 'weakening', test_evidence: 'test-evidence' };
+const SAME_FINDING: Record<string, string> = { phantom_references: 'phantom', check_weakening: 'weakening', test_evidence: 'test-evidence', generated_file_guard: 'generated' };
 /** The checks whose finding line is a line the diff added (so the working tree holds it). */
 const CITES_ADDED_LINE = new Set(['phantom_references', 'contract_payload']);
 const PUSHED_KIND: Record<string, PushedKind> = {
@@ -615,19 +617,25 @@ const PUSHED_KIND: Record<string, PushedKind> = {
 };
 
 /** A stop's items, the policy block when there is one, and the checks that ran to completion. */
-interface StopResult { items: HookItem[]; block?: string; settled?: Set<string> }
+interface StopResult { items: HookItem[]; block?: string; settled?: Set<string>; off?: Set<string> }
 
-async function beforeStop(root: string, baseline: string | undefined, sessionId?: string): Promise<StopResult> {
+/** Time kept back from the before-stop limit for the record, the render, and the write. */
+const STOP_MARGIN_MS = 4_000;
+
+async function beforeStop(root: string, baseline: string | undefined, sessionId?: string, deadline?: number): Promise<StopResult> {
   const runItem = await testRunItem(root, sessionId).catch(() => undefined);
   const { handleVerifyChange } = await import('../../core/services/mcp-handlers/verify-change.js');
   // The certificates start with verify_change and run beside it; a failure there costs only them.
   const certificates = certificateItems(root, baseline ?? 'HEAD').catch(() => [] as HookItem[][]);
-  const r = await handleVerifyChange({ directory: root, ...(baseline ? { baseRef: baseline } : {}) }) as {
+  // Every check folded in after blast_radius answers before the hook's own limit, or is incomplete:
+  // past the limit the hook prints nothing, and the whole hand-back would be lost.
+  const r = await handleVerifyChange({ directory: root, ...(baseline ? { baseRef: baseline } : {}), ...(deadline ? { deadline: deadline - STOP_MARGIN_MS } : {}) }) as {
     error?: string;
     items?: Array<{ subject: string; check: string; severity: string; nextAction: string; finding?: { code: string; subject: string; discriminator?: string; location?: { path: string; line?: number } }; consumers?: string[]; env?: { name: string; files: string[] } }>;
     findings?: Array<{ code: string; subject: string; message: string; enforcementClass?: string; remediation?: string; discriminator?: string; location?: { path: string; line?: number } }>;
     gated?: boolean;
     checksIncomplete?: string[];
+    codesOff?: string[];
     truncated?: { omitted: number };
   };
   const certified = (await certificates).flat();
@@ -639,16 +647,16 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     // The verify_change receipt is the proof of its own items; a trade-off (who else this reaches)
     // is the agent's to weigh, everything else is repaired in its diff.
     const item: HookItem = {
-      key: `${i.check}:${i.subject}`, code: i.check, subject: i.subject, severity: i.severity, text: `${i.subject} [${i.check}]`, next: i.nextAction,
+      key: `${i.check}:${i.subject}`, code: i.check, subject: i.subject, severity: i.severity, text: `${i.subject} [${i.check}]`, fact: i.nextAction,
       proof: { discriminator: `verify_change:${i.check}` }, action: VERIFY_CHANGE_ACTION[i.check] ?? 'fix', check: i.check,
     };
     // An item that states a registered finding takes that finding's identity, the same one the
     // after-edit hook gave it: one problem is one finding, so its outcome is counted once.
     const f = i.finding;
-    // A still-set env key is exact (file and line of each site); it is identified by its name and
-    // the files that set it, not by the line numbers its text names.
+    // A still-set env key is exact (file and line of each site); it is identified by its name alone,
+    // so removing one of its sites leaves it the same finding until no site sets it.
     if (i.check === 'env_declarations' && i.env) {
-      Object.assign(item, { subject: `env ${i.env.name}`, proof: { discriminator: i.env.files.join('\0') }, handBack: true as const });
+      Object.assign(item, { subject: `env ${i.env.name}`, proof: { discriminator: `env:${i.env.name}` }, handBack: true as const });
     }
     if (f) {
       const check = SAME_FINDING[i.check] ?? i.check;
@@ -665,13 +673,16 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
       const kind = PUSHED_KIND[i.check];
       // A file a public-surface line names: the export's own, then its consumers (at most three).
       const named = [...(file ? [file] : []), ...(i.consumers ?? []).slice(0, 3)];
+      // A generated file edited by hand is the after-edit hook's `generated-file` finding.
+      const sameCode = i.check === 'generated_file_guard' ? 'generated-file' : f.code;
       Object.assign(item, {
         // `file:12` subjects drop the number when the cited line stands for it.
-        code: f.code, subject: lineText !== undefined && f.subject === `${f.location!.path}:${f.location!.line}` ? f.location!.path : f.subject, check, file,
+        code: sameCode, subject: lineText !== undefined && f.subject === `${f.location!.path}:${f.location!.line}` ? f.location!.path : f.subject, check, file,
         ...(kind && named.length ? { pushed: { kind, files: named, ...(i.check === 'public_surface' && file ? { symbols: [{ name: f.subject.slice(f.subject.lastIndexOf('::') + 2), file }] } : {}) } } : {}),
         ...(RAISE_CODES.has(f.code) ? { action: 'raise' as const } : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
+          : i.check === 'generated_file_guard' ? { path: f.subject, discriminator: f.discriminator }
           : f.location?.path || f.discriminator ? { path: f.location?.path, discriminator: f.discriminator } : item.proof,
       });
     }
@@ -685,13 +696,14 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
       'architecture', 'secret_added', 'import_cycles', 'test_evidence', 'check_spec_drift', 'env_declarations']
       .filter(c => !(r.checksIncomplete ?? []).includes(c)).map(c => SAME_FINDING[c] ?? c),
   );
+  const off = new Set(r.codesOff ?? []);
   const blocking = (r.findings ?? []).filter(f => f.enforcementClass === 'blocking');
-  if (!r.gated || !blocking.length) return { items, settled };
+  if (!r.gated || !blocking.length) return { items, settled, off };
   const reason = [
     `[openlore before-stop] ${blocking.length} finding(s) are blocking under this repository's enforcement.policy:`,
     ...blocking.map(f => `- ${f.code}: ${f.message}${f.remediation ? ` (next action: ${f.remediation})` : ''}`),
   ].join('\n');
-  return { items, block: reason, settled };
+  return { items, block: reason, settled, off };
 }
 
 /** How a hand-back is read: what each action means, and that it holds the stop once. */
@@ -1057,7 +1069,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         const ran = new Set<string>();
         return { items: await afterTools(root, files, baseline, ran), ran };
       }
-      return beforeStop(root, baseline, payload.sessionId);
+      return beforeStop(root, baseline, payload.sessionId, deadline);
     });
     const done = await Promise.race([work, timeout]);
     if (done === 'timeout') {
@@ -1084,7 +1096,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     if ('ran' in done) for (const check of done.ran) markFixed(session, check, files, reported);
     if (moment === 'before-stop') {
       // A finding handed back at an earlier stop that a completed check no longer reports is fixed.
-      if ('settled' in done && done.settled) markSettledAtStop(session, done.settled, reported);
+      if ('settled' in done && done.settled) markSettledAtStop(session, done.settled, reported, 'off' in done ? done.off : undefined);
       markOpen(session, reported);
       // The hand-back (design.md): open findings new since the last stop go to the agent once, as
       // the reason of a block; a policy block joins it. The stop it holds returns at once (above).
@@ -1099,12 +1111,18 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
           markHandedBack(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file });
           handed.add(i.identity);
         }
-        // The user's line rides with the block: the held stop prints nothing more.
-        const user = renderShown(moment, all.filter(i => !wasShown(session, i.identity, 'user')));
+        // The user's line rides with the block: the held stop prints nothing more. What is handed
+        // back is in the block's reason, which the user sees too, so it is not repeated.
+        for (const i of back.shown as Array<HookItem & { identity: string }>) {
+          markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, 'user');
+        }
+        const user = renderShown(moment, all.filter(i => !handed.has(i.identity) && !wasShown(session, i.identity, 'user')));
         for (const i of user.shown as Array<HookItem & { identity: string }>) {
           session.keys.add(i.key);
           markShown(session, i.identity, { code: i.code ?? i.key, subject: i.subject ?? '', check: i.check, file: i.file }, moment, 'user');
         }
+        // A finding first shown in this receipt is open too.
+        markOpen(session, reported);
         // One pushed record per line, whoever it was shown to.
         recordPushed(session, moment, [...back.shown, ...user.shown.filter(i => !handed.has((i as HookItem & { identity: string }).identity))], files);
         session.lastStop = 'held';

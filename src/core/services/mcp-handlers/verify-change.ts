@@ -68,6 +68,12 @@ export interface VerifyChangeInput {
    * otherwise the call fails naming the files.
    */
   staged?: boolean;
+  /**
+   * Internal (the before-stop hook; not an MCP input): the epoch time by which every check folded in
+   * after blast_radius must have answered. A check still running then is incomplete
+   * (`checksIncomplete`), so the receipt is returned inside the hook's own limit.
+   */
+  deadline?: number;
 }
 
 /** The receipt's shape version: a field added or changed in meaning raises it. */
@@ -127,13 +133,16 @@ const CONTRACT_FACT: Record<string, string> = {
 };
 
 /** Keep the findings an enforcement policy does not turn off, and say whether one blocks. */
+/** Finding codes the enforcement policy turned off in this receipt: present, not shown. */
+let offCodes = new Set<string>();
 function gate(findings: readonly GovernanceFinding[] | undefined, policy?: EnforcementPolicy): { kept: ClassifiedFinding[]; gated: boolean } {
   if (!findings?.length) return { kept: [], gated: false };
   const g = classifyFindings(findings, policy);
+  for (const f of g.classified) if (f.enforcementClass === 'off') offCodes.add(f.code);
   return { kept: g.classified.filter(f => f.enforcementClass !== 'off'), gated: g.gated };
 }
 
-const findingRef = (f: GovernanceFinding): ReceiptItem['finding'] => ({
+const findingRef = (f: GovernanceFinding): NonNullable<ReceiptItem['finding']> => ({
   code: f.code, subject: f.subject,
   ...(f.discriminator ? { discriminator: f.discriminator } : {}),
   ...(f.location ? { location: f.location } : {}),
@@ -172,6 +181,7 @@ export function projectVerifyReceipt(
   payload?: (Omit<ReceiptPayload, 'partial'> & { partial?: true }) | { error: string },
   extras: ReceiptExtras = {},
 ): Record<string, unknown> {
+  offCodes = new Set<string>();
   const items: ReceiptItem[] = [];
   const boundaries: string[] = [...b.caveats];
 
@@ -224,7 +234,9 @@ export function projectVerifyReceipt(
           : consumers.length
             ? `Used in this repository by ${filesText(sites)}; consumers outside it are not assessed.`
             : 'No file in this repository uses it; consumers outside it are not assessed.',
-        finding: findingRef(top),
+        // One export, one break: identified by its rule codes, not by the signature text, so a further
+        // edit of a still-broken signature is the same finding.
+        finding: { ...findingRef(top), discriminator: [...new Set(fs.map(f => f.code))].sort().join(',') },
         ...(consumers.length ? { consumers: consumers.slice(0, 20) } : {}),
       });
     }
@@ -290,7 +302,8 @@ export function projectVerifyReceipt(
             : regen
               ? `Its source is unknown; it is regenerated with \`${regen}\`, which may overwrite a hand edit.`
               : 'Its source is unknown; the next generator run may overwrite a hand edit.',
-      finding: findingRef(f),
+      // The file's kind (generated, vendored, lockfile): the after-edit hook's discriminator too.
+      finding: { ...findingRef(f), ...(fact ? { discriminator: fact.kind } : {}) },
     });
   }
 
@@ -501,8 +514,8 @@ export function projectVerifyReceipt(
     boundaries.push('The index is behind the working tree; this receipt is a lower bound until re-analyze.');
   }
 
-  /** A count, or null when its check did not run: not run is never "none". */
-  const counted = (ok: unknown, n: number): number | null => (ok ? n : null);
+  /** A count, or null when its check did not run or ran only partly: neither is "none". */
+  const counted = (ok: unknown, n: number): number | null => (ok && (ok as { partial?: boolean }).partial !== true ? n : null);
   const extraFindings = [...surfaceGate.kept, ...contractGate.kept, ...archGate.kept, ...secretGate.kept, ...cycleGate.kept];
   const allFindings = [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings, ...extraFindings];
   // The checks whose answer is missing or partial (failed, timed out, capped, or a file skipped):
@@ -511,8 +524,8 @@ export function projectVerifyReceipt(
   const checksIncomplete = [
     ...(sd.error ? ['structural_diff'] : []),
     ...(!weakening || weakening.error || (weakening.notAssessed?.length ?? 0) > 0 || (weakening.incomplete?.length ?? 0) > 0 ? ['check_weakening'] : []),
-    ...(incomplete(guard) ? ['generated_file_guard'] : []),
-    ...(incomplete(references) || (refsOk?.notAssessed.length ?? 0) > 0 ? ['phantom_references'] : []),
+    ...(incomplete(guard) || (guard && !('error' in guard) && guard.boundaries.length > 0) ? ['generated_file_guard'] : []),
+    ...(incomplete(references) || (refsOk?.notAssessed.length ?? 0) > 0 || (refsOk?.incomplete?.length ?? 0) > 0 ? ['phantom_references'] : []),
     ...(incomplete(payload) || (payload && !('error' in payload) && payload.notAssessed > 0) ? ['contract_payload'] : []),
     ...(incomplete(extras.publicSurface) ? ['public_surface'] : []),
     ...(incomplete(extras.contract) ? ['service_contract'] : []),
@@ -555,6 +568,8 @@ export function projectVerifyReceipt(
     items: kept,
     // Named so a caller never reads a missing or partial check as a clean one.
     checksIncomplete,
+    // Codes found but turned off by enforcement.policy: their absence from `items` is not a fix.
+    ...(offCodes.size || weakening?.silenced?.length ? { codesOff: [...new Set([...offCodes, ...(weakening?.silenced ?? []).map(x => x.code)])].sort() } : {}),
     ...(omitted > 0 ? { truncated: { omitted, note: 'Lower-severity items omitted; raise the cap to see them.' } } : {}),
     testsToRun,
     // Registered governance findings (GovernanceFinding shape) an enforcement policy can name.
@@ -651,6 +666,23 @@ async function changedSince(root: string, base: string): Promise<DiffFile[]> {
   return out;
 }
 
+/**
+ * Root-relative files the index may be stale for and the diff does not change: what changed between
+ * the commit the index was built at and the working tree, minus the diff's own files. Throws when
+ * the index commit is unknown (the caller marks the import checks partial).
+ */
+async function staleIndexFiles(root: string, changed: ReadonlySet<string>): Promise<string[]> {
+  const { assessStalenessForAnalysis } = await import('./confidence-boundary.js');
+  const { join } = await import('node:path');
+  const { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR } = await import('../../../constants.js');
+  const s = await assessStalenessForAnalysis(root, join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR));
+  if (!s.indexCommit) throw new Error('index commit unknown');
+  const { execFileGit } = await import('../../../utils/git-exec.js');
+  const { gitPathArgs } = await import('../../../utils/git-args.js');
+  const { stdout } = await execFileGit('git', gitPathArgs('diff', '-z', '--name-only', '--relative', '--no-ext-diff', s.indexCommit), { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+  return String(stdout).split('\0').filter(p => p && !changed.has(p));
+}
+
 /** The raw service-contract result fields verify_change reads. */
 export interface ContractRaw {
   error?: string; findings?: GovernanceFinding[]; findingsOmitted?: number;
@@ -724,9 +756,14 @@ export async function handleVerifyChange(
       return await handleCertifyServiceContract({ directory: root, baseRef: base, allowBaseFallback: true, maxResults: 1000 }) as ContractRaw;
     })()),
   });
-  const early = await resolveBaseRefDisclosed(root, input.baseRef && input.baseRef.length > 0 ? input.baseRef : 'HEAD').then(r => startCertificates(r.resolved)).catch(() => undefined);
-  // Unbounded, as before this change: its removed and re-signed functions are the receipt's core.
-  const structural = settle(handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef }) as Promise<StructuralDiffShape>);
+  // All of this runs on one thread: with a deadline (the hook) nothing starts beside blast_radius, so
+  // it is not slowed, and what is left of the time goes to the rest. Without one (an MCP call), the
+  // certificates and structural_diff start now.
+  const startStructural = () => settle(handleStructuralDiff({ directory: input.directory, baseRef: input.baseRef }) as Promise<StructuralDiffShape>);
+  const early = input.deadline ? undefined : await resolveBaseRefDisclosed(root, input.baseRef && input.baseRef.length > 0 ? input.baseRef : 'HEAD').then(r => startCertificates(r.resolved)).catch(() => undefined);
+  // Unbounded for an MCP call, as before this change: its removed and re-signed functions are the
+  // receipt's core.
+  let structural = input.deadline ? undefined : startStructural();
   // The guard runs inside blast_radius on the same diff read; its result is reused, not recomputed.
   let shared: DiffGuardResult | undefined;
   let sharedRefs: PhantomReferenceResult | undefined;
@@ -738,10 +775,18 @@ export async function handleVerifyChange(
     return { tool: 'verify_change', posture: 'advisory', error: briefing.error };
   }
   const b = briefing as BlastRadiusBriefing;
+  structural ??= startStructural();
+  const structuralDone = structural;
+  // With a deadline, structural_diff (the receipt's core, complete before this change) runs alone
+  // first; the checks this change folds in share what is left.
+  const sdFirst = input.deadline ? await bounded('structural_diff', () => structuralDone, Math.max(0, input.deadline - Date.now())) : undefined;
+  // Each check's limit: its own, or what is left before the caller's deadline.
+  const limit = () => (input.deadline ? Math.max(0, Math.min(EXTRA_CHECK_MS, input.deadline - Date.now())) : EXTRA_CHECK_MS);
+  const within = <T,>(name: string, run: () => Promise<T>) => bounded(name, run, limit());
   const started = early && early.base === b.resolvedBaseRef ? early : startCertificates(b.resolvedBaseRef);
   const certificates = {
-    surface: bounded('the public-surface check', () => started.surface),
-    contract: bounded('the service-contract check', () => started.contract),
+    surface: within('the public-surface check', () => started.surface),
+    contract: within('the service-contract check', () => started.contract),
   };
   // The changed files, root-relative; a file not yet added to git is all new (the agent often stops
   // before `git add`).
@@ -769,14 +814,24 @@ export async function handleVerifyChange(
   const tracked = diffFiles.filter(f => f.status !== 'deleted' && !untrackedSet.has(f.path)).map(f => f.path);
   const changedPaths = new Set(diffFiles.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]));
 
-  const added = diffError ? { error: diffError } : await addedLineText(root, baseCommit, diffFiles, untracked).catch((err: unknown) => ({ error: err instanceof Error ? err.message.split('\n')[0] : String(err) }));
+  const added = diffError ? { error: diffError } : await within('reading the added lines', () => addedLineText(root, baseCommit, diffFiles, untracked));
+  // Files the index may be stale for that this diff does not change: re-parsed by the cycle search.
+  const stale = diffError ? [] as string[] : await staleIndexFiles(root, changedPaths).catch(() => 'unknown' as const);
   const noDiff = (what: string) => ({ error: `${what}: the changed files could not be listed (${diffError ?? 'unknown'})` });
 
   const [references, sdRaw, guard, policy, payload, publicSurface, contract, structure] = await Promise.all([
-    (async (): Promise<PhantomReferenceResult | { error: string }> => {
+    within('the phantom-reference check', async (): Promise<PhantomReferenceResult | { error: string }> => {
       try {
-        return sharedRefs ?? await checkPhantomReferences(
-          root, b.resolvedBaseRef, undefined,
+        // blast_radius's own run reads tracked files only; a file the agent created and has not
+        // added to git is graded too, so then the check runs here on the whole diff.
+        const { classifyFile, getRepoPrefix } = await import('../../drift/git-diff.js');
+        const prefix = untracked.length ? (await getRepoPrefix(root)) ?? '' : '';
+        const whole = untracked.length && !diffError
+          ? diffFiles.map(f => ({ path: prefix + f.path, status: (['added', 'modified', 'deleted', 'renamed'].includes(f.status) ? f.status : 'modified') as 'added' | 'modified' | 'deleted' | 'renamed',
+            ...(f.oldPath ? { oldPath: prefix + f.oldPath } : {}), additions: 0, deletions: 0, ...classifyFile(f.path) }))
+          : undefined;
+        return (whole ? undefined : sharedRefs) ?? await checkPhantomReferences(
+          root, b.resolvedBaseRef, whole,
           // The same corpus blast_radius passes, so candidate paths and the Go package check behave the
           // same on this fallback path as on the shared one.
           await corpusFiles(input.directory),
@@ -784,17 +839,18 @@ export async function handleVerifyChange(
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
-    })(),
-    structural,
+    }),
+    // Unbounded for an MCP call, as before this change; inside the hook's deadline when it has one.
+    sdFirst ?? structuralDone,
     // Best-effort like the other components: a failed guard is a boundary, never a failed receipt.
-    (async (): Promise<DiffGuardResult | { error: string }> => {
+    within('the generated-file guard', async (): Promise<DiffGuardResult | { error: string }> => {
       try { return shared ?? await guardDiff(root, b.resolvedBaseRef); } catch (err) { return { error: err instanceof Error ? err.message : String(err) }; }
-    })(),
+    }),
     // An unreadable config is "no policy declared": source defaults apply.
     readOpenLoreConfig(root).then(c => effectivePolicy(c)).catch(() => undefined) as Promise<EnforcementPolicy | undefined>,
     // Request bodies at call sites on lines the diff added or changed: an older call in a touched
     // file is not this change's.
-    (async (): Promise<ReceiptPayload | { error: string }> => {
+    within('the request-body check', async (): Promise<ReceiptPayload | { error: string }> => {
       if ('error' in added) return { error: `the added lines could not be read (${added.error})` };
       try {
         const { payloadFindingsForFiles } = await import('./service-contract.js');
@@ -804,7 +860,7 @@ export async function handleVerifyChange(
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
-    })(),
+    }),
     (async (): Promise<PublicSurfaceFacts | { error: string }> => {
       const r = await certificates.surface;
       if ('error' in r && r.error) return { error: r.error };
@@ -816,11 +872,29 @@ export async function handleVerifyChange(
         const ctx = await readCachedContext(root);
         for (const n of (ctx?.callGraph?.nodes ?? []) as Array<{ id?: string; startLine?: number }>) if (n.id && n.startLine) lineOf.set(n.id, n.startLine);
       } catch { /* no lines: files only */ }
-      const located = (cs: Array<{ id?: string; name?: string; file: string; via?: string }> | undefined) => cs?.map(c => {
-        const line = c.via === 'call' && c.id && !changedPaths.has(c.file) ? lineOf.get(c.id) : undefined;
-        return { file: c.file, ...(line ? { at: `${c.file}:${line} (${c.name})` } : {}) };
-      });
-      const consumersOf = new Map((raw.breaking ?? []).map(c => [`${c.file}::${c.name}`, located(c.consumers)]));
+      // A consumer the diff changed is read again: the index names it from before the change. One
+      // that no longer names the export is not a consumer; one that still names it is said so.
+      const { readFileConfined } = await import('../../../utils/path-confinement.js');
+      const named = async (file: string, name: string) => {
+        const text = await readFileConfined(root, file, 1024 * 1024).catch(() => undefined);
+        return text === undefined ? undefined : new RegExp(`\\b${name.replace(/[$^.*+?()[\]{}|\\]/g, '\\$&')}\\b`).test(text);
+      };
+      const located = async (cs: Array<{ id?: string; name?: string; file: string; via?: string }> | undefined, exported: string) => {
+        const out: Array<{ file: string; at?: string }> = [];
+        for (const c of cs ?? []) {
+          if (changedPaths.has(c.file)) {
+            const still = await named(c.file, exported);
+            if (still === false) continue;
+            out.push({ file: c.file, at: `${c.file} (changed by this diff; ${still ? `it still names ${exported}` : 'not read again'})` });
+            continue;
+          }
+          const line = c.via === 'call' && c.id ? lineOf.get(c.id) : undefined;
+          out.push({ file: c.file, ...(line ? { at: `${c.file}:${line} (${c.name})` } : {}) });
+        }
+        return out;
+      };
+      const consumersOf = new Map<string, Array<{ file: string; at?: string }>>();
+      for (const c of raw.breaking ?? []) consumersOf.set(`${c.file}::${c.name}`, await located(c.consumers, c.name));
       const withheld = raw.suggestedBumpWithheld && /not (?:assessed|classif)/i.test(raw.suggestedBumpWithheld) ? raw.suggestedBumpWithheld : undefined;
       return {
         findings: raw.findings ?? [],
@@ -838,17 +912,17 @@ export async function handleVerifyChange(
     (async (): Promise<{ architecture: ReceiptExtras['architecture']; cycles: ReceiptExtras['cycles'] }> => {
       if (diffError) {
         const none = noDiff('architecture check');
-        return { architecture: await bounded('the architecture check', () => newArchitectureViolations(root, none)), cycles: noDiff('import-cycle check') };
+        return { architecture: await within('the architecture check', () => newArchitectureViolations(root, none)), cycles: noDiff('import-cycle check') };
       }
-      const computed = await bounded('the import-edge comparison', () => importEdgeDelta(root, baseCommit, diffFiles));
+      const computed = await within('the import-edge comparison', () => importEdgeDelta(root, baseCommit, diffFiles, stale));
       const delta = computed ?? { error: 'the index has no dependency graph (run `openlore analyze`)' };
       // Inert when no rule is declared, whatever the delta.
-      const architecture = await bounded('the architecture check', () => newArchitectureViolations(root, delta));
+      const architecture = await within('the architecture check', () => newArchitectureViolations(root, delta));
       if ('error' in delta) return { architecture, cycles: delta };
       const notAssessed = delta.notAssessed.length
         ? [`Imports of ${delta.notAssessed.length} changed file(s) were not compared (${delta.notAssessed.slice(0, 3).map(n => `${n.file}: ${n.reason}`).join('; ')}${delta.notAssessed.length > 3 ? '; …' : ''}), so an import cycle they close is not assessed.`]
         : [];
-      const c = await bounded('the import-cycle check', () => confirmCycles(delta, introducedCycles(delta)));
+      const c = await within('the import-cycle check', () => confirmCycles(delta, introducedCycles(delta)));
       if ('error' in c) return { architecture, cycles: c };
       const boundaries = [...notAssessed, ...(c.unassessed ? [`${c.unassessed} import cycle(s) this diff may close could not be confirmed from the files' contents within the read budget, so they are not reported.`] : [])];
       return { architecture, cycles: { findings: c.findings, omitted: c.omitted, boundaries, ...(notAssessed.length || c.omitted || c.unassessed ? { partial: true as const } : {}) } };
@@ -871,7 +945,7 @@ export async function handleVerifyChange(
       if (own === undefined) return undefined;
       return `${own}\n${await deletedText}`;
     };
-    secrets = await addedSecrets(added, isTestFile, priorText);
+    secrets = await within('the added-secret check', () => addedSecrets(added, isTestFile, priorText));
   }
 
   const receipt = projectVerifyReceipt(b, sd, guard, policy, references, payload, {

@@ -392,7 +392,7 @@ stop, once, each with its proof and one action, and holds the stop that one time
 | Case | What `before-stop` prints |
 |---|---|
 | No open finding to hand back, or each one was handed back before in this session | nothing for the agent; your line, as before |
-| Open findings not handed back before | `decision: "block"` once; the reason lists them, each with its proof and action; your line rides with it (`systemMessage`) |
+| Open findings not handed back before | `decision: "block"` once; the reason lists them, each with its proof and action; the rest of your line rides with it (`systemMessage`) |
 | `stop_hook_active` is true (the stop it held) | nothing: never a second block; what the agent changed after the hold is stated at the next stop |
 | `hooks.before-stop: false` | nothing |
 
@@ -403,14 +403,18 @@ in infrastructure. The risk summary, removed or re-signed functions (the receipt
 their callers), spec drift, an unproven export, the test-run line, the impact certificate, and
 disclosures stay your line. A finding keeps its identity when lines are added above it: a phantom
 import or a request body by the text of its line, a credential by a hash of its line (never the
-line), a still-set env key by its name and the files that set it, every other finding by its
-check's own discriminator (the after-edit hook uses the same identity). A finding handed back and
+line), a still-set env key by its name (fixed only when no site sets it), a broken export by its
+file, name, and rule codes (not its signature text), every other finding by its check's own
+discriminator; a phantom import, a weakened check, and a generated file have the after-edit hook's
+identity. A finding handed back and
 then fixed is new again if it comes back. Without a session id nothing is handed back, because
 nothing could remember it. The agent may stop on its next attempt without fixing anything: this
 is a hand-back, not enforcement. A credential pattern added to source (`secret-added`) and a broken
 service contract (`contract-breaking`) say `raise`: only a person can accept them, so they belong
 in the agent's final message or the pull-request body. A policy block and a hand-back on the same
-stop are one block. Under Codex, which may not send `stop_hook_active`, the stop right after a held
+stop are one block. The receipt is cut to the stop's time limit: `blast_radius` and
+`structural_diff` run first, and a check that does not answer in time is named incomplete rather
+than holding the stop past its limit (where the hook would say nothing at all). Under Codex, which may not send `stop_hook_active`, the stop right after a held
 one is taken as its retry and prints nothing.
 
 **Public surface and contracts at stop.** The `verify_change` receipt now names breaking exports

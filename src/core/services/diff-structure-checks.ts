@@ -88,6 +88,55 @@ export async function baseBlobs(root: string, commit: string, paths: readonly st
 /** Added files read to find a move: past it, an added file is not paired. */
 const MAX_MOVE_CANDIDATES = 200;
 
+/** Languages whose imports the dependency graph resolves to files. */
+const FILE_RESOLVED = /\.(?:[cm]?[jt]sx?|py|pyw|java)$/i;
+/** Languages with imports that resolve by package or module, not to a file. */
+const PACKAGE_RESOLVED = /\.(?:go|rs|cs|rb|php|swift|scala|kts?|dart|ex|exs|hs|ml|fs|c|cc|cpp|h|hpp)$/i;
+
+/** Why a file's imports cannot be compared at file level, or undefined when they can. */
+function unresolvableLanguage(rel: string): string | undefined {
+  if (/\.kts?$/i.test(rel)) return 'Kotlin imports resolve through the package index, which this comparison does not build';
+  if (!FILE_RESOLVED.test(rel)) return 'its language imports by package, which this comparison does not resolve to files';
+  return undefined;
+}
+
+/** The `paths` alias prefixes of the root's tsconfig.json / jsconfig.json (`@/*` → `@/`). */
+async function tsconfigAliases(root: string): Promise<string[]> {
+  const { readFileConfined } = await import('../../utils/path-confinement.js');
+  const out: string[] = [];
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    const text = await readFileConfined(root, name, 1024 * 1024).catch(() => undefined);
+    if (!text) continue;
+    // Comments and trailing commas are allowed in a tsconfig: read the `paths` keys only.
+    const block = /"paths"\s*:\s*\{([^}]*)\}/.exec(text)?.[1] ?? '';
+    for (const m of block.matchAll(/"([^"]+)"\s*:/g)) out.push(m[1].replace(/\*.*$/, ''));
+  }
+  return [...new Set(out.filter(Boolean))];
+}
+
+/** A non-relative JS/TS import that a path alias names (unresolved here), or undefined. */
+function aliasedImport(rel: string, imports: ReadonlyArray<{ source: string; isRelative: boolean }>, aliases: readonly string[]): string | undefined {
+  if (!/\.[cm]?[jt]sx?$/i.test(rel)) return undefined;
+  return imports.find(i => !i.isRelative && (aliases.some(a => i.source === a.replace(/\/$/, '') || i.source.startsWith(a)) || /^[~#]\//.test(i.source)))?.source;
+}
+
+/**
+ * Whether an import runs when the file loads. Not: a dynamic import; a type-only import, or a
+ * TypeScript import whose every specifier is `type`; a Python import that is indented (inside a
+ * function, or under `if TYPE_CHECKING:`).
+ */
+function runsAtLoad(rel: string, imp: { isDynamic?: boolean; isTypeOnly?: boolean; line?: number }, lines: readonly string[]): boolean {
+  if (imp.isDynamic || imp.isTypeOnly) return false;
+  const text = imp.line ? lines[imp.line - 1] ?? '' : '';
+  if (/\.pyw?$/i.test(rel)) return !/^\s/.test(text);
+  const named = /\bimport\s*\{([^}]*)\}/.exec(text);
+  if (named && !/^\s*import\s+type\b/.test(text)) {
+    const specs = named[1].split(',').map(x => x.trim()).filter(Boolean);
+    if (specs.length && specs.every(x => /^type\s/.test(x)) && !/\bimport\s+\w+\s*,/.test(text)) return false;
+  }
+  return true;
+}
+
 /**
  * Pair each file the diff deletes with a file it adds that has the same content (a move git did
  * not record as a rename: `mv` without `git add`). Returns new path → base path.
@@ -114,7 +163,17 @@ async function contentMoves(root: string, baseCommit: string, files: readonly Di
  * The import edges the diff adds. Null when the index has no dependency graph (nothing to compare
  * the changed files against). `baseCommit` is the commit the diff is taken from.
  */
-export async function importEdgeDelta(root: string, baseCommit: string, input: readonly DiffFile[]): Promise<ImportEdgeDelta | null> {
+export async function importEdgeDelta(
+  root: string,
+  baseCommit: string,
+  input: readonly DiffFile[],
+  /**
+   * Files the diff does not change whose index edges may be older than the base (the index was
+   * built at another commit): re-parsed, so the graph the cycle search walks is current. `unknown`:
+   * the index commit is not known, so no edge from the index can be trusted to be current.
+   */
+  stale: readonly string[] | 'unknown' = [],
+): Promise<ImportEdgeDelta | null> {
   const { loadDepGraph } = await import('./mcp-handlers/architecture.js');
   const graph = await loadDepGraph(root);
   if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return null;
@@ -125,7 +184,6 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
   const { ImportExportParser } = await import('../analyzer/import-parser.js');
   const { computeFileImportEdges } = await import('../analyzer/dependency-graph.js');
   const { readFileConfined } = await import('../../utils/path-confinement.js');
-  const { detectLanguage } = await import('../analyzer/signature-extractor.js');
   const parser = new ImportExportParser();
   const canonRoot = await realpath(root).catch(() => root);
 
@@ -142,12 +200,18 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
   const deleted = new Set(files.filter(f => f.status === 'deleted').map(f => f.path));
   const notAssessed: Array<{ file: string; reason: string }> = [];
   // A code file the analyzer reads (a language it detects): the others have no imports to compare.
-  const code = files.filter(f => detectLanguage(f.path) !== 'unknown' || (f.oldPath && detectLanguage(f.oldPath) !== 'unknown'));
+  const hasImports = (p?: string) => !!p && (FILE_RESOLVED.test(p) || PACKAGE_RESOLVED.test(p));
+  if (stale === 'unknown') notAssessed.push({ file: '(index)', reason: 'the commit the index was built at is not known, so edges of the files this diff does not change may be stale' });
+  const inDiff = new Set(files.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])]));
+  // A stale file is the same at the base and in the working tree (the diff does not change it):
+  // parsed at both, it adds no edge, and its edges are current.
+  const staleCode = (stale === 'unknown' ? [] : stale).filter(p => !inDiff.has(p) && hasImports(p)).map((p): DiffFile => ({ path: p, status: 'modified' }));
+  const code: DiffFile[] = [...files.filter(f => hasImports(f.path) || hasImports(f.oldPath)), ...staleCode];
   const parsed = code.slice(0, MAX_PARSED_FILES);
   for (const f of code.slice(MAX_PARSED_FILES)) notAssessed.push({ file: f.path, reason: `past the first ${MAX_PARSED_FILES} changed code files` });
   // An added code file while another code file was deleted, not paired as a move: it may be a
   // moved and edited file, so its edges (and the edges into it) are not claimed as new.
-  const unpairedDeletes = [...deleted].some(d => detectLanguage(d) !== 'unknown');
+  const unpairedDeletes = [...deleted].some(d => hasImports(d));
   const ambiguous = new Set(unpairedDeletes ? parsed.filter(f => f.status === 'added').map(f => f.path) : []);
   for (const a of ambiguous) notAssessed.push({ file: a, reason: 'added while another code file was deleted, so it may be a moved file; its imports were not compared' });
 
@@ -161,6 +225,7 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
     if (f.oldPath && f.oldPath !== f.path) baseNodes.delete(f.path);
   }
 
+  const aliases = await tsconfigAliases(root);
   const abs = (rel: string) => join(canonRoot, rel);
   const relFromAbs = (a: string) => slash(a.startsWith(canonRoot) ? a.slice(canonRoot.length).replace(/^[\\/]/, '') : a);
   const headSet = new Set([...headNodes].map(abs));
@@ -175,10 +240,18 @@ export async function importEdgeDelta(root: string, baseCommit: string, input: r
     for (const p of String(stdout).split('\0')) if (p) baseTree.add(abs(p));
   }
   const edgesOf = async (rel: string, content: string, set: ReadonlySet<string>, isFile?: (p: string) => boolean): Promise<Array<{ to: string; typeOnly: boolean }> | string> => {
-    // Kotlin resolves only through the package index of the whole graph, which is not rebuilt here.
-    if (/\.kts?$/i.test(rel)) return 'Kotlin imports resolve through the package index, which this comparison does not build';
+    const why = unresolvableLanguage(rel);
+    if (why) return why;
     try {
-      const analysis = parser.parseContent(abs(rel), content);
+      const parsedFile = parser.parseContent(abs(rel), content);
+      const alias = aliasedImport(rel, parsedFile.imports, aliases);
+      if (alias) return `it imports '${alias}' through a path alias, which this comparison does not resolve`;
+      // Only an import that runs when the file loads can close a load-time cycle: a dynamic import,
+      // a type-only one (TypeScript erases it), and a Python import inside a function or under
+      // `if TYPE_CHECKING:` do not. They are kept as type-only edges (an architecture rule still
+      // sees them).
+      const lines = content.split(/\r?\n/);
+      const analysis = { ...parsedFile, imports: parsedFile.imports.map(i => (runsAtLoad(rel, i, lines) ? i : { ...i, isTypeOnly: true })) };
       const out = await computeFileImportEdges(abs(rel), analysis, set as Set<string>, canonRoot, undefined, undefined, undefined, isFile);
       return out.map(e => ({ to: relFromAbs(e.target), typeOnly: e.isTypeOnly === true }));
     } catch (e) {

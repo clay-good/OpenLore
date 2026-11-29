@@ -482,3 +482,13 @@ describe('projectContractFacts (review round 1)', () => {
     expect(r.boundaries).toEqual(['3 specification file(s) or element(s) were not assessed by the service-contract check.']);
   });
 });
+
+describe('projectVerifyReceipt — capped checks are incomplete (review round 3)', () => {
+  it('a capped phantom-reference run or a guard boundary is incomplete, and a partial count is null', () => {
+    const refs = { findings: [], notAssessed: [], boundaries: ['Reference checking covered the first 400 of 700 changed source files.'], summary: { filesChecked: 400, referencesChecked: 9 }, incomplete: ['file cap'] };
+    const r = projectVerifyReceipt(briefing({}), { checkWeakening: { findings: [] } }, { facts: [], findings: [], boundaries: ['The .gitattributes rule did not run'] }, undefined, refs, undefined,
+      { cycles: { findings: [], omitted: 0, boundaries: [], partial: true } }) as unknown as { checksIncomplete: string[]; summary: Record<string, unknown> };
+    expect(r.checksIncomplete).toEqual(expect.arrayContaining(['phantom_references', 'generated_file_guard', 'import_cycles']));
+    expect(r.summary.cyclesIntroduced).toBeNull();
+  });
+});
