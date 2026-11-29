@@ -112,6 +112,37 @@ describe('log-template extractor', () => {
     expect(r).toBeUndefined();
   });
 
+  it('hostile literals stay linear: unclosed %( keys (review round 2)', async () => {
+    const content = `def f(x):\n    logger.info("${'%('.repeat(50_000)}", x)\n`;
+    const t0 = Date.now();
+    const r = await py(content);
+    expect(Date.now() - t0, 'quadratic PY_PRINTF_RE took 1.8 s here').toBeLessThan(1_000);
+    expect(r?.records.length ?? 0).toBeLessThanOrEqual(1);
+  });
+
+  it('a 5,000-operand concatenation is unmatchable, and the file keeps its functions (review round 2)', async () => {
+    const chain = Array.from({ length: 5000 }, (_, i) => `"p${i}"`).join('+');
+    const { dispatchFileExtract } = await import('./call-graph.js');
+    const facts = await dispatchFileExtract({ path: 'src/big.ts', language: 'TypeScript', content: `export function big() { console.error(${chain}); throw new Error(${chain}); }\n` });
+    expect(facts?.nodes.map(n => n.name)).toContain('big');
+    expect(facts?.logTemplates).toEqual({ records: [], unmatchable: 2 });
+    // A shallow chain is still a template.
+    expect((await ts('function g(x) { console.error("a long " + "message " + x + " here"); }'))?.records[0]?.parts).toEqual(['a long ', 'message ', ' here']);
+  });
+
+  it('a name written across lines is one line in the record (review round 2)', async () => {
+    const r = await ts('function g() {\n  throw new errors\n    .PaymentError("payment declined by the bank");\n}');
+    expect(r?.records[0]?.via).toBe('new errors.PaymentError');
+  });
+
+  it('scripts inside a .vue file are not recorded: not assessed, as documented', async () => {
+    const { CallGraphBuilder } = await import('./call-graph.js');
+    const vue = '<template><p/></template>\n<script>\nexport default { m() { console.error("checkout widget failed to mount"); } }\nfunction f() { console.error("checkout widget failed to mount"); }\n</script>\n';
+    const r = await new CallGraphBuilder().build([{ path: 'src/W.vue', content: vue, language: 'Vue' }, { path: 'src/a.ts', content: 'function f() { console.error("checkout widget failed to mount"); }', language: 'TypeScript' }]);
+    expect([...(r.logTemplatesByFile?.keys() ?? [])]).toEqual(['src/a.ts']);
+    expect(r.logTemplateFilesScanned).toEqual({ TypeScript: 1 });
+  });
+
   it('the callee table is closed', () => {
     expect(isLoggerCall('console', 'error')).toBe(true);
     expect(isLoggerCall('this._logger', 'warn')).toBe(true);

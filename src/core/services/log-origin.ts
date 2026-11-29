@@ -80,7 +80,7 @@ const SOURCE_LINE_RE = new RegExp([
   '\\bthrow\\s+(?:new\\s+)?[A-Za-z_$][\\w$.]*\\(',
   '\\braise\\s+[A-Za-z_][\\w.]*\\(',
   // A logger call as written, on a console, logger, or log receiver (`this._logger`, `auditLogger`, `self._log`).
-  '(?:^|[^A-Za-z0-9])[_$]*(?:console|logger|logging|log|winston|pino|bunyan|consola|signale|loglevel|[A-Za-z0-9]*Logger)\\s*\\.\\s*[a-z]+\\(',
+  '(?:^|[^A-Za-z0-9_$])[_$]*(?:console|logger|logging|log|winston|pino|bunyan|consola|signale|loglevel|[A-Za-z0-9]*Logger)\\s*\\.\\s*[a-z]+\\(',
 ].join('|'));
 
 /** The lines of `text` that are matched: the last {@link MAX_INPUT_LINES}, bounded, once each. */
@@ -206,7 +206,9 @@ function isReport(v: unknown): v is LogTemplateReport {
     && Array.isArray(r.languages) && !!r.filesScanned && typeof r.filesScanned === 'object'
     && r.files.every(f => f && typeof f.file === 'string' && Array.isArray(f.records) && typeof f.unmatchable === 'number'
       && f.records.every(x => x && Array.isArray(x.parts) && x.parts.length > 0 && x.parts.every(p => typeof p === 'string' && p.length > 0)
-        && Number.isInteger(x.line) && Number.isInteger(x.endLine) && x.endLine >= x.line && x.line >= 1));
+        && Number.isInteger(x.line) && Number.isInteger(x.endLine) && x.endLine >= x.line && x.line >= 1
+        && (x.kind === 'log' || x.kind === 'throw') && typeof x.via === 'string'
+        && (x.symbol === undefined || typeof x.symbol === 'string')));
 }
 
 /** Load the template index `openlore analyze` wrote under `root`. Never throws. */
@@ -254,7 +256,9 @@ export async function confirmOnDisk(root: string, c: Pick<LogOriginCandidate, 'f
 
 /** A candidate as one line of text: `file:line in symbol (via)`. */
 export function describeOrigin(c: LogOriginCandidate): string {
-  return `${c.file}:${c.line}${c.symbol ? ` in ${c.symbol}` : ''} (${c.via})`;
+  // One line, whatever the index holds: a newline in a name must not start a line of its own.
+  const one = (t: string) => t.replace(/\s+/g, ' ').trim();
+  return `${one(c.file)}:${c.line}${c.symbol ? ` in ${one(c.symbol)}` : ''} (${one(c.via)})`;
 }
 
 /** The matched constant parts, quoted, bounded. */
@@ -319,7 +323,10 @@ export async function originStatements(root: string, text: string): Promise<Orig
     if (index.status !== 'ok') return [];
     const { redactSecretString } = await import('./secret-redaction.js');
     return (await statedOrigins(root, text, index.templates)).map(s => {
-      const where = s.origins.map(describeOrigin).join('; ');
+      // Tied templates have the same constant length, not always the same parts: each names its own.
+      const sameParts = s.origins.every(o => JSON.stringify(o.parts) === JSON.stringify(s.origins[0].parts));
+      const parts = (o: LogOriginCandidate) => redactSecretString(describeParts(o.parts));
+      const where = s.origins.map(o => sameParts ? describeOrigin(o) : `${describeOrigin(o)} with parts ${parts(o)}`).join('; ');
       // Redacted whole, then cut: a cut first could leave part of a credential that no longer
       // looks like one.
       const whole = redactSecretString(s.text.trim());
@@ -330,7 +337,7 @@ export async function originStatements(root: string, text: string): Promise<Orig
       const weaker = s.weaker ? `; ${s.weaker} weaker template(s) also match` : '';
       return {
         subject: s.origins.map(o => `${o.file}:${o.line}`).join('|'),
-        text: `${head}; constant parts matched: ${redactSecretString(describeParts(s.origins[0].parts))}${weaker}.`,
+        text: `${head}${sameParts ? `; constant parts matched: ${parts(s.origins[0])}` : ''}${weaker}.`,
         files: [...new Set(s.origins.map(o => o.file))],
         proof: { path: s.origins[0].file, discriminator: `line ${s.origins[0].line}` },
       };

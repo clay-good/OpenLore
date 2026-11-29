@@ -16,6 +16,8 @@
  * count). The walk adds no parse: it runs two queries over the tree the extractor already holds.
  */
 
+import { checkExtractionBudget } from './extraction-budget.js';
+
 /** Languages whose files yield template records. Every other language yields none. */
 export const LOG_TEMPLATE_LANGUAGES: ReadonlySet<string> = new Set(['TypeScript', 'JavaScript', 'Python']);
 
@@ -113,7 +115,7 @@ const ESCAPE_RE = /\\(?:u\{[0-9a-fA-F]*\}?|u[0-9a-fA-F]{0,4}|U[0-9a-fA-F]{0,8}|x
 // Node `util.format` placeholders: exactly the conversions it formats, `%%` included.
 const NODE_PRINTF_RE = /%[sdifjoOc%]/g;
 // Python %-format conversions (`logging` and the `%` operator), with key, flags, width, precision.
-const PY_PRINTF_RE = /%(?:\([^)]*\))?[-#0 +]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa%]/g;
+const PY_PRINTF_RE = /%(?:\([^)%\n]{0,64}\))?[-#0 +]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa%]/g;
 // A `str.format` field, or a doubled brace (a literal brace in an f-string or a format string).
 // One level of nesting covers a nested format spec (`{0:>{1}}`).
 const BRACE_RE = /\{\{|\}\}|\{(?:[^{}]|\{[^{}]*\})*\}/g;
@@ -171,13 +173,19 @@ const PY_HOLES: ReadonlySet<string> = new Set(['interpolation']);
  * The message segments of an expression, or undefined when it is not a string-like expression (a
  * variable, a call, a number). A concatenation counts when at least one operand is a literal.
  */
-function messageSegments(node: LogTemplateNode, language: string, rules: SplitRules): Segment[] | undefined {
+/** Nesting a message expression may have (a concatenation chain is one level per operand). */
+const MAX_MESSAGE_DEPTH = 64;
+/** A message nested past {@link MAX_MESSAGE_DEPTH}: counted as unmatchable, never a partial template. */
+class MessageTooDeep extends Error {}
+
+function messageSegments(node: LogTemplateNode, language: string, rules: SplitRules, depth = 0): Segment[] | undefined {
+  if (depth > MAX_MESSAGE_DEPTH) throw new MessageTooDeep();
   if (language !== 'Python') {
     if (node.type === 'string') return literalBody(node, 1, 1, TS_HOLES, rules);
     if (node.type === 'template_string') return literalBody(node, 1, 1, TS_HOLES, rules);
-    if (node.type === 'parenthesized_expression' && node.namedChildren.length === 1) return messageSegments(node.namedChildren[0], language, rules);
+    if (node.type === 'parenthesized_expression' && node.namedChildren.length === 1) return messageSegments(node.namedChildren[0], language, rules, depth + 1);
     if (node.type === 'binary_expression' && node.childForFieldName('operator')?.type === '+') {
-      return concatSegments(node, language, rules);
+      return concatSegments(node, language, rules, depth + 1);
     }
     return undefined;
   }
@@ -192,19 +200,19 @@ function messageSegments(node: LogTemplateNode, language: string, rules: SplitRu
   if (node.type === 'concatenated_string') {
     const out: Segment[] = [];
     for (const c of node.namedChildren) {
-      const s = messageSegments(c, language, rules);
+      const s = messageSegments(c, language, rules, depth + 1);
       out.push(GAP, ...(s ?? []));
     }
     return out;
   }
-  if (node.type === 'parenthesized_expression' && node.namedChildren.length === 1) return messageSegments(node.namedChildren[0], language, rules);
+  if (node.type === 'parenthesized_expression' && node.namedChildren.length === 1) return messageSegments(node.namedChildren[0], language, rules, depth + 1);
   if (node.type === 'binary_operator') {
     const op = node.childForFieldName('operator')?.type;
-    if (op === '+') return concatSegments(node, language, rules);
+    if (op === '+') return concatSegments(node, language, rules, depth + 1);
     // `"bad %s" % x`: the left literal with printf placeholders as gaps.
     if (op === '%') {
       const left = node.childForFieldName('left');
-      const s = left ? messageSegments(left, language, { ...rules, printf: 'python' }) : undefined;
+      const s = left ? messageSegments(left, language, { ...rules, printf: 'python' }, depth + 1) : undefined;
       return s ? [...s, GAP] : undefined;
     }
     return undefined;
@@ -214,18 +222,18 @@ function messageSegments(node: LogTemplateNode, language: string, rules: SplitRu
     const fn = node.childForFieldName('function');
     if (fn?.type === 'attribute' && fn.childForFieldName('attribute')?.text === 'format') {
       const obj = fn.childForFieldName('object');
-      const s = obj ? messageSegments(obj, language, { ...rules, braces: true }) : undefined;
+      const s = obj ? messageSegments(obj, language, { ...rules, braces: true }, depth + 1) : undefined;
       return s ? [...s, GAP] : undefined;
     }
   }
   return undefined;
 }
 
-function concatSegments(node: LogTemplateNode, language: string, rules: SplitRules): Segment[] | undefined {
+function concatSegments(node: LogTemplateNode, language: string, rules: SplitRules, depth: number): Segment[] | undefined {
   const left = node.childForFieldName('left');
   const right = node.childForFieldName('right');
-  const l = left ? messageSegments(left, language, rules) : undefined;
-  const r = right ? messageSegments(right, language, rules) : undefined;
+  const l = left ? messageSegments(left, language, rules, depth + 1) : undefined;
+  const r = right ? messageSegments(right, language, rules, depth + 1) : undefined;
   if (!l && !r) return undefined;
   return [...(l ?? [GAP]), GAP, ...(r ?? [GAP])];
 }
@@ -252,10 +260,14 @@ function messageArgument(args: LogTemplateNode, language: string, rulesFor: (arg
   let named = args.namedChildren.filter(c => c.type !== 'comment');
   if (!named.length) return { present: false };
   if (levelFirst && named.length > 1 && LEVEL_NAME_RE.test(named[0].text)) named = named.slice(1);
-  for (let i = 0; i < Math.min(2, named.length); i++) {
-    if (!messageSegments(named[i], language, { printf: false, braces: false })) continue;
-    const argsFollow = named.slice(i + 1).some(a => a.type !== 'keyword_argument' && a.type !== 'dictionary_splat');
-    return { segments: messageSegments(named[i], language, rulesFor(argsFollow)), present: true };
+  try {
+    for (let i = 0; i < Math.min(2, named.length); i++) {
+      if (!messageSegments(named[i], language, { printf: false, braces: false })) continue;
+      const argsFollow = named.slice(i + 1).some(a => a.type !== 'keyword_argument' && a.type !== 'dictionary_splat');
+      return { segments: messageSegments(named[i], language, rulesFor(argsFollow)), present: true };
+    }
+  } catch (error) {
+    if (!(error instanceof MessageTooDeep)) throw error;
   }
   return { present: true };
 }
@@ -287,18 +299,20 @@ export function extractLogTemplates(
   let unmatchable = 0;
   let truncated = false;
   const seen = new Set<number>();
+  let visited = 0;
   const add = (site: LogTemplateNode, kind: LogTemplateRecord['kind'], via: string, msg: { segments?: Segment[]; present: boolean }) => {
     if (!msg.present) return;
     const parts = msg.segments ? partsOf(msg.segments) : [];
     if (!parts.length) { unmatchable++; return; }
     if (records.length >= MAX_TEMPLATES_PER_FILE) { truncated = true; return; }
-    const symbol = enclosing(site.startIndex);
+    const symbol = enclosing(site.startIndex)?.replace(/\s+/g, '');
     records.push({
       parts, line: site.startPosition.row + 1, endLine: site.endPosition.row + 1,
       ...(symbol ? { symbol } : {}), kind, via,
     });
   };
   for (const m of matches) {
+    if (++visited % 256 === 0) checkExtractionBudget();
     const throwNode = m.captures.find(c => c.name === 'throw')?.node;
     if (throwNode) {
       if (seen.has(throwNode.startIndex)) continue;
@@ -307,7 +321,12 @@ export function extractLogTemplates(
       if (!value) continue;
       const rules: SplitRules = { printf: false, braces: false };
       // `throw "text"` / `` throw `text ${x}` ``.
-      const direct = messageSegments(value, language, rules);
+      let direct: Segment[] | undefined;
+      try { direct = messageSegments(value, language, rules); } catch (error) {
+        if (!(error instanceof MessageTooDeep)) throw error;
+        add(throwNode, 'throw', 'throw', { present: true });
+        continue;
+      }
       if (direct && value.type !== 'call') { add(throwNode, 'throw', 'throw', { segments: direct, present: true }); continue; }
       // `throw new E(msg)`, `throw E(msg)`, `raise E(msg)`.
       const isNew = value.type === 'new_expression';
@@ -315,7 +334,9 @@ export function extractLogTemplates(
       const ctor = value.childForFieldName(isNew ? 'constructor' : 'function');
       const args = value.childForFieldName('arguments');
       if (!ctor || !args) continue;
-      const name = ctor.text.length > 60 ? `${ctor.text.slice(0, 59)}…` : ctor.text;
+      // One line: a constructor written across lines (`new errors\n  .PaymentError`) is still one name.
+      const written = ctor.text.replace(/\s+/g, '');
+      const name = written.length > 60 ? `${written.slice(0, 59)}…` : written;
       add(throwNode, 'throw', isNew ? `new ${name}` : name, messageArgument(args, language, () => rules));
       continue;
     }

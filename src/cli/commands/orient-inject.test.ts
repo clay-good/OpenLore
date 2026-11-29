@@ -760,6 +760,12 @@ describe('log origins at prompt submission (change: add-log-anchor-conclusions)'
     expect(estimateTokens(tight)).toBeLessThanOrEqual(MIN_INJECTION_TOKEN_BUDGET);
   });
 
+  it('a sub-agent briefing carries no log origins, though its task holds a matching line', async () => {
+    const { subagentBriefing } = await import('../../core/services/subagent-briefing.js');
+    expect(await buildInjection(dir, PROMPT)).toContain('Log origins');
+    expect(await subagentBriefing(dir, PROMPT, 6000)).not.toContain('Log origins');
+  });
+
   it('off with injection off and for a harness-written prompt', async () => {
     expect(await buildInjection(dir, '<task-notification>payment 84c2 failed after 3 retries</task-notification>')).not.toContain('Log origins');
     await config({ mode: 'off' });

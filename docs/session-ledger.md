@@ -151,8 +151,10 @@ nothing. OpenLore states the line's emitter instead (change: `add-log-anchor-con
 
 **The facts.** `openlore analyze` records each logging call and each `throw` / `raise` with a string
 or template literal in `.openlore/analysis/log-templates.json`: the message's ordered constant parts,
-its file and lines, and the enclosing function. The records ride the per-file facts, so an edited
-file re-extracts only its own templates, with no extra parse. Every part is a verbatim piece of the
+its file and lines, and the enclosing function when the call graph has one for it (a function inside
+an object literal is not named). The records ride the per-file facts, so at `analyze` an edited file
+re-extracts only its own templates, with no extra parse; the file watcher re-extracts a saved file to
+keep the index live. Every part is a verbatim piece of the
 source: an interpolation, an escape, a `str.format` field, a non-literal operand, or a printf
 placeholder where the runtime formats it (Python's `%` operator; Node and Python `logging` only when
 arguments follow the message, and only their own conversions) is a gap between parts. A message with no constant part (`logger.info(buildMessage(ctx))`) is
@@ -165,7 +167,7 @@ be on the recorded lines, or nothing is stated.
 
 | Moment | When | What is added |
 |--------|------|---------------|
-| `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32,768 characters of its output, last 200 lines | per matched line: `file:line`, the enclosing function, the logger or error, and the matched parts |
+| `after-tools` | a shell command exits non-zero (Claude Code `PostToolUseFailure`, or a Codex result with a non-zero exit); the last 32,768 characters of its output, last 200 lines | per matched line, at most three per call: `file:line`, the enclosing function, the logger or error, and the matched parts |
 | `prompt-submitted` | the prompt holds a matching line | the same, as a `Log origins` block after the task block, inside the same token budget |
 | `verify_claim` kind `log-origin` | you ask (subject: the line) | `confirmed` when exactly one template matches and still holds on disk; else `unverifiable`, with the candidates or the counts |
 

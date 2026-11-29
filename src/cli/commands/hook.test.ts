@@ -1378,6 +1378,18 @@ describe('log origins of a failed shell command (change: add-log-anchor-conclusi
     expect((await runHook('after-tools', failure(root))).stdout).toBe('');
   });
 
+  it('one origin is stated once per session across the prompt and after-tools moments', async () => {
+    const root = await indexed({ 'src/pay.ts': PAY });
+    const { buildInjection, markOriginsShown } = await import('./orient-inject.js');
+    const delivery = { sessionId: 'x1', shown: [] as Array<{ identity: string; subject: string }> };
+    expect(await buildInjection(root, `see this:\n${OUTPUT}`, undefined, undefined, delivery)).toContain('src/pay.ts:3');
+    await markOriginsShown(root, 'x1', delivery.shown);
+    expect((await runHook('after-tools', failure(root, 'x1'))).stdout).toBe('');
+    // And the other way round.
+    expect(context((await runHook('after-tools', failure(root, 'x2'))).stdout)?.additionalContext).toContain('src/pay.ts:3');
+    expect(await buildInjection(root, `see this:\n${OUTPUT}`, undefined, undefined, { sessionId: 'x2', shown: [] })).not.toContain('Log origins');
+  });
+
   it('no index: silent', async () => {
     expect((await runHook('after-tools', failure(repo({ 'src/pay.ts': PAY })))).stdout).toBe('');
   });
