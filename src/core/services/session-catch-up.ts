@@ -89,6 +89,7 @@ async function symbolLine(root: string, base: string, committed: Set<string>, di
   const { handleBriefingSince } = await import('./mcp-handlers/briefing-since.js');
   const r = await handleBriefingSince({ directory: root, baseRef: base, maxResults: MAX_BRIEFED }) as {
     error?: string; baseRef?: string; baseRefFallback?: unknown; briefing?: Briefed[]; truncation?: { omitted?: number };
+    tierCounts?: Record<string, number>;
   };
   // The briefing must have diffed against this base, not a fallback it chose.
   if (r.error || r.baseRefFallback || r.baseRef !== base || !Array.isArray(r.briefing)) return undefined;
@@ -96,9 +97,13 @@ async function symbolLine(root: string, base: string, committed: Set<string>, di
   const notable = inRange.filter(c => NOTABLE_TIERS.has(c.tier));
   if (notable.length === 0) return undefined;
   const named = notable.slice(0, MAX_SYMBOLS);
-  const moreNotable = notable.length - named.length;
-  const others = inRange.length - notable.length;
-  const capped = (r.truncation?.omitted ?? 0) > 0;
+  // With no uncommitted edit, every briefed change is in the range, so the briefing's own tier
+  // counts (over every changed symbol, past its list cap) are exact. Otherwise count what was listed.
+  const counts = dirty.size === 0 ? r.tierCounts : undefined;
+  const notableTotal = counts ? [...NOTABLE_TIERS].reduce((n, t) => n + (counts[t] ?? 0), 0) : notable.length;
+  const moreNotable = Math.max(0, notableTotal - named.length);
+  const others = counts ? (counts['ordinary-change'] ?? 0) : inRange.length - notable.length;
+  const capped = !counts && (r.truncation?.omitted ?? 0) > 0;
   const tail = [
     moreNotable > 0 ? `${moreNotable} more in these tiers` : '',
     others > 0 ? `${capped ? 'at least ' : ''}${others} other changed symbol(s)` : '',

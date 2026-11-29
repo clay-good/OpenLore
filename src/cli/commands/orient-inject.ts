@@ -145,24 +145,27 @@ export async function readSlimDigest(directory: string): Promise<{ text: string;
   }
 }
 
-/** The longest the catch-up may run; the prompt-submitted moment as a whole has 3 s. */
-export const CATCH_UP_LIMIT_MS = 2_000;
+/** How long the first prompt waits for the catch-up's worker; the moment as a whole has 3 s. */
+export const CATCH_UP_WAIT_MS = 2_000;
 
 /** The notice that marks the catch-up as given in a session. */
 export const CATCH_UP_NOTICE = 'session-catch-up';
 
 /**
- * The catch-up since the previous session (change: add-session-catch-up-briefing), for the first
- * prompt of session `sessionId`, with the token budget it shares. `undefined` when injection is
- * off, the catch-up was already given in this session, or there is no session id. `abandoned` is
- * set when it ran past {@link CATCH_UP_LIMIT_MS}: its work is still running and the caller exits.
- * Never throws.
+ * The catch-up since the previous session (change: add-session-catch-up-briefing) for a prompt of
+ * session `sessionId`, with the token budget it shares:
+ *   - `undefined` when there is nothing to print or decide now: injection off, no session id, the
+ *     catch-up already given, or its worker still running (a later prompt prints it);
+ *   - `{ lines }` when it is settled for this session: the worker's lines (possibly none), or none
+ *     because there is no previous session or the worker did not come back.
+ * The first prompt starts the worker and waits up to `waitMs` for it, without blocking; a later
+ * prompt only looks for its result. Never throws.
  */
 export async function buildCatchUp(
   directory: string,
   sessionId: string | undefined,
-  limitMs = CATCH_UP_LIMIT_MS,
-): Promise<{ lines: string[]; tokenBudget: number; abandoned?: boolean } | undefined> {
+  waitMs = CATCH_UP_WAIT_MS,
+): Promise<{ lines: string[]; tokenBudget: number } | undefined> {
   if (!sessionId) return undefined;
   try {
     let cfg: ReturnType<typeof resolveInjectionConfig>;
@@ -170,15 +173,28 @@ export async function buildCatchUp(
     if (cfg.mode === 'off') return undefined;
     const { findingIdentity, previousSessionMark, readSession, wasShown } = await import('../../core/services/hook-session.js');
     if (wasShown(readSession(directory, sessionId), findingIdentity('notice', CATCH_UP_NOTICE).identity, 'agent')) return undefined;
-    // Read before this invocation writes the session record.
-    const mark = previousSessionMark(directory, sessionId);
-    if (!mark?.head) return { lines: [], tokenBudget: cfg.tokenBudget };
-    const { renderCatchUp } = await import('../../core/services/session-catch-up.js');
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<undefined>(r => { timer = setTimeout(() => r(undefined), limitMs); timer.unref?.(); });
-    const lines = await Promise.race([renderCatchUp(directory, mark), late]);
-    clearTimeout(timer);
-    return lines === undefined ? { lines: [], tokenBudget: cfg.tokenBudget, abandoned: true } : { lines, tokenBudget: cfg.tokenBudget };
+    const worker = await import('../../core/services/session-catch-up-worker.js');
+    const { start, result } = worker.catchUpPaths(directory, sessionId);
+    const settled = (lines: string[]) => ({ lines, tokenBudget: cfg.tokenBudget });
+    // Only the prompt that starts the worker waits for it; a later prompt only looks for its result.
+    let wait = 0;
+    if (worker.startMarkerAge(start) === undefined) {
+      // Read before this invocation writes the session record.
+      const mark = previousSessionMark(directory, sessionId);
+      if (!mark?.head) return settled([]);
+      // False when another hook of this session claimed it first: then this one only looks.
+      if (worker.startCatchUpWorker(directory, sessionId, mark)) wait = waitMs;
+    }
+    const deadline = Date.now() + wait;
+    for (;;) {
+      const lines = worker.readCatchUpResult(result);
+      if (lines) return settled(lines);
+      const age = worker.startMarkerAge(start);
+      // No marker (nothing could be started), or a worker that never came back: settled, silent.
+      if (age === undefined || age > worker.CATCH_UP_WORKER_STALE_MS) return settled([]);
+      if (Date.now() >= deadline) return undefined;
+      await new Promise(r => setTimeout(r, 50));
+    }
   } catch {
     return undefined;
   }

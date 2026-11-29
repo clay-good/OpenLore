@@ -53,6 +53,7 @@ interface OrientCliOptions {
   inject?: boolean;
   proposalOnly?: boolean;
   backgroundBuild?: boolean;
+  backgroundCatchUp?: boolean;
   backgroundRepair?: boolean;
   /** The install scope that wired this hook (`user` stands down for repo wiring). */
   scope?: string;
@@ -115,7 +116,6 @@ export async function injectOutput(
         `failed=${evaluation.failedCriteria.join(',') || 'none'}\n`,
       );
     }, delivery?.pushed), wantsCatchUp ? buildCatchUp(directory, sessionId) : Promise.resolve(undefined)])));
-    if (catchUp?.abandoned && delivery) delivery.abandoned = true;
     // Outside any git work tree (e.g. $HOME) with no index, say nothing: "run openlore
     // analyze" on every prompt there invites an agent to index the whole directory.
     // With a build in flight, "run openlore analyze" is the wrong remedy: say what is happening.
@@ -192,11 +192,7 @@ export async function injectOutput(
  * What the prompt-submitted moment printed that names code, for the evidence-yield record (change:
  * add-pushed-evidence-yield). Recorded by the caller only once the text is printed.
  */
-export interface PromptDelivery {
-  sessionId?: string; pushed: BriefingPushed[];
-  /** Work this moment stopped waiting for is still running: the process exits once it has printed. */
-  abandoned?: boolean;
-}
+export interface PromptDelivery { sessionId?: string; pushed: BriefingPushed[] }
 
 /** Record the printed briefing lines in the session record. Best-effort; never throws. */
 export async function recordPromptDelivery(root: string, delivery: PromptDelivery): Promise<void> {
@@ -476,6 +472,7 @@ export const orientCommand = new Command('orient')
   .option('--scope <scope>', 'the install scope that wired this hook; `user` stands down where the repository wires the same hook itself')
   .addOption(new Option('--background-build').hideHelp())
   .addOption(new Option('--background-repair').hideHelp())
+  .addOption(new Option('--background-catch-up').hideHelp())
   .addHelpText(
     'after',
     `
@@ -497,6 +494,15 @@ prints a short session-start primer (used by the install SessionStart hook).
     const task = (opts.task ?? taskArg)?.trim();
 
     // The detached supervisor a one-shot orient hands the build to (hidden).
+    // The detached worker the prompt hook hands the session catch-up to (hidden; change:
+    // add-session-catch-up-briefing). Nothing goes to stdout: its result is a file.
+    if (opts.backgroundCatchUp) {
+      const { runCatchUpWorker } = await import('../../core/services/session-catch-up-worker.js');
+      // Bounded: a worker past this has nothing to say (the prompt hook treats its marker as stale).
+      setTimeout(() => process.exit(0), 110_000).unref();
+      await withQuietStdout(() => withLoggerOptions({ quiet: true }, () => runCatchUpWorker(resolve(directory))));
+      return;
+    }
     if (opts.backgroundBuild) {
       await runBackgroundIndexBuild(resolve(directory), { repair: opts.backgroundRepair });
       return;
@@ -538,7 +544,7 @@ prints a short session-start primer (used by the install SessionStart hook).
       // Hook health (change: hook-reliability, task 6.1): whole-process time, after the output.
       await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, ...(run.reason ? { reason: run.reason } : {}) });
       // Past the limit: stop the work still running.
-      if (out === TIMED_OUT || delivery.abandoned) process.exit(0);
+      if (out === TIMED_OUT) process.exit(0);
       return;
     }
 

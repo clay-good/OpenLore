@@ -26,7 +26,7 @@ export function deliveredDir(root: string): string {
 }
 
 /** File names `deliveredPath` produces, and the atomic writer's temp files for them. */
-const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim|\.last-session\.json\.tmp-\d+-\d+)$/;
+const RECORD_NAME = /^(?:[0-9a-f]{24}\.json|\.[0-9a-f]{24}\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.lock|\.[0-9a-f]{24}\.[0-9a-f]{16}\.claim|\.last-session\.json\.tmp-\d+-\d+|\.[0-9a-f]{24}\.catch-up\.(?:json|start)|\.\.[0-9a-f]{24}\.catch-up\.json\.tmp-\d+-\d+)$/;
 
 /**
  * Where the newest session last wrote its record (change: add-session-catch-up-briefing): kept

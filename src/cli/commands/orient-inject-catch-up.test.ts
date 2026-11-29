@@ -2,7 +2,8 @@
  * The catch-up since the previous session at the prompt-submitted moment (change:
  * add-session-catch-up-briefing): on the first prompt of a session only, after the slim digest,
  * inside the injection budget (the task block is kept), and never without a session id or with
- * injection off. Real filesystem and git; only stdin and the ranked briefing are supplied.
+ * injection off. Real filesystem and git; stdin and the ranked briefing are supplied, and the
+ * detached worker runs in this process (the start marker and the result file are real).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -12,11 +13,34 @@ import { join } from 'node:path';
 
 const stdin = vi.hoisted(() => ({ raw: '' }));
 const briefing = vi.hoisted(() => vi.fn());
+/** How the stubbed worker behaves: run at once, or start and never write a result. */
+const worker = vi.hoisted(() => ({ mode: 'run' as 'run' | 'hang', starts: 0 }));
 vi.mock('../../utils/stdin.js', () => ({ readStdin: async () => stdin.raw }));
 vi.mock('../../core/services/mcp-handlers/briefing-since.js', () => ({ handleBriefingSince: briefing }));
+vi.mock('../../core/services/session-catch-up-worker.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../core/services/session-catch-up-worker.js')>();
+  return {
+    ...actual,
+    // The real claim (an exclusive start marker), then the worker's real job in this process.
+    startCatchUpWorker: (root: string, sessionId: string, mark: { head?: string; ledgerBytes?: number }) => {
+      const claimed = actual.startCatchUpWorker(root, sessionId, mark as never, '/nonexistent/openlore-cli.js');
+      if (!claimed) return false;
+      worker.starts++;
+      if (worker.mode === 'run') {
+        void actual.runCatchUpWorker(root, {
+          [actual.CATCH_UP_ENV.base]: mark.head, [actual.CATCH_UP_ENV.ledger]: String(mark.ledgerBytes ?? ''),
+          [actual.CATCH_UP_ENV.out]: actual.catchUpPaths(root, sessionId).result,
+        });
+      }
+      return true;
+    },
+  };
+});
 
-import { injectOutput, type PromptDelivery } from './orient.js';
+import { injectOutput } from './orient.js';
 import { buildCatchUp } from './orient-inject.js';
+import { catchUpPaths, CATCH_UP_WORKER_STALE_MS } from '../../core/services/session-catch-up-worker.js';
+import { utimesSync } from 'node:fs';
 import { SILENCE_CONTRACT_LINE } from './orient-inject-render.js';
 import { renderSlimDigest } from '../../core/analyzer/codebase-digest.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
@@ -67,6 +91,8 @@ beforeEach(() => {
   writeFileSync(join(analysis(), 'llm-context.json'), '{}');
   writeFileSync(join(analysis(), 'CODEBASE.slim.md'), slim());
   briefing.mockReset();
+  worker.mode = 'run';
+  worker.starts = 0;
 });
 afterEach(() => { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
@@ -128,27 +154,46 @@ describe('session catch-up at the prompt-submitted moment', () => {
     expect(briefing).not.toHaveBeenCalled();
   });
 
-  it('a catch-up past its time limit is abandoned silently, and the caller is told to exit', async () => {
+  it('a worker not done in time: the first prompt keeps its output, a later prompt prints the catch-up once', async () => {
+    const catchUp = await s1ThenHubChange();
+    worker.mode = 'hang';
+    say('s2');
+    const t0 = Date.now();
+    expect(await injectOutput(root, undefined)).toBe(`${slim().replace(/\n$/, '')}\n\n${SILENCE_CONTRACT_LINE}`);
+    // It waited for the worker, within the moment's limit.
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1_900);
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    // A later prompt only looks: still running, so nothing, and at once.
+    say('s2');
+    const t1 = Date.now();
+    expect(await injectOutput(root, undefined)).toBe('');
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    // The worker writes its result; the next prompt prints it, and only that one.
+    writeFileSync(catchUpPaths(root, 's2').result, JSON.stringify({ lines: catchUp.split('\n') }));
+    say('s2');
+    expect(await injectOutput(root, undefined)).toBe(catchUp);
+    say('s2');
+    expect(await injectOutput(root, undefined)).toBe('');
+    expect(worker.starts).toBe(1);
+  });
+
+  it('a worker that never came back settles the catch-up silently', async () => {
     await s1ThenHubChange();
-    briefing.mockImplementation(() => new Promise(() => undefined));
-    const late = await buildCatchUp(root, 's2', 50);
-    expect(late).toMatchObject({ lines: [], abandoned: true });
-    // Through the moment: the output is the task block alone, and the delivery is marked.
-    vi.useFakeTimers({ toFake: ['setTimeout'] });
-    try {
-      say('s2');
-      const delivery: PromptDelivery = { pushed: [] };
-      let settled = false;
-      const out = injectOutput(root, undefined, undefined, false, undefined, delivery).finally(() => { settled = true; });
-      // Real git and file I/O run between timers: advance until the moment returns.
-      while (!settled) {
-        await vi.advanceTimersByTimeAsync(250);
-        await new Promise(r => setImmediate(r));
-      }
-      expect(await out).toBe(`${slim().replace(/\n$/, '')}\n\n${SILENCE_CONTRACT_LINE}`);
-      expect(delivery.abandoned).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    worker.mode = 'hang';
+    expect(await buildCatchUp(root, 's2', 50)).toBeUndefined();
+    const old = (Date.now() - CATCH_UP_WORKER_STALE_MS - 1_000) / 1000;
+    utimesSync(catchUpPaths(root, 's2').start, old, old);
+    expect(await buildCatchUp(root, 's2', 50)).toMatchObject({ lines: [] });
+    expect(worker.starts).toBe(1);
+  });
+
+  it('a result file that is not the worker\'s shape is not printed', async () => {
+    await s1ThenHubChange();
+    worker.mode = 'hang';
+    await buildCatchUp(root, 's2', 10);
+    writeFileSync(catchUpPaths(root, 's2').result, JSON.stringify({ lines: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }));
+    expect(await buildCatchUp(root, 's2', 10)).toBeUndefined();
+    writeFileSync(catchUpPaths(root, 's2').result, JSON.stringify({ lines: [7] }));
+    expect(await buildCatchUp(root, 's2', 10)).toBeUndefined();
   });
 });

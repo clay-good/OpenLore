@@ -94,6 +94,18 @@ describe('renderCatchUp', () => {
     expect(line).toBe('- Changed: surprising-change a (src/hub.ts); surprising-change b (src/hub.ts); surprising-change c (src/hub.ts); 1 more in these tiers.');
   });
 
+  it('past the briefing list cap, counts every changed symbol from its tier counts when the tree is clean', async () => {
+    commitFile('src/hub.ts', 'x');
+    commitFile('src/leaf.ts', 'y');
+    const tierCounts = { 'surprising-change': 0, 'hub-change': 4, 'chokepoint-change': 1, 'ordinary-change': 900 };
+    briefed(base, [{ name: 'hub', file: 'src/hub.ts', tier: 'hub-change' }, { name: 'leaf', file: 'src/leaf.ts', tier: 'ordinary-change' }], { tierCounts, truncation: { omitted: 750 } });
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/hub.ts); 4 more in these tiers, 900 other changed symbol(s).');
+    // An uncommitted edit anywhere: the counts may include it, so only what was listed is counted.
+    writeFileSync(join(root, 'notes.md'), 'x');
+    git('add', 'notes.md');
+    expect((await renderCatchUp(root, mark(base)))[1]).toBe('- Changed: hub-change hub (src/hub.ts); at least 1 other changed symbol(s).');
+  });
+
   it('leaves out a symbol whose file the commits did not change, or the working tree changed since', async () => {
     commitFile('src/hub.ts', 'x');
     // Uncommitted: the briefing sees it, the commit range does not.
