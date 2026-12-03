@@ -6,7 +6,7 @@
  * an independent hash of the cited span. Plain .test.ts so CI runs it.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 
 vi.mock('./utils.js', () => ({
   validateDirectory: vi.fn(async (d: string) => d),
@@ -16,6 +16,7 @@ vi.mock('./utils.js', () => ({
 }));
 
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleVerifyClaim } from './claim-verification.js';
@@ -53,6 +54,16 @@ const LIVE_EDGES = [
   edge('src/main.ts::main', 'src/app.ts::handler'),
   edge('src/app.ts::handler', 'src/app.ts::helper'),
 ];
+
+/**
+ * An empty git repository: the second source for absence claims (change:
+ * fix-unproven-absence-verdicts) searches it and finds no other use of any name, so an absence
+ * verdict can stand. A directory that is not a repository makes that search incomplete.
+ */
+let CLEAN = '';
+const gitInit = (dir: string) => execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+beforeAll(async () => { CLEAN = await mkdtemp(join(tmpdir(), 'openlore-claim-clean-')); gitInit(CLEAN); });
+afterAll(async () => { await rm(CLEAN, { recursive: true, force: true }); });
 
 beforeEach(() => {
   __resetStalenessMemo();
@@ -96,7 +107,7 @@ describe('verify_claim — unresolved / ambiguous symbols are unverifiable', () 
     const b = node({ id: 'src/b.ts::B.run', name: 'run', className: 'B' });
     useGraph([a, b, MAIN], []);
     for (const subject of ['run::src/a.ts', 'A.run::src/a.ts', 'src/a.ts::A.run', 'A.run']) {
-      const r = await handleVerifyClaim({ directory: '/p', kind: 'dead', subject }) as { verdict: string; reason: string };
+      const r = await handleVerifyClaim({ directory: CLEAN, kind: 'dead', subject }) as { verdict: string; reason: string };
       expect(r.verdict, subject).toBe('confirmed');
     }
   });
@@ -184,7 +195,7 @@ describe('verify_claim — impacts', () => {
 
 describe('verify_claim — dead', () => {
   it('confirms a truly unreachable symbol', async () => {
-    const r = await handleVerifyClaim({ directory: '/p', kind: 'dead', subject: 'orphan' }) as { verdict: string; reason: string };
+    const r = await handleVerifyClaim({ directory: CLEAN, kind: 'dead', subject: 'orphan' }) as { verdict: string; reason: string };
     expect(r.verdict).toBe('confirmed');
     expect(r.reason).toMatch(/unreachable from every liveness root/);
   });
@@ -226,7 +237,7 @@ describe('verify_claim — dead', () => {
 
 describe('verify_claim — safe-to-change', () => {
   it('confirms a symbol with no internal callers is safe to change', async () => {
-    const r = await handleVerifyClaim({ directory: '/p', kind: 'safe-to-change', subject: 'orphan' }) as { verdict: string; reason: string };
+    const r = await handleVerifyClaim({ directory: CLEAN, kind: 'safe-to-change', subject: 'orphan' }) as { verdict: string; reason: string };
     expect(r.verdict).toBe('confirmed');
     expect(r.reason).toMatch(/No internal caller depends/);
   });
@@ -518,6 +529,7 @@ describe('verify_claim — a negative verdict is capped at a dynamic boundary', 
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'openlore-claim-dyn-'));
+    gitInit(root);
     __resetStalenessMemo();
   });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
@@ -659,5 +671,181 @@ describe('verify_claim — tested', () => {
       expect(reason, s).not.toMatch(/\b(?:is|are|was|fully|well)\s+tested\b/i);
     }
     expect((await claim('price')).reason).toContain('not that its behavior is correct');
+  });
+});
+
+describe('verify_claim — absence needs a second source (change: fix-unproven-absence-verdicts)', () => {
+  let repo: string;
+  const put = async (rel: string, text: string) => {
+    await mkdir(join(repo, rel, '..'), { recursive: true });
+    await writeFile(join(repo, rel), text);
+  };
+  beforeEach(async () => { repo = await mkdtemp(join(tmpdir(), 'openlore-claim-absence-')); gitInit(repo); });
+  afterEach(async () => { await rm(repo, { recursive: true, force: true }); });
+
+  type Answer = { verdict: string; reason: string; receipt?: unknown; confidenceBoundary: { complete: boolean; knownUnknowable?: Array<{ kind: string; count: number }> } };
+  const ask = async (kind: 'dead' | 'safe-to-change', subject: string) =>
+    await handleVerifyClaim({ directory: repo, kind, subject }) as Answer;
+
+  it('is unverifiable for a helper called from a module-level array the graph has no edge for', async () => {
+    const decl = 'const presence = (s) => s;';
+    const text = `${decl}\nexport const RULES = [\n${Array.from({ length: 40 }, (_, i) => `  presence({ id: ${i} }),`).join('\n')}\n];\n`;
+    await put('src/rules.ts', text);
+    useGraph([MAIN, node({ id: 'src/rules.ts::presence', startIndex: 0, endIndex: decl.length })], []);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'presence');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toMatch(/appears 40 time\(s\).*src\/rules\.ts:3/);
+      expect(r.confidenceBoundary.complete, kind).toBe(false);
+      expect(r.confidenceBoundary.knownUnknowable, kind).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'unexplained-uses', count: 40 })]));
+      expect(r.receipt, kind).toBeUndefined();
+    }
+  });
+
+  it('is unverifiable for a function whose only caller is a function the graph has no node for', async () => {
+    const decl = 'def public_target(x):\n    return x + 1';
+    await put('lib.py', `${decl}\n\ndef _private_caller(x):\n    return public_target(x)\n`);
+    useGraph([MAIN, node({ id: 'lib.py::public_target', language: 'Python', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('safe-to-change', 'public_target');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('lib.py:5');
+  });
+
+  it('is unverifiable for a destructured dynamic import', async () => {
+    const decl = 'export function factCacheDisabledByEnv() { return false; }';
+    await put('src/cache.ts', `${decl}\n`);
+    await put('src/use.ts', "const { factCacheDisabledByEnv } = await import('./cache.js');\nexport const off = factCacheDisabledByEnv();\n");
+    useGraph([MAIN, node({ id: 'src/cache.ts::factCacheDisabledByEnv', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('dead', 'factCacheDisabledByEnv');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.confidenceBoundary.knownUnknowable).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'unexplained-uses', count: 2 })]));
+  });
+
+  it('is unverifiable for an interface member and for a re-export', async () => {
+    const decl = 'chunkContent(text: string) { return [text]; }';
+    await put('src/pipe.ts', `export class Pipe {\n  ${decl}\n}\n`);
+    await put('src/types.ts', 'export interface Ctx {\n  chunkContent(text: string): string[];\n}\n');
+    const at = 'export class Pipe {\n  '.length;
+    useGraph([MAIN, node({ id: 'src/pipe.ts::Pipe.chunkContent', name: 'chunkContent', className: 'Pipe', startIndex: at, endIndex: at + decl.length })], []);
+    const member = await ask('safe-to-change', 'chunkContent');
+    expect(member.verdict).toBe('unverifiable');
+    expect(member.reason).toContain('src/types.ts:2');
+
+    const fdecl = 'export function ingestFile() {}';
+    await put('src/ingest.ts', `${fdecl}\n`);
+    await put('src/index.ts', "export { ingestFile } from './ingest.js';\n");
+    useGraph([MAIN, node({ id: 'src/ingest.ts::ingestFile', startIndex: 0, endIndex: fdecl.length })], []);
+    const r = await ask('safe-to-change', 'ingestFile');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/index.ts:1');
+  });
+
+  it('subtracts call sites the graph already explains, so a dead chain is still confirmed', async () => {
+    // a calls b; nothing reaches a; neither name appears anywhere else. Both are dead.
+    const text = 'export function chainA() {\n  return chainB();\n}\nexport function chainB() {\n  return 1;\n}\n';
+    await put('src/chain.ts', text);
+    const aEnd = text.indexOf('}') + 1;
+    const bStart = text.indexOf('export function chainB');
+    useGraph([
+      MAIN,
+      node({ id: 'src/chain.ts::chainA', startIndex: 0, endIndex: aEnd }),
+      node({ id: 'src/chain.ts::chainB', startIndex: bStart, endIndex: text.length }),
+    ], [edge('src/chain.ts::chainA', 'src/chain.ts::chainB', { line: 2 })]);
+    const r = await ask('dead', 'chainB');
+    expect(r.verdict).toBe('confirmed');
+  });
+
+  it('is unverifiable when a caller in the dead chain has a use the graph does not explain', async () => {
+    // inner is reached only by outer, and the graph reaches neither: both read as dead. But outer is
+    // called from a module-level array, so outer may be live, and then so is inner.
+    const text = 'export function outer() {\n  return inner();\n}\nexport function inner() {\n  return 1;\n}\nexport const TABLE = [outer];\n';
+    await put('src/chain.ts', text);
+    const outerEnd = text.indexOf('}') + 1;
+    const innerStart = text.indexOf('export function inner');
+    const innerEnd = text.indexOf('}', innerStart) + 1;
+    useGraph([
+      MAIN,
+      node({ id: 'src/chain.ts::outer', startIndex: 0, endIndex: outerEnd }),
+      node({ id: 'src/chain.ts::inner', startIndex: innerStart, endIndex: innerEnd }),
+    ], [edge('src/chain.ts::outer', 'src/chain.ts::inner', { line: 2 })]);
+    const r = await ask('dead', 'inner');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/its caller outer .* may be live/);
+    expect(r.reason).toContain('src/chain.ts:7');
+  });
+
+  it('confirms a function named only in its declaration, its own body and comments', async () => {
+    const decl = 'export function lonely(n: number): number {\n  return n > 0 ? lonely(n - 1) : 0;\n}';
+    await put('src/lonely.ts', `/** {@link lonely} */\n${decl}\n// lonely is unused\n`);
+    const at = '/** {@link lonely} */\n'.length;
+    useGraph([MAIN, node({ id: 'src/lonely.ts::lonely', startIndex: at, endIndex: at + decl.length })], []);
+    expect((await ask('dead', 'lonely')).verdict).toBe('confirmed');
+    expect((await ask('safe-to-change', 'lonely')).verdict).toBe('confirmed');
+  });
+
+  it('is unverifiable when the repository cannot be searched', async () => {
+    const r = await handleVerifyClaim({ directory: '/nonexistent-openlore-dir', kind: 'dead', subject: 'orphan' }) as Answer;
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/could not be ruled out/);
+  });
+
+  it('never confirms a Python method the language calls implicitly', async () => {
+    useGraph([MAIN, node({ id: 'm.py::Money.__eq__', name: '__eq__', className: 'Money', language: 'Python' })], []);
+    const r = await ask('dead', '__eq__');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.confidenceBoundary.knownUnknowable).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call' })]));
+  });
+
+  it('never confirms a declared-operation handler safe to change, and names the operation', async () => {
+    const handler = node({ id: 'src/server.ts::createOrder' });
+    const operation = node({ id: 'openapi.yaml::POST /v1/orders', name: 'POST /v1/orders', language: 'OpenAPI' });
+    useGraph([MAIN, handler, operation], [edge('src/server.ts::createOrder', 'openapi.yaml::POST /v1/orders', { kind: 'implements_endpoint' as never })]);
+    const r = await ask('safe-to-change', 'createOrder');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('POST /v1/orders');
+    expect(r.confidenceBoundary.knownUnknowable).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'entry-point' })]));
+  });
+
+  it('never confirms an entry point safe to change', async () => {
+    useGraph([MAIN], []);
+    const r = await ask('safe-to-change', 'main');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/entry point/);
+  });
+
+  it('is unverifiable when the only caller is an untracked file, or sits in a file with a NUL byte', async () => {
+    const decl = 'export function laterUsed() { return 1; }';
+    await put('src/later.ts', `${decl}\n`);
+    useGraph([MAIN, node({ id: 'src/later.ts::laterUsed', startIndex: 0, endIndex: decl.length })], []);
+    await put('src/added-after-build.ts', 'laterUsed();\n'); // never committed, never indexed
+    let r = await ask('dead', 'laterUsed');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/added-after-build.ts:1');
+
+    await rm(join(repo, 'src/added-after-build.ts'));
+    await writeFile(join(repo, 'src/blob.ts'), Buffer.concat([Buffer.from('const s = "\0";\n'), Buffer.from('laterUsed();\n')]));
+    r = await ask('dead', 'laterUsed');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/blob.ts:2');
+  });
+
+  it('never confirms a function in a file that configuration invokes safe to change', async () => {
+    await put('package.json', JSON.stringify({ name: 'x', bin: 'bin/cli.js' }));
+    const decl = 'function run() { return 1; }';
+    await put('bin/cli.js', `${decl}\n`);
+    useGraph([MAIN, node({ id: 'bin/cli.js::run', language: 'JavaScript', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('safe-to-change', 'run::bin/cli.js');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/invoked by configuration \(package\.json, bin\)/);
+  });
+
+  it('never confirms a Python dunder method safe to change either', async () => {
+    useGraph([MAIN, node({ id: 'm.py::Money.__eq__', name: '__eq__', className: 'Money', language: 'Python' })], []);
+    expect((await ask('safe-to-change', '__eq__')).verdict).toBe('unverifiable');
+  });
+
+  it('leaves a refuted verdict alone', async () => {
+    const r = await ask('dead', 'helper');
+    expect(r.verdict).toBe('refuted');
   });
 });

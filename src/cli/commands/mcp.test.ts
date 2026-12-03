@@ -15,6 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 
 // vi.mock is hoisted — must appear before any imports that transitively
 // load these modules.
@@ -659,6 +660,8 @@ describe('handleAnalyzeImpact', () => {
   beforeEach(async () => {
     testDir = join(tmpdir(), `openlore-impact-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     await mkdir(testDir, { recursive: true });
+    // A repository, so a caller-less symbol's name can be searched (fix-unproven-absence-verdicts).
+    execFileSync('git', ['init', '-q'], { cwd: testDir, stdio: 'ignore' });
   });
   afterEach(async () => { await removeFixture(testDir); });
 

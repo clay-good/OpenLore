@@ -453,6 +453,32 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
 }
 
 /**
+ * Why `node` is a liveness root whose callers are outside the code graph, or null (change:
+ * fix-unproven-absence-verdicts). The same roots {@link deadCodeIds} seeds from, except tests and
+ * imported names, which are callers inside the repository rather than callers outside it. Such a
+ * symbol is never confirmed safe to change: whoever calls the route, operation, entry point or
+ * configured file is not in the graph.
+ */
+export async function entryPointReason(absDir: string, cg: SerializedCallGraph, node: FunctionNode): Promise<string | null> {
+  for (const e of cg.edges) {
+    if (e.kind === 'implements_endpoint' && e.callerId === node.id && e.calleeId) {
+      const operation = cg.nodes.find(n => n.id === e.calleeId)?.name ?? e.calleeId;
+      return `it serves the declared operation ${operation}, whose callers are outside the code graph`;
+    }
+  }
+  if (externallyInvokedHandlerIds(cg).has(node.id)) {
+    return 'it is invoked from outside the code (a route, a matched HTTP endpoint or a deployed handler)';
+  }
+  const routes = await loadRouteInventoryRoots(absDir, [node]);
+  if (routes.rootIds.has(node.id)) return 'it is a framework route handler that the route inventory names';
+  if (node.name === 'main' || node.name === 'Main' || node.name === 'default') return `it is an entry point (\`${node.name}\`)`;
+  const wiring = await loadExternalWiring(absDir);
+  const receipts = wiring.byFile.get(wiringKey(node.filePath));
+  if (receipts?.length) return `its file is invoked by configuration (${receipts[0].config}, ${receipts[0].key})`;
+  return null;
+}
+
+/**
  * The candidate dead-code id set: code nodes (excluding tests) not reachable from
  * any liveness root (tests, by-name imports, HTTP handlers, main-like, config-wired files). Shares the
  * documented roots definition with {@link handleFindDeadCode} so `find_dead_code`

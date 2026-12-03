@@ -12,6 +12,7 @@ vi.mock('./utils.js', async (orig) => ({
 }));
 
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleVerifyClaim } from './claim-verification.js';
@@ -23,7 +24,9 @@ import { buildFfiReport } from '../../analyzer/ffi-bindings.js';
 import { ffiCrossingForSet, loadFfiIndex } from './ffi-disclosure.js';
 
 let root: string;
-beforeEach(async () => { __resetStalenessMemo(); root = await mkdtemp(join(tmpdir(), 'ol-ffi-readers-')); });
+// A git repository with no source on disk: the graph is the only evidence, so the second source for
+// absence claims (fix-unproven-absence-verdicts) finds no other use and leaves the verdict to the graph.
+beforeEach(async () => { __resetStalenessMemo(); root = await mkdtemp(join(tmpdir(), 'ol-ffi-readers-')); execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' }); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 /** Build `files`, serve the graph, and (unless `noSidecar`) write `ffi-bindings.json`. */

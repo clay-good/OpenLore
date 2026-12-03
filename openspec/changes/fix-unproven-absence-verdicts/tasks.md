@@ -1,5 +1,14 @@
 # Tasks — never turn "no caller found" into "no caller exists"
 
+## 0. Slice 1 (built): `verify_claim` and `analyze_impact`
+
+- [x] 0.1 Search the working tree at query time for each name (`src/core/services/unexplained-uses.ts`), with the rules in `design.md`: tracked (with submodules) and untracked files, decoded as UTF-8 so the index's string offsets line up, a NUL byte searched like any byte, reads confined to the repository. Limits: 2 seconds (including the file list), 200,000 files, 1 GiB; past one, the search is incomplete. A stored index (2.1) is not needed yet: on three repositories of 1,600 to 3,000 files, one name took 45 to 85 ms and 50 names 0.6 to 1.3 s.
+- [x] 0.2 `verify_claim` `dead` and `safe-to-change`: a `confirmed` verdict becomes `unverifiable` when the name, or for `dead` the name of any symbol that reaches it, has a use the graph does not explain, or the search is incomplete. Python dunder methods (`implicit-call`) and liveness roots for `safe-to-change` (`entry-point`, the same roots `deadCodeIds` uses) are never confirmed.
+- [x] 0.3 `analyze_impact`: a seed with no caller of its own gets the same search; with uses or an incomplete search, `complete` is `false`, `riskLevel` is `unassessed` (ranked with `high` in `blast_radius`), and the strategy names the uses instead of "refactor freely". The crossing carries the disclosure, so `DISCLOSURE_CHANNELS` needs no new entry (3.2).
+- [x] 0.4 Re-ran the 300 sampled functions with real callers: 0 are now `confirmed` `safe-to-change` (was 33) or `dead` with a real use, and 0 `analyze_impact` answers say complete or low risk for them (was 30 and 27).
+
+Later slices: `find_dead_code`, the leaf and low-risk lists, `tested`, `endpoint-consumed`, contract wording, library-class overrides, a standalone script's helpers, the stored index, and tasks 4.1 to 4.3.
+
 ## 1. Reproduce first
 
 - [ ] 1.1 Add one test per scenario in this delta, each through the tool an agent calls (`verify_claim`, `analyze_impact`, `find_dead_code`, the contract finding). Tests: `claim-verification.test.ts`, `graph.test.ts`, `reachability.test.ts`, `service-contract.test.ts`. Done when every scenario that describes a wrong answer today fails on 3.9.0, and the dead-chain and truly-unused scenarios pass on 3.9.0 and after.

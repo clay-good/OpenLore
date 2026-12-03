@@ -73,7 +73,24 @@ export type KnownUnknowableKind =
    * symbol is declared as one (called from another language, possibly outside the repository), or
    * a foreign name computed at run time (`dlsym`, `ctypes` `getattr`) may reach it with no edge.
    */
-  | 'ffi-boundary';
+  | 'ffi-boundary'
+  /**
+   * The symbol's name appears in source that the call graph does not explain, or the search for
+   * such uses could not finish (change: fix-unproven-absence-verdicts). Either way an answer that
+   * rests on "no caller" is not established.
+   */
+  | 'unexplained-uses'
+  /**
+   * The language calls the symbol without naming it (a Python dunder method), so the absence of
+   * a call in source proves nothing (change: fix-unproven-absence-verdicts).
+   */
+  | 'implicit-call'
+  /**
+   * The symbol is a liveness root: invoked from outside the code (a route, a declared operation, a
+   * deployed handler), an entry point, or in a file configuration invokes. Its callers are outside
+   * the graph, so it is never confirmed safe to change (change: fix-unproven-absence-verdicts).
+   */
+  | 'entry-point';
 
 /**
  * One dynamic-dispatch construct the resolver could not follow, as disclosed on a conclusion
