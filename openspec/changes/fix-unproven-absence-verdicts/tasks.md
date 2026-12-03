@@ -12,6 +12,7 @@
 - [x] 0.5 `find_dead_code`: a `high` candidate whose name, or the name of a symbol that reaches it, has a use the graph does not explain is `low` and names the use. When the search is incomplete, no candidate is `high` (it is `medium`, with the reason). Either case adds an `unexplained-uses` crossing, so `complete` is `false`. One search covers every candidate.
 - [x] 0.6 The leaf list no longer calls such a callerless leaf "unreachable" or "safe to delete", and the low-risk list no longer calls such a symbol "safe to rename"; each names the use, or says the search could not run.
 - [x] 0.7 `verify_claim` uses the same helper (`unexplainedChainUses`), so the two answers cannot disagree.
+- [x] 0.8 The search now looks for the target names with one pattern and checks identifier boundaries, instead of splitting every file into identifiers: same matches, about 10 times faster (one name on OpenLore: 1.7 s → 0.2 s). Another symbol's declaration of the same name is not a use. On OpenLore, `find_dead_code` takes 349 ms (median of 5; was 224 ms) and rates 6 candidates high (was 9): the 3 removed are `resolve`, `build` and a `constructor`, names used hundreds of times.
 
 Later slices: `tested`, `endpoint-consumed`, contract wording, library-class overrides, a standalone script's helpers, the stored index, and tasks 4.1 to 4.3.
 
