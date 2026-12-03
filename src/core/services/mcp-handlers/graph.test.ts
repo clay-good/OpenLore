@@ -1718,6 +1718,25 @@ describe('handleAnalyzeImpact — a second source when no caller is found (chang
     expect(r.riskLevel).toBe('low');
   });
 
+  it('checks each seed of a shared name on its own callers', async () => {
+    // Two functions named parse: one has a caller, the other is called only from a module-level table.
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    const bText = 'export function parse(n: number) { return n; }\nexport const TABLE = [parse(1), parse(2)];\n';
+    writeFileSync(join(dir, 'src/b.ts'), bText);
+    writeFileSync(join(dir, 'src/a.ts'), 'export function parse() { return 0; }\nexport function main() { return parse(); }\n');
+    store.insertNodes([
+      makeNode({ id: 'src/a.ts::parse', fanIn: 1 }),
+      makeNode({ id: 'src/a.ts::main', fanOut: 1 }),
+      makeNode({ id: 'src/b.ts::parse', startIndex: 0, endIndex: bText.indexOf('\n') }),
+    ]);
+    store.insertEdges([{ ...makeEdge('src/a.ts::main', 'src/a.ts::parse'), line: 2 }]);
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ edgeStore: store } as never);
+    const r = await handleAnalyzeImpact(dir, 'parse', 2) as { matches?: Array<{ file: string; riskLevel: string }>; confidenceBoundary: Boundary };
+    const b = r.matches?.find(m => m.file === 'src/b.ts');
+    expect(b?.riskLevel).toBe('unassessed');
+    expect(r.confidenceBoundary.complete).toBe(false);
+  });
+
   it('is incomplete when the repository cannot be searched', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'impact-nogit-'));
     const s2 = EdgeStore.open(join(plain, 'call-graph.db'));

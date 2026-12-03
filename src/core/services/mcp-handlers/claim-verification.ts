@@ -927,22 +927,55 @@ export async function absenceCrossing(
     if (reason) return { kind: 'entry-point', count: 1, detail: `${reason}.` };
   }
   const byId = new Map(cg.nodes.map(n => [n.id, n]));
-  const explainedSites: Array<{ file: string; line: number }> = [];
+  const callersOf = new Map<string, Array<{ callerId: string; line?: number }>>();
   for (const e of cg.edges) {
-    if (e.calleeId !== subject.id || e.line == null) continue;
-    const caller = byId.get(e.callerId);
-    if (caller) explainedSites.push({ file: caller.filePath, line: e.line });
+    if (!e.calleeId) continue;
+    const list = callersOf.get(e.calleeId) ?? [];
+    list.push({ callerId: e.callerId, line: e.line });
+    callersOf.set(e.calleeId, list);
   }
-  const scan = await findUnexplainedUses(absDir, [{
-    id: subject.id, name: subject.name, filePath: subject.filePath,
-    startIndex: subject.startIndex, endIndex: subject.endIndex, explainedSites,
-  }]);
+  // `dead` rests on every resolved caller being dead too: the graph reaches none of them. A caller
+  // with a use the graph does not explain may be live, and then so is the subject. So the search
+  // covers the subject and every symbol that reaches it. `safe-to-change` is confirmed only with
+  // no resolved caller at all, so for it the subject is the whole set.
+  const chain: FunctionNode[] = [subject];
+  if (kind === 'dead') {
+    const seen = new Set([subject.id]);
+    for (let i = 0; i < chain.length; i++) {
+      for (const c of callersOf.get(chain[i].id) ?? []) {
+        const caller = byId.get(c.callerId);
+        if (!caller || seen.has(caller.id) || caller.isExternal) continue;
+        seen.add(caller.id);
+        chain.push(caller);
+        if (chain.length > MAX_ABSENCE_CHAIN) {
+          return { kind: 'unexplained-uses', count: 0, detail: `"${subject.name}" is reached by more than ${MAX_ABSENCE_CHAIN} symbols the graph considers dead, too many to check for uses outside the call graph.` };
+        }
+      }
+    }
+  }
+  const targets = chain.map(n => ({
+    id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    explainedSites: (callersOf.get(n.id) ?? [])
+      .filter(c => c.line != null && byId.has(c.callerId))
+      .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
+  }));
+  const scan = await findUnexplainedUses(absDir, targets);
   if (!scan.complete) {
     return { kind: 'unexplained-uses', count: 0, detail: `uses of "${subject.name}" outside the call graph could not be ruled out: ${scan.reason}.` };
   }
-  const found = scan.uses.get(subject.id);
-  return found ? { kind: 'unexplained-uses', count: found.count, detail: describeUnexplainedUses(subject.name, found) } : null;
+  const own = scan.uses.get(subject.id);
+  if (own) return { kind: 'unexplained-uses', count: own.count, detail: describeUnexplainedUses(subject.name, own) };
+  for (const n of chain.slice(1)) {
+    const found = scan.uses.get(n.id);
+    if (found) {
+      return { kind: 'unexplained-uses', count: found.count, detail: `its caller ${n.name} (${n.filePath}) may be live: ${describeUnexplainedUses(n.name, found)}` };
+    }
+  }
+  return null;
 }
+
+/** Most symbols an absence search covers for one `dead` claim (the subject and what reaches it). */
+const MAX_ABSENCE_CHAIN = 1000;
 
 /** A symbol anchor for a resolved node, for the receipt's grounding certificate. */
 function toAnchor(node: FunctionNode): StructuralAnchor {

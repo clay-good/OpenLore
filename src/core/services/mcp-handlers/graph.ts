@@ -1060,7 +1060,9 @@ export async function handleAnalyzeImpact(
   // upstream is an absence, and the graph can miss a call. Uses of the name it does not explain,
   // or a search that could not finish, make the answer incomplete and withdraw any advice that
   // rests on there being no caller.
-  const absence = upstreamNodes.length === 0 ? await unexplainedUsesForSeeds(absDir, ctx.edgeStore, seeds) : null;
+  // Per seed: a name several symbols share can have one seed with callers and another with none.
+  const callerless = seeds.filter(s => ctx.edgeStore!.getCallers(s.id).length === 0);
+  const absence = callerless.length > 0 ? await unexplainedUsesForSeeds(absDir, ctx.edgeStore, callerless) : null;
   const extraCrossings = [
     ...(dynamicCrossing ? [dynamicCrossing] : []),
     ...(ffiCrossing ? [ffiCrossing] : []),

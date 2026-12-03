@@ -453,13 +453,6 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
 }
 
 /**
- * The candidate dead-code id set: code nodes (excluding tests) not reachable from
- * any liveness root (tests, by-name imports, HTTP handlers, main-like, config-wired files). Shares the
- * documented roots definition with {@link handleFindDeadCode} so `find_dead_code`
- * and landmark signals agree on what "dead" means. Candidate ids only — deadness
- * is a signal, never deletion authority (see module header).
- */
-/**
  * Why `node` is a liveness root whose callers are outside the code graph, or null (change:
  * fix-unproven-absence-verdicts). The same roots {@link deadCodeIds} seeds from, except tests and
  * imported names, which are callers inside the repository rather than callers outside it. Such a
@@ -485,6 +478,13 @@ export async function entryPointReason(absDir: string, cg: SerializedCallGraph, 
   return null;
 }
 
+/**
+ * The candidate dead-code id set: code nodes (excluding tests) not reachable from
+ * any liveness root (tests, by-name imports, HTTP handlers, main-like, config-wired files). Shares the
+ * documented roots definition with {@link handleFindDeadCode} so `find_dead_code`
+ * and landmark signals agree on what "dead" means. Candidate ids only — deadness
+ * is a signal, never deletion authority (see module header).
+ */
 export async function deadCodeIds(
   absDir: string,
   cg: SerializedCallGraph,

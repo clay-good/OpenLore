@@ -727,7 +727,9 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     await put('src/types.ts', 'export interface Ctx {\n  chunkContent(text: string): string[];\n}\n');
     const at = 'export class Pipe {\n  '.length;
     useGraph([MAIN, node({ id: 'src/pipe.ts::Pipe.chunkContent', name: 'chunkContent', className: 'Pipe', startIndex: at, endIndex: at + decl.length })], []);
-    expect((await ask('safe-to-change', 'chunkContent')).reason).toContain('src/types.ts:2');
+    const member = await ask('safe-to-change', 'chunkContent');
+    expect(member.verdict).toBe('unverifiable');
+    expect(member.reason).toContain('src/types.ts:2');
 
     const fdecl = 'export function ingestFile() {}';
     await put('src/ingest.ts', `${fdecl}\n`);
@@ -751,6 +753,25 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     ], [edge('src/chain.ts::chainA', 'src/chain.ts::chainB', { line: 2 })]);
     const r = await ask('dead', 'chainB');
     expect(r.verdict).toBe('confirmed');
+  });
+
+  it('is unverifiable when a caller in the dead chain has a use the graph does not explain', async () => {
+    // inner is reached only by outer, and the graph reaches neither: both read as dead. But outer is
+    // called from a module-level array, so outer may be live, and then so is inner.
+    const text = 'export function outer() {\n  return inner();\n}\nexport function inner() {\n  return 1;\n}\nexport const TABLE = [outer];\n';
+    await put('src/chain.ts', text);
+    const outerEnd = text.indexOf('}') + 1;
+    const innerStart = text.indexOf('export function inner');
+    const innerEnd = text.indexOf('}', innerStart) + 1;
+    useGraph([
+      MAIN,
+      node({ id: 'src/chain.ts::outer', startIndex: 0, endIndex: outerEnd }),
+      node({ id: 'src/chain.ts::inner', startIndex: innerStart, endIndex: innerEnd }),
+    ], [edge('src/chain.ts::outer', 'src/chain.ts::inner', { line: 2 })]);
+    const r = await ask('dead', 'inner');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/its caller outer .* may be live/);
+    expect(r.reason).toContain('src/chain.ts:7');
   });
 
   it('confirms a function named only in its declaration, its own body and comments', async () => {
@@ -790,6 +811,37 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     const r = await ask('safe-to-change', 'main');
     expect(r.verdict).toBe('unverifiable');
     expect(r.reason).toMatch(/entry point/);
+  });
+
+  it('is unverifiable when the only caller is an untracked file, or sits in a file with a NUL byte', async () => {
+    const decl = 'export function laterUsed() { return 1; }';
+    await put('src/later.ts', `${decl}\n`);
+    useGraph([MAIN, node({ id: 'src/later.ts::laterUsed', startIndex: 0, endIndex: decl.length })], []);
+    await put('src/added-after-build.ts', 'laterUsed();\n'); // never committed, never indexed
+    let r = await ask('dead', 'laterUsed');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/added-after-build.ts:1');
+
+    await rm(join(repo, 'src/added-after-build.ts'));
+    await writeFile(join(repo, 'src/blob.ts'), Buffer.concat([Buffer.from('const s = "\0";\n'), Buffer.from('laterUsed();\n')]));
+    r = await ask('dead', 'laterUsed');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/blob.ts:2');
+  });
+
+  it('never confirms a function in a file that configuration invokes safe to change', async () => {
+    await put('package.json', JSON.stringify({ name: 'x', bin: 'bin/cli.js' }));
+    const decl = 'function run() { return 1; }';
+    await put('bin/cli.js', `${decl}\n`);
+    useGraph([MAIN, node({ id: 'bin/cli.js::run', language: 'JavaScript', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('safe-to-change', 'run::bin/cli.js');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toMatch(/invoked by configuration \(package\.json, bin\)/);
+  });
+
+  it('never confirms a Python dunder method safe to change either', async () => {
+    useGraph([MAIN, node({ id: 'm.py::Money.__eq__', name: '__eq__', className: 'Money', language: 'Python' })], []);
+    expect((await ask('safe-to-change', '__eq__')).verdict).toBe('unverifiable');
   });
 
   it('leaves a refuted verdict alone', async () => {

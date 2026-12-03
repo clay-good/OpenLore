@@ -10,18 +10,24 @@
  * The search does not use the graph, so a new extractor gap gives "unverifiable", never a false
  * "confirmed". It is deliberately conservative:
  *
- * - Removed: the declaration and the symbol's own body (by byte span), full-line comments, plain
- *   unrenamed imports (the calls that follow them still count), and one occurrence per resolved
- *   call site the caller passes in.
+ * - Removed: the declaration and the symbol's own body (by span), comments that are certainly
+ *   comments (a `//` or `#` line, a `/* … *\/` block opened on its own line, the lines of an open
+ *   block that start with `*`), plain unrenamed imports outside a package's `__init__.py` (the calls
+ *   that follow them still count), a path segment inside a quoted module path, and one occurrence
+ *   per resolved call site the caller passes in.
  * - Counted: everything else, including strings, re-exports, renamed and dynamic imports, object
- *   keys, interface members, and a file that declares another symbol with the same name.
+ *   keys, interface members, and a file that declares another symbol with the same name. A default
+ *   export can be imported under any name, so it always counts as used.
  *
- * Files come from git (tracked, and untracked but not ignored), so a tracked file the index skipped
- * is still searched. Files are read as bytes, so a NUL byte cannot hide a match, and byte offsets
- * match the index's `startIndex`/`endIndex`. Without git, or past a limit, the search is incomplete.
+ * Files come from git (tracked, including submodules, and untracked but not ignored), so a tracked
+ * file the index skipped is still searched. Each file is decoded as UTF-8, the same text the parser
+ * reads, so the index's `startIndex`/`endIndex` (string offsets) line up; a NUL byte decodes like
+ * any other character and cannot hide a match. Without git, or past a limit, the search is
+ * incomplete.
  */
-import { lstat, readFile } from 'node:fs/promises';
-import { extname, basename, join } from 'node:path';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { extname, basename, join, relative, isAbsolute } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 
@@ -32,7 +38,7 @@ export interface UseTarget {
   name: string;
   /** Repository-relative path of the declaration. */
   filePath: string;
-  /** Byte span of the declaration and its body in `filePath`. */
+  /** Span of the declaration and its body in `filePath`, as string offsets (the index's node span). */
   startIndex: number;
   endIndex: number;
   /** Resolved call sites into this symbol: each removes one occurrence on that file and line. */
@@ -61,7 +67,7 @@ export interface UseScan {
 export interface UseScanOptions {
   /** Most files to read; more makes the search incomplete. Default 200,000. */
   maxFiles?: number;
-  /** Time limit in milliseconds; reaching it makes the search incomplete. Default 2,000. */
+  /** Time limit in milliseconds, including listing the files; reaching it makes the search incomplete. Default 2,000. */
   timeLimitMs?: number;
   /** Most bytes to read in total; more makes the search incomplete. Default 1 GiB. */
   maxBytes?: number;
@@ -74,12 +80,13 @@ const MAX_EXAMPLES = 3;
 const READ_CONCURRENCY = 32;
 
 /**
- * Prose, media and archive files: a mention there is not a use of the code. Everything else is
- * searched, including configuration (a handler named in YAML or JSON is a real use) and unknown
- * extensions, so an unlisted file type can only add uses, never hide one.
+ * Prose, media, archive and database files: a mention there is not a use of the code. Everything
+ * else is searched, including configuration (a handler named in YAML or JSON is a real use), MDX
+ * (it imports and renders components) and unknown extensions, so an unlisted file type can only add
+ * uses, never hide one.
  */
 const NOT_CODE = new Set([
-  '.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc', '.org',
+  '.md', '.markdown', '.txt', '.rst', '.adoc', '.org',
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tif', '.tiff', '.svg', '.pdf', '.psd',
   '.zip', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar', '.jar', '.war', '.class', '.o', '.a', '.so',
   '.dylib', '.dll', '.exe', '.wasm', '.woff', '.woff2', '.ttf', '.otf', '.eot',
@@ -88,7 +95,7 @@ const NOT_CODE = new Set([
   '.db', '.sqlite', '.sqlite3', '.db-wal', '.db-shm', '.db-journal',
 ]);
 
-/** Line-comment markers by file kind. A line counts as a comment only when it starts with one. */
+/** Comment syntax by file kind. A comment is recognized only at the start of a line. */
 const SLASH_COMMENT = new Set([
   '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.java', '.kt', '.kts', '.scala',
   '.go', '.rs', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.cs', '.swift', '.dart', '.php',
@@ -102,20 +109,21 @@ const HASH_COMMENT_NAMES = new Set(['Makefile', 'makefile', 'GNUmakefile', 'Dock
 const JS_FAMILY = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte']);
 const PY_FAMILY = new Set(['.py', '.pyi']);
 
-function isIdentByte(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
-    || code === 95 || code === 36 || code >= 128;
-}
+/** Identifier-shaped runs: Unicode identifier characters and `$`. */
+const WORDS = /[\p{ID_Continue}$]+/gu;
 
-/** The file's plain import statements, as byte ranges, for the languages whose imports are read. */
-function importSpans(text: string, ext: string): Array<[number, number]> {
+/**
+ * The file's plain import statements, as offset ranges, for the languages whose imports are read.
+ * A package's `__init__.py` re-exports what it imports, so its imports are uses, not removed.
+ */
+function importSpans(text: string, ext: string, name: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const re = JS_FAMILY.has(ext)
     // `import x from '…'`, `import { a, b } from '…'`, `import type { a } from '…'`, multi-line.
     ? /^[ \t]*import[ \t]+(?:type[ \t]+)?[^;'"`]*?\bfrom[ \t]*(['"])[^'"\n]*\1/gm
-    : PY_FAMILY.has(ext)
-      // `from mod import a, b` and `from mod import (a,\n b)`.
-      ? /^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]*)/gm
+    : PY_FAMILY.has(ext) && name !== '__init__.py'
+      // `from mod import a, b` and `from mod import (a,\n b)`, ending at `;` or a comment.
+      ? /^[ \t]*from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n;#]*)/gm
       : null;
   if (!re) return spans;
   for (let m = re.exec(text); m; m = re.exec(text)) spans.push([m.index, m.index + m[0].length]);
@@ -129,36 +137,109 @@ function isRenamed(text: string, at: number, len: number): boolean {
 }
 
 /**
- * True when the occurrence is a path segment inside a quoted string on its line (`'./run.js'`,
- * `"pkg/run"`): a module path names a file, not the symbol. Division in code (`x/run(y)`) is not
- * inside a quote, so it still counts.
+ * True when the occurrence is a path segment of a quoted module path (`'./run.js'`, `"pkg/run"`):
+ * it follows a `/` or `\`, is followed by a path character or the closing quote, and sits inside a
+ * quote on its line. Division in code (`total/rate(2)`) is followed by `(`, so it still counts.
  */
-function isPathSegmentInString(text: string, lineStart: number, at: number): boolean {
-  const before = text.charCodeAt(at - 1);
-  if (before !== 47 /* / */ && before !== 92 /* \ */) return false;
+function isPathSegmentInString(text: string, lineStart: number, at: number, len: number): boolean {
+  const before = text[at - 1];
+  if (before !== '/' && before !== '\\') return false;
+  const after = text[at + len];
+  if (after === undefined || !/[.'"`/\\-]/.test(after)) return false;
   const head = text.slice(lineStart, at);
   const odd = (q: string) => (head.split(q).length - 1) % 2 === 1;
   return odd("'") || odd('"') || odd('`');
 }
 
-function lineStartsWithComment(text: string, lineStart: number, ext: string, name: string): boolean {
+/** The first non-blank offset of a line. */
+function firstNonBlank(text: string, lineStart: number): number {
   let i = lineStart;
   while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
-  const head = text.slice(i, i + 2);
-  if (SLASH_COMMENT.has(ext)) return head === '//' || head === '/*' || (head[0] === '*' && head !== '*/');
-  if (HASH_COMMENT.has(ext) || HASH_COMMENT_NAMES.has(name)) return head[0] === '#';
+  return i;
+}
+
+/**
+ * True when the occurrence is certainly inside a comment. Only forms that cannot be code count:
+ * a line that starts with `//` (or `#` where that is the comment syntax); a `/*` that opens its
+ * line, up to its `*\/`; and a line that starts with `*` inside a block opened by such a line, as
+ * in a doc comment. A `*` that starts a line of code (a dereference, a continued product) is not
+ * preceded by an open block, so it still counts.
+ */
+function isInComment(text: string, lineStarts: number[], line: number, at: number, ext: string, name: string): boolean {
+  const head = firstNonBlank(text, lineStarts[line]);
+  if (SLASH_COMMENT.has(ext)) {
+    if (text.startsWith('//', head)) return true;
+    if (text.startsWith('/*', head)) {
+      const close = text.indexOf('*/', head + 2);
+      return close === -1 || at < close;
+    }
+    if (text[head] === '*' && !text.startsWith('*/', head)) {
+      // Walk up: every line back to the block's opening line must start with `*`, and the opening
+      // line must start with `/*` and not close the block on that line.
+      for (let l = line - 1; l >= 0; l--) {
+        const h = firstNonBlank(text, lineStarts[l]);
+        const end = l + 1 < lineStarts.length ? lineStarts[l + 1] : text.length;
+        if (text.startsWith('/*', h)) return text.indexOf('*/', h + 2) === -1 || text.indexOf('*/', h + 2) >= end;
+        if (text[h] !== '*' || text.slice(h, end).includes('*/')) return false;
+      }
+      return false;
+    }
+    return false;
+  }
+  if (HASH_COMMENT.has(ext) || HASH_COMMENT_NAMES.has(name)) return text[head] === '#';
   return false;
 }
 
-/** Repository-relative files to search: tracked, and untracked but not ignored. */
-async function listFiles(root: string): Promise<string[] | { error: string }> {
+/** True when the declaration at `start` is a default export, which can be imported under any name. */
+function isDefaultExport(text: string, start: number): boolean {
+  return /\bexport\s+default\s+(?:async\s+)?(?:function\b|class\b)?\s*$/.test(text.slice(Math.max(0, start - 40), start))
+    || /^export\s+default\b/.test(text.slice(start, start + 40));
+}
+
+/** Repository-relative files to search: tracked (with submodules), and untracked but not ignored. */
+async function listFiles(root: string, timeoutMs: number): Promise<string[] | { error: string }> {
+  const list = async (...args: string[]) => (await execFileGit('git', gitPathArgs('ls-files', '-z', ...args), {
+    cwd: root, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: Math.max(1, timeoutMs),
+  })).stdout;
   try {
-    const { stdout } = await execFileGit('git', gitPathArgs('ls-files', '-z', '--cached', '--others', '--exclude-standard'), {
-      cwd: root, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024,
-    });
-    return [...new Set(stdout.toString('utf8').split('\0').filter(Boolean))];
+    // `--recurse-submodules` works only with the cached list, so the two are separate calls.
+    const [tracked, untracked] = await Promise.all([list('--cached', '--recurse-submodules'), list('--others', '--exclude-standard')]);
+    const names = [...tracked.toString('utf8').split('\0'), ...untracked.toString('utf8').split('\0')].filter(Boolean);
+    // A name that is not valid UTF-8 cannot be opened by its decoded form, so it could not be searched.
+    const unreadable = names.find(n => n.includes('�'));
+    if (unreadable) return { error: `a file name is not valid UTF-8 and could not be searched (${unreadable})` };
+    return [...new Set(names)];
   } catch (error) {
     return { error: `the file list could not be read from git (${error instanceof Error ? error.message.split('\n')[0] : String(error)})` };
+  }
+}
+
+/**
+ * The file's bytes, or null for a listed path that holds nothing to search (a symlink, or the empty
+ * folder of a submodule that is not checked out). The path is resolved and must stay under the
+ * repository's real path, so a symlinked parent folder cannot lead outside it; the open does not
+ * follow a final symlink and does not block on a FIFO, and the open descriptor must be a regular
+ * file, so a swap between the check and the read is refused.
+ */
+async function readConfined(realRoot: string, root: string, file: string): Promise<Buffer | null> {
+  const lexical = join(root, file);
+  const st = await lstat(lexical);
+  if (st.isSymbolicLink()) return null; // its target is listed and searched as itself, if inside
+  if (st.isDirectory()) {
+    // A submodule whose files git did not list: empty means not checked out; anything else was missed.
+    if ((await readdir(lexical)).length === 0) return null;
+    throw Object.assign(new Error('a listed folder holds files that were not listed'), { code: 'EFOLDER' });
+  }
+  const real = await realpath(lexical);
+  const rel = relative(realRoot, real);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw Object.assign(new Error('resolves outside the repository'), { code: 'EOUTSIDE' });
+  const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTREG' });
+    return await handle.readFile();
+  } finally {
+    await handle.close();
   }
 }
 
@@ -169,18 +250,24 @@ async function listFiles(root: string): Promise<string[] | { error: string }> {
 export async function findUnexplainedUses(root: string, targets: readonly UseTarget[], opts: UseScanOptions = {}): Promise<UseScan> {
   const uses: UseScan['uses'] = new Map();
   if (targets.length === 0) return { complete: true, uses, filesScanned: 0 };
-  const listed = await listFiles(root);
+  const timeLimitMs = opts.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  const deadline = Date.now() + timeLimitMs;
+  const timeUp = `the search reached its time limit of ${timeLimitMs} ms`;
+  if (timeLimitMs < 0) return { complete: false, reason: timeUp, uses, filesScanned: 0 };
+  const listed = await listFiles(root, timeLimitMs);
   if (!Array.isArray(listed)) return { complete: false, reason: listed.error, uses, filesScanned: 0 };
+  let realRoot: string;
+  try { realRoot = await realpath(root); } catch { return { complete: false, reason: 'the repository path could not be resolved', uses, filesScanned: 0 }; }
   const files = listed.filter(f => !NOT_CODE.has(extname(f).toLowerCase()) && !f.startsWith('.openlore/'));
   const maxFiles = opts.maxFiles ?? DEFAULT_MAX_FILES;
   if (files.length > maxFiles) {
     return { complete: false, reason: `the repository has ${files.length} files to search, over the limit of ${maxFiles}`, uses, filesScanned: 0 };
   }
-  const deadline = Date.now() + (opts.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS);
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
 
-  // Each target's name as it appears in a latin1 view of UTF-8 bytes (one character per byte).
-  const needles = targets.map(t => ({ t, needle: Buffer.from(t.name, 'utf8').toString('latin1') }));
+  // The targets by name: one pass over each file's identifiers serves every target.
+  const byName = new Map<string, UseTarget[]>();
+  for (const t of targets) byName.set(t.name, [...(byName.get(t.name) ?? []), t]);
   // Remaining explained occurrences per target, keyed `file\0line`.
   const explained = new Map(targets.map(t => {
     const m = new Map<string, number>();
@@ -191,10 +278,17 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
   let bytes = 0;
   let filesScanned = 0;
   let stop: string | undefined;
+  // Files are read concurrently, so the examples kept are the first by file and line, not the
+  // first found: the same repository gives the same answer.
+  const before = (a: UnexplainedUse, b: UnexplainedUse) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
   const record = (id: string, use: UnexplainedUse) => {
     const cur = uses.get(id) ?? { count: 0, examples: [] };
     cur.count++;
-    if (cur.examples.length < MAX_EXAMPLES) cur.examples.push(use);
+    if (cur.examples.length < MAX_EXAMPLES || before(use, cur.examples[cur.examples.length - 1]) < 0) {
+      cur.examples.push(use);
+      cur.examples.sort(before);
+      if (cur.examples.length > MAX_EXAMPLES) cur.examples.pop();
+    }
     uses.set(id, cur);
   };
 
@@ -208,24 +302,37 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= at) lo = mid; else hi = mid - 1; }
       return lo;
     };
+    const lineText = (line: number) => {
+      const end = line + 1 < lineStarts!.length ? lineStarts![line + 1] - 1 : text.length;
+      return text.slice(lineStarts![line], end).trim().slice(0, 160);
+    };
     let imports: Array<[number, number]> | undefined;
-    for (const { t, needle } of needles) {
-      for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
-        const end = at + needle.length;
-        if ((at > 0 && isIdentByte(text.charCodeAt(at - 1))) || (end < text.length && isIdentByte(text.charCodeAt(end)))) continue;
+    // A default export can be imported under any name, so its own name is no measure of its uses.
+    for (const t of targets) {
+      if (t.filePath === file && isDefaultExport(text, t.startIndex)) {
+        const line = lineOf(t.startIndex);
+        record(t.id, { file, line: line + 1, text: `default export, importable under any name: ${lineText(line)}`.slice(0, 160) });
+      }
+    }
+    const words = new RegExp(WORDS.source, WORDS.flags);
+    for (let m = words.exec(text); m; m = words.exec(text)) {
+      const matching = byName.get(m[0]);
+      if (!matching) continue;
+      if (Date.now() > deadline) { stop = timeUp; return; }
+      const at = m.index;
+      const len = m[0].length;
+      for (const t of matching) {
         if (file === t.filePath && at >= t.startIndex && at < t.endIndex) continue; // declaration and own body
         const line = lineOf(at);
-        if (lineStartsWithComment(text, lineStarts![line], ext, name)) continue;
-        if (isPathSegmentInString(text, lineStarts![line], at)) continue;
-        imports ??= importSpans(text, ext);
-        if (imports.some(([s, e]) => at >= s && at < e) && !isRenamed(text, at, needle.length)) continue;
+        if (isInComment(text, lineStarts!, line, at, ext, name)) continue;
+        if (isPathSegmentInString(text, lineStarts![line], at, len)) continue;
+        imports ??= importSpans(text, ext, name);
+        if (imports.some(([s, e]) => at >= s && at < e) && !isRenamed(text, at, len)) continue;
         const key = `${file}\0${line + 1}`;
         const left = explained.get(t.id)!;
         const n = left.get(key) ?? 0;
         if (n > 0) { left.set(key, n - 1); continue; }
-        const lineEnd = text.indexOf('\n', at);
-        const raw = text.slice(lineStarts![line], lineEnd === -1 ? text.length : lineEnd);
-        record(t.id, { file, line: line + 1, text: Buffer.from(raw, 'latin1').toString('utf8').trim().slice(0, 160) });
+        record(t.id, { file, line: line + 1, text: lineText(line) });
       }
     }
   };
@@ -234,22 +341,18 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
   const worker = async () => {
     while (!stop && next < files.length) {
       const file = files[next++];
-      if (Date.now() > deadline) { stop = `the search reached its time limit of ${opts.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS} ms`; return; }
-      const abs = join(root, file);
+      if (Date.now() > deadline) { stop = timeUp; return; }
       try {
-        // Regular files only: a symlink is searched through its target's own entry, and a FIFO
-        // would block the read.
-        const st = await lstat(abs);
-        if (!st.isFile()) continue;
-        bytes += st.size;
+        const buf = await readConfined(realRoot, root, file);
+        if (!buf) continue;
+        bytes += buf.length;
         if (bytes > maxBytes) { stop = `the search reached its limit of ${maxBytes} bytes`; return; }
-        const buf = await readFile(abs);
         filesScanned++;
-        scanFile(file, buf.toString('latin1'));
+        scanFile(file, buf.toString('utf8'));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT') continue; // listed by git, deleted in the working tree
-        stop = `${file} could not be read (${code ?? 'error'})`;
+        stop = `${file} could not be searched (${error instanceof Error ? error.message : String(code ?? 'error')})`;
         return;
       }
     }

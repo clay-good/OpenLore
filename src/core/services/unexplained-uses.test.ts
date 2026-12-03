@@ -1,34 +1,60 @@
 /**
  * The second source for absence answers (change: fix-unproven-absence-verdicts): every occurrence
  * of a name that the call graph does not explain. Real temporary git repositories, so the file
- * list, ignore rules and byte offsets are the ones a user's repository gives.
+ * list, ignore rules and offsets are the ones a user's repository gives. Git runs with no global
+ * or system config, so a developer's signing, ignore or maintenance settings cannot change a result.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, devNull } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { findUnexplainedUses, type UseTarget } from './unexplained-uses.js';
+import { CallGraphBuilder } from '../analyzer/call-graph.js';
+
+const ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES'] as const;
+const saved: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
+beforeAll(() => {
+  for (const k of ENV_KEYS) saved[k] = process.env[k];
+  process.env.GIT_CONFIG_GLOBAL = devNull;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  // A temporary folder is never treated as inside some enclosing repository.
+  process.env.GIT_CEILING_DIRECTORIES = tmpdir();
+});
+afterAll(() => {
+  for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+});
 
 let root: string;
 const write = (rel: string, text: string | Buffer) => {
   mkdirSync(dirname(join(root, rel)), { recursive: true });
   writeFileSync(join(root, rel), text);
 };
-const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
-const commit = () => { git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'x'); };
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+const commitIn = (cwd: string) => {
+  git(cwd, 'add', '-A');
+  git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false',
+    '-c', 'gc.auto=0', 'commit', '-qm', 'x');
+};
+const commit = () => commitIn(root);
 
-/** A target whose declaration is `decl` inside `file`, found by its first occurrence. */
+/** A target whose declaration is `decl` inside `text`, at its first occurrence (string offsets, as the parser gives them). */
 function target(file: string, name: string, decl: string, text: string, explainedSites: UseTarget['explainedSites'] = []): UseTarget {
-  const start = Buffer.from(text.slice(0, text.indexOf(decl)), 'utf8').length;
-  return { id: `${file}::${name}`, name, filePath: file, startIndex: start, endIndex: start + Buffer.byteLength(decl), explainedSites };
+  const start = text.indexOf(decl);
+  return { id: `${file}::${name}`, name, filePath: file, startIndex: start, endIndex: start + decl.length, explainedSites };
+}
+/** One file holding the declaration, and the count of unexplained uses of its name. */
+async function usesOf(file: string, name: string, decl: string, text: string): Promise<number> {
+  const scan = await findUnexplainedUses(root, [target(file, name, decl, text)]);
+  expect(scan.complete, scan.reason).toBe(true);
+  return scan.uses.get(`${file}::${name}`)?.count ?? 0;
 }
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'unexplained-uses-'));
-  git('init', '-q');
+  git(root, 'init', '-q');
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 
 describe('findUnexplainedUses', () => {
   it('counts a call from a module-level array, with lines and text', async () => {
@@ -47,16 +73,25 @@ describe('findUnexplainedUses', () => {
     });
   });
 
+  it('uses the parser\'s own offsets: non-ASCII text before a function does not move its span', async () => {
+    // A comment with multi-byte characters, then a module-level call, then the declaration.
+    const text = `// Grüße: ${'é'.repeat(30)}\nboot();\nfunction boot() {\n  return 1;\n}\n`;
+    write('a.ts', text);
+    commit();
+    const graph = await new CallGraphBuilder().build([{ path: 'a.ts', language: 'TypeScript', content: text }]);
+    const node = [...graph.nodes.values()].find(n => n.name === 'boot')!;
+    const scan = await findUnexplainedUses(root, [{ id: node.id, name: 'boot', filePath: 'a.ts', startIndex: node.startIndex, endIndex: node.endIndex, explainedSites: [] }]);
+    expect(scan.uses.get(node.id)).toMatchObject({ count: 1, examples: [{ line: 2, text: 'boot();' }] });
+  });
+
   it('finds nothing for a name used only in its declaration, its own body, comments and a plain import', async () => {
     const decl = 'export function walk(n: number): number {\n  return n > 0 ? walk(n - 1) : 0;\n}';
-    const text = `/**\n * See {@link walk}.\n */\n${decl}\n// walk is recursive\n`;
+    const text = `/**\n * See {@link walk}.\n */\n${decl}\n// walk is recursive\n/* walk, again */\n`;
     write('src/walk.ts', text);
     write('src/other.ts', "import { walk } from './walk.js';\n");
     write('README.md', 'Call walk(3).\n');
     commit();
-    const scan = await findUnexplainedUses(root, [target('src/walk.ts', 'walk', decl, text)]);
-    expect(scan).toMatchObject({ complete: true });
-    expect(scan.uses.size).toBe(0);
+    expect(await usesOf('src/walk.ts', 'walk', decl, text)).toBe(0);
   });
 
   it('counts the uses that are not calls: renamed and dynamic imports, re-exports, keys, members, strings', async () => {
@@ -71,19 +106,34 @@ describe('findUnexplainedUses', () => {
     write('config/jobs.yaml', 'handler: run\n');
     write('src/e.ts', 'function run() { return 2; }\n'); // a same-name declaration is still searched
     commit();
-    const scan = await findUnexplainedUses(root, [target('src/run.ts', 'run', decl, text)]);
     // Seven planted uses; the `'./run.js'` module paths are file names, not uses.
-    expect(scan.uses.get('src/run.ts::run')?.count).toBe(7);
+    expect(await usesOf('src/run.ts', 'run', decl, text)).toBe(7);
   });
 
-  it('still counts division in code that looks like a path', async () => {
+  it('counts code that starts a line with `*`, and code after a closed `/* */`', async () => {
+    const decl = 'int compute(int x) { return x; }';
+    const text = `${decl}\nvoid f(int *out) {\n  *out = compute(3);\n}\n`;
+    write('a.c', text);
+    write('b.ts', 'const y = 2\n  * compute(3);\n/* istanbul ignore next */ compute(4);\n');
+    commit();
+    expect(await usesOf('a.c', 'compute', decl, text)).toBe(3);
+  });
+
+  it('still reads `*` lines of an open doc comment as comment', async () => {
+    const decl = 'export function quiet() {}';
+    const text = `/**\n * quiet does nothing.\n * @see quiet\n */\n${decl}\n`;
+    write('q.ts', text);
+    commit();
+    expect(await usesOf('q.ts', 'quiet', decl, text)).toBe(0);
+  });
+
+  it('still counts division in code that looks like a path, even beside a quote', async () => {
     const decl = 'export function rate() { return 2; }';
     const text = `${decl}\n`;
     write('src/rate.ts', text);
-    write('src/use.ts', 'export const half = 10/rate();\n');
+    write('src/use.ts', 'export const half = 10/rate();\nlog("it\'s"); const r = 5/rate(2);\n');
     commit();
-    const scan = await findUnexplainedUses(root, [target('src/rate.ts', 'rate', decl, text)]);
-    expect(scan.uses.get('src/rate.ts::rate')?.count).toBe(1);
+    expect(await usesOf('src/rate.ts', 'rate', decl, text)).toBe(2);
   });
 
   it('removes one occurrence per resolved call site, and keeps the rest', async () => {
@@ -96,44 +146,59 @@ describe('findUnexplainedUses', () => {
     expect(scan.uses.get('src/f.ts::f')).toMatchObject({ count: 1, examples: [{ file: 'src/g.ts', line: 2 }] });
   });
 
-  it('searches untracked files, tracked files the index skips, and files with a NUL byte, but not ignored files', async () => {
+  it('counts a default export as used: it can be imported under any name', async () => {
+    const decl = 'export default function widget() { return 1; }';
+    const text = `${decl}\n`;
+    write('src/widget.ts', text);
+    write('src/page.ts', "import W from './widget.js';\nW();\n");
+    commit();
+    expect(await usesOf('src/widget.ts', 'widget', decl, text)).toBe(1);
+  });
+
+  it('searches untracked files, tracked files the index skips, MDX, and files with a NUL byte, but not ignored files', async () => {
     const decl = 'export function helper() {}';
     const text = `${decl}\n`;
     write('src/helper.ts', text);
     write('.gitignore', 'out/\n');
     write('pkg/build/tool.ts', 'helper();\n');
     write('src/binaryish.ts', Buffer.concat([Buffer.from('const s = "\0";\n'), Buffer.from('helper();\n')]));
+    write('docs/page.mdx', "import { helper } from '../src/helper'\n\n{helper()}\n");
     commit();
     write('src/new.ts', 'helper();\n'); // untracked, not ignored
     write('out/gen.ts', 'helper();\n'); // ignored
     const scan = await findUnexplainedUses(root, [target('src/helper.ts', 'helper', decl, text)]);
-    expect(scan.uses.get('src/helper.ts::helper')?.count).toBe(3);
-    const files = new Set(scan.uses.get('src/helper.ts::helper')!.examples.map(e => e.file));
-    expect(files).toEqual(new Set(['pkg/build/tool.ts', 'src/binaryish.ts', 'src/new.ts']));
+    // tool.ts, binaryish.ts and new.ts once each; the MDX file twice (its import and its call).
+    expect(scan.uses.get('src/helper.ts::helper')?.count).toBe(5);
+    // Three examples, the first by file and line, whatever order the files were read in.
+    expect(scan.uses.get('src/helper.ts::helper')!.examples.map(e => `${e.file}:${e.line}`))
+      .toEqual(['docs/page.mdx:1', 'docs/page.mdx:3', 'pkg/build/tool.ts:1']);
   });
 
-  it('reads Python comments and imports, and counts a renamed import', async () => {
+  it('reads Python comments and imports; counts a renamed import, code after `;`, and a package re-export', async () => {
     const decl = 'def public_target(x):\n    return x + 1';
     const text = `${decl}\n`;
     write('lib/core.py', text);
     write('lib/a.py', 'from lib.core import public_target\n# public_target is used below\n');
     write('lib/b.py', 'from lib.core import (\n    public_target as pt,\n)\n');
+    write('lib/c.py', 'from lib.core import public_target; public_target(1)\n');
+    write('lib/__init__.py', 'from .core import public_target\n');
     commit();
     const scan = await findUnexplainedUses(root, [target('lib/core.py', 'public_target', decl, text)]);
-    expect(scan.uses.get('lib/core.py::public_target')).toMatchObject({ count: 1, examples: [{ file: 'lib/b.py', line: 2 }] });
+    expect(scan.uses.get('lib/core.py::public_target')?.count).toBe(3);
+    const lines = scan.uses.get('lib/core.py::public_target')!.examples.map(e => `${e.file}:${e.line}`).sort();
+    expect(lines).toEqual(['lib/__init__.py:1', 'lib/b.py:2', 'lib/c.py:1']);
   });
 
-  it('matches whole words only, and handles multi-byte text before the declaration', async () => {
+  it('matches whole words only', async () => {
     const decl = 'export function go() {}';
     const text = `// héllo wörld\n${decl}\n`;
     write('src/go.ts', text);
-    write('src/x.ts', 'const goal = 1; const ago = 2; const go2 = 3;\n');
+    write('src/x.ts', 'const goal = 1; const ago = 2; const go2 = 3; const gö = 4;\n');
     commit();
-    const scan = await findUnexplainedUses(root, [target('src/go.ts', 'go', decl, text)]);
-    expect(scan.uses.size).toBe(0);
+    expect(await usesOf('src/go.ts', 'go', decl, text)).toBe(0);
   });
 
-  it('skips a symlink instead of following it', async () => {
+  it.skipIf(process.platform === 'win32')('does not follow a symlinked file out of the repository', async () => {
     const decl = 'export function only() {}';
     const text = `${decl}\n`;
     write('src/only.ts', text);
@@ -142,12 +207,45 @@ describe('findUnexplainedUses', () => {
     symlinkSync(join(outside, 'secret.ts'), join(root, 'src/link.ts'));
     commit();
     try {
-      const scan = await findUnexplainedUses(root, [target('src/only.ts', 'only', decl, text)]);
-      expect(scan).toMatchObject({ complete: true });
-      expect(scan.uses.size).toBe(0);
+      expect(await usesOf('src/only.ts', 'only', decl, text)).toBe(0);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('is incomplete, not misled, when a tracked folder becomes a symlink out of the repository', async () => {
+    const decl = 'export function only() {}';
+    const text = `${decl}\n`;
+    write('src/only.ts', text);
+    write('a/x.ts', 'const z = 1;\n');
+    commit();
+    const outside = mkdtempSync(join(tmpdir(), 'unexplained-outside-'));
+    writeFileSync(join(outside, 'x.ts'), 'only();\n');
+    rmSync(join(root, 'a'), { recursive: true, force: true });
+    symlinkSync(outside, join(root, 'a'));
+    try {
+      const scan = await findUnexplainedUses(root, [target('src/only.ts', 'only', decl, text)]);
+      expect(scan.complete).toBe(false);
+      expect(scan.reason).toMatch(/a\/x\.ts could not be searched \(resolves outside the repository\)/);
+      expect(scan.uses.size).toBe(0); // nothing from outside the repository is returned
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('is incomplete when a listed folder holds files git did not list (a nested repository)', async () => {
+    const decl = 'export function helper() {}';
+    const text = `${decl}\n`;
+    write('src/helper.ts', text);
+    const nested = join(root, 'vendor/lib');
+    mkdirSync(nested, { recursive: true });
+    git(nested, 'init', '-q');
+    writeFileSync(join(nested, 'lib.ts'), 'helper();\n');
+    commitIn(nested);
+    commit();
+    const scan = await findUnexplainedUses(root, [target('src/helper.ts', 'helper', decl, text)]);
+    expect(scan.complete).toBe(false);
+    expect(scan.reason).toMatch(/vendor\/lib could not be searched/);
   });
 
   it('is incomplete, with a reason, without git or past a limit', async () => {
@@ -171,9 +269,9 @@ describe('findUnexplainedUses', () => {
   });
 
   it('answers every target from one pass', async () => {
-    write('src/m.ts', 'export function a() {}\nexport function b() {}\nb();\n');
-    commit();
     const text = 'export function a() {}\nexport function b() {}\nb();\n';
+    write('src/m.ts', text);
+    commit();
     const scan = await findUnexplainedUses(root, [
       target('src/m.ts', 'a', 'export function a() {}', text),
       target('src/m.ts', 'b', 'export function b() {}', text),

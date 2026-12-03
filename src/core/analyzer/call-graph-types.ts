@@ -164,7 +164,10 @@ export interface FunctionNode {
   className?: string;
   isAsync: boolean;
   language: string;
-  /** Byte offset range in source (for call attribution) */
+  /**
+   * Offset range in the decoded source text (for call attribution), as the parser reports it:
+   * string offsets, not byte offsets, so they differ from bytes after any non-ASCII character.
+   */
   startIndex: number;
   endIndex: number;
   fanIn: number;
