@@ -89,6 +89,15 @@ describe('find_dead_code needs a second source for high confidence', () => {
     expect(by.unused.confidence).toBe('high');
   });
 
+  it('does not count another function of the same name as a use', async () => {
+    const a = 'export function helper(): void {\n  return;\n}\n';
+    const b = 'export function helper(): number {\n  return 1;\n}\n';
+    await setup({ 'src/a.ts': a, 'src/b.ts': b },
+      [node('src/a.ts', 'helper', a, 1, 3), node('src/b.ts', 'helper', b, 1, 3)]);
+    const r = await dead();
+    expect(r.candidateDead.filter(c => c.name === 'helper').map(c => c.confidence)).toEqual(['high', 'high']);
+  });
+
   it('rates nothing high when the search cannot run, and says why', async () => {
     await usedAndUnused({ git: false });
     const r = await dead();

@@ -279,4 +279,20 @@ describe('findUnexplainedUses', () => {
     expect(scan.uses.has('src/m.ts::a')).toBe(false);
     expect(scan.uses.get('src/m.ts::b')?.count).toBe(1);
   });
+
+  it('counts a name only as a whole identifier, and names that share a prefix apart', async () => {
+    const decl = 'export function run() {}';
+    const text = `${decl}\n`;
+    write('src/run.ts', text);
+    // Inside longer identifiers (a letter, a digit, \`$\`, an astral letter on either side): no use.
+    // A longer target name that starts with \`run\` is its own name. Only the last line uses \`run\`.
+    write('src/use.ts', 'xrun(); run2(); run$(); $run(); \u{1D465}run(); run\u{1D465}(); runner();\nrun();\n');
+    commit();
+    const scan = await findUnexplainedUses(root, [
+      target('src/run.ts', 'run', decl, text),
+      { id: 'src/r.ts::runner', name: 'runner', filePath: 'src/r.ts', startIndex: 0, endIndex: 0, explainedSites: [] },
+    ]);
+    expect(scan.uses.get('src/run.ts::run')).toMatchObject({ count: 1, examples: [expect.objectContaining({ file: 'src/use.ts', line: 2 })] });
+    expect(scan.uses.get('src/r.ts::runner')?.count).toBe(1);
+  });
 });

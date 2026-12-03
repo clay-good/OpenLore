@@ -498,11 +498,22 @@ export async function unexplainedChainUses(
     chains.set(subject.id, chain);
     for (const n of chain) all.set(n.id, n);
   }
+  // Another symbol's declaration of the same name is not a use of this one.
+  const declaredAt = new Map<string, Array<{ id: string; file: string; line: number }>>();
+  for (const n of cg.nodes) {
+    if (n.isExternal || n.startLine == null) continue;
+    const list = declaredAt.get(n.name) ?? [];
+    list.push({ id: n.id, file: n.filePath, line: n.startLine });
+    declaredAt.set(n.name, list);
+  }
   const targets = [...all.values()].map(n => ({
     id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
-    explainedSites: (callersOf.get(n.id) ?? [])
-      .filter(c => c.line != null && byId.has(c.callerId))
-      .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
+    explainedSites: [
+      ...(callersOf.get(n.id) ?? [])
+        .filter(c => c.line != null && byId.has(c.callerId))
+        .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
+      ...(declaredAt.get(n.name) ?? []).filter(d => d.id !== n.id).map(d => ({ file: d.file, line: d.line })),
+    ],
   }));
   const bySubject = new Map<string, ChainUse>();
   if (targets.length === 0) return { complete: true, bySubject };
@@ -970,7 +981,8 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   // edge may be live. Such a candidate is `low` and names the use; when the search is incomplete,
   // no candidate is `high`.
   const high = ranked.filter(r => r.confidence === 'high');
-  let absenceCrossing: KnownUnknowableCrossing | undefined;
+  let absenceIncomplete: string | undefined;
+  const withUse = new Set<object>();
   if (high.length > 0) {
     const uses = await unexplainedChainUses(absDir, cg, high.map(r => nodeOfEntry.get(r)!), { throughCallers: true });
     if (!uses.complete) {
@@ -978,18 +990,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         r.confidence = 'medium';
         r.reason += `; uses outside the call graph could not be ruled out (${uses.reason})`;
       }
-      absenceCrossing = { kind: 'unexplained-uses', count: 0, detail: `Uses outside the call graph could not be ruled out, so no candidate is high confidence: ${uses.reason}.` };
+      absenceIncomplete = uses.reason;
     } else {
-      let count = 0;
       for (const r of high) {
         const found = uses.bySubject.get(nodeOfEntry.get(r)!.id);
         if (!found) continue;
         r.confidence = 'low';
         r.reason += `; ${found.detail}`;
-        count++;
-      }
-      if (count > 0) {
-        absenceCrossing = { kind: 'unexplained-uses', count, detail: `${count} candidate(s) with no caller in the graph have uses the graph does not explain, so they are rated low; each names its uses.` };
+        withUse.add(r);
       }
     }
   }
@@ -1034,6 +1042,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       caveats: [],
     };
   }
+
+  // Counted over the candidates listed, after federation took out the ones another repository uses.
+  const listedWithUse = finalRanked.filter(r => withUse.has(r)).length;
+  const absenceCrossing: KnownUnknowableCrossing | undefined = absenceIncomplete !== undefined
+    ? { kind: 'unexplained-uses', count: 0, detail: `Uses outside the call graph could not be ruled out, so no candidate is high confidence: ${absenceIncomplete}.` }
+    : listedWithUse > 0
+      ? { kind: 'unexplained-uses', count: listedWithUse, detail: `${listedWithUse} candidate(s) with no caller in the graph have uses the graph does not explain, so they are rated low; each names its uses.` }
+      : undefined;
 
   const limit = Math.max(1, Math.min(input.maxResults ?? 100, 1000));
   const byConfidence = {
