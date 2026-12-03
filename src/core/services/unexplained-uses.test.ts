@@ -6,20 +6,20 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir, devNull } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { findUnexplainedUses, type UseTarget } from './unexplained-uses.js';
 import { CallGraphBuilder } from '../analyzer/call-graph.js';
 
-const ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES'] as const;
+// `/dev/null`, not `os.devNull`: Git for Windows reads `/dev/null` as an empty config, the form the
+// repository's other git fixtures use on the Windows CI job.
+const ENV_KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const;
 const saved: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
 beforeAll(() => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
-  process.env.GIT_CONFIG_GLOBAL = devNull;
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-  // A temporary folder is never treated as inside some enclosing repository.
-  process.env.GIT_CEILING_DIRECTORIES = tmpdir();
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null';
 });
 afterAll(() => {
   for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
@@ -30,7 +30,7 @@ const write = (rel: string, text: string | Buffer) => {
   mkdirSync(dirname(join(root, rel)), { recursive: true });
   writeFileSync(join(root, rel), text);
 };
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'ignore', 'pipe'] });
 const commitIn = (cwd: string) => {
   git(cwd, 'add', '-A');
   git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'maintenance.auto=false',
