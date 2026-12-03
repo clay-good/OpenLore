@@ -29,9 +29,41 @@ Shipped work is in `CHANGELOG.md` and `openspec/changes/archive/`.
 
 ## Fix first (trust bar, ADR-0038 item 1)
 
-Empty. The twelve items found while `adopt-agent-context-interop` was reviewed are fixed in #833
-(briefing lines) and #834 (install, doctor, status, and settings reads). A wrong fact found later goes
-here, ordered by harm to an agent that trusts the answer.
+Found by a local evaluation of 3.9.0 (2026-11-30), then reviewed against the code. Build in this
+order, before any new fact kind. Each proposal holds its evidence, and each `tasks.md` its pass bar.
+A wrong fact found later goes here, ordered by harm to an agent that trusts the answer.
+
+| # | Change | What it fixes for the agent | Needs |
+|---|--------|-----------------------------|-------|
+| 1 | [`fix-unproven-absence-verdicts`](openspec/changes/fix-unproven-absence-verdicts) | "Dead", "safe to change", "no caller" and "complete" are no longer stated when a use exists | — |
+| 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall | Owner decision 1 |
+| 3 | [`record-every-call-site`](openspec/changes/record-every-call-site) | Module-level calls, and Python `_private` and dunder functions, are in the graph | 1 |
+| 4 | [`parse-clients-and-types-from-syntax`](openspec/changes/parse-clients-and-types-from-syntax) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |
+| 5 | [`make-stop-quiet-and-fast`](openspec/changes/make-stop-quiet-and-fast) | Stop is quick, and hands back only an exact, open break | 1, 2, 3 |
+| 6 | [`index-committed-build-sources`](openspec/changes/index-committed-build-sources) | Tracked source under `build/`, `android/` and similar folders is found; a skipped file is named | — |
+| 7 | [`serve-every-client-from-one-core`](openspec/changes/serve-every-client-from-one-core) | Any MCP client gets the same answers; Claude Code and Codex get facts through thin, proven hooks | 1, 5; task 5.2 waits for gate group 2 |
+| 8 | [`bound-orient-git-work`](openspec/changes/bound-orient-git-work) | `orient` no longer starts hundreds of git processes | — |
+
+After these:
+
+| Change | What it does for the agent | Needs |
+|--------|----------------------------|-------|
+| [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) groups 2-3 | A value claim needs isolated, paired agent runs | Owner decision 1 |
+| [`add-shell-caller-lookup`](openspec/changes/add-shell-caller-lookup) | A short caller list in any shell; built only if its entry rule passes, else deleted | 1, 3, 6, gate group 2, owner decision 3 |
+
+**Clients.** MCP and the shell are the base for any client. Claude Code and Codex get hooks. A Codex
+moment is `replayed`, not supported, until a real session proves it. Early tool loading was tested
+and put on hold (cost +22%, limit +10%). OpenCode has no work planned; it can use MCP.
+
+**Owner decisions.**
+
+1. `gate-releases-on-agent-outcomes` group 1 partly restores the cut calibration CI job (row
+   below). It needs a decision that refines ADR-0038 item 6, "proof from daily use".
+2. ADR-0039 keeps `verify_change` out of the default tools. The options are in the
+   [design](openspec/changes/serve-every-client-from-one-core/design.md); the recommendation is to
+   keep ADR-0039 for now.
+3. `add-shell-caller-lookup` adds a CLI option. New CLI surfaces are in "Not doing", so it is built
+   only if its entry rule passes and the owner approves.
 
 ## Next release (in this order)
 
@@ -96,7 +128,7 @@ path's `tasks.md`.
 | `add-migration-impact-certificate` | Merged into `add-datastore-access-graph`; its lock-hazard rule table is dropped | `0dd75dbef` |
 | `add-shared-state-hazard-conclusions` | Merged into `add-effect-purity-inference`; Go support and the reader census are dropped | `0dd75dbef` |
 | `add-symbol-provenance-conclusions` | Merged into `add-refactoring-aware-churn`; the separate tool is dropped | `0dd75dbef` |
-| `add-callgraph-soundness-calibration` tasks: CI job; execution-witnessed recall harness, results doc, its checks | Benchmark track; proof comes from daily use | `0dd75dbef` |
+| `add-callgraph-soundness-calibration` tasks: CI job; execution-witnessed recall harness, results doc, its checks | Benchmark track; proof comes from daily use. A small accuracy check is proposed again in `gate-releases-on-agent-outcomes` group 1 (owner decision 1) | `0dd75dbef` |
 | `add-change-provenance-certificate` tasks: CLI; public-surface field; addendum fold-ins; in-toto check against an external validator | New surface; the MCP tool stays as shipped | `0dd75dbef` |
 | `add-merge-semantic-certificate` tasks: retained edges; diff-union build scoping; CLI | New surface or low value for the agent loop | `0dd75dbef` |
 | `add-fleet-coordination-arc` tasks: `carried` state and invalidating commit; live arc execution; CLI; lease test for both | No tool records a verdict yet, so these add surface with no user | `0dd75dbef` |
