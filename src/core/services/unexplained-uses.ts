@@ -203,7 +203,11 @@ async function listFiles(root: string, timeoutMs: number): Promise<string[] | { 
   })).stdout;
   try {
     // `--recurse-submodules` works only with the cached list, so the two are separate calls.
-    const [tracked, untracked] = await Promise.all([list('--cached', '--recurse-submodules'), list('--others', '--exclude-standard')]);
+    // Wait for both, so no git process is left running in the folder after a failure.
+    const settled = await Promise.allSettled([list('--cached', '--recurse-submodules'), list('--others', '--exclude-standard')]);
+    const failed = settled.find((s): s is PromiseRejectedResult => s.status === 'rejected');
+    if (failed) throw failed.reason;
+    const [tracked, untracked] = settled.map(s => (s as PromiseFulfilledResult<Buffer>).value);
     const names = [...tracked.toString('utf8').split('\0'), ...untracked.toString('utf8').split('\0')].filter(Boolean);
     // A name that is not valid UTF-8 cannot be opened by its decoded form, so it could not be searched.
     const unreadable = names.find(n => n.includes('�'));

@@ -256,7 +256,7 @@ describe('findUnexplainedUses', () => {
       expect(noGit.complete).toBe(false);
       expect(noGit.reason).toMatch(/git/);
     } finally {
-      rmSync(plain, { recursive: true, force: true });
+      rmSync(plain, { recursive: true, force: true, maxRetries: 3 });
     }
     write('a.ts', 'f();\n');
     write('b.ts', 'f();\n');
