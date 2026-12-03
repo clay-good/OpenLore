@@ -13,6 +13,7 @@ vi.mock('./utils.js', async (importOriginal) => ({
 }));
 
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EdgeStore } from '../edge-store.js';
@@ -48,6 +49,8 @@ const ORPHAN = node('src/dead.ts::orphan');
 beforeEach(async () => {
   __resetStalenessMemo();
   root = await mkdtemp(join(tmpdir(), 'openlore-memclaim-'));
+  // A repository, so absence claims can be checked against its files (fix-unproven-absence-verdicts).
+  execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
   await mkdir(join(root, 'src'), { recursive: true });
   await writeFile(join(root, 'src', 'foo.ts'), FOO_SRC, 'utf-8');
   const dir = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);

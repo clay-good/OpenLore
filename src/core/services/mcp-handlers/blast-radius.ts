@@ -108,8 +108,10 @@ export interface BlastRadiusInput {
   federationRepos?: string[];
 }
 
-type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
-const RISK_RANK: Record<RiskLevel, number> = { low: 1, medium: 2, high: 3, critical: 4 };
+// `unassessed`: analyze_impact found no caller but cannot rule one out (change:
+// fix-unproven-absence-verdicts). It ranks with `high`, so the symbol is read, not skipped.
+type RiskLevel = 'low' | 'medium' | 'high' | 'critical' | 'unassessed';
+const RISK_RANK: Record<RiskLevel, number> = { low: 1, medium: 2, high: 3, unassessed: 3, critical: 4 };
 
 /** Per-symbol slice of the briefing (the riskiest changed symbols). */
 interface SymbolRisk {

@@ -70,6 +70,9 @@ import {
   dynamicBoundaryCrossing,
 } from './dynamic-boundary-disclosure.js';
 import { computeIndexStaleness, withIndexStaleness } from './index-staleness.js';
+import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
+import type { EdgeStore } from '../edge-store.js';
+import type { KnownUnknowableCrossing } from './confidence-boundary.js';
 
 // ============================================================================
 // SHARED GRAPH HELPERS
@@ -315,6 +318,42 @@ export function computeRiskScore(node: FunctionNode, blastRadius: number, isHub:
     (isHub ? RISK_SCORE_HUB_BONUS : 0) +
     blastRadius * RISK_SCORE_BLAST_RADIUS_WEIGHT;
   return Math.min(100, Math.round(raw));
+}
+
+/**
+ * Uses of the seeds' names that the call graph does not explain, when the graph found no caller
+ * (change: fix-unproven-absence-verdicts). One crossing for the answer, and one sentence per seed
+ * that has uses. A search that could not finish is a crossing too, with every seed unassessed.
+ */
+async function unexplainedUsesForSeeds(
+  absDir: string,
+  store: EdgeStore,
+  seeds: readonly FunctionNode[],
+): Promise<{ crossing: KnownUnknowableCrossing | null; bySeed: Map<string, string> }> {
+  const targets = seeds.filter(s => !isProjectedLanguage(s.language)).map(s => ({
+    id: s.id, name: s.name, filePath: s.filePath, startIndex: s.startIndex, endIndex: s.endIndex,
+    explainedSites: store.getCallers(s.id)
+      .filter(e => e.line != null)
+      .map(e => ({ file: store.getNode(e.callerId)?.filePath ?? '', line: e.line as number }))
+      .filter(site => site.file !== ''),
+  }));
+  const bySeed = new Map<string, string>();
+  if (targets.length === 0) return { crossing: null, bySeed };
+  const scan = await findUnexplainedUses(absDir, targets);
+  if (!scan.complete) {
+    for (const t of targets) bySeed.set(t.id, `other uses of "${t.name}" could not be ruled out (${scan.reason})`);
+    return { crossing: { kind: 'unexplained-uses', count: 0, detail: `Uses outside the call graph could not be ruled out: ${scan.reason}.` }, bySeed };
+  }
+  let count = 0;
+  const details: string[] = [];
+  for (const t of targets) {
+    const found = scan.uses.get(t.id);
+    if (!found) continue;
+    count += found.count;
+    details.push(describeUnexplainedUses(t.name, found));
+    bySeed.set(t.id, `"${t.name}" appears ${found.count} time(s) in source it does not explain (for example ${found.examples.map(e => `${e.file}:${e.line}`).join(', ')})`);
+  }
+  return { crossing: count ? { kind: 'unexplained-uses', count, detail: details.join(' ') } : null, bySeed };
 }
 
 /** Derive a plain-language refactoring strategy from the risk profile. */
@@ -1017,7 +1056,16 @@ export async function handleAnalyzeImpact(
   const { loadFfiIndex, ffiCrossingForSet } = await import('./ffi-disclosure.js');
   const upstreamSymbols = [...upstreamMap.keys()].map(id => ctx.edgeStore?.getNode(id)).filter((n): n is NonNullable<typeof n> => !!n);
   const ffiCrossing = ffiCrossingForSet(await loadFfiIndex(absDir), [...seeds, ...upstreamSymbols], 'symbol(s) in this impact set');
-  const extraCrossings = [...(dynamicCrossing ? [dynamicCrossing] : []), ...(ffiCrossing ? [ffiCrossing] : [])];
+  // A second source when the graph finds no caller (change: fix-unproven-absence-verdicts): zero
+  // upstream is an absence, and the graph can miss a call. Uses of the name it does not explain,
+  // or a search that could not finish, make the answer incomplete and withdraw any advice that
+  // rests on there being no caller.
+  const absence = upstreamNodes.length === 0 ? await unexplainedUsesForSeeds(absDir, ctx.edgeStore, seeds) : null;
+  const extraCrossings = [
+    ...(dynamicCrossing ? [dynamicCrossing] : []),
+    ...(ffiCrossing ? [ffiCrossing] : []),
+    ...(absence?.crossing ? [absence.crossing] : []),
+  ];
   const confidenceBoundary = assembleBoundary({
     basis: edgeBasis(impactEdges),
     staleness: await computeStaleness(absDir),
@@ -1036,7 +1084,10 @@ export async function handleAnalyzeImpact(
   const results = seeds.map(seed => {
     const isHub     = hubIds.has(seed.id);
     const riskScore = computeRiskScore(seed, blastRadius, isHub);
-    const strategy  = recommendStrategy(riskScore, seed.fanIn ?? 0, seed.fanOut ?? 0, isHub);
+    const unexplained = absence?.bySeed.get(seed.id);
+    const strategy  = unexplained
+      ? { approach: 'check the uses the call graph does not explain', rationale: `The call graph shows no caller, but ${unexplained}. Read those uses before changing the signature or removing it.` }
+      : recommendStrategy(riskScore, seed.fanIn ?? 0, seed.fanOut ?? 0, isHub);
     const criticalPathLeaves = downstreamNodes.filter(n => n.depth === depth).map(n => n.name);
 
     return {
@@ -1053,7 +1104,8 @@ export async function handleAnalyzeImpact(
         ...(contractNeighbors.length > 0 ? { contract: contractNeighbors.length } : {}),
       },
       riskScore,
-      riskLevel: riskScore <= 20 ? 'low' : riskScore <= 45 ? 'medium' : riskScore <= 70 ? 'high' : 'critical',
+      // A level computed from zero callers would be invented when callers may exist.
+      riskLevel: unexplained ? 'unassessed' : riskScore <= 20 ? 'low' : riskScore <= 45 ? 'medium' : riskScore <= 70 ? 'high' : 'critical',
       upstreamChain:          upstreamNodes,
       downstreamCriticalPath: downstreamNodes,
       criticalPathLeaves,

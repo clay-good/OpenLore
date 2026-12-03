@@ -5,7 +5,8 @@
  */
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EdgeStore } from '../edge-store.js';
@@ -1576,6 +1577,8 @@ describe('confidenceBoundary wiring — handleAnalyzeImpact', () => {
 
   it('reports complete with an all-direct impact neighborhood', async () => {
     dir = mkdtempSync(join(tmpdir(), 'cb-impact-'));
+    // A repository, so the search for uses outside the graph completes (fix-unproven-absence-verdicts).
+    execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
     store = EdgeStore.open(join(dir, 'call-graph.db'));
     store.insertNodes([makeNode({ id: 'src/a.ts::entry', fanOut: 1 }), makeNode({ id: 'src/b.ts::leaf', fanIn: 1 })]);
     store.insertEdges([makeEdge('src/a.ts::entry', 'src/b.ts::leaf')]);
@@ -1675,5 +1678,58 @@ describe('resolveQualifiedSymbol', () => {
     expect(ids('open')).toBeNull();
     expect(ids('aws_s3_bucket.logs')).toBeNull();
     expect(ids('open::src/missing.ts')).toEqual([]);
+  });
+});
+
+describe('handleAnalyzeImpact — a second source when no caller is found (change: fix-unproven-absence-verdicts)', () => {
+  let dir: string;
+  let store: EdgeStore;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'impact-absence-'));
+    execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+    store = EdgeStore.open(join(dir, 'call-graph.db'));
+  });
+  afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  type Impact = { riskLevel: string; recommendedStrategy: { approach: string; rationale: string }; confidenceBoundary: Boundary };
+
+  it('withdraws "refactor freely" and the low risk level when uses exist outside the graph', async () => {
+    const decl = 'const helper = (s: string) => s;';
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/rules.ts'), `${decl}\nexport const RULES = [helper('a'), helper('b')];\n`);
+    store.insertNodes([makeNode({ id: 'src/rules.ts::helper', startIndex: 0, endIndex: decl.length })]);
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ edgeStore: store } as never);
+    const r = await handleAnalyzeImpact(dir, 'helper', 2) as Impact;
+    expect(r.confidenceBoundary.complete).toBe(false);
+    expect(r.confidenceBoundary.knownUnknowable).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'unexplained-uses', count: 2 })]));
+    expect(r.riskLevel).toBe('unassessed');
+    expect(r.recommendedStrategy.approach).not.toMatch(/freely/);
+    expect(r.recommendedStrategy.rationale).toContain('src/rules.ts:2');
+  });
+
+  it('keeps the low risk level and a complete answer when the name is truly unused', async () => {
+    const decl = 'export function lonely() { return 1; }';
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/lonely.ts'), `${decl}\n`);
+    store.insertNodes([makeNode({ id: 'src/lonely.ts::lonely', startIndex: 0, endIndex: decl.length })]);
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ edgeStore: store } as never);
+    const r = await handleAnalyzeImpact(dir, 'lonely', 2) as Impact;
+    expect(r.confidenceBoundary.complete).toBe(true);
+    expect(r.riskLevel).toBe('low');
+  });
+
+  it('is incomplete when the repository cannot be searched', async () => {
+    const plain = mkdtempSync(join(tmpdir(), 'impact-nogit-'));
+    const s2 = EdgeStore.open(join(plain, 'call-graph.db'));
+    try {
+      s2.insertNodes([makeNode({ id: 'src/x.ts::solo' })]);
+      vi.mocked(readCachedContext).mockResolvedValueOnce({ edgeStore: s2 } as never);
+      const r = await handleAnalyzeImpact(plain, 'solo', 2) as Impact;
+      expect(r.confidenceBoundary.complete).toBe(false);
+      expect(r.riskLevel).toBe('unassessed');
+    } finally {
+      s2.close();
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });
