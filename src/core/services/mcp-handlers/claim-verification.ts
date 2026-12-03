@@ -45,8 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, entryPointReason, loadExternalWiring, unreadEnclosingManifests } from './reachability.js';
-import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
+import { deadCodeIds, entryPointReason, loadExternalWiring, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -926,51 +925,15 @@ export async function absenceCrossing(
     const reason = await entryPointReason(absDir, cg, subject);
     if (reason) return { kind: 'entry-point', count: 1, detail: `${reason}.` };
   }
-  const byId = new Map(cg.nodes.map(n => [n.id, n]));
-  const callersOf = new Map<string, Array<{ callerId: string; line?: number }>>();
-  for (const e of cg.edges) {
-    if (!e.calleeId) continue;
-    const list = callersOf.get(e.calleeId) ?? [];
-    list.push({ callerId: e.callerId, line: e.line });
-    callersOf.set(e.calleeId, list);
-  }
   // `dead` rests on every resolved caller being dead too: the graph reaches none of them. A caller
-  // with a use the graph does not explain may be live, and then so is the subject. So the search
-  // covers the subject and every symbol that reaches it. `safe-to-change` is confirmed only with
-  // no resolved caller at all, so for it the subject is the whole set.
-  const chain: FunctionNode[] = [subject];
-  if (kind === 'dead') {
-    const seen = new Set([subject.id]);
-    for (let i = 0; i < chain.length; i++) {
-      for (const c of callersOf.get(chain[i].id) ?? []) {
-        const caller = byId.get(c.callerId);
-        if (!caller || seen.has(caller.id) || caller.isExternal) continue;
-        seen.add(caller.id);
-        chain.push(caller);
-        if (chain.length > MAX_ABSENCE_CHAIN) {
-          return { kind: 'unexplained-uses', count: 0, detail: `"${subject.name}" is reached by more than ${MAX_ABSENCE_CHAIN} symbols the graph considers dead, too many to check for uses outside the call graph.` };
-        }
-      }
-    }
+  // with a use the graph does not explain may be live, and then so is the subject. `safe-to-change`
+  // is confirmed only with no resolved caller at all, so for it the subject is the whole set.
+  const result = await unexplainedChainUses(absDir, cg, [subject], { throughCallers: kind === 'dead', maxChain: MAX_ABSENCE_CHAIN });
+  if (!result.complete) {
+    return { kind: 'unexplained-uses', count: 0, detail: `uses of "${subject.name}" outside the call graph could not be ruled out: ${result.reason}.` };
   }
-  const targets = chain.map(n => ({
-    id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
-    explainedSites: (callersOf.get(n.id) ?? [])
-      .filter(c => c.line != null && byId.has(c.callerId))
-      .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
-  }));
-  const scan = await findUnexplainedUses(absDir, targets);
-  if (!scan.complete) {
-    return { kind: 'unexplained-uses', count: 0, detail: `uses of "${subject.name}" outside the call graph could not be ruled out: ${scan.reason}.` };
-  }
-  const own = scan.uses.get(subject.id);
-  if (own) return { kind: 'unexplained-uses', count: own.count, detail: describeUnexplainedUses(subject.name, own) };
-  for (const n of chain.slice(1)) {
-    const found = scan.uses.get(n.id);
-    if (found) {
-      return { kind: 'unexplained-uses', count: found.count, detail: `its caller ${n.name} (${n.filePath}) may be live: ${describeUnexplainedUses(n.name, found)}` };
-    }
-  }
+  const found = result.bySubject.get(subject.id);
+  if (found) return { kind: 'unexplained-uses', count: found.count, detail: found.detail };
   return null;
 }
 

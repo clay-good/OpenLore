@@ -30,6 +30,14 @@ vi.mock('../../analyzer/entry-point-adapters.js', () => ({
   collectExternalWiring: vi.fn(async () => ({ wired: [], boundaries: [], boundariesOmitted: 0, manifestsRead: [] })),
 }));
 
+// The second source for absence searches the working tree with git; the fixture directory here is
+// not a repository. Its behavior is covered against real repositories in
+// reachability-absence.test.ts, so here it finds nothing.
+vi.mock('../unexplained-uses.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../unexplained-uses.js')>();
+  return { ...actual, findUnexplainedUses: vi.fn(async () => ({ complete: true, uses: new Map(), filesScanned: 0 })) };
+});
+
 import { handleFindDeadCode } from './reachability.js';
 import { readCachedContext } from './utils.js';
 import { readFile } from 'node:fs/promises';

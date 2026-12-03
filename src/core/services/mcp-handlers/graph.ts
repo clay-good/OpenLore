@@ -71,6 +71,7 @@ import {
 } from './dynamic-boundary-disclosure.js';
 import { computeIndexStaleness, withIndexStaleness } from './index-staleness.js';
 import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
+import { unexplainedChainUses } from './reachability.js';
 import type { EdgeStore } from '../edge-store.js';
 import type { KnownUnknowableCrossing } from './confidence-boundary.js';
 
@@ -354,6 +355,30 @@ async function unexplainedUsesForSeeds(
     bySeed.set(t.id, `"${t.name}" appears ${found.count} time(s) in source it does not explain (for example ${found.examples.map(e => `${e.file}:${e.line}`).join(', ')})`);
   }
   return { crossing: count ? { kind: 'unexplained-uses', count, detail: details.join(' ') } : null, bySeed };
+}
+
+/**
+ * For a list that calls its symbols safe to change or unreachable: a note for each symbol whose
+ * name is used where the graph has no edge, or for every symbol when the search is incomplete.
+ * Null means the graph's view stands (change: fix-unproven-absence-verdicts).
+ */
+async function listUnexplainedUses(
+  absDir: string,
+  cg: SerializedCallGraph,
+  nodes: readonly FunctionNode[],
+): Promise<{ note: (n: FunctionNode) => string | null }> {
+  if (nodes.length === 0) return { note: () => null };
+  const result = await unexplainedChainUses(absDir, cg, nodes, { throughCallers: false });
+  if (!result.complete) {
+    const text = `Not assessed: uses outside the call graph could not be ruled out (${result.reason}). Check for other uses before changing or deleting it.`;
+    return { note: () => text };
+  }
+  return {
+    note: n => {
+      const found = result.bySubject.get(n.id);
+      return found ? `Not safe to assume: ${found.detail} Check those before changing or deleting it.` : null;
+    },
+  };
 }
 
 /** Derive a plain-language refactoring strategy from the risk profile. */
@@ -1320,11 +1345,14 @@ export async function handleGetLowRiskRefactorCandidates(
     return ra !== rb ? ra - rb : a.name.localeCompare(b.name);
   });
 
-  const top = candidates.slice(0, limit).map(n => ({
+  const shown = candidates.slice(0, limit);
+  // "Safe to rename" rests on the graph knowing every use (change: fix-unproven-absence-verdicts).
+  const uses = await listUnexplainedUses(absDir, cg, shown);
+  const top = shown.map(n => ({
     name: n.name, file: n.filePath, className: n.className ?? null, language: n.language,
     fanIn: n.fanIn ?? 0, fanOut: n.fanOut ?? 0,
     riskScore: computeRiskScore(n, 0, false),
-    rationale: 'Low fan-in, low fan-out, not a hub — safe to rename, extract, or rewrite.',
+    rationale: uses.note(n) ?? 'Low fan-in, low fan-out, not a hub — safe to rename, extract, or rewrite.',
   }));
 
   return {
@@ -1363,12 +1391,15 @@ export async function handleGetLeafFunctions(
     return a.filePath.localeCompare(b.filePath) || a.name.localeCompare(b.name);
   });
 
-  const top = leaves.slice(0, limit).map(n => ({
+  const shown = leaves.slice(0, limit);
+  // "Unreachable" rests on the graph knowing every use (change: fix-unproven-absence-verdicts).
+  const uses = await listUnexplainedUses(absDir, cg, shown.filter(n => (n.fanIn ?? 0) === 0));
+  const top = shown.map(n => ({
     name: n.name, file: n.filePath, className: n.className ?? null, language: n.language,
     fanIn: n.fanIn ?? 0, fanOut: 0, blastRadius: 0,
     riskScore: computeRiskScore(n, 0, false),
     refactorAdvice: (n.fanIn ?? 0) === 0
-      ? 'Unreachable or dead code — safe to delete after confirmation.'
+      ? uses.note(n) ?? 'Unreachable or dead code — safe to delete after confirmation.'
       : 'Pure leaf: rewrite freely, then re-run tests for its callers.',
   }));
 

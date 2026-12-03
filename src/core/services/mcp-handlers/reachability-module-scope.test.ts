@@ -8,6 +8,7 @@
  * handler over an llm-context fixture and real source files.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,8 @@ import { handleFindDeadCode } from './reachability.js';
 import type { FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 
 let root: string;
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'ol-module-scope-')); });
+// A repository, so the second source for absence can list its files.
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'ol-module-scope-')); execFileSync('git', ['init', '-q'], { cwd: root }); });
 afterEach(async () => { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 const node = (file: string, name: string, startLine: number, endLine: number): FunctionNode => ({
@@ -28,6 +30,15 @@ async function setup(files: Record<string, string>, nodes: FunctionNode[], edges
   for (const [file, text] of Object.entries(files)) {
     await mkdir(join(root, file, '..'), { recursive: true });
     await writeFile(join(root, file), text);
+  }
+  // Real spans from the line range, so a declaration is not read as a use of its own name.
+  for (const n of nodes) {
+    const lines = (files[n.filePath] ?? '').split('\n');
+    const before = (line: number) => lines.slice(0, line - 1).reduce((sum, l) => sum + l.length + 1, 0);
+    if (n.startLine && n.endLine && files[n.filePath] !== undefined) {
+      n.startIndex = before(n.startLine);
+      n.endIndex = before(n.endLine) + lines[n.endLine - 1].length;
+    }
   }
   const dir = join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
   await mkdir(dir, { recursive: true });
