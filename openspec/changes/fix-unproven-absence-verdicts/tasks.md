@@ -7,7 +7,13 @@
 - [x] 0.3 `analyze_impact`: a seed with no caller of its own gets the same search; with uses or an incomplete search, `complete` is `false`, `riskLevel` is `unassessed` (ranked with `high` in `blast_radius`), and the strategy names the uses instead of "refactor freely". The crossing carries the disclosure, so `DISCLOSURE_CHANNELS` needs no new entry (3.2).
 - [x] 0.4 Re-ran the 300 sampled functions with real callers: 0 are now `confirmed` `safe-to-change` (was 33) or `dead` with a real use, and 0 `analyze_impact` answers say complete or low risk for them (was 30 and 27).
 
-Later slices: `find_dead_code`, the leaf and low-risk lists, `tested`, `endpoint-consumed`, contract wording, library-class overrides, a standalone script's helpers, the stored index, and tasks 4.1 to 4.3.
+## 0b. Slice 2 (built): `find_dead_code` and the leaf and low-risk lists
+
+- [x] 0.5 `find_dead_code`: a `high` candidate whose name, or the name of a symbol that reaches it, has a use the graph does not explain is `low` and names the use. When the search is incomplete, no candidate is `high` (it is `medium`, with the reason). Either case adds an `unexplained-uses` crossing, so `complete` is `false`. One search covers every candidate.
+- [x] 0.6 The leaf list no longer calls such a callerless leaf "unreachable" or "safe to delete", and the low-risk list no longer calls such a symbol "safe to rename"; each names the use, or says the search could not run.
+- [x] 0.7 `verify_claim` uses the same helper (`unexplainedChainUses`), so the two answers cannot disagree.
+
+Later slices: `tested`, `endpoint-consumed`, contract wording, library-class overrides, a standalone script's helpers, the stored index, and tasks 4.1 to 4.3.
 
 ## 1. Reproduce first
 
