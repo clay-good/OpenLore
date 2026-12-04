@@ -917,6 +917,24 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     await outsideBase('src/guard.rs', 'struct Guard;\nimpl Drop for Guard {\n    fn drop(&mut self) {}\n}\n', 'Rust', 'Guard', 'drop', 'Drop');
   });
 
+  it('finds the Rust impl block around a method by brace depth', async () => {
+    // A `;` inside the header's types, and an `impl … {` in a comment, hid the trait before.
+    await outsideBase('src/w.rs', 'struct W;\nimpl W { fn a() {} }\nimpl Default for W<[u8; 32]> {\n    fn zzdefault() -> Self { W }\n}\n', 'Rust', 'W', 'zzdefault', 'Default');
+    await outsideBase('src/x.rs', 'struct X;\nimpl Drop for X {\n    // unlike impl X { .. }, this runs on scope exit\n    fn drop(&mut self) {}\n}\n', 'Rust', 'X', 'drop', 'Drop');
+    // An inherent impl is not a trait: unused, its method is still confirmed.
+    const text = 'struct Y;\nimpl Y {\n    fn zzown(&self) {}\n}\n';
+    await put('src/y.rs', text);
+    useGraph([MAIN, node({ id: 'src/y.rs::Y.zzown', name: 'zzown', className: 'Y', language: 'Rust', startIndex: text.indexOf('fn zzown'), endIndex: text.indexOf('{}') + 2 })], []);
+    expect((await ask('dead', 'zzown')).verdict).toBe('confirmed');
+  });
+
+  it('treats a Python or Java base imported from another module as outside the index, despite a same-name class', async () => {
+    const view = { id: 'app/ui/view.py::View', name: 'View', filePath: 'app/ui/view.py', language: 'Python', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('app/home.py', 'from django.views import View\n\nclass Home(View):\n    def zzget(self):\n        pass\n', 'Python', 'Home', 'zzget', 'View', [view]);
+    const hi = { id: 'src/main/java/app/HandlerInterceptor.java::HandlerInterceptor', name: 'HandlerInterceptor', filePath: 'src/main/java/app/HandlerInterceptor.java', language: 'Java', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('src/main/java/app/Auth.java', 'import org.springframework.web.servlet.HandlerInterceptor;\nclass Auth implements HandlerInterceptor {\n  boolean zzpreHandle() { return true; }\n}\n', 'Java', 'Auth', 'zzpreHandle', 'HandlerInterceptor', [hi]);
+  });
+
   it('never confirms an exported Go method, which may satisfy an interface implicitly', async () => {
     useGraph([MAIN, node({ id: 'srv.go::Server.ServeHTTP', name: 'ServeHTTP', className: 'Server', language: 'Go' })], []);
     const r = await ask('dead', 'ServeHTTP');
@@ -932,6 +950,11 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     const r = await ask('dead', 'umdHelper');
     expect(r.verdict).toBe('unverifiable');
     expect(r.reason).toContain('web/index.html:2');
+    // A comment line that starts with "import" does not make the script a module either.
+    const lead = '/*\n import this file with a script tag before app.js\n*/\n';
+    await put('web/umd.js', `${lead}${decl}\n`);
+    useGraph([MAIN, node({ id: 'web/umd.js::umdHelper', language: 'JavaScript', startIndex: lead.length, endIndex: lead.length + decl.length })], []);
+    expect((await ask('dead', 'umdHelper')).reason).toContain('web/index.html:2');
   });
 
   it('is unverifiable for tested when a test reaches a private function by name', async () => {

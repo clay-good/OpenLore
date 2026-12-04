@@ -56,6 +56,7 @@ import { extractsImports } from '../../analyzer/import-parser.js';
 import { findUnexplainedUses, describeUnexplainedUses, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
+import { escapeRegExp } from '../../../utils/misc.js';
 
 export interface FindDeadCodeInput {
   directory: string;
@@ -471,7 +472,7 @@ const HEADER_MODIFIERS = /^(?:public|private|protected|internal|virtual|open|fin
  * parentheses. Empty when no header is found.
  */
 export function classHeaderBases(text: string, language: string, className: string): string[] {
-  const name = className.replace(/[$]/g, '\\$&');
+  const name = escapeRegExp(className);
   const flat = (s: string): string => { let t = s; for (let prev = ''; prev !== t;) { prev = t; t = t.replace(/<[^<>]*>|\[[^[\]]*\]/g, ''); } return t; };
   const list = (s: string): string[] => flat(s).split(',').map(b => b.trim()).filter(Boolean);
   if (language === 'Python') {
@@ -512,30 +513,114 @@ export function classHeaderBases(text: string, language: string, className: stri
 }
 
 /**
- * The trait a Rust method implements, from the `impl Trait for Type` block around it, or null for
- * an inherent `impl Type` block (change: fix-unproven-absence-verdicts). A trait's methods are
- * called through the trait (`Drop`, `Display`, `Iterator`), often by code outside the index.
+ * Rust source with comments, string bodies and character literals blanked: same length, same line
+ * breaks. Lifetimes (`'a`) are code. Bounded by the text: one pass, no regex over the content.
+ */
+function maskRust(text: string): string {
+  const out = text.split('');
+  const blank = (from: number, to: number) => { for (let k = from; k < to && k < out.length; k++) if (out[k] !== '\n') out[k] = ' '; };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '/' && text[i + 1] === '/') { const e = text.indexOf('\n', i); const stop = e === -1 ? text.length : e; blank(i, stop); i = stop; continue; }
+    if (c === '/' && text[i + 1] === '*') {
+      let depth = 1; let j = i + 2;
+      while (j < text.length && depth > 0) { if (text[j] === '/' && text[j + 1] === '*') { depth++; j += 2; } else if (text[j] === '*' && text[j + 1] === '/') { depth--; j += 2; } else j++; }
+      blank(i, j); i = j; continue;
+    }
+    const raw = /^b?r(#*)"/.exec(text.slice(i, i + 260));
+    if (raw && !/[\w]/.test(text[i - 1] ?? '')) {
+      const close = `"${raw[1]}`;
+      const e = text.indexOf(close, i + raw[0].length);
+      const stop = e === -1 ? text.length : e + close.length;
+      blank(i + raw[0].length, stop - close.length); i = stop; continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      blank(i + 1, j); i = j + 1; continue;
+    }
+    if (c === "'") {
+      const lit = /^'(?:\\(?:u\{[0-9a-fA-F]{1,6}\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/.exec(text.slice(i, i + 12));
+      if (lit) { blank(i + 1, i + lit[0].length - 1); i += lit[0].length; continue; }
+    }
+    i++;
+  }
+  return out.join('');
+}
+
+/**
+ * The trait a Rust method implements, from the `impl Trait for Type` block that encloses it, or
+ * null for an inherent `impl Type` block or none (change: fix-unproven-absence-verdicts). A trait's
+ * methods are called through the trait (`Drop`, `Display`, `Iterator`), often by code outside the
+ * index. The enclosing block is found by brace depth over the masked text, so an `impl … {` in a
+ * comment or string, or a `;` inside the header's types (`[u8; 32]`), cannot misplace it.
  */
 export function rustImplTrait(text: string, startIndex: number): string | null {
-  const impl = /\bimpl\b(?:[ \t]*<[^{;]{0,500}?>)?[ \t\r\n]+([^{;]{1,500}?)[ \t\r\n]*\{/g;
-  let last: string | null = null;
-  for (let m = impl.exec(text); m && m.index < startIndex; m = impl.exec(text)) last = m[1];
-  const forType = last ? /^\s*!?([\w:]+)(?:<[\s\S]*>)?\s+for\s+/.exec(last) : null;
+  const masked = maskRust(text);
+  let depth = 0;
+  let brace = -1;
+  for (let i = Math.min(startIndex, masked.length) - 1; i >= 0; i--) {
+    const c = masked[i];
+    if (c === '}') depth++;
+    else if (c === '{') { if (depth === 0) { brace = i; break; } depth--; }
+  }
+  if (brace < 0) return null;
+  const from = Math.max(0, brace - 2000);
+  const before = masked.slice(from, brace);
+  const at = Math.max(before.lastIndexOf('}'), before.lastIndexOf('{'));
+  const head = before.slice(at + 1);
+  const implAt = head.search(/\bimpl\b/);
+  if (implAt < 0) return null;
+  const header = text.slice(from + at + 1 + implAt, brace);
+  const forType = /^impl\s*(?:<[\s\S]*?>)?\s*!?((?:::)?[\w]+(?:::[\w]+)*)\s*(?:<[\s\S]*?>)?\s+for\s/.exec(header);
   return forType ? forType[1] : null;
 }
 
 /**
- * Names a TypeScript or JavaScript file imports from a package (a bare specifier: not `./`, `../`,
- * `/`, `~/`, `@/` or `#`). A base imported this way is outside the index even when a class of the
- * same name is in it.
+ * Names a file imports from outside the repository's own modules, with where from (change:
+ * fix-unproven-absence-verdicts). A base imported this way is outside the index unless an indexed
+ * class of that name sits at that module path, even when another class has its name.
+ *   - TypeScript/JavaScript: a bare specifier (not `./`, `../`, `/`, `~/`, `@/` or `#`) is a package.
+ *   - Python `from a.b import Y`, Java/Kotlin/Scala/Groovy `import a.b.Y`, PHP `use A\B\Y`: the
+ *     module path, checked against the indexed class's file. Relative Python imports are local.
  */
-export function packageImports(text: string): Set<string> {
-  const out = new Set<string>();
-  const bare = (spec: string) => !/^(?:\.|\/|~\/|@\/|#)/.test(spec);
-  const add = (bindings: string) => { for (const w of bindings.replace(/\b\w+\s+as\s+/g, '').match(/[A-Za-z_$][\w$]*/g) ?? []) if (w !== 'type') out.add(w); };
-  for (const m of text.matchAll(/^[ \t]*import\s+([^;'"]{0,1000}?)\s+from\s+['"]([^'"\n]+)['"]/gm)) if (bare(m[2])) add(m[1]);
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+([^=;]{1,500}?)\s*=\s*require\(\s*['"]([^'"\n]+)['"]\s*\)/g)) if (bare(m[2])) add(m[1]);
+export function packageImports(text: string, language = 'TypeScript'): Map<string, 'package' | string[]> {
+  const out = new Map<string, 'package' | string[]>();
+  if (language === 'TypeScript' || language === 'JavaScript') {
+    const bare = (spec: string) => !/^(?:\.|\/|~\/|@\/|#)/.test(spec);
+    const add = (bindings: string) => {
+      const names = bindings.replace(/\*\s*as\s+/g, '').replace(/\b[\w$]+\s+as\s+/g, '').match(/[A-Za-z_$][\w$]*/g) ?? [];
+      for (const w of names) if (w !== 'type') out.set(w, 'package');
+    };
+    for (const m of text.matchAll(/^[ \t]*import\s+([^;'"]{0,1000}?)\s+from\s+['"]([^'"\n]+)['"]/gm)) if (bare(m[2])) add(m[1]);
+    for (const m of text.matchAll(/\b(?:const|let|var)\s+([^=;]{1,500}?)\s*=\s*require\(\s*['"]([^'"\n]+)['"]\s*\)/g)) if (bare(m[2])) add(m[1]);
+  } else if (language === 'Python') {
+    for (const m of text.matchAll(/^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]{0,2000}\)|[^\n#]{1,1000})/gm)) {
+      if (m[1].startsWith('.')) continue;
+      for (const item of m[2].replace(/[()]/g, '').split(',')) {
+        const [orig, alias] = item.trim().split(/\s+as\s+/);
+        if (orig && /^\w+$/.test(orig)) out.set((alias ?? orig).trim(), m[1].split('.'));
+      }
+    }
+  } else if (['Java', 'Kotlin', 'Scala', 'Groovy'].includes(language)) {
+    for (const m of text.matchAll(/^[ \t]*import[ \t]+(?:static[ \t]+)?([\w.]+)\.(\w+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$/gm)) {
+      out.set(m[3] ?? m[2], [...m[1].split('.'), m[2]]);
+    }
+  } else if (language === 'PHP') {
+    for (const m of text.matchAll(/^[ \t]*use[ \t]+\\?([\w\\]+?)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;/gm)) {
+      const segs = m[1].split('\\');
+      out.set(m[2] ?? segs[segs.length - 1], segs);
+    }
+  }
   return out;
+}
+
+/** Whether an indexed class's file sits at an imported module path (its last two segments). */
+function atModulePath(filePath: string, segs: readonly string[]): boolean {
+  const noExt = `/${filePath.replace(/\.[^./]+$/, '').replace(/\/__init__$/, '')}`;
+  const tail = `/${segs.slice(-2).join('/')}`;
+  return noExt.endsWith(tail) || `${noExt}/`.includes(`${tail}/`);
 }
 
 /**
@@ -572,13 +657,15 @@ export async function externalBaseOf(
   while (queue.length > 0) {
     const cls = queue.shift()!;
     const text = await read(cls.filePath);
-    const fromPackage = text && JS_LIKE_FILE.test(cls.filePath) ? packageImports(text) : new Set<string>();
+    const imported = text ? packageImports(text, cls.language) : new Map<string, 'package' | string[]>();
     for (const raw of new Set([...cls.parentClasses, ...cls.interfaces, ...(text ? classHeaderBases(text, cls.language, cls.name) : [])])) {
       if (raw.includes('=')) continue; // a Python keyword argument (`metaclass=…`) is not a base
       const base = raw.replace(/<.*$|\[.*$|\(.*$/s, '').trim();
       if (!base || inert.has(base)) continue;
-      if (/\.|::|\\/.test(base) || fromPackage.has(base)) return base;
-      const inIndex = classes.filter(c => c.name === base);
+      if (/\.|::|\\/.test(base)) return base;
+      const from = imported.get(base);
+      if (from === 'package') return base;
+      const inIndex = classes.filter(c => c.name === base && (!from || atModulePath(c.filePath, from)));
       if (inIndex.length === 0) return base;
       for (const c of inIndex) if (!seen.has(c.id)) { seen.add(c.id); queue.push(c); }
     }
@@ -648,7 +735,7 @@ export async function objectMembersFor(absDir: string, nodes: readonly FunctionN
       texts.set(n.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
     }
     const head = texts.get(n.filePath)?.slice(n.startIndex, n.startIndex + 200) ?? '';
-    const name = n.name.replace(/\$/g, '\\$');
+    const name = escapeRegExp(n.name);
     if (!/^(?:async\s+)?function\b/.test(head)
       && new RegExp(`^(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?\\s*${name}\\s*\\??\\s*[(<]`).test(head)) {
       out.set(n.id, 'a method of an object literal or object type');

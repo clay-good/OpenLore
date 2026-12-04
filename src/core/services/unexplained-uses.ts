@@ -26,6 +26,8 @@
  * incomplete.
  */
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { escapeRegExp } from '../../utils/misc.js';
+import { maskNonCode } from '../analyzer/code-mask.js';
 import { constants } from 'node:fs';
 import { extname, basename, join, relative, isAbsolute } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
@@ -427,12 +429,14 @@ export function isModuleLocal(file: string, text: string, name: string, startInd
   // CommonJS markers are not proof: a UMD or browser script guards `module.exports` and still
   // defines its functions as globals, and "require (" may sit in a comment.
   const isModule = ['.mts', '.cts', '.mjs', '.cjs'].includes(ext)
-    || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(text);
+    // Comments and strings are blanked first: "import this file with a script tag" in a comment
+    // does not make a script a module.
+    || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(maskNonCode(text, 'js'));
   if (!isModule) return false;
   const lineStart = text.lastIndexOf('\n', Math.max(0, startIndex - 1)) + 1;
   const lineEnd = text.indexOf('\n', lineStart);
   const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
-  const id = name.replace(/[$]/g, '\\$&');
+  const id = escapeRegExp(name);
   return new RegExp(`^(?:async[ \\t]+)?function[ \\t]*\\*?[ \\t]*${id}[ \\t]*[<(]|^(?:const|let|var)[ \\t]+${id}[ \\t]*[:=]`).test(line);
 }
 

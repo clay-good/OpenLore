@@ -51,3 +51,30 @@ describe('pathPattern', () => {
     expect(performance.now() - started).toBeLessThan(200);
   });
 });
+
+describe('pathPattern, second review', () => {
+  it.each([
+    ['/v1/orders', 'client.post("$baseUrl/v1/orders")'],
+    ['/v1/orders', 'curl -X POST "$API_URL/v1/orders"'],
+    ['/v1/orders', '"$this->base/v1/orders"'],
+    ['/v1/orders/{id}', 'self._request("GET", f"/v1/orders/{order.id}")'],
+    ['/v1/orders/{id}', '$"{_base}/v1/orders/{o.Id}"'],
+    ['/v1/orders/{id}', "f\"/v1/orders/{order['id']}\""],
+    ['/v1/orders', "api.post('v1/orders', { json: o })"],
+    ['/v1/orders', '`${env.apiUrl}v1/orders`'],
+    ['/v1/files/{name}.json', "request('GET', `/v1/files/${n}.json`)"],
+    ['/v1/orders/{id}:cancel', '`/v1/orders/${id}:cancel`'],
+    ['/v1/orders/{id}:cancel', '"/v1/orders/" + id + ":cancel"'],
+    ['/v1/orders/{id}', '"/v1/orders/" << id'],
+  ])('%s is mentioned by %s', (path, line) => {
+    expect(pathPattern(path)!.test(line)).toBe(true);
+  });
+
+  it.each([
+    ['/orders', "db.table('orders')"],
+    ['/v1/files/{name}.json', "'/v1/files/a.yaml'"],
+    ['/v1/orders/{id}:cancel', "'/v1/orders/7:refund'"],
+  ])('%s is not mentioned by %s', (path, line) => {
+    expect(pathPattern(path)!.test(line)).toBe(false);
+  });
+});

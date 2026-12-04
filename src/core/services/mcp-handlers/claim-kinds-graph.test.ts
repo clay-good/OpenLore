@@ -141,7 +141,7 @@ describe('endpoint-consumed', () => {
 
   it('does not count a router mount, a module import, or a browser route as a mention', async () => {
     const root = repo({
-      'src/app.ts': "import { ordersRouter } from './orders';\nimport page from '@/pages/orders';\napp.use('/v1/orders', ordersRouter);\n",
+      'src/app.ts': "import { ordersRouter } from './orders';\nimport page from '@/pages/orders';\nimport api from 'v1/orders';\napp.use('/v1/orders', ordersRouter);\n",
       'web/App.tsx': 'export const r = <Route path="/v1/orders" element={page} />;\n',
     });
     expect((await claim(root, 'endpoint-consumed', 'POST /v1/orders')).verdict).toBe('refuted');

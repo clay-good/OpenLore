@@ -27,6 +27,7 @@ import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
 import { deadCodeIds } from '../src/core/services/mcp-handlers/reachability.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
+import { escapeRegExp } from '../src/utils/misc.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
 const args = process.argv.slice(2);
@@ -82,7 +83,7 @@ function languageService(files: string[]): ts.LanguageService {
 /** The offset of the declared name inside the node's span, or -1. */
 function namePosition(text: string, n: FunctionNode): number {
   const body = text.slice(n.startIndex, n.endIndex);
-  const re = new RegExp(`(?<![\\w$])${n.name.replace(/[$]/g, '\\$')}(?![\\w$])`);
+  const re = new RegExp(`(?<![\\w$])${escapeRegExp(n.name)}(?![\\w$])`);
   const m = re.exec(body);
   return m ? n.startIndex + m.index : -1;
 }
