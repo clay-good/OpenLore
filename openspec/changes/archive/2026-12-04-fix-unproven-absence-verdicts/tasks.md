@@ -46,7 +46,7 @@ rule table in `design.md`, built into the search (`unexplained-uses.ts`) and tes
 - [x] 4.2 Done when 0 functions or methods with a real use get `confirmed` `dead` or `safe-to-change`. A person reads each mismatch and records why it is or is not a use.
 - [x] 4.3 Report how many unused exported functions are still `confirmed`. The target is at least 30 of 50 in the measured set. If it is missed, keep the safe rule and report the number to the owner.
 
-Results on OpenLore's own source (2026-12-04, `npx tsx scripts/check-absence-verdicts.ts`): 7,019
+Results on OpenLore's own source (2026-12-04, `npx tsx scripts/check-absence-verdicts.ts`): 7,030
 functions and methods, 65 with no compiler reference outside comments.
 
 - 4.1: the script is `scripts/check-absence-verdicts.ts`. The fixtures that copy the private shapes are the
@@ -55,10 +55,10 @@ functions and methods, 65 with no compiler reference outside comments.
 - 4.2: 0 functions with a real use are `confirmed`. The first run found 2 that were wrong:
   `renderCall` and `renderResult` in `src/pi/extension.ts`, methods of an object literal that the Pi
   host calls through its own interface. Object members are now never confirmed (0.11). Read by hand:
-  20 are `dead` with every use inside another dead function (a dead chain, which `dead` may confirm),
+  17 are `dead` with every use inside another dead function (a dead chain, which `dead` may confirm),
   and 2 (`EdgeStore.getFileHashes`, `buildImportMap`) have only a `{@link}` in a comment, which is not
   a use.
 - 4.3: 27 of 36 unused exported functions are still `confirmed` (75%; the target was 30 of 50, 60%).
   9 of 15 unused methods are. The rest share a name with something used elsewhere (`load`, `matches`,
-  `report`, `warn`). `find_dead_code` takes 371 ms (median of 5; 224 ms on 3.9.0) and rates 6
+  `report`, `warn`). `find_dead_code` takes 396 ms (median of 5; 224 ms on 3.9.0) and rates 6
   candidates high.
