@@ -109,8 +109,22 @@ const HASH_COMMENT_NAMES = new Set(['Makefile', 'makefile', 'GNUmakefile', 'Dock
 const JS_FAMILY = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte']);
 const PY_FAMILY = new Set(['.py', '.pyi']);
 
-/** Identifier-shaped runs: Unicode identifier characters and `$`. */
-const WORDS = /[\p{ID_Continue}$]+/gu;
+/** An identifier character: Unicode identifier characters and `$`. */
+const WORD_CHAR = /^[\p{ID_Continue}$]$/u;
+const WORD = /^[\p{ID_Continue}$]+$/u;
+
+/** Whether the code point ending just before `at` is an identifier character. */
+function wordCharBefore(text: string, at: number): boolean {
+  if (at <= 0) return false;
+  const low = text.charCodeAt(at - 1);
+  const start = low >= 0xdc00 && low <= 0xdfff && at >= 2 ? at - 2 : at - 1;
+  return WORD_CHAR.test(String.fromCodePoint(text.codePointAt(start)!));
+}
+
+/** Whether the code point starting at `at` is an identifier character. */
+function wordCharAt(text: string, at: number): boolean {
+  return at < text.length && WORD_CHAR.test(String.fromCodePoint(text.codePointAt(at)!));
+}
 
 /**
  * The file's plain import statements, as offset ranges, for the languages whose imports are read.
@@ -272,6 +286,11 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
   // The targets by name: one pass over each file's identifiers serves every target.
   const byName = new Map<string, UseTarget[]>();
   for (const t of targets) byName.set(t.name, [...(byName.get(t.name) ?? []), t]);
+  // One pattern for every name, longest first, then an identifier-boundary check: the same
+  // occurrences as splitting each file into identifiers, without tokenizing every file. A match
+  // that fails the check lies inside a longer identifier, where no whole name can start.
+  const names = [...byName.keys()].filter(n => WORD.test(n)).sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  const NAMES = names.length > 0 ? new RegExp(names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
   // Remaining explained occurrences per target, keyed `file\0line`.
   const explained = new Map(targets.map(t => {
     const m = new Map<string, number>();
@@ -318,10 +337,11 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
         record(t.id, { file, line: line + 1, text: `default export, importable under any name: ${lineText(line)}`.slice(0, 160) });
       }
     }
-    const words = new RegExp(WORDS.source, WORDS.flags);
-    for (let m = words.exec(text); m; m = words.exec(text)) {
-      const matching = byName.get(m[0]);
-      if (!matching) continue;
+    if (!NAMES) return;
+    const found = new RegExp(NAMES.source, NAMES.flags);
+    for (let m = found.exec(text); m; m = found.exec(text)) {
+      if (wordCharBefore(text, m.index) || wordCharAt(text, m.index + m[0].length)) continue;
+      const matching = byName.get(m[0])!;
       if (Date.now() > deadline) { stop = timeUp; return; }
       const at = m.index;
       const len = m[0].length;

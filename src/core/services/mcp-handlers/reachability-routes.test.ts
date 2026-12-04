@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -110,6 +111,8 @@ const dead = (): Promise<DeadResult> => handleFindDeadCode({ directory: dir, max
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'olr-routes-'));
+  // A repository, so the second source for absence can list its files.
+  execFileSync('git', ['init', '-q'], { cwd: dir });
   await mkdir(join(dir, '.openlore', 'analysis'), { recursive: true });
   for (const [rel, body] of Object.entries(FILES)) {
     await mkdir(dirname(join(dir, rel)), { recursive: true });

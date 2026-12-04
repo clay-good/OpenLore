@@ -7,6 +7,7 @@
  * alarm. Drives the real handler over an llm-context fixture.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,8 @@ import { handleFindDeadCode } from './reachability.js';
 import type { FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 
 let root: string;
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'ol-grpc-dead-')); });
+// A repository, so the second source for absence can list its files.
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'ol-grpc-dead-')); execFileSync('git', ['init', '-q'], { cwd: root }); });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 const node = (id: string, name: string, extra: Partial<FunctionNode> = {}): FunctionNode => ({

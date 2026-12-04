@@ -53,6 +53,7 @@ import { isContractLanguage } from '../../analyzer/contract/types.js';
 import { collectExternalWiring, type ExternalWiringReport, type WiringReceipt } from '../../analyzer/entry-point-adapters.js';
 import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
 import { extractsImports } from '../../analyzer/import-parser.js';
+import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 
@@ -452,6 +453,84 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
   return { symbols, classes, files, namesOmitted: 0, legacyTruncated };
 }
 
+/** What {@link unexplainedChainUses} found for one subject: its own uses, or those of a symbol that reaches it. */
+export interface ChainUse { via: FunctionNode; count: number; detail: string }
+
+/**
+ * Uses the call graph does not explain, for each subject (change: fix-unproven-absence-verdicts).
+ * With `throughCallers`, the search also covers every symbol that reaches the subject: "dead"
+ * rests on each of those being dead too, and one with an unexplained use may be live. All names
+ * are searched in one pass. An incomplete search, or a chain over `maxChain`, gives a reason and
+ * no per-subject answer: nothing can then be called unused.
+ */
+export async function unexplainedChainUses(
+  absDir: string,
+  cg: SerializedCallGraph,
+  subjects: readonly FunctionNode[],
+  opts: { throughCallers: boolean; maxChain?: number },
+): Promise<{ complete: false; reason: string } | { complete: true; bySubject: Map<string, ChainUse> }> {
+  const byId = new Map(cg.nodes.map(n => [n.id, n]));
+  const callersOf = new Map<string, Array<{ callerId: string; line?: number }>>();
+  for (const e of cg.edges) {
+    if (!e.calleeId) continue;
+    const list = callersOf.get(e.calleeId) ?? [];
+    list.push({ callerId: e.callerId, line: e.line });
+    callersOf.set(e.calleeId, list);
+  }
+  const chains = new Map<string, FunctionNode[]>();
+  const all = new Map<string, FunctionNode>();
+  for (const subject of subjects) {
+    const chain: FunctionNode[] = [subject];
+    if (opts.throughCallers) {
+      const seen = new Set([subject.id]);
+      for (let i = 0; i < chain.length; i++) {
+        for (const c of callersOf.get(chain[i].id) ?? []) {
+          const caller = byId.get(c.callerId);
+          if (!caller || seen.has(caller.id) || caller.isExternal) continue;
+          seen.add(caller.id);
+          chain.push(caller);
+          if (opts.maxChain !== undefined && chain.length > opts.maxChain) {
+            return { complete: false, reason: `"${subject.name}" is reached by more than ${opts.maxChain} symbols the graph considers dead, too many to check` };
+          }
+        }
+      }
+    }
+    chains.set(subject.id, chain);
+    for (const n of chain) all.set(n.id, n);
+  }
+  // Another symbol's declaration of the same name is not a use of this one.
+  const declaredAt = new Map<string, Array<{ id: string; file: string; line: number }>>();
+  for (const n of cg.nodes) {
+    if (n.isExternal || n.startLine == null) continue;
+    const list = declaredAt.get(n.name) ?? [];
+    list.push({ id: n.id, file: n.filePath, line: n.startLine });
+    declaredAt.set(n.name, list);
+  }
+  const targets = [...all.values()].map(n => ({
+    id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    explainedSites: [
+      ...(callersOf.get(n.id) ?? [])
+        .filter(c => c.line != null && byId.has(c.callerId))
+        .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
+      ...(declaredAt.get(n.name) ?? []).filter(d => d.id !== n.id).map(d => ({ file: d.file, line: d.line })),
+    ],
+  }));
+  const bySubject = new Map<string, ChainUse>();
+  if (targets.length === 0) return { complete: true, bySubject };
+  const scan = await findUnexplainedUses(absDir, targets);
+  if (!scan.complete) return { complete: false, reason: scan.reason ?? 'the search was incomplete' };
+  for (const [id, chain] of chains) {
+    for (const n of chain) {
+      const found = scan.uses.get(n.id);
+      if (!found) continue;
+      const own = describeUnexplainedUses(n.name, found);
+      bySubject.set(id, { via: n, count: found.count, detail: n.id === id ? own : `its caller ${n.name} (${n.filePath}) may be live: ${own}` });
+      break;
+    }
+  }
+  return { complete: true, bySubject };
+}
+
 /**
  * Why `node` is a liveness root whose callers are outside the code graph, or null (change:
  * fix-unproven-absence-verdicts). The same roots {@link deadCodeIds} seeds from, except tests and
@@ -723,6 +802,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   );
 
   const ffiHedged: FunctionNode[] = [];
+  const nodeOfEntry = new Map<object, FunctionNode>();
   const ranked = candidates
     .map(n => {
       const noCaller = (n.fanIn ?? 0) === 0;
@@ -887,15 +967,43 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         reasons.push(`${unnamedRefusals} refused contract binding(s) are not named by this index (see contractRootsNotAssessed.refusalsNotNamed), so no candidate in this repository is rated high-confidence dead — re-run \`openlore analyze\` to name them`);
       }
 
-      return {
+      const entry = {
         name: n.name, file: n.filePath, language: n.language, className: n.className ?? null,
         fanIn: n.fanIn ?? 0, startLine: n.startLine ?? null,
         confidence, reason: reasons.join('; '),
       };
-    })
-    .sort((a, b) =>
-      ({ high: 0, medium: 1, low: 2 })[a.confidence] - ({ high: 0, medium: 1, low: 2 })[b.confidence] ||
-      a.file.localeCompare(b.file) || a.name.localeCompare(b.name));
+      nodeOfEntry.set(entry, n);
+      return entry;
+    });
+
+  // A second source for absence (change: fix-unproven-absence-verdicts): a high-confidence
+  // candidate whose name, or the name of a symbol that reaches it, is used where the graph has no
+  // edge may be live. Such a candidate is `low` and names the use; when the search is incomplete,
+  // no candidate is `high`.
+  const high = ranked.filter(r => r.confidence === 'high');
+  let absenceIncomplete: string | undefined;
+  const withUse = new Set<object>();
+  if (high.length > 0) {
+    const uses = await unexplainedChainUses(absDir, cg, high.map(r => nodeOfEntry.get(r)!), { throughCallers: true });
+    if (!uses.complete) {
+      for (const r of high) {
+        r.confidence = 'medium';
+        r.reason += `; uses outside the call graph could not be ruled out (${uses.reason})`;
+      }
+      absenceIncomplete = uses.reason;
+    } else {
+      for (const r of high) {
+        const found = uses.bySubject.get(nodeOfEntry.get(r)!.id);
+        if (!found) continue;
+        r.confidence = 'low';
+        r.reason += `; ${found.detail}`;
+        withUse.add(r);
+      }
+    }
+  }
+  ranked.sort((a, b) =>
+    ({ high: 0, medium: 1, low: 2 })[a.confidence] - ({ high: 0, medium: 1, low: 2 })[b.confidence] ||
+    a.file.localeCompare(b.file) || a.name.localeCompare(b.name));
 
   // Federation (opt-in): a symbol with no consumer in THIS repo can still be live
   // fleet-wide. Pull any candidate consumed by another indexed repo out of the
@@ -934,6 +1042,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       caveats: [],
     };
   }
+
+  // Counted over the candidates listed, after federation took out the ones another repository uses.
+  const listedWithUse = finalRanked.filter(r => withUse.has(r)).length;
+  const absenceCrossing: KnownUnknowableCrossing | undefined = absenceIncomplete !== undefined
+    ? { kind: 'unexplained-uses', count: 0, detail: `Uses outside the call graph could not be ruled out, so no candidate is high confidence: ${absenceIncomplete}.` }
+    : listedWithUse > 0
+      ? { kind: 'unexplained-uses', count: listedWithUse, detail: `${listedWithUse} candidate(s) with no caller in the graph have uses the graph does not explain, so they are rated low; each names its uses.` }
+      : undefined;
 
   const limit = Math.max(1, Math.min(input.maxResults ?? 100, 1000));
   const byConfidence = {
@@ -1072,6 +1188,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         )),
         // The listed bindings, and exported symbols a computed foreign name may reach.
         ...crossingsOf(ffiCrossingForSet(ffiIndex, ffiHedged.filter(n => finalRanked.some(r => r.name === n.name && r.file === n.filePath)), 'listed symbol(s)')),
+        ...crossingsOf(absenceCrossing),
       ],
     }),
   };

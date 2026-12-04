@@ -855,6 +855,8 @@ describe('handleGetLeafFunctions', () => {
   beforeEach(async () => {
     testDir = join(tmpdir(), `openlore-leaves-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     await mkdir(testDir, { recursive: true });
+    // A repository, so the second source for absence can list its files.
+    execFileSync('git', ['init', '-q'], { cwd: testDir, stdio: 'ignore' });
   });
   afterEach(async () => { await removeFixture(testDir); });
 
