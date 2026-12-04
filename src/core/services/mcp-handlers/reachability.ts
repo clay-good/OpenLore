@@ -705,16 +705,10 @@ export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, 
         continue;
       }
     }
-    // A private method cannot override or implement a member of another type, so no code outside
-    // its class can reach it through one (Java, Kotlin, C#, Scala, Swift, TypeScript, PHP, C++).
-    if (n.className) {
-      const text = await read(n.filePath);
-      if (text) {
-        const lineStart = text.lastIndexOf('\n', Math.max(0, n.startIndex - 1)) + 1;
-        if (/(?:^|[\s@])private(?:\s|$)/.test(text.slice(lineStart, n.startIndex + Math.min(80, n.name.length + 40)).replace(/private\s*\(\s*set\s*\)/, ''))
-          || (JS_LIKE_FILE.test(n.filePath) && n.name.startsWith('#'))) continue;
-      }
-    }
+    // A JavaScript `#name` method cannot be reached from outside its class body. A `private` keyword
+    // proves nothing: frameworks call private members by reflection (Unity `Update`, Java
+    // `readObject`), so it keeps the hedge.
+    if (n.className && JS_LIKE_FILE.test(n.filePath) && n.name.startsWith('#')) continue;
     const base = await externalBaseOf(cg, n, read);
     if (typeof base === 'string') out.set(n.id, `a method of a class that extends or implements ${base}, a type outside the index`);
     else if (base) out.set(n.id, `a method of a class in ${base.unread}, which could not be read (${UNREAD_LIMIT}) to check its bases`);
@@ -723,8 +717,10 @@ export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, 
 }
 
 const JS_LIKE_FILE = /\.(?:[cm]?[jt]sx?)$/;
-/** Constructors named for the language, not the class: TypeScript/JavaScript, PHP, Ruby. */
-const CONSTRUCTOR_NAMES = new Set(['constructor', '__construct', 'initialize']);
+/** The file pattern where each name is the constructor, named for the language, not the class. */
+const CONSTRUCTOR_FILES: Record<string, RegExp> = { constructor: JS_LIKE_FILE, __construct: /\.php$/, initialize: /\.rb$/ };
+const isConstructor = (n: FunctionNode): boolean =>
+  Object.hasOwn(CONSTRUCTOR_FILES, n.name) && CONSTRUCTOR_FILES[n.name].test(n.filePath);
 const WORD_NAME = /^[A-Za-z_$][\w$]*$/;
 
 /** Why a file is not read for the implicit-call checks. */
@@ -847,7 +843,7 @@ export async function unexplainedChainUses(
   // A constructor is called through its class's name (`new ApiClient()`), never its own, so the class
   // name is searched; the class's own declaration line is not a use.
   const searchName = (n: FunctionNode): string =>
-    n.className && CONSTRUCTOR_NAMES.has(n.name) && WORD_NAME.test(n.className) ? n.className : n.name;
+    n.className && isConstructor(n) && WORD_NAME.test(n.className) ? n.className : n.name;
   const classLines = new Map<string, Array<{ file: string; line: number }>>();
   for (const n of all.values()) {
     if (searchName(n) === n.name) continue;

@@ -104,7 +104,7 @@ export function pathPattern(path: string): RegExp | null {
       if (j === parts.length) return build(i + 1);
       if (!parts[j].param) return `${escapeRegExp(parts[j].text)}${inSegment(j + 1)}`;
       const next = parts[j + 1]?.text[0];
-      const extra = next ? escapeRegExp(next).replace(/[\]^-]/g, '\\$&') : '';
+      const extra = next ? next.replace(/[\\\]^-]/g, '\\$&') : '';
       // A run of placeholders and maximal plain runs, so `{a}{b}` matches `${a}${b}`: a plain run
       // must end where a plain character cannot follow, so there is one way to split the text.
       const plain = `${plainRun(extra)}(?!${plainRun(extra).replace('{1,200}', '')})`;

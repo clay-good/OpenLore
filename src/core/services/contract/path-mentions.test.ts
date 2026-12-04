@@ -21,6 +21,7 @@ describe('pathPattern', () => {
     ['/v1/orders', "fetch('/v1/orders')"],
     ['/v1/orders', "fetch('/v1/orders/')"],
     ['/v1/orders', "fetch('/v1/orders?x=1')"],
+    ['/v1/{a}]x', "fetch('/v1/q]x')"],
   ])('%s is mentioned by %s', (path, line) => {
     expect(pathPattern(path)!.test(line)).toBe(true);
   });

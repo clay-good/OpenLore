@@ -948,12 +948,21 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     }
   });
 
-  it('does not treat a private method as reachable through an outside base', async () => {
-    const text = 'class MainActivity : AppCompatActivity() {\n  private fun zzunusedBanner() { }\n}\n';
-    await put('src/MainActivity.kt', text);
-    const m = node({ id: 'src/MainActivity.kt::MainActivity.zzunusedBanner', name: 'zzunusedBanner', className: 'MainActivity', language: 'Kotlin', startIndex: text.indexOf('zzunusedBanner'), endIndex: text.indexOf('{ }') + 3 });
-    withClasses([MAIN, m], [{ id: 'src/MainActivity.kt::MainActivity', name: 'MainActivity', filePath: 'src/MainActivity.kt', language: 'Kotlin', parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }]);
-    expect((await ask('dead', 'zzunusedBanner')).verdict).toBe('confirmed');
+  it('keeps the outside-base hedge for a private method, which a framework may call by reflection', async () => {
+    await outsideBase('Assets/Player.cs', 'public class Player : MonoBehaviour {\n  private void Update() { }\n}\n', 'C#', 'Player', 'Update', 'MonoBehaviour');
+    await outsideBase('src/Order.java', 'class Order implements java.io.Serializable {\n  private void readObject(java.io.ObjectInputStream in) { }\n}\n', 'Java', 'Order', 'readObject', 'java.io.Serializable');
+    await outsideBase('src/w2.tsx', "import React from 'react';\nclass Widget extends React.Component {\n  componentDidMount() { // private setup\n  }\n}\n", 'TypeScript', 'Widget', 'componentDidMount', 'React.Component');
+  });
+
+  it('searches a method named initialize by its own name outside Ruby', async () => {
+    const text = 'export class Loader {\n  initialize() { return 1; }\n}\n';
+    await put('src/loader.ts', text);
+    await put('src/boot.ts', "const HOOK = 'initialize';\nexport const run = (l: any) => l[HOOK]();\n");
+    const m = node({ id: 'src/loader.ts::Loader.initialize', name: 'initialize', className: 'Loader', startIndex: text.indexOf('initialize'), endIndex: text.indexOf('}') + 1 });
+    withClasses([MAIN, m], [{ id: 'src/loader.ts::Loader', name: 'Loader', filePath: 'src/loader.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }]);
+    const r = await ask('dead', 'initialize::src/loader.ts');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/boot.ts:1');
   });
 
   it('never confirms an exported Go method, which may satisfy an interface implicitly', async () => {
