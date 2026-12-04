@@ -28,6 +28,7 @@
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { escapeRegExp } from '../../utils/misc.js';
 import { maskNonCode } from '../analyzer/code-mask.js';
+import { isTestFile } from '../analyzer/test-file.js';
 import { constants } from 'node:fs';
 import { extname, basename, join, relative, isAbsolute } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
@@ -45,7 +46,7 @@ export interface UseTarget {
   endIndex: number;
   /** Resolved call sites into this symbol: each removes one occurrence on that file and line. */
   explainedSites: ReadonlyArray<{ file: string; line: number }>;
-  /** Only `filePath` can use it (see {@link isModuleLocal}): other files are not searched for it. */
+  /** Only `filePath` and test files can use it (see {@link isModuleLocal}): other files are not searched for it. */
   ownFileOnly?: boolean;
 }
 
@@ -391,7 +392,7 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
       const at = m.index;
       const len = m[0].length;
       for (const t of matching) {
-        if (t.ownFileOnly && file !== t.filePath) continue; // no other file can name it
+        if (t.ownFileOnly && file !== t.filePath && !isTestFile(file)) continue; // no other file but a test can name it
         if (file === t.filePath && at >= t.startIndex && at < t.endIndex) continue; // declaration and own body
         const line = lineOf(at);
         if (isInComment(text, lineStarts!, line, at, ext, name)) continue;
@@ -414,28 +415,37 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
 const MODULE_LOCAL_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
 /**
- * Whether a TypeScript or JavaScript declaration can only be named in its own file: a function or
- * variable declared at the start of a line (so at module level, with no `export`), in a file that
- * is a module (an `import` or `export` statement, or an `.mts`/`.cts`/`.mjs`/`.cjs` file; CommonJS
- * markers are not enough, since a UMD or browser script guards them and still defines globals). A file with none of those is a script whose top-level names
- * are global, so it does not qualify. Re-exporting the name (`export { name }`,
- * `module.exports = { name }`) is an occurrence in the same file, which the search still counts.
- * No other language qualifies: Go, Rust and others share names across files in ways a file
- * boundary does not show (change: fix-unproven-absence-verdicts, design rule 2).
+ * Whether a TypeScript or JavaScript file is a module: an `import` or `export` statement, or an
+ * `.mts`/`.cts`/`.mjs`/`.cjs` file. CommonJS markers are not enough, since a UMD or browser script
+ * guards `module.exports` and still defines globals. Comments and strings are blanked first, so
+ * "import this file with a script tag" in a comment does not count. A file that is not a module is
+ * a script whose top-level names are global.
  */
-export function isModuleLocal(file: string, text: string, name: string, startIndex: number): boolean {
+export function isModuleFile(file: string, text: string): boolean {
   const ext = extname(file).toLowerCase();
-  if (!MODULE_LOCAL_EXT.has(ext) || !WORD.test(name)) return false;
-  // CommonJS markers are not proof: a UMD or browser script guards `module.exports` and still
-  // defines its functions as globals, and "require (" may sit in a comment.
-  const isModule = ['.mts', '.cts', '.mjs', '.cjs'].includes(ext)
-    // Comments and strings are blanked first: "import this file with a script tag" in a comment
-    // does not make a script a module.
+  if (!MODULE_LOCAL_EXT.has(ext)) return false;
+  return ['.mts', '.cts', '.mjs', '.cjs'].includes(ext)
     || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(maskNonCode(text, 'js'));
-  if (!isModule) return false;
+}
+
+/**
+ * Whether a TypeScript or JavaScript declaration can only be named in its own file: a function or
+ * variable declared at the start of a line (so at module level), with no `export` before it on that
+ * line or the line above, in a module ({@link isModuleFile}; pass `isModule` when it is known for
+ * the file). Re-exporting the name (`export { name }`, `module.exports = { name }`) is an
+ * occurrence in the same file, which the search still counts. Test files are searched anyway (a
+ * test may reach a private function by name, as `rewire` does). No other language qualifies: Go,
+ * Rust and others share names across files in ways a file boundary does not show (change:
+ * fix-unproven-absence-verdicts, design rule 2).
+ */
+export function isModuleLocal(file: string, text: string, name: string, startIndex: number, isModule = isModuleFile(file, text)): boolean {
+  if (!isModule || !MODULE_LOCAL_EXT.has(extname(file).toLowerCase()) || !WORD.test(name)) return false;
   const lineStart = text.lastIndexOf('\n', Math.max(0, startIndex - 1)) + 1;
   const lineEnd = text.indexOf('\n', lineStart);
   const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+  // `export` (or `export default`, or a decorator's line) may stand alone on the line above.
+  const above = text.slice(Math.max(0, lineStart - 200), lineStart).replace(/\s+$/, '');
+  if (/(?:^|[\s;}])export(?:\s+default)?$/.test(above)) return false;
   const id = escapeRegExp(name);
   return new RegExp(`^(?:async[ \\t]+)?function[ \\t]*\\*?[ \\t]*${id}[ \\t]*[<(]|^(?:const|let|var)[ \\t]+${id}[ \\t]*[:=]`).test(line);
 }

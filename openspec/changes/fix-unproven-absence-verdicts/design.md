@@ -41,10 +41,11 @@ The 3 left in draft 3, read by hand:
 | Any match in a language OpenLore cannot parse, including comments and strings | Yes |
 
 1. Search tracked source files, and untracked files that git does not ignore, including files the
-   index skipped. Read files as bytes, so a NUL byte cannot hide a match. Use repository-relative
-   paths (`git ls-files -z --full-name` through `gitPathArgs`).
+   index skipped. Read files as bytes, so a NUL byte cannot hide a match. List them with
+   `git ls-files -z` through `gitPathArgs`, run from the indexed directory, so paths match the index
+   even when it is a subfolder of the repository.
 2. One exception: in TypeScript and JavaScript, a module-level declaration that is not exported is
-   searched in its own file only. No other language gets this exception: Go, Rust and others share
+   searched in its own file and in test files only (a test may reach it by name, as `rewire` does). No other language gets this exception: Go, Rust and others share
    names across files in ways a file boundary does not show.
 3. If anything counts as a use, or the search is incomplete, the answer is `unverifiable`.
 

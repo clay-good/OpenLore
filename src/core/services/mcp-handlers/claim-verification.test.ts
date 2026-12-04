@@ -935,6 +935,27 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     await outsideBase('src/main/java/app/Auth.java', 'import org.springframework.web.servlet.HandlerInterceptor;\nclass Auth implements HandlerInterceptor {\n  boolean zzpreHandle() { return true; }\n}\n', 'Java', 'Auth', 'zzpreHandle', 'HandlerInterceptor', [hi]);
   });
 
+  it('searches a constructor by its class name, not the word "constructor"', async () => {
+    const text = 'export class ApiClient {\n  constructor(private base: string) {}\n}\n';
+    await put('src/api.ts', text);
+    await put('src/use.ts', "import { ApiClient } from './api';\nexport const c = new ApiClient('/v1');\n");
+    const ctor = node({ id: 'src/api.ts::ApiClient.constructor', name: 'constructor', className: 'ApiClient', startIndex: text.indexOf('constructor'), endIndex: text.indexOf('{}') + 2 });
+    withClasses([MAIN, ctor], [{ id: 'src/api.ts::ApiClient', name: 'ApiClient', filePath: 'src/api.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [ctor.id], fanIn: 0, fanOut: 0 }]);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'constructor::src/api.ts');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('src/use.ts:2');
+    }
+  });
+
+  it('does not treat a private method as reachable through an outside base', async () => {
+    const text = 'class MainActivity : AppCompatActivity() {\n  private fun zzunusedBanner() { }\n}\n';
+    await put('src/MainActivity.kt', text);
+    const m = node({ id: 'src/MainActivity.kt::MainActivity.zzunusedBanner', name: 'zzunusedBanner', className: 'MainActivity', language: 'Kotlin', startIndex: text.indexOf('zzunusedBanner'), endIndex: text.indexOf('{ }') + 3 });
+    withClasses([MAIN, m], [{ id: 'src/MainActivity.kt::MainActivity', name: 'MainActivity', filePath: 'src/MainActivity.kt', language: 'Kotlin', parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }]);
+    expect((await ask('dead', 'zzunusedBanner')).verdict).toBe('confirmed');
+  });
+
   it('never confirms an exported Go method, which may satisfy an interface implicitly', async () => {
     useGraph([MAIN, node({ id: 'srv.go::Server.ServeHTTP', name: 'ServeHTTP', className: 'Server', language: 'Go' })], []);
     const r = await ask('dead', 'ServeHTTP');
@@ -955,6 +976,36 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     await put('web/umd.js', `${lead}${decl}\n`);
     useGraph([MAIN, node({ id: 'web/umd.js::umdHelper', language: 'JavaScript', startIndex: lead.length, endIndex: lead.length + decl.length })], []);
     expect((await ask('dead', 'umdHelper')).reason).toContain('web/index.html:2');
+  });
+
+  it('never confirms a function whose file is too large to check how it is declared', async () => {
+    // The member check reads at most 2 MiB; the search reads more and finds no other use.
+    const text = `export function register(api) {\n  api.registerTool({\n    renderBig(args) { return args; },\n  });\n}\n/*${' '.repeat(3 * 1024 * 1024)}*/\n`;
+    await put('src/big.ts', text);
+    useGraph([MAIN, node({ id: 'src/big.ts::renderBig', name: 'renderBig', startIndex: text.indexOf('renderBig'), endIndex: text.indexOf('args; }') + 7 })], []);
+    const r = await ask('dead', 'renderBig');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('could not be read');
+  });
+
+  it('searches every file for a function exported on the line above, and test files for a private one', async () => {
+    const decl = 'function helper() { return 1; }';
+    await put('src/lib.ts', `import { x } from './x';\nexport\n${decl}\nexport const y = x;\n`);
+    await put('src/use.ts', "import { helper } from './lib';\nhelper();\n");
+    const start = "import { x } from './x';\nexport\n".length;
+    useGraph([MAIN, node({ id: 'src/lib.ts::helper', startIndex: start, endIndex: start + decl.length })], []);
+    expect((await ask('dead', 'helper::src/lib.ts')).reason).toContain('src/use.ts');
+
+    const priv = 'function secretTwo() { return 1; }';
+    await put('src/two.ts', `import { x } from './x';\n${priv}\nexport const y = x;\n`);
+    await put('test/two.test.js', "const m = rewire('../src/two');\nit('works', () => { expect(m.__get__('secretTwo')()).toBe(1); });\n");
+    const at = "import { x } from './x';\n".length;
+    useGraph([MAIN, node({ id: 'src/two.ts::secretTwo', startIndex: at, endIndex: at + priv.length })], []);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'secretTwo');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('test/two.test.js:2');
+    }
   });
 
   it('is unverifiable for tested when a test reaches a private function by name', async () => {

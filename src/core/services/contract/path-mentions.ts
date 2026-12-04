@@ -11,6 +11,7 @@
  * it never confirms anything: it only stops an answer from saying that nothing calls the operation.
  */
 import { walkWorkingTree, type UseScanOptions } from '../unexplained-uses.js';
+import { escapeRegExp } from '../../../utils/misc.js';
 
 /** One source line that mentions an operation's path. */
 export interface PathMention {
@@ -48,7 +49,10 @@ const PARAM_SEGMENT = /^(?:\{[^/{}]*\}|:[A-Za-z_][\w-]*|<[^/<>]*>)$/;
  * What a parameter segment matches in source: a template substitution, a placeholder, or one
  * concrete segment. Bounded, so no input makes the pattern slow.
  */
-const PARAM_IN_SOURCE = String.raw`(?:\$\{[^}\n]{0,200}\}|#\{[^}\n]{0,200}\}|\\\([^)\n]{0,200}\)|\{[^{}/\n]{0,200}\}|:[A-Za-z_][\w-]{0,100}|<[^<>/\n]{0,100}>|[^/\s'"\x60?#{}()<>,;:]{1,200})`;
+const PLACEHOLDER = String.raw`\$\{[^}\n]{0,200}\}|#\{[^}\n]{0,200}\}|\\\([^)\n]{0,200}\)|\{[^{}/\n]{0,200}\}|:[A-Za-z_][\w-]{0,100}|<[^<>/\n]{0,100}>`;
+/** What one concrete segment may hold, minus `extra` (the character a literal after it starts with). */
+const plainRun = (extra = '') => String.raw`[^/\s'"\x60?#{}()<>,;:${extra}]{1,200}`;
+const PARAM_IN_SOURCE = `(?:${PLACEHOLDER}|${plainRun()})`;
 /** Operators that join strings in the languages whose clients the extractor cannot read: `+`, PHP `.`, Lua `..`, VB `&`, Ruby `<<`. */
 const JOIN = String.raw`(?:\+|\.\.?(?![\w(])|&(?!&)|<<)`;
 /** After the last segment: not more of the path. A trailing `/` that code concatenates onto is a longer path. */
@@ -57,18 +61,18 @@ const PATH_END = String.raw`(?=$|[?#'"\x60\s)\],;]|/(?:['"\x60](?!\s*${JOIN})|[?
 const CONCATENATED = String.raw`(?=['"\x60]\s*${JOIN})`;
 /**
  * What may stand before the path's first `/`: the start of a string, a substitution's end, a space,
- * a brace-less substitution (`"$baseUrl/v1/orders"`, PHP `"$this->base/v1/orders"`), a URL's host
+ * a brace-less substitution (`"$baseUrl/v1/orders"`, PHP `"$this->base/v1/orders"`), a format verb
+ * (`fmt.Sprintf("%s/v1/orders", base)`, Python `"%(base)s/v1/orders"`), a URL's host
  * (`https://api.example.com/v1/orders`), or leading segments inside a string (`'/api/v1/orders'`). Not a module specifier: `'./orders'`, `'@/pages/orders'`,
  * `"github.com/acme/orders"` and `'fixtures/orders'` are imports and file paths, not requests.
  */
-const LEFT = String.raw`(?<=(?:^|[^\w.@$/\\-]|\$[A-Za-z_]\w{0,100}(?:->\w{1,100})?|\/\/[^\s'"\x60]{1,500}|['"\x60](?:\/[\w.~%-]{1,100}){1,20})\/)`;
+const LEFT = String.raw`(?<=(?:^|[^\w.@$/\\-]|\$[A-Za-z_]\w{0,100}(?:->\w{1,100})?|%(?:\([^)\n]{1,100}\))?[-+#0 ]{0,4}\d{0,4}(?:\.\d{1,4})?[a-zA-Z]|\/\/[^\s'"\x60]{1,500}|['"\x60](?:\/[\w.~%-]{1,100}){1,20})\/)`;
 /**
  * A line that mounts a router or sets a route prefix (server code), a browser route, or an import
  * statement (a module specifier, such as `'pages/orders'`): not a request.
  */
 const NOT_A_REQUEST = /\.(?:use|mount|route|include_router)\s*\(|\bprefix\s*[=:]|<Route\b|^\s*import\s[^;]*?\bfrom\s*['"]|^\s*import\s*['"]|^\s*(?:const|let|var)\s[^=]{1,200}=\s*require\s*\(\s*['"][^'"]*['"]\s*\)\s*;?\s*$/;
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** A parameter inside a segment that also holds literal text: `{name}.json`, `{id}:cancel`. */
 const EMBEDDED_PARAM = /(\{[^/{}]*\}|<[^/<>]*>)/;
@@ -87,12 +91,24 @@ export function pathPattern(path: string): RegExp | null {
     if (i === segments.length) return PATH_END;
     const seg = segments[i];
     if (PARAM_SEGMENT.test(seg)) return `/(?:${PARAM_IN_SOURCE}${build(i + 1)}|${CONCATENATED})`;
-    const parts = seg.split(EMBEDDED_PARAM).filter(Boolean);
+    // Adjacent parameters (`{a}{b}`) are one: two overlapping runs could split a string in
+    // quadratically many ways. A parameter's plain run also stops before the next literal's first
+    // character, so each split is unique and the match stays linear.
+    const parts: Array<{ param: boolean; text: string }> = [];
+    for (const piece of seg.split(EMBEDDED_PARAM).filter(Boolean)) {
+      const param = new RegExp(`^${EMBEDDED_PARAM.source}$`).test(piece);
+      if (param && parts.at(-1)?.param) continue;
+      parts.push({ param, text: piece });
+    }
     const inSegment = (j: number): string => {
       if (j === parts.length) return build(i + 1);
-      return EMBEDDED_PARAM.test(parts[j]) && parts[j].match(EMBEDDED_PARAM)![0] === parts[j]
-        ? `(?:${PARAM_IN_SOURCE}${inSegment(j + 1)}|${CONCATENATED})`
-        : `${escape(parts[j])}${inSegment(j + 1)}`;
+      if (!parts[j].param) return `${escapeRegExp(parts[j].text)}${inSegment(j + 1)}`;
+      const next = parts[j + 1]?.text[0];
+      const extra = next ? escapeRegExp(next).replace(/[\]^-]/g, '\\$&') : '';
+      // A run of placeholders and maximal plain runs, so `{a}{b}` matches `${a}${b}`: a plain run
+      // must end where a plain character cannot follow, so there is one way to split the text.
+      const plain = `${plainRun(extra)}(?!${plainRun(extra).replace('{1,200}', '')})`;
+      return `(?:(?:${PLACEHOLDER}|${plain}){1,8}${inSegment(j + 1)}|${CONCATENATED})`;
     };
     return `/${inSegment(0)}`;
   };

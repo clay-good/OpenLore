@@ -38,6 +38,13 @@ vi.mock('../unexplained-uses.js', async (importOriginal) => {
   return { ...actual, findUnexplainedUses: vi.fn(async () => ({ complete: true, uses: new Map(), filesScanned: 0 })) };
 });
 
+// The fixture files are not on disk: the bounded reader reports them absent, as a real deleted file
+// would be, instead of throwing through the `node:fs/promises` mock above.
+vi.mock('../../../utils/bounded-artifact-read.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../utils/bounded-artifact-read.js')>(),
+  readArtifactBytesBounded: vi.fn(async () => ({ state: 'absent' })),
+}));
+
 import { handleFindDeadCode } from './reachability.js';
 import { readCachedContext } from './utils.js';
 import { readFile } from 'node:fs/promises';

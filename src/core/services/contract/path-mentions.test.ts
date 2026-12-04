@@ -78,3 +78,30 @@ describe('pathPattern, second review', () => {
     expect(pathPattern(path)!.test(line)).toBe(false);
   });
 });
+
+describe('pathPattern, third review', () => {
+  it.each([
+    ['/v1/{a}{b}{c}{d}.json', "'/v1/" + 'x'.repeat(1000)],
+    ['/v1/{a}{b}{c}{d}{e}.json', "'/v1/" + 'x'.repeat(250)],
+    ['/v1/{a}.{b}.{c}.{d}.json', "'/v1/" + 'x.'.repeat(500)],
+  ])('stays fast on %s', (path, line) => {
+    const re = pathPattern(path)!;
+    const started = performance.now();
+    re.test(line);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it('still matches a segment of several parameters', () => {
+    expect(pathPattern('/v1/{a}{b}.json')!.test("fetch(`/v1/${a}${b}.json`)")).toBe(true);
+    expect(pathPattern('/v1/{a}.{b}.json')!.test("fetch(`/v1/${a}.${b}.json`)")).toBe(true);
+  });
+});
+
+describe('pathPattern, format verbs', () => {
+  it.each([
+    ['/users/{id}', 'fmt.Sprintf("%s/users/%s", c.BaseURL, id)'],
+    ['/users', '"%(base)s/users" % cfg'],
+  ])('%s is mentioned by %s', (path, line) => {
+    expect(pathPattern(path)!.test(line)).toBe(true);
+  });
+});

@@ -53,7 +53,7 @@ import { isContractLanguage } from '../../analyzer/contract/types.js';
 import { collectExternalWiring, type ExternalWiringReport, type WiringReceipt } from '../../analyzer/entry-point-adapters.js';
 import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
 import { extractsImports } from '../../analyzer/import-parser.js';
-import { findUnexplainedUses, describeUnexplainedUses, isModuleLocal } from '../unexplained-uses.js';
+import { findUnexplainedUses, describeUnexplainedUses, isModuleFile, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { escapeRegExp } from '../../../utils/misc.js';
@@ -516,7 +516,7 @@ export function classHeaderBases(text: string, language: string, className: stri
  * Rust source with comments, string bodies and character literals blanked: same length, same line
  * breaks. Lifetimes (`'a`) are code. Bounded by the text: one pass, no regex over the content.
  */
-function maskRust(text: string): string {
+export function maskRust(text: string): string {
   const out = text.split('');
   const blank = (from: number, to: number) => { for (let k = from; k < to && k < out.length; k++) if (out[k] !== '\n') out[k] = ' '; };
   let i = 0;
@@ -528,8 +528,8 @@ function maskRust(text: string): string {
       while (j < text.length && depth > 0) { if (text[j] === '/' && text[j + 1] === '*') { depth++; j += 2; } else if (text[j] === '*' && text[j + 1] === '/') { depth--; j += 2; } else j++; }
       blank(i, j); i = j; continue;
     }
-    const raw = /^b?r(#*)"/.exec(text.slice(i, i + 260));
-    if (raw && !/[\w]/.test(text[i - 1] ?? '')) {
+    const raw = (c === 'r' || c === 'b') && !/[\w]/.test(text[i - 1] ?? '') ? /^b?r(#*)"/.exec(text.slice(i, i + 260)) : null;
+    if (raw) {
       const close = `"${raw[1]}`;
       const e = text.indexOf(close, i + raw[0].length);
       const stop = e === -1 ? text.length : e + close.length;
@@ -556,8 +556,7 @@ function maskRust(text: string): string {
  * index. The enclosing block is found by brace depth over the masked text, so an `impl … {` in a
  * comment or string, or a `;` inside the header's types (`[u8; 32]`), cannot misplace it.
  */
-export function rustImplTrait(text: string, startIndex: number): string | null {
-  const masked = maskRust(text);
+export function rustImplTrait(text: string, startIndex: number, masked = maskRust(text)): string | null {
   let depth = 0;
   let brace = -1;
   for (let i = Math.min(startIndex, masked.length) - 1; i >= 0; i--) {
@@ -646,7 +645,7 @@ export async function externalBaseOf(
   cg: SerializedCallGraph,
   node: FunctionNode,
   read: (filePath: string) => Promise<string | null> | string | null = () => null,
-): Promise<string | null> {
+): Promise<string | { unread: string } | null> {
   if (!node.className || node.name === 'constructor' || node.name === '__init__') return null;
   const classes = (cg.classes ?? []).filter(c => !c.isModule);
   const own = classes.filter(c => c.name === node.className && (c.filePath === node.filePath || c.methodIds.includes(node.id)));
@@ -657,6 +656,8 @@ export async function externalBaseOf(
   while (queue.length > 0) {
     const cls = queue.shift()!;
     const text = await read(cls.filePath);
+    // A class file that cannot be read hides its header: its bases are unknown, not absent.
+    if (text === null) return { unread: cls.filePath };
     const imported = text ? packageImports(text, cls.language) : new Map<string, 'package' | string[]>();
     for (const raw of new Set([...cls.parentClasses, ...cls.interfaces, ...(text ? classHeaderBases(text, cls.language, cls.name) : [])])) {
       if (raw.includes('=')) continue; // a Python keyword argument (`metaclass=…`) is not a base
@@ -681,15 +682,8 @@ export async function externalBaseOf(
  * satisfied implicitly. Each file is read once (bounded, no symlinks); one that cannot be read falls
  * back to the index's bare names.
  */
-export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, nodes: readonly FunctionNode[]): Promise<Map<string, string>> {
-  const texts = new Map<string, string | null>();
-  const read = async (filePath: string): Promise<string | null> => {
-    if (!texts.has(filePath)) {
-      const got = await readArtifactBytesBounded(join(absDir, filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
-      texts.set(filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
-    }
-    return texts.get(filePath) ?? null;
-  };
+export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, nodes: readonly FunctionNode[], read = boundedReader(absDir)): Promise<Map<string, string>> {
+  const masks = new Map<string, string>();
   const traits = new Set((cg.classes ?? []).map(c => c.name));
   const out = new Map<string, string>();
   for (const n of nodes) {
@@ -700,19 +694,59 @@ export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, 
     }
     if (n.language === 'Rust') {
       const text = await read(n.filePath);
-      const trait = text ? rustImplTrait(text, n.startIndex) : null;
+      if (text === null) {
+        out.set(n.id, `a Rust method in ${n.filePath}, which could not be read (${UNREAD_LIMIT}) to check whether it implements a trait`);
+        continue;
+      }
+      if (!masks.has(n.filePath)) masks.set(n.filePath, maskRust(text));
+      const trait = rustImplTrait(text, n.startIndex, masks.get(n.filePath));
       if (trait && (trait.includes('::') || !traits.has(trait))) {
         out.set(n.id, `a method of an \`impl ${trait} for …\` block, and ${trait} is a trait outside the index`);
         continue;
       }
     }
+    // A private method cannot override or implement a member of another type, so no code outside
+    // its class can reach it through one (Java, Kotlin, C#, Scala, Swift, TypeScript, PHP, C++).
+    if (n.className) {
+      const text = await read(n.filePath);
+      if (text) {
+        const lineStart = text.lastIndexOf('\n', Math.max(0, n.startIndex - 1)) + 1;
+        if (/(?:^|[\s@])private(?:\s|$)/.test(text.slice(lineStart, n.startIndex + Math.min(80, n.name.length + 40)).replace(/private\s*\(\s*set\s*\)/, ''))
+          || (JS_LIKE_FILE.test(n.filePath) && n.name.startsWith('#'))) continue;
+      }
+    }
     const base = await externalBaseOf(cg, n, read);
-    if (base) out.set(n.id, `a method of a class that extends or implements ${base}, a type outside the index`);
+    if (typeof base === 'string') out.set(n.id, `a method of a class that extends or implements ${base}, a type outside the index`);
+    else if (base) out.set(n.id, `a method of a class in ${base.unread}, which could not be read (${UNREAD_LIMIT}) to check its bases`);
   }
   return out;
 }
 
 const JS_LIKE_FILE = /\.(?:[cm]?[jt]sx?)$/;
+/** Constructors named for the language, not the class: TypeScript/JavaScript, PHP, Ruby. */
+const CONSTRUCTOR_NAMES = new Set(['constructor', '__construct', 'initialize']);
+const WORD_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/** Why a file is not read for the implicit-call checks. */
+const UNREAD_LIMIT = `over ${MODULE_SCOPE_SCAN_MAX_BYTES / (1024 * 1024)} MiB, a link, or unreadable`;
+
+/**
+ * A cached, bounded reader of repository files (no symlinks, at most `MODULE_SCOPE_SCAN_MAX_BYTES`),
+ * shared by one query's checks so each file is read once. Null when the file is refused (too large,
+ * a link, unreadable); empty when it no longer exists, since a deleted file can hold no declaration.
+ */
+export function boundedReader(absDir: string): (filePath: string) => Promise<string | null> {
+  const texts = new Map<string, Promise<string | null>>();
+  return (filePath: string) => {
+    let got = texts.get(filePath);
+    if (!got) {
+      got = readArtifactBytesBounded(join(absDir, filePath), MODULE_SCOPE_SCAN_MAX_BYTES)
+        .then(r => (r.state === 'ok' ? r.bytes.toString('utf-8') : r.state === 'absent' ? '' : null), () => null);
+      texts.set(filePath, got);
+    }
+    return got;
+  };
+}
 
 /**
  * TypeScript and JavaScript functions that are members of an object value, as a phrase per node id
@@ -721,8 +755,7 @@ const JS_LIKE_FILE = /\.(?:[cm]?[jt]sx?)$/;
  * receives the object can call the function by its key, often code outside the index (a plugin host,
  * the browser), so no search of this repository can show that no caller exists.
  */
-export async function objectMembersFor(absDir: string, nodes: readonly FunctionNode[]): Promise<Map<string, string>> {
-  const texts = new Map<string, string | null>();
+export async function objectMembersFor(absDir: string, nodes: readonly FunctionNode[], read = boundedReader(absDir)): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const n of nodes) {
     if (n.className || n.isExternal || !JS_LIKE_FILE.test(n.filePath)) continue;
@@ -730,11 +763,12 @@ export async function objectMembersFor(absDir: string, nodes: readonly FunctionN
       out.set(n.id, `a function assigned to the property "${n.name.slice(n.name.lastIndexOf('.') + 1)}"`);
       continue;
     }
-    if (!texts.has(n.filePath)) {
-      const got = await readArtifactBytesBounded(join(absDir, n.filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
-      texts.set(n.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
+    const text = await read(n.filePath);
+    if (text === null) {
+      out.set(n.id, `a function in ${n.filePath}, which could not be read (${UNREAD_LIMIT}) to check whether it is a member of an object`);
+      continue;
     }
-    const head = texts.get(n.filePath)?.slice(n.startIndex, n.startIndex + 200) ?? '';
+    const head = text.slice(n.startIndex, n.startIndex + 200);
     const name = escapeRegExp(n.name);
     if (!/^(?:async\s+)?function\b/.test(head)
       && new RegExp(`^(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?\\s*${name}\\s*\\??\\s*[(<]`).test(head)) {
@@ -798,24 +832,38 @@ export async function unexplainedChainUses(
     declaredAt.set(n.name, list);
   }
   // A top-level TypeScript or JavaScript declaration with no `export`, in a module, can only be
-  // named in its own file (design rule 2), so other files are not searched for it. Not when only
-  // some files are searched (test files for `tested`): a test may reach a private function by name
-  // (`rewire`'s `__get__('name')`), and test files are few.
+  // named in its own file (design rule 2), so other files are not searched for it. Test files are
+  // still searched (see `ownFileOnly`). The module test runs once per file.
   const ownFile = new Set<string>();
-  const texts = new Map<string, string | null>();
-  for (const n of opts.onlyFiles ? [] : all.values()) {
-    if (n.className || !/\.(?:[mc]?[tj]sx?)$/i.test(n.filePath)) continue;
-    if (!texts.has(n.filePath)) {
-      const got = await readArtifactBytesBounded(join(absDir, n.filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
-      texts.set(n.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
+  const read = boundedReader(absDir);
+  const moduleFiles = new Map<string, boolean>();
+  for (const n of all.values()) {
+    if (n.className || !JS_LIKE_FILE.test(n.filePath)) continue;
+    const text = await read(n.filePath);
+    if (text === null) continue;
+    if (!moduleFiles.has(n.filePath)) moduleFiles.set(n.filePath, isModuleFile(n.filePath, text));
+    if (isModuleLocal(n.filePath, text, n.name, n.startIndex, moduleFiles.get(n.filePath))) ownFile.add(n.id);
+  }
+  // A constructor is called through its class's name (`new ApiClient()`), never its own, so the class
+  // name is searched; the class's own declaration line is not a use.
+  const searchName = (n: FunctionNode): string =>
+    n.className && CONSTRUCTOR_NAMES.has(n.name) && WORD_NAME.test(n.className) ? n.className : n.name;
+  const classLines = new Map<string, Array<{ file: string; line: number }>>();
+  for (const n of all.values()) {
+    if (searchName(n) === n.name) continue;
+    const text = await read(n.filePath);
+    const lines: Array<{ file: string; line: number }> = [];
+    if (text) {
+      const header = new RegExp(`\\bclass[ \\t]+${escapeRegExp(n.className!)}\\b`, 'g');
+      for (let m = header.exec(text); m; m = header.exec(text)) lines.push({ file: n.filePath, line: text.slice(0, m.index).split('\n').length });
     }
-    const text = texts.get(n.filePath);
-    if (text && isModuleLocal(n.filePath, text, n.name, n.startIndex)) ownFile.add(n.id);
+    classLines.set(n.id, lines);
   }
   const targets = [...all.values()].map(n => ({
-    id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    id: n.id, name: searchName(n), filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
     ...(ownFile.has(n.id) ? { ownFileOnly: true } : {}),
     explainedSites: [
+      ...(classLines.get(n.id) ?? []),
       ...(callersOf.get(n.id) ?? [])
         .filter(c => c.line != null && byId.has(c.callerId))
         .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
@@ -830,7 +878,7 @@ export async function unexplainedChainUses(
     for (const n of chain) {
       const found = scan.uses.get(n.id);
       if (!found) continue;
-      const own = describeUnexplainedUses(n.name, found);
+      const own = describeUnexplainedUses(searchName(n), found);
       bySubject.set(id, { via: n, count: found.count, detail: n.id === id ? own : `its caller ${n.name} (${n.filePath}) may be live: ${own}` });
       break;
     }
@@ -1108,8 +1156,9 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     codeNodes.filter(n => n.className && live.has(n.id)).map(n => `${n.filePath}::${n.className}`),
   );
 
-  const externalBases = await externalBasesFor(absDir, cg, candidates);
-  const objectMembers = await objectMembersFor(absDir, candidates);
+  const read = boundedReader(absDir);
+  const externalBases = await externalBasesFor(absDir, cg, candidates, read);
+  const objectMembers = await objectMembersFor(absDir, candidates, read);
   const ffiHedged: FunctionNode[] = [];
   const nodeOfEntry = new Map<object, FunctionNode>();
   const ranked = candidates
