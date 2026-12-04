@@ -67,10 +67,11 @@ measured. Task 4.3 measures it.
 
 ## Cost
 
-The occurrence index is built once per index generation and reused by every query, so a
-`find_dead_code` run does not search the repository once per candidate. Files changed since the
-generation, and untracked or skipped files, are read again at query time, so a caller added later is
-never missed. The limits are in task 2.3.
+The plan was a stored occurrence index. The built version searches the working tree at query
+time instead (decision a3b449fd): one search covers every name a query asks about, it reads tracked,
+untracked and skipped files as they are now, so nothing can be stale, and it stops at 2 seconds or
+200,000 files with an `unverifiable` answer that names the limit. On OpenLore, `find_dead_code` takes
+371 ms (median of 5; was 224 ms on 3.9.0), far inside the 2-second budget of task 2.3.
 
 ## Why not only fix the graph
 

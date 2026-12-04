@@ -313,7 +313,7 @@ export async function changedContractsForSpecFiles(
   const hostsByAddress = new Map<string, string[]>();
   for (const doc of docs) for (const op of doc.operations) hostsByAddress.set(op.address, doc.serverHosts);
   const consumerBoundaries: string[] = [];
-  const stats = { capped: false, totals: new Map<string, number>() };
+  const stats = { capped: false, totals: new Map<string, number>(), calls: [] as Array<{ file: string; line: number; method: string }> };
   // Consumers are read from the whole repository, not the diff: a specification change affects
   // callers the diff never touched, which is the point of asking. `withCall` carries each
   // call's literal URL so the host can be checked.
@@ -336,6 +336,18 @@ export async function changedContractsForSpecFiles(
   // The client scan reads a fixed set of extensions. A consumer written in any other language is
   // never seen, which must not read as "nothing consumes this".
   notAssessed.push('Consumers are read from TypeScript, JavaScript, Python and Go sources only; a client in another language is not assessed (see get_language_support).');
+
+  // A second source for "unbound" (change: fix-unproven-absence-verdicts): a line that mentions an
+  // operation's path, which no matched call site explains, may be a client the extractor cannot
+  // read. Searched only for the operations no call site matched.
+  const { findPathMentions, mentionTargets, describePathMentions } = await import('./path-mentions.js');
+  const quietOps = ops.filter(({ op }) => !(consumers.get(op.address)?.length)).map(({ op }) => op);
+  const mentionScan = quietOps.length && !consumerScanFailed
+    ? await findPathMentions(root, mentionTargets(quietOps, docs.map(d => d.file), routes, consumers as ReadonlyMap<string, ReadonlyArray<{ file: string; line: number }>>, normalizeUrl, stats.calls))
+    : { complete: true, byAddress: new Map<string, { count: number; examples: Array<{ file: string; line: number; text: string }> }>() };
+  if (!mentionScan.complete) {
+    notAssessed.push(`Lines that mention a changed path could not all be searched (${'reason' in mentionScan ? mentionScan.reason : 'incomplete'}), so no operation here is reported as unbound.`);
+  }
 
   const elements: ChangedContractElement[] = [];
   for (const { file, op } of ops) {
@@ -379,6 +391,10 @@ export async function changedContractsForSpecFiles(
     if (!pathTooGeneric && dropped > 0) {
       notAssessed.push(`${dropped} call site(s) matching ${op.address} by path target another host and were not counted as consumers.`);
     }
+    const mentioned = mentionScan.byAddress.get(op.address);
+    if (mentioned && !sites.length) {
+      notAssessed.push(`${op.address} has no matched call site, but ${describePathMentions(mentioned)}; one may be a client the extractor cannot read.`);
+    }
     const total = (stats.totals.get(op.address) ?? allSites.length) - (allSites.length - sites.length);
     const shown = sites.slice(0, MAX_CONSUMERS).map(s => ({ file: emittedText(s.file), line: s.line }));
     elements.push({
@@ -395,7 +411,7 @@ export async function changedContractsForSpecFiles(
       // capped, and the path is specific enough to attribute. Every one of those was a false
       // `unbound` before.
       ...(!served && !matches.length && !sites.length && local.length > 0 && !stats.capped
-        && !consumerScanFailed && !pathTooGeneric
+        && !consumerScanFailed && !pathTooGeneric && mentionScan.complete && !mentionScan.byAddress.has(op.address)
         ? { unbound: true as const }
         : {}),
     });

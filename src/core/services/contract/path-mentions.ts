@@ -1,0 +1,164 @@
+/**
+ * Mentions of an operation's path in source that no matched call site explains (change:
+ * fix-unproven-absence-verdicts).
+ *
+ * The client-call extractor reads literal calls in a few languages and shapes. A client it cannot
+ * read (a wrapper, a URL built from parts, another language) leaves no call site, and "no call
+ * site found" was then reported as "no caller". This searches the working tree for the path
+ * itself, matched segment by segment: a literal segment matches itself, and a parameter segment
+ * (`{id}`, `:id`) matches any one segment, a template substitution (`${id}`), or the end of a
+ * string that code concatenates onto (`'/v1/orders/' + id`). A mention is not proof of a call, so
+ * it never confirms anything: it only stops an answer from saying that nothing calls the operation.
+ */
+import { walkWorkingTree, type UseScanOptions } from '../unexplained-uses.js';
+
+/** One source line that mentions an operation's path. */
+export interface PathMention {
+  file: string;
+  /** 1-based line. */
+  line: number;
+  /** The trimmed source line, at most 160 characters. */
+  text: string;
+}
+
+export interface PathMentionScan {
+  /** False when the search could not cover every file; then no answer may rest on "not mentioned". */
+  complete: boolean;
+  reason?: string;
+  /** Mentions per operation address; an address with none is absent. */
+  byAddress: Map<string, { count: number; examples: PathMention[] }>;
+}
+
+/** An operation to search for, with what already explains a mention of its path. */
+export interface PathMentionTarget {
+  /** The operation's address (`POST /v1/orders`), the result key. */
+  address: string;
+  /** The path with and without its base path; each is searched. */
+  paths: readonly string[];
+  /** Files whose mentions are explained: the specifications, and files that declare a route for this path. */
+  explainedFiles: ReadonlySet<string>;
+  /** Lines already counted as matched call sites, as `file:line`. */
+  explainedLines: ReadonlySet<string>;
+}
+
+const MAX_EXAMPLES = 3;
+/** A parameter segment as written in a specification or a route: `{id}`, `:id`, `<id>`. */
+const PARAM_SEGMENT = /^(?:\{[^/{}]*\}|:[A-Za-z_][\w-]*|<[^/<>]*>)$/;
+/**
+ * What a parameter segment matches in source: a template substitution, a placeholder, or one
+ * concrete segment. Bounded, so no input makes the pattern slow.
+ */
+const PARAM_IN_SOURCE = String.raw`(?:\$\{[^}\n]{0,200}\}|\{[A-Za-z_][\w-]{0,100}\}|:[A-Za-z_][\w-]{0,100}|<[^<>/\n]{0,100}>|[^/\s'"\x60?#{}()<>,;]{1,200})`;
+/** After the last segment: not more of the path. */
+const PATH_END = String.raw`(?=$|[?#'"\x60\s)\],;]|/(?:['"\x60?#\s]|$))`;
+/** Before a parameter segment: the string ends there and code adds the rest (`'/v1/orders/' + id`). */
+const CONCATENATED = String.raw`(?=['"\x60]\s*\+)`;
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * A pattern for one operation path, or null when the path has no literal segment: a path of
+ * parameters only (`/{a}/{b}`) matches almost any URL, so it cannot name a mention.
+ */
+export function pathPattern(path: string): RegExp | null {
+  const segments = path.split(/[?#]/)[0].split('/').filter(Boolean);
+  if (!segments.some(s => !PARAM_SEGMENT.test(s))) return null;
+  const build = (i: number): string => {
+    if (i === segments.length) return PATH_END;
+    const seg = segments[i];
+    return PARAM_SEGMENT.test(seg)
+      ? `/(?:${PARAM_IN_SOURCE}${build(i + 1)}|${CONCATENATED})`
+      : `/${escape(seg)}${build(i + 1)}`;
+  };
+  return new RegExp(build(0), 'g');
+}
+
+/**
+ * Find each target's path mentions that nothing already explains. Never throws: a failure or a
+ * limit is an incomplete scan with its reason.
+ */
+export async function findPathMentions(root: string, targets: readonly PathMentionTarget[], opts: UseScanOptions = {}): Promise<PathMentionScan> {
+  const byAddress: PathMentionScan['byAddress'] = new Map();
+  const patterns = targets
+    .map(t => ({ t, res: [...new Set(t.paths)].map(pathPattern).filter((r): r is RegExp => r !== null) }))
+    .filter(p => p.res.length > 0);
+  if (patterns.length === 0) return { complete: true, byAddress };
+  // Files are read concurrently, so the examples kept are the first by file and line.
+  const before = (a: PathMention, b: PathMention) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
+  const record = (address: string, m: PathMention) => {
+    const cur = byAddress.get(address) ?? { count: 0, examples: [] };
+    cur.count++;
+    if (cur.examples.length < MAX_EXAMPLES || before(m, cur.examples[cur.examples.length - 1]) < 0) {
+      cur.examples.push(m);
+      cur.examples.sort(before);
+      if (cur.examples.length > MAX_EXAMPLES) cur.examples.pop();
+    }
+    byAddress.set(address, cur);
+  };
+  const walked = await walkWorkingTree(root, opts, (file, text, timeUp) => {
+    const lineStarts = [0];
+    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) lineStarts.push(i + 1);
+    const lineOf = (at: number): number => {
+      let lo = 0, hi = lineStarts.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= at) lo = mid; else hi = mid - 1; }
+      return lo;
+    };
+    for (const { t, res } of patterns) {
+      if (t.explainedFiles.has(file)) continue;
+      const lines = new Set<number>();
+      for (const re of res) {
+        const found = new RegExp(re.source, re.flags);
+        for (let m = found.exec(text); m; m = found.exec(text)) {
+          const late = timeUp();
+          if (late) return late;
+          lines.add(lineOf(m.index));
+        }
+      }
+      for (const line of [...lines].sort((a, b) => a - b)) {
+        if (t.explainedLines.has(`${file}:${line + 1}`)) continue;
+        const end = line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : text.length;
+        record(t.address, { file, line: line + 1, text: text.slice(lineStarts[line], end).trim().slice(0, 160) });
+      }
+    }
+  });
+  return walked.complete ? { complete: true, byAddress } : { complete: false, reason: walked.reason, byAddress };
+}
+
+/** One clause naming the unmatched mentions of a path, for a reason or a finding. */
+export function describePathMentions(found: { count: number; examples: ReadonlyArray<{ file: string; line: number }> }): string {
+  const where = found.examples.map(e => `${e.file}:${e.line}`).join(', ');
+  return `${found.count} line(s) mention the path without a matched call site (for example ${where})`;
+}
+
+/**
+ * The search targets for a set of operations. A mention is explained in a specification file (it
+ * declares the path), in a file that declares a route for the same path (the server, not a
+ * client), on a line already counted as a matched call site, and on a line where the extractor read
+ * a call with another known method (a client of a sibling operation on the same path).
+ */
+export function mentionTargets(
+  ops: ReadonlyArray<{ address: string; method: string; path: string; declaredPath: string }>,
+  specFiles: Iterable<string>,
+  routes: ReadonlyArray<{ path: string; file: string }> | undefined,
+  sites: ReadonlyMap<string, ReadonlyArray<{ file: string; line: number }>>,
+  normalize: (path: string) => string,
+  /** Every call the client extractor read: one with a known, different method is not this operation's client. */
+  calls: ReadonlyArray<{ file: string; line: number; method: string }> = [],
+): PathMentionTarget[] {
+  const specs = new Set(specFiles);
+  const byAddress = new Map<string, PathMentionTarget>();
+  for (const op of ops) {
+    const paths = new Set([op.path, op.declaredPath]);
+    const normalized = new Set([...paths].map(normalize));
+    const existing = byAddress.get(op.address);
+    const explainedFiles = new Set([...specs, ...(existing?.explainedFiles ?? [])]);
+    for (const r of routes ?? []) if (normalized.has(normalize(r.path))) explainedFiles.add(r.file);
+    const method = op.method.toUpperCase();
+    const otherMethod = calls
+      .filter(c => c.method !== method && c.method !== '' && c.method !== 'UNKNOWN' && c.method !== 'ALL')
+      .map(c => `${c.file}:${c.line}`);
+    const explainedLines = new Set([...(existing?.explainedLines ?? []), ...(sites.get(op.address) ?? []).map(s => `${s.file}:${s.line}`), ...otherMethod]);
+    byAddress.set(op.address, { address: op.address, paths: [...new Set([...(existing?.paths ?? []), ...paths])], explainedFiles, explainedLines });
+  }
+  return [...byAddress.values()];
+}

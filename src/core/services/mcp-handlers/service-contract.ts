@@ -458,7 +458,7 @@ async function attachReachingTests(
 }
 
 /** Client call sites in this repository that call each changed operation. */
-async function consumersOf(root: string, changes: readonly ContractChange[], docs: readonly ContractDocument[], boundaries: string[]): Promise<Map<string, Array<{ file: string; line: number; method: string; url: string }>>> {
+async function consumersOf(root: string, changes: readonly ContractChange[], docs: readonly ContractDocument[], boundaries: string[], calls?: Array<{ file: string; line: number; method: string }>): Promise<Map<string, Array<{ file: string; line: number; method: string; url: string }>>> {
   const out = new Map<string, Array<{ file: string; line: number; method: string; url: string }>>();
   const addresses = new Set(changes.filter(c => c.class === 'breaking' || c.class === 'dangerous').map(c => c.address));
   if (!addresses.size) return out;
@@ -470,7 +470,7 @@ async function consumersOf(root: string, changes: readonly ContractChange[], doc
     const [method, path] = [addr.slice(0, addr.indexOf(' ')), addr.slice(addr.indexOf(' ') + 1)];
     ops.push({ d: { file: '', format: 'openapi-3', basePath: '', serverHosts: [], operations: [], schemas: [], schemasDeclared: 0, unassessed: [], opaquePaths: [] }, op: { address: addr, key: addr, method, path, declaredPath: path, line: 0, deprecated: false, params: [], refs: [] } });
   }
-  return callSitesFor(root, ops.map(({ d, op }) => ({ file: d.file, op })), boundaries);
+  return callSitesFor(root, ops.map(({ d, op }) => ({ file: d.file, op })), boundaries, calls ? { capped: false, totals: new Map(), calls } : undefined);
 }
 
 /**
@@ -582,8 +582,11 @@ export async function callSitesFor(
   root: string,
   ops: ReadonlyArray<{ file: string; op: Pick<ContractOperation, 'address' | 'method' | 'path' | 'declaredPath' | 'line'> }>,
   boundaries: string[],
-  /** Filled with the per-operation totals (before the per-operation cap) and whether a file cap was hit. */
-  stats?: { capped: boolean; totals: Map<string, number> },
+  /**
+   * Filled with the per-operation totals (before the per-operation cap) and whether a file cap was
+   * hit; with `calls`, also every call the extractor read, matched or not (for path mentions).
+   */
+  stats?: { capped: boolean; totals: Map<string, number>; calls?: Array<{ file: string; line: number; method: string }> },
   /** Also carry each call's offset and client (for reading its body); not served. */
   withCall = false,
   /** Read only these root-relative source files (a diff's), not the whole repository. */
@@ -600,6 +603,11 @@ export async function callSitesFor(
   if (files.length > MAX_CLIENT_FILES) boundaries.push(`Client call sites were read from the first ${MAX_CLIENT_FILES} of ${files.length} source files.`);
   if (stats) stats.capped = files.length > MAX_CLIENT_FILES;
   const calls = (await mapFilesBounded(files.slice(0, MAX_CLIENT_FILES), f => extractHttpCalls(join(root, f)).catch(() => []), 8)).flat();
+  if (stats?.calls) {
+    for (const c of calls) {
+      stats.calls.push({ file: c.file.startsWith(root) ? c.file.slice(root.length + 1).split('\\').join('/') : c.file, line: c.line, method: c.method.toUpperCase() });
+    }
+  }
   for (const e of buildHttpEdges(calls, routes)) {
     const list = out.get(e.route.handlerName) ?? [];
     const file = emittedText(e.call.file.startsWith(root) ? e.call.file.slice(root.length + 1).split('\\').join('/') : e.call.file);
@@ -994,9 +1002,10 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
       } catch { /* unknown: every one counts as changed */ }
       uncomparedChanged = [...notCompared].filter(f => !diffed || !onBothSides(f) || diffed.has(f)).length;
     }
-    const consumers = await consumersOf(root, httpChanges, [...head.docs, ...base.docs], boundaries);
+    const extractedCalls: Array<{ file: string; line: number; method: string }> = [];
+    const consumers = await consumersOf(root, httpChanges, [...head.docs, ...base.docs], boundaries, extractedCalls);
     await attachReachingTests(root, consumers, boundaries);
-    // A service's consumers are usually in OTHER repositories, so "no caller in this repository"
+    // A service's consumers are usually in OTHER repositories, so "no matched caller found here"
     // is the least informative thing to say about the change most worth stopping.
     // Scoped to the addresses the in-repo join already covers — breaking and dangerous only.
     // Censusing every changed address reported federated consumers for added and non-breaking
@@ -1032,6 +1041,32 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
     if (federated && anyHostless) {
       boundaries.push('A changed specification declares no `servers` host, so a sibling call site matched only by path may belong to another service.');
     }
+    // A second source for "no caller" (change: fix-unproven-absence-verdicts): a line that mentions
+    // a changed path, in a form the client extractor cannot read, may be a client. Searched only for
+    // the changes no matched call site explains.
+    const quiet = new Set(changes
+      .filter(c => (c.class === 'breaking' || c.class === 'dangerous') && !formatOf.has(c) && !(consumers.get(c.address)?.length))
+      .map(c => c.address));
+    let mentions = new Map<string, { count: number; examples: Array<{ file: string; line: number }> }>();
+    if (quiet.size) {
+      const { findPathMentions, mentionTargets } = await import('../contract/path-mentions.js');
+      const { normalizeUrl } = await import('../../analyzer/http-route-parser.js');
+      const docs = [...head.docs, ...base.docs];
+      const quietOps: Array<{ address: string; method: string; path: string; declaredPath: string }> = [];
+      for (const d of docs) for (const op of d.operations) if (quiet.has(op.address)) quietOps.push(op);
+      for (const address of quiet) {
+        // A removed operation is only in the base revision; its address still names its path.
+        if (!quietOps.some(op => op.address === address)) {
+          const path = address.slice(address.indexOf(' ') + 1);
+          quietOps.push({ address, method: address.slice(0, address.indexOf(' ')), path, declaredPath: path });
+        }
+      }
+      const scan = await findPathMentions(root, mentionTargets(quietOps, docs.map(d => d.file).filter(Boolean), await indexedRoutes(root), consumers, normalizeUrl, extractedCalls));
+      if (!scan.complete) {
+        boundaries.push(`Lines that mention a changed path could not all be searched (${scan.reason}), so "no matched caller found" does not mean none exists.`);
+      }
+      mentions = scan.byAddress;
+    }
     for (const c of changes.filter(x => x.class === 'breaking' || x.class === 'dangerous')) {
       const who = consumers.get(c.address) ?? [];
       const across = federated?.byAddress.get(c.address) ?? [];
@@ -1045,20 +1080,26 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
         });
         continue;
       }
-      // Three distinct states, never collapsed: called here, called elsewhere, or not called in
-      // anything censused — and the last one names what was censused so it is not read as "safe".
+      // Three distinct states, never collapsed: called here, called elsewhere, or no matched caller
+      // found in anything censused — and the last one names what was censused, and every line that
+      // mentions the path, so it is not read as "safe". A match is never "none exists".
+      const mentioned = mentions.get(c.address);
+      const mention = mentioned
+        ? `, but ${mentioned.count} line(s) mention the path without a matched call site (for example ${mentioned.examples.map(e => `${e.file}:${e.line}`).join(', ')}), and one may be a client the extractor cannot read`
+        : '';
       const where = who.length
         ? `; called from ${who.slice(0, 3).map(w => `${w.file}:${w.line}`).join(', ')}${who.length > 3 ? ` and ${who.length - 3} more` : ''}`
         : across.length
-          ? `; no caller in this repository, but called from ${across.slice(0, 3).map(w => `${w.repo}:${w.file}:${w.line}`).join(', ')}${across.length > 3 ? ` and ${across.length - 3} more` : ''}`
+          ? `; no matched caller found in this repository${mention}; called from ${across.slice(0, 3).map(w => `${w.repo}:${w.file}:${w.line}`).join(', ')}${across.length > 3 ? ` and ${across.length - 3} more` : ''}`
           : federated
             // Never "censused and clean" without saying how complete the census was: a sibling
             // whose scan hit a file cap was only partly read, and one that was skipped was not
             // read at all.
-            ? `; no caller in this repository or in ${federated.census.repos.length} censused sibling repositor${federated.census.repos.length === 1 ? 'y' : 'ies'}`
+            ? `; no matched caller found in this repository or in ${federated.census.repos.length} censused sibling repositor${federated.census.repos.length === 1 ? 'y' : 'ies'}`
               + `${federated.census.partial.length ? ` (${federated.census.partial.length} only partly scanned)` : ''}`
               + `${federated.census.skipped.length ? `, with ${federated.census.skipped.length} not censused` : ''}`
-            : '; no caller in this repository';
+              + mention
+            : `; no matched caller found in this repository${mention}`;
       findings.push({
         code: 'contract-breaking', severity: c.class === 'breaking' ? 'error' : 'warning', source: 'service-contract', subject: emittedText(subject),
         discriminator: c.rule, message: emittedText(`${c.detail} (${c.rule}, ${c.class})${where}.`),

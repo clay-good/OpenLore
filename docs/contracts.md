@@ -471,7 +471,7 @@ analyze`.
 ## Consumers in other repositories
 
 A service's consumers are usually **not in its own repository**, so a breaking verdict computed
-from this repository alone says "no caller in this repository" for exactly the change most worth
+from this repository alone says "no matched caller found in this repository" for exactly the change most worth
 stopping. Pass `federation: true` (or `--federation`) and `certify_service_contract` also censuses
 the client call sites of the indexed siblings in `.openlore/federation.json`, reporting each hit
 against the sibling's **registry name** — its stable id — never a path on this machine.
@@ -481,11 +481,15 @@ A finding then distinguishes three states, which the single in-repo answer colla
 | State | What the finding says |
 |---|---|
 | Called here | `called from src/client.ts:12` |
-| Called only in a sibling | `no caller in this repository, but called from web:src/client.ts:4` |
-| Called in neither | `no caller in this repository or in 3 censused sibling repositories (1 not censused)` |
+| Called only in a sibling | `no matched caller found in this repository; called from web:src/client.ts:4` |
+| Called in neither | `no matched caller found in this repository or in 3 censused sibling repositories, with 1 not censused` |
 
 The third is the one that must not read as proof of safety, so it names how many siblings were
-censused, how many were only **partly** scanned, and how many were not censused at all.
+censused, how many were only **partly** scanned, and how many were not censused at all. A match is
+literal, so the finding never says no caller exists: when a source line mentions the path (matched
+segment by segment, with `{param}` matching any segment) and no call site was matched there, the
+finding adds `but 2 line(s) mention the path without a matched call site (for example
+src/api.ts:7)`. The `endpoint-consumed` claim is then `unverifiable`, not `refuted`.
 
 The same consumer rule applies across repositories as within one — and getting this wrong is how
 a tool accuses an innocent repository:

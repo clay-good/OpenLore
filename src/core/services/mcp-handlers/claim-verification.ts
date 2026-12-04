@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, entryPointReason, loadExternalWiring, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeIds, entryPointReason, externalBasesFor, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -71,6 +71,7 @@ import { ARTIFACT_FINGERPRINT, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '..
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { MESSAGE_TOPOLOGY_RULE } from '../../analyzer/message-topology.js';
 import { symbolTestEvidence } from '../../analyzer/test-evidence.js';
+import { isTestFile } from '../../analyzer/test-file.js';
 import type { GroundingCertificate, StructuralAnchor, PendingDecision } from '../../../types/index.js';
 
 export type ClaimKind = 'calls' | 'reaches' | 'dead' | 'impacts' | 'safe-to-change' | 'decision-current'
@@ -480,6 +481,26 @@ async function verifyTested(absDir: string, cg: SerializedCallGraph, subject: Fu
         verdict: 'unverifiable',
         reason: `No test relates to "${name}" in the graph, but ${qualificationReason(hit)}, so a test could reach it without an edge.`,
         extraCrossings: [crossing],
+        extra,
+      };
+    }
+    // A second source (change: fix-unproven-absence-verdicts): a test file that names the subject,
+    // or a symbol that reaches it, where the graph has no edge may call it.
+    const inTests = await unexplainedChainUses(absDir, cg, [subject], { throughCallers: true, maxChain: MAX_ABSENCE_CHAIN, onlyFiles: isTestFile });
+    if (!inTests.complete) {
+      return {
+        verdict: 'unverifiable',
+        reason: `No test calls or reaches "${name}" in the graph, but uses in test files outside the graph could not be ruled out: ${inTests.reason}.`,
+        extraCrossings: [{ kind: 'unexplained-uses', count: 0, detail: `Uses of "${name}" in test files outside the call graph could not be ruled out: ${inTests.reason}.` }],
+        extra,
+      };
+    }
+    const inTest = inTests.bySubject.get(subject.id);
+    if (inTest) {
+      return {
+        verdict: 'unverifiable',
+        reason: `No test calls or reaches "${name}" in the graph, but a test file names it where the graph has no edge: ${inTest.detail}`,
+        extraCrossings: [{ kind: 'unexplained-uses', count: inTest.count, detail: inTest.detail }],
         extra,
       };
     }
@@ -908,7 +929,8 @@ function isImplicitlyCalled(node: FunctionNode): boolean {
 
 /**
  * The crossing that makes an absence claim unknowable, or null when the absence stands
- * (change: fix-unproven-absence-verdicts). In order: a method the language calls implicitly; for
+ * (change: fix-unproven-absence-verdicts). In order: a method the language calls implicitly, or one
+ * that may override a method of a type outside the index; for
  * `safe-to-change`, a liveness root whose callers are outside the graph; then any use of the name
  * the graph does not explain, or a search that could not finish.
  */
@@ -920,6 +942,14 @@ export async function absenceCrossing(
 ): Promise<KnownUnknowableCrossing | null> {
   if (isImplicitlyCalled(subject)) {
     return { kind: 'implicit-call', count: 1, detail: `Python calls "${subject.name}" implicitly, so no call to it appears in source.` };
+  }
+  const base = (await externalBasesFor(absDir, cg, [subject])).get(subject.id);
+  if (base) {
+    return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is a method of a class that extends or implements ${base}, a type outside the index; it may override a method that code outside the index calls.` };
+  }
+  const member = (await objectMembersFor(absDir, [subject])).get(subject.id);
+  if (member) {
+    return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is ${member}; whatever receives the object can call it by its key, often code outside the index, so no search can show that nothing calls it.` };
   }
   if (kind === 'safe-to-change') {
     const reason = await entryPointReason(absDir, cg, subject);

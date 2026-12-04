@@ -605,6 +605,8 @@ describe('verify_claim — tested', () => {
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'claim-tested-'));
+    // A repository, so `refuted` can rest on a search of the test files (fix-unproven-absence-verdicts).
+    gitInit(dir);
     await mkdir(join(dir, 'src'), { recursive: true });
     await writeFile(join(dir, 'src/asserts.test.ts'), `import { price } from './shop';\nit('prices', () => {\n  const p = price(2);\n  expect(p).toBe(4);\n});\n`);
     await writeFile(join(dir, 'src/calls.test.ts'), `import { discount } from './shop';\nit('calls', () => { discount(1); expect(true).toBe(true); });\n`);
@@ -847,5 +849,104 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
   it('leaves a refuted verdict alone', async () => {
     const r = await ask('dead', 'helper');
     expect(r.verdict).toBe('refuted');
+  });
+
+  // A class built on a library type: the library calls the override, with no edge in the graph.
+  const withClasses = (nodes: FunctionNode[], classes: SerializedCallGraph['classes']) =>
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: { ...graph(nodes, []), classes } } as never);
+
+  it('never confirms a method that overrides a type outside the index, and names the base', async () => {
+    const text = "import React from 'react';\nexport class View extends React.Component<Props> {\n  render() { return null; }\n}\n";
+    await put('src/view.tsx', text);
+    const render = node({ id: 'src/view.tsx::View.render', name: 'render', className: 'View', startIndex: text.indexOf('render'), endIndex: text.indexOf('null; }') + 7 });
+    withClasses([MAIN, render], [{ id: 'src/view.tsx::View', name: 'View', filePath: 'src/view.tsx', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [render.id], fanIn: 0, fanOut: 0 }]);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'render');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('React.Component');
+      expect(r.confidenceBoundary.knownUnknowable, kind).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call' })]));
+    }
+  });
+
+  it('follows the bases the index holds, and confirms a method whose bases are all in the index', async () => {
+    const text = 'export class Base {}\nexport class Leaf extends Base {\n  paint() { return 1; }\n}\n';
+    await put('src/shapes.ts', text);
+    const paint = node({ id: 'src/shapes.ts::Leaf.paint', name: 'paint', className: 'Leaf', startIndex: text.indexOf('paint'), endIndex: text.indexOf('1; }') + 4 });
+    const classes = [
+      { id: 'src/shapes.ts::Base', name: 'Base', filePath: 'src/shapes.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 },
+      { id: 'src/shapes.ts::Leaf', name: 'Leaf', filePath: 'src/shapes.ts', language: 'TypeScript', parentClasses: ['Base'], interfaces: [], methodIds: [paint.id], fanIn: 0, fanOut: 0 },
+    ];
+    withClasses([MAIN, paint], classes);
+    expect((await ask('dead', 'paint')).verdict).toBe('confirmed');
+    // The same class one level down from a Python library base.
+    const py = 'import lib\n\nclass W(lib.Widget, metaclass=Meta):\n    def paint_py(self):\n        pass\n';
+    await put('w.py', py);
+    const paintPy = node({ id: 'w.py::W.paint_py', name: 'paint_py', className: 'W', language: 'Python', startIndex: py.indexOf('def paint_py'), endIndex: py.length - 1 });
+    withClasses([MAIN, paintPy], [{ id: 'w.py::W', name: 'W', filePath: 'w.py', language: 'Python', parentClasses: [], interfaces: [], methodIds: [paintPy.id], fanIn: 0, fanOut: 0 }]);
+    const r = await ask('safe-to-change', 'paint_py');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('lib.Widget');
+  });
+
+  it('is unverifiable for a helper that only a standalone script calls at module level', async () => {
+    const decl = 'def tidy(path):\n    return path.strip()';
+    await put('scripts/cleanup.py', `${decl}\n\nfor p in ARGS:\n    tidy(p)\n`);
+    useGraph([MAIN, node({ id: 'scripts/cleanup.py::tidy', language: 'Python', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('dead', 'tidy');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('scripts/cleanup.py:5');
+  });
+
+  it('searches only its own file for a top-level TypeScript function that a module does not export', async () => {
+    const decl = 'function localOnly() { return 1; }';
+    await put('src/mod.ts', `import { x } from './x';\n${decl}\nexport const y = x;\n`);
+    // Another file's own, unrelated `localOnly` cannot name this one.
+    await put('src/other.ts', 'export function localOnly() { return 2; }\nlocalOnly();\n');
+    const start = 'import { x } from \'./x\';\n'.length;
+    useGraph([MAIN, node({ id: 'src/mod.ts::localOnly', startIndex: start, endIndex: start + decl.length })], []);
+    expect((await ask('dead', 'localOnly::src/mod.ts')).verdict).toBe('confirmed');
+    // Exported, the same name elsewhere is a use.
+    await put('src/mod.ts', `import { x } from './x';\nexport ${decl}\nexport const y = x;\n`);
+    useGraph([MAIN, node({ id: 'src/mod.ts::localOnly', startIndex: start, endIndex: start + 'export '.length + decl.length })], []);
+    expect((await ask('dead', 'localOnly::src/mod.ts')).verdict).toBe('unverifiable');
+  });
+
+  it('never confirms a method of an object literal, or a function assigned to a property', async () => {
+    // A plugin host calls `renderCall` through its own interface; nothing in the repository does.
+    const text = 'export function register(api) {\n  api.registerTool({\n    renderCall(args) { return args; },\n  });\n}\n';
+    await put('src/plugin.ts', text);
+    const renderCall = node({ id: 'src/plugin.ts::renderCall', name: 'renderCall', startIndex: text.indexOf('renderCall'), endIndex: text.indexOf('args; }') + 7 });
+    useGraph([MAIN, renderCall], []);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'renderCall');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('object literal');
+      expect(r.confidenceBoundary.knownUnknowable, kind).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call' })]));
+    }
+    // The browser calls `r.onload`.
+    const js = 'function load(r) {\n  r.onload = () => 1;\n}\n';
+    await put('src/load.js', js);
+    useGraph([MAIN, node({ id: 'src/load.js::load/r.onload', name: 'r.onload', language: 'JavaScript', startIndex: js.indexOf('r.onload'), endIndex: js.indexOf('1;') + 1 })], []);
+    const r = await ask('dead', 'r.onload');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('"onload"');
+    // A plain function declaration is not a member: unused, it is still confirmed.
+    const plain = 'function tidy() { return 1; }';
+    await put('src/tidy.ts', `${plain}\n`);
+    useGraph([MAIN, node({ id: 'src/tidy.ts::tidy', startIndex: 0, endIndex: plain.length })], []);
+    expect((await ask('dead', 'tidy')).verdict).toBe('confirmed');
+  });
+
+  it('is unverifiable for tested when a test file names the symbol where the graph has no edge', async () => {
+    const decl = 'export function rate(x: number) { return x * 2; }';
+    await put('src/rate.ts', `${decl}\n`);
+    await put('src/rate.test.ts', "import * as m from './rate';\nit('rates', () => { expect(m.rate(2)).toBe(4); });\n");
+    useGraph([MAIN, node({ id: 'src/rate.ts::rate', startIndex: 0, endIndex: decl.length }), node({ id: 'src/x.test.ts::t', isTest: true })], []);
+    const r = await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'rate' }) as Answer;
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/rate.test.ts:2');
+    // Not named in any test file: refuted, as before.
+    await put('src/rate.test.ts', "it('other', () => { expect(1).toBe(1); });\n");
+    expect((await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'rate' }) as Answer).verdict).toBe('refuted');
   });
 });

@@ -53,7 +53,7 @@ import { isContractLanguage } from '../../analyzer/contract/types.js';
 import { collectExternalWiring, type ExternalWiringReport, type WiringReceipt } from '../../analyzer/entry-point-adapters.js';
 import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
 import { extractsImports } from '../../analyzer/import-parser.js';
-import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
+import { findUnexplainedUses, describeUnexplainedUses, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 
@@ -453,6 +453,131 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
   return { symbols, classes, files, namesOmitted: 0, legacyTruncated };
 }
 
+/**
+ * The bases a class header names in source, for the languages whose class extraction keeps only
+ * bare names: `extends React.Component<P>`, `implements Thing<X>`, Python `class W(lib.Widget)` and
+ * Java `extends pkg.Base<T>` leave no parent in the index. Read from the text so the rule below sees
+ * them. Empty when the header is not found.
+ */
+export function classHeaderBases(text: string, language: string, className: string): string[] {
+  const name = className.replace(/[$]/g, '\\$&');
+  // Nested type arguments, so a comma inside `Map<K, V>` does not split a base.
+  const flat = (s: string): string => { let t = s; for (let prev = ''; prev !== t;) { prev = t; t = t.replace(/<[^<>]*>|\[[^[\]]*\]/g, ''); } return t; };
+  const list = (s: string): string[] => flat(s).split(',').map(b => b.trim()).filter(Boolean);
+  if (language === 'Python') {
+    const m = new RegExp(`^[ \\t]*class[ \\t]+${name}[ \\t]*\\(([^)]{0,2000})\\)[ \\t]*:`, 'm').exec(text);
+    return m ? list(m[1]).filter(b => !b.includes('=')) : [];
+  }
+  if (language === 'TypeScript' || language === 'JavaScript' || language === 'Java') {
+    const m = new RegExp(`\\bclass[ \\t\\r\\n]+${name}\\b([^{]{0,2000})\\{`).exec(text);
+    if (!m) return [];
+    const heritage = flat(m[1]);
+    const ext = /\bextends\s+([^{]*?)(?=\bimplements\b|$)/s.exec(heritage)?.[1] ?? '';
+    const imp = /\bimplements\s+([^{]*)$/s.exec(heritage)?.[1] ?? '';
+    return [...list(ext), ...list(imp)].map(b => b.split(/\s/)[0]);
+  }
+  return [];
+}
+
+/**
+ * Bases that define no method a subclass could override and a caller reach through: Python's
+ * `object` (its methods are dunders, handled on their own), and the typing markers.
+ */
+const INERT_BASES = new Map<string, ReadonlySet<string>>([
+  ['Python', new Set(['object', 'ABC', 'Generic', 'Protocol'])],
+]);
+
+/**
+ * The first type outside the index that `node`'s class extends or implements, directly or through
+ * classes in the index, or null (change: fix-unproven-absence-verdicts). A method of such a class
+ * may override or implement a method of that type, and then code outside the index (a library, a
+ * framework) calls it with no edge in the graph. Which methods the outside type declares is not
+ * known, so every method but a constructor counts. A qualified base (`React.Component`,
+ * `lib.Widget`) counts as outside the index: the index keeps class names bare, so a match by name
+ * could be a different class. `headerBases` reads a class's bases from its source (see
+ * {@link classHeaderBases}); without it only the index's bare names are used.
+ */
+export async function externalBaseOf(
+  cg: SerializedCallGraph,
+  node: FunctionNode,
+  headerBases: (cls: { name: string; filePath: string; language: string }) => Promise<readonly string[]> | readonly string[] = () => [],
+): Promise<string | null> {
+  if (!node.className || node.name === 'constructor' || node.name === '__init__') return null;
+  const classes = (cg.classes ?? []).filter(c => !c.isModule);
+  const own = classes.filter(c => c.name === node.className && (c.filePath === node.filePath || c.methodIds.includes(node.id)));
+  if (own.length === 0) return null;
+  const inert = INERT_BASES.get(node.language) ?? new Set<string>();
+  const seen = new Set(own.map(c => c.id));
+  const queue = [...own];
+  while (queue.length > 0) {
+    const cls = queue.shift()!;
+    for (const raw of new Set([...cls.parentClasses, ...cls.interfaces, ...await headerBases(cls)])) {
+      if (raw.includes('=')) continue; // a Python keyword argument (`metaclass=…`) is not a base
+      const base = raw.replace(/<.*$|\[.*$|\(.*$/s, '').trim();
+      if (!base || inert.has(base)) continue;
+      if (/\.|::/.test(base)) return base;
+      const inIndex = classes.filter(c => c.name === base);
+      if (inIndex.length === 0) return base;
+      for (const c of inIndex) if (!seen.has(c.id)) { seen.add(c.id); queue.push(c); }
+    }
+  }
+  return null;
+}
+
+/**
+ * {@link externalBaseOf} for each node, reading each class's file once (bounded, no symlinks).
+ * A file that cannot be read falls back to the index's bare names.
+ */
+export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, nodes: readonly FunctionNode[]): Promise<Map<string, string>> {
+  const texts = new Map<string, string | null>();
+  const headers = async (cls: { name: string; filePath: string; language: string }): Promise<readonly string[]> => {
+    if (!texts.has(cls.filePath)) {
+      const got = await readArtifactBytesBounded(join(absDir, cls.filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
+      texts.set(cls.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
+    }
+    const text = texts.get(cls.filePath);
+    return text ? classHeaderBases(text, cls.language, cls.name) : [];
+  };
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    const base = await externalBaseOf(cg, n, headers);
+    if (base) out.set(n.id, base);
+  }
+  return out;
+}
+
+const JS_LIKE_FILE = /\.(?:[cm]?[jt]sx?)$/;
+
+/**
+ * TypeScript and JavaScript functions that are members of an object value, as a phrase per node id
+ * (change: fix-unproven-absence-verdicts): a method of an object literal or object type
+ * (`renderCall(args) { … }`), or a function assigned to a property (`r.onload = () => …`). Whatever
+ * receives the object can call the function by its key, often code outside the index (a plugin host,
+ * the browser), so no search of this repository can show that no caller exists.
+ */
+export async function objectMembersFor(absDir: string, nodes: readonly FunctionNode[]): Promise<Map<string, string>> {
+  const texts = new Map<string, string | null>();
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.className || n.isExternal || !JS_LIKE_FILE.test(n.filePath)) continue;
+    if (n.name.includes('.')) {
+      out.set(n.id, `a function assigned to the property "${n.name.slice(n.name.lastIndexOf('.') + 1)}"`);
+      continue;
+    }
+    if (!texts.has(n.filePath)) {
+      const got = await readArtifactBytesBounded(join(absDir, n.filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
+      texts.set(n.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
+    }
+    const head = texts.get(n.filePath)?.slice(n.startIndex, n.startIndex + 200) ?? '';
+    const name = n.name.replace(/\$/g, '\\$');
+    if (!/^(?:async\s+)?function\b/.test(head)
+      && new RegExp(`^(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?\\s*${name}\\s*\\??\\s*[(<]`).test(head)) {
+      out.set(n.id, 'a method of an object literal or object type');
+    }
+  }
+  return out;
+}
+
 /** What {@link unexplainedChainUses} found for one subject: its own uses, or those of a symbol that reaches it. */
 export interface ChainUse { via: FunctionNode; count: number; detail: string }
 
@@ -467,7 +592,7 @@ export async function unexplainedChainUses(
   absDir: string,
   cg: SerializedCallGraph,
   subjects: readonly FunctionNode[],
-  opts: { throughCallers: boolean; maxChain?: number },
+  opts: { throughCallers: boolean; maxChain?: number; onlyFiles?: (file: string) => boolean },
 ): Promise<{ complete: false; reason: string } | { complete: true; bySubject: Map<string, ChainUse> }> {
   const byId = new Map(cg.nodes.map(n => [n.id, n]));
   const callersOf = new Map<string, Array<{ callerId: string; line?: number }>>();
@@ -490,7 +615,7 @@ export async function unexplainedChainUses(
           seen.add(caller.id);
           chain.push(caller);
           if (opts.maxChain !== undefined && chain.length > opts.maxChain) {
-            return { complete: false, reason: `"${subject.name}" is reached by more than ${opts.maxChain} symbols the graph considers dead, too many to check` };
+            return { complete: false, reason: `"${subject.name}" is reached by more than ${opts.maxChain} symbols, too many to check` };
           }
         }
       }
@@ -506,8 +631,22 @@ export async function unexplainedChainUses(
     list.push({ id: n.id, file: n.filePath, line: n.startLine });
     declaredAt.set(n.name, list);
   }
+  // A top-level TypeScript or JavaScript declaration with no `export`, in a module, can only be
+  // named in its own file (design rule 2), so other files are not searched for it.
+  const ownFile = new Set<string>();
+  const texts = new Map<string, string | null>();
+  for (const n of all.values()) {
+    if (n.className || !/\.(?:[mc]?[tj]sx?)$/i.test(n.filePath)) continue;
+    if (!texts.has(n.filePath)) {
+      const got = await readArtifactBytesBounded(join(absDir, n.filePath), MODULE_SCOPE_SCAN_MAX_BYTES).catch(() => null);
+      texts.set(n.filePath, got?.state === 'ok' ? got.bytes.toString('utf-8') : null);
+    }
+    const text = texts.get(n.filePath);
+    if (text && isModuleLocal(n.filePath, text, n.name, n.startIndex)) ownFile.add(n.id);
+  }
   const targets = [...all.values()].map(n => ({
     id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    ...(ownFile.has(n.id) ? { ownFileOnly: true } : {}),
     explainedSites: [
       ...(callersOf.get(n.id) ?? [])
         .filter(c => c.line != null && byId.has(c.callerId))
@@ -517,7 +656,7 @@ export async function unexplainedChainUses(
   }));
   const bySubject = new Map<string, ChainUse>();
   if (targets.length === 0) return { complete: true, bySubject };
-  const scan = await findUnexplainedUses(absDir, targets);
+  const scan = await findUnexplainedUses(absDir, targets, opts.onlyFiles ? { onlyFiles: opts.onlyFiles } : {});
   if (!scan.complete) return { complete: false, reason: scan.reason ?? 'the search was incomplete' };
   for (const [id, chain] of chains) {
     for (const n of chain) {
@@ -801,6 +940,8 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     codeNodes.filter(n => n.className && live.has(n.id)).map(n => `${n.filePath}::${n.className}`),
   );
 
+  const externalBases = await externalBasesFor(absDir, cg, candidates);
+  const objectMembers = await objectMembersFor(absDir, candidates);
   const ffiHedged: FunctionNode[] = [];
   const nodeOfEntry = new Map<object, FunctionNode>();
   const ranked = candidates
@@ -933,6 +1074,19 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       if (manifest) {
         confidence = 'low';
         reasons.push(`inside the package declared by ${manifest}, which was not read for wiring (only the root and declared workspace manifests are) — its main/bin/exports may make this an entry point`);
+      }
+
+      // A method of a class built on a type outside the index may override a method that a library
+      // or framework calls, with no edge in the graph (change: fix-unproven-absence-verdicts).
+      const externalBase = externalBases.get(n.id);
+      if (externalBase) {
+        confidence = 'low';
+        reasons.push(`a method of a class that extends or implements ${externalBase}, a type outside the index — it may override a method that code outside the index calls`);
+      }
+      const objectMember = objectMembers.get(n.id);
+      if (objectMember) {
+        confidence = 'low';
+        reasons.push(`${objectMember} — whatever receives the object can call it by its key, often code outside the index`);
       }
 
       if (scriptContainerFiles.has(n.filePath)) {

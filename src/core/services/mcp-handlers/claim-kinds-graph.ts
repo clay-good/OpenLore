@@ -174,7 +174,7 @@ async function endpointClaim(root: string, kind: 'endpoint-implemented' | 'endpo
   // endpoint-consumed
   const { callSitesFor } = await import('./service-contract.js');
   const boundaries: string[] = [];
-  const stats = { capped: false, totals: new Map<string, number>() };
+  const stats = { capped: false, totals: new Map<string, number>(), calls: [] as Array<{ file: string; line: number; method: string }> };
   const bySite = await callSitesFor(root, found.matches.map(({ op, doc }) => ({ file: doc.file, op })), boundaries, stats);
   const sites = [...new Map(found.matches.flatMap(({ op }) => bySite.get(op.address) ?? []).map(s => [`${s.file}:${s.line}`, s])).values()];
   const total = found.matches.reduce((n, { op }) => n + (stats.totals.get(op.address) ?? 0), 0);
@@ -204,10 +204,29 @@ async function endpointClaim(root: string, kind: 'endpoint-implemented' | 'endpo
     }
     return unverifiable(`No client call site was found for ${where} in the files read, but the graph holds ${binding.edges} \`consumes_endpoint\` edge(s) to it (from ${binding.callers.map(emittedText).join(', ')}). The two were computed from different snapshots — the graph from the last \`openlore analyze\`, this check from git HEAD — so the disagreement, not either answer, is the fact.`, crossings([]));
   }
-  const evidence = `no client call site in this repository calls ${where}`;
+  // A second source (change: fix-unproven-absence-verdicts): a line that mentions the path, in a
+  // form the client-call extractor cannot read, may be a client. Then "no consumer" is not shown.
+  const { findPathMentions, mentionTargets, describePathMentions } = await import('../contract/path-mentions.js');
+  const { indexedRoutes } = await import('./service-contract.js');
+  const { normalizeUrl } = await import('../../analyzer/http-route-parser.js');
+  const targets = mentionTargets(found.matches.map(({ op }) => op), found.matches.map(({ doc }) => doc.file), await indexedRoutes(root), new Map(), normalizeUrl, stats.calls);
+  const mentions = await findPathMentions(root, targets);
+  if (!mentions.complete) {
+    const detail = `Lines that mention the path of ${where} could not all be searched: ${mentions.reason}.`;
+    return unverifiable(`No client call site was found for ${where}, but ${detail[0].toLowerCase()}${detail.slice(1)}`, [...crossings([]), { kind: 'unexplained-uses', count: 0, detail }]);
+  }
+  const mentioned = [...mentions.byAddress.values()].reduce((acc, m) => ({ count: acc.count + m.count, examples: [...acc.examples, ...m.examples].slice(0, 3) }), { count: 0, examples: [] as Array<{ file: string; line: number; text: string }> });
+  if (mentioned.count > 0) {
+    const detail = describePathMentions(mentioned);
+    return {
+      ...unverifiable(`No matched client call site was found for ${where}, but ${detail}; one may be a client the extractor cannot read.`, [...crossings([]), { kind: 'unexplained-uses', count: mentioned.count, detail: `${detail}.` }]),
+      receipt: { indexCommit, operations, consumers: [], unmatchedMentions: mentioned.examples.map(e => ({ file: emittedText(e.file), line: e.line })), unmatchedMentionCount: mentioned.count, scope: 'this repository' },
+    };
+  }
+  const evidence = `no matched client call site, and no other line that mentions the path, was found in this repository for ${where}`;
   return {
     claim, verdict: 'refuted' as Verdict,
-    reason: `${evidence} (no consumer in the indexed repository). This is not "no caller": ${EXTERNAL_CALLERS}`,
+    reason: `${evidence}. This is not "no caller": ${EXTERNAL_CALLERS}`,
     receipt: { indexCommit, operations, consumers: [], evidence, scope: 'this repository' },
     confidenceBoundary: assembleBoundary({ staleness, extraCrossings: crossings([EXTERNAL_CALLERS]) }),
   };

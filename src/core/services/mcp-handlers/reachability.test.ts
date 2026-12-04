@@ -131,6 +131,21 @@ describe('handleFindDeadCode', () => {
     expect(byName.dead_py).toBe('low');     // dynamic language
   });
 
+  it('rates low a method on a base outside the index, and a function assigned to a property (change: fix-unproven-absence-verdicts)', async () => {
+    const render = node({ id: 'src/view.ts::View.render', name: 'render', className: 'View' });
+    const onload = node({ id: 'src/load.js::load/r.onload', name: 'r.onload', filePath: 'src/load.js', language: 'JavaScript' });
+    const orphan = node({ id: 'src/dead.ts::orphan' });
+    const classes = [{ id: 'src/view.ts::View', name: 'View', filePath: 'src/view.ts', language: 'TypeScript', parentClasses: ['Component'], interfaces: [], methodIds: [render.id], fanIn: 0, fanOut: 0 }];
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ callGraph: { ...graph([NODES[0], render, onload, orphan], []), classes } } as never);
+    const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; confidence: string; reason: string }> };
+    const by = Object.fromEntries(r.candidateDead.map(d => [d.name, d]));
+    expect(by.render.confidence).toBe('low');
+    expect(by.render.reason).toContain('extends or implements Component');
+    expect(by['r.onload'].confidence).toBe('low');
+    expect(by['r.onload'].reason).toContain('assigned to the property "onload"');
+    expect(by.orphan.confidence).toBe('high');
+  });
+
   it('reason explains why each looks dead', async () => {
     const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; reason: string }> };
     const orphan = r.candidateDead.find(d => d.name === 'orphan')!;

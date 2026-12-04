@@ -67,8 +67,9 @@ three `file:line` examples. A search that fails, is capped or runs without git S
 ### Requirement: ImplicitCallsAreNeverProofOfAbsence
 
 `dead` and `safe-to-change` SHALL NOT be `confirmed` for a Python dunder method, a method that
-overrides or implements a type outside the index, or a function whose only callers are module code
-in a file that OpenLore cannot show is loaded. The answer SHALL be `unverifiable` and name the
+overrides or implements a type outside the index, a TypeScript or JavaScript method of an object
+literal or a function assigned to a property, or a function whose only callers are module code in a
+file that OpenLore cannot show is loaded. The answer SHALL be `unverifiable` and name the
 reason.
 
 #### Scenario: A protocol method
@@ -82,6 +83,12 @@ reason.
 - **GIVEN** a class that extends a library class and overrides `render`
 - **WHEN** `verify_claim` checks `safe-to-change` on `render`
 - **THEN** the verdict is `unverifiable` and names the base class
+
+#### Scenario: A method of an object handed to a host
+
+- **GIVEN** an object literal with a method `renderCall`, passed to a plugin host's `registerTool`, and no other line naming `renderCall`
+- **WHEN** `verify_claim` checks `dead` or `safe-to-change` on `renderCall`
+- **THEN** the verdict is `unverifiable` and says it is a method of an object literal
 
 #### Scenario: A standalone script
 
