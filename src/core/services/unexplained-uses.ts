@@ -414,8 +414,8 @@ const MODULE_LOCAL_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', 
 /**
  * Whether a TypeScript or JavaScript declaration can only be named in its own file: a function or
  * variable declared at the start of a line (so at module level, with no `export`), in a file that
- * is a module (an `import` or `export` statement, CommonJS `require`/`module.exports`, or an
- * `.mts`/`.cts`/`.mjs`/`.cjs` file). A file with none of those is a script whose top-level names
+ * is a module (an `import` or `export` statement, or an `.mts`/`.cts`/`.mjs`/`.cjs` file; CommonJS
+ * markers are not enough, since a UMD or browser script guards them and still defines globals). A file with none of those is a script whose top-level names
  * are global, so it does not qualify. Re-exporting the name (`export { name }`,
  * `module.exports = { name }`) is an occurrence in the same file, which the search still counts.
  * No other language qualifies: Go, Rust and others share names across files in ways a file
@@ -424,9 +424,10 @@ const MODULE_LOCAL_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', 
 export function isModuleLocal(file: string, text: string, name: string, startIndex: number): boolean {
   const ext = extname(file).toLowerCase();
   if (!MODULE_LOCAL_EXT.has(ext) || !WORD.test(name)) return false;
+  // CommonJS markers are not proof: a UMD or browser script guards `module.exports` and still
+  // defines its functions as globals, and "require (" may sit in a comment.
   const isModule = ['.mts', '.cts', '.mjs', '.cjs'].includes(ext)
-    || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(text)
-    || /\brequire[ \t]*\(|\bmodule\.exports\b|^[ \t]*exports\.\w/m.test(text);
+    || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(text);
   if (!isModule) return false;
   const lineStart = text.lastIndexOf('\n', Math.max(0, startIndex - 1)) + 1;
   const lineEnd = text.indexOf('\n', lineStart);

@@ -888,6 +888,63 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     expect(r.reason).toContain('lib.Widget');
   });
 
+  // Each header below hid an outside base before, and the method was confirmed dead.
+  const outsideBase = async (file: string, text: string, language: string, cls: string, method: string, base: string, extra: SerializedCallGraph['classes'] = []) => {
+    await put(file, text);
+    const at = text.indexOf(method, text.indexOf(cls));
+    const m = node({ id: `${file}::${cls}.${method}`, name: method, className: cls, language, startIndex: at, endIndex: at + method.length + 8 });
+    withClasses([MAIN, m], [{ id: `${file}::${cls}`, name: cls, filePath: file, language, parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }, ...extra]);
+    const r = await ask('dead', `${method}::${file}`);
+    expect(r.verdict, file).toBe('unverifiable');
+    expect(r.reason, file).toContain(base);
+  };
+
+  it('reads the bases of a header with a brace inside its type parameters', async () => {
+    await outsideBase('src/w.tsx', "import React from 'react';\nexport class Widget<P extends { a: string }> extends React.Component<P> { componentDidMount() { return 1; } }\n",
+      'TypeScript', 'Widget', 'componentDidMount', 'React.Component');
+  });
+
+  it('treats a base imported from a package as outside the index, even when a local class has its name', async () => {
+    const local = { id: 'src/local.ts::Component', name: 'Component', filePath: 'src/local.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('src/app.tsx', "import { Component } from 'react';\nexport class App extends Component { componentWillUnmount() { return 1; } }\n",
+      'TypeScript', 'App', 'componentWillUnmount', 'Component', [local]);
+  });
+
+  it('reads C#, Kotlin and C++ bases, and Rust trait impls', async () => {
+    await outsideBase('src/Foo.cs', 'public class Foo<T> : System.IDisposable where T : class {\n  public void Dispose() { }\n}\n', 'C#', 'Foo', 'Dispose', 'System.IDisposable');
+    await outsideBase('src/Svc.kt', 'class Svc(val x: Int) : java.lang.Runnable {\n  override fun run() { }\n}\n', 'Kotlin', 'Svc', 'run', 'java.lang.Runnable');
+    await outsideBase('src/err.cpp', 'class MyError : public std::exception {\n  const char* what() const noexcept { return ""; }\n};\n', 'C++', 'MyError', 'what', 'std::exception');
+    await outsideBase('src/guard.rs', 'struct Guard;\nimpl Drop for Guard {\n    fn drop(&mut self) {}\n}\n', 'Rust', 'Guard', 'drop', 'Drop');
+  });
+
+  it('never confirms an exported Go method, which may satisfy an interface implicitly', async () => {
+    useGraph([MAIN, node({ id: 'srv.go::Server.ServeHTTP', name: 'ServeHTTP', className: 'Server', language: 'Go' })], []);
+    const r = await ask('dead', 'ServeHTTP');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('Go interfaces are satisfied implicitly');
+  });
+
+  it('searches every file for a top-level function in a script that only guards CommonJS', async () => {
+    const decl = 'function umdHelper() { return 1; }';
+    await put('web/umd.js', `${decl}\nif (typeof module !== 'undefined' && module.exports) { module.exports = { other: 1 }; }\n`);
+    await put('web/index.html', '<html>\n<button onclick="umdHelper()">go</button>\n');
+    useGraph([MAIN, node({ id: 'web/umd.js::umdHelper', language: 'JavaScript', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('dead', 'umdHelper');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('web/index.html:2');
+  });
+
+  it('is unverifiable for tested when a test reaches a private function by name', async () => {
+    const decl = 'function secretHelper() { return 1; }';
+    await put('src/secret.ts', `import { x } from './x';\n${decl}\nexport const y = x;\n`);
+    await put('test/secret.test.js', "const m = rewire('../src/secret');\nit('works', () => { expect(m.__get__('secretHelper')()).toBe(1); });\n");
+    const start = "import { x } from './x';\n".length;
+    useGraph([MAIN, node({ id: 'src/secret.ts::secretHelper', startIndex: start, endIndex: start + decl.length }), node({ id: 'test/x.test.ts::t', isTest: true })], []);
+    const r = await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'secretHelper' }) as Answer;
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('test/secret.test.js:2');
+  });
+
   it('is unverifiable for a helper that only a standalone script calls at module level', async () => {
     const decl = 'def tidy(path):\n    return path.strip()';
     await put('scripts/cleanup.py', `${decl}\n\nfor p in ARGS:\n    tidy(p)\n`);

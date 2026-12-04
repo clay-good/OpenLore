@@ -18,7 +18,7 @@
 
 - [x] 0.9 `tested`: a test file that names the symbol where the graph has no edge makes `refuted` `unverifiable`, naming the line.
 - [x] 0.10 `endpoint-consumed`, `certify_service_contract` and the contract briefing: a line that mentions the operation's path, matched segment by segment (a parameter matches a substitution, a placeholder, one segment, or a string that code concatenates onto), with no matched call site, makes "no caller" "no matched caller found" with the lines named, and `endpoint-consumed` `unverifiable`. Specifications, the server's own route file, and a call the extractor read with another method are not mentions.
-- [x] 0.11 A method of a class that extends or implements a type outside the index (read from the class header, so `React.Component` and `lib.Widget` count), a method of an object literal, and a function assigned to a property are never confirmed `dead` or `safe-to-change`, and are `low` in `find_dead_code`.
+- [x] 0.11 A method of a class that extends or implements a type outside the index, a method of an object literal, a function assigned to a property, a Rust method in an `impl Trait for Type` block, and an exported Go method (Go interfaces are satisfied implicitly) are never confirmed `dead` or `safe-to-change`, and are `low` in `find_dead_code`. Bases are read from every class header at nesting depth 0 (TypeScript, JavaScript, Java, C#, Kotlin, Swift, Scala, Dart, PHP, C++, Ruby, Python), and a base the file imports from a package is outside the index even when a local class has its name.
 - [x] 0.12 Design rule 2: a top-level TypeScript or JavaScript function that a module does not export is searched in its own file only.
 
 ## 1. Reproduce first

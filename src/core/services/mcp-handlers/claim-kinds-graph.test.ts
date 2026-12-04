@@ -139,6 +139,14 @@ describe('endpoint-consumed', () => {
     expect((await claim(root, 'endpoint-consumed', 'POST /v1/orders')).verdict).toBe('refuted');
   });
 
+  it('does not count a router mount, a module import, or a browser route as a mention', async () => {
+    const root = repo({
+      'src/app.ts': "import { ordersRouter } from './orders';\nimport page from '@/pages/orders';\napp.use('/v1/orders', ordersRouter);\n",
+      'web/App.tsx': 'export const r = <Route path="/v1/orders" element={page} />;\n',
+    });
+    expect((await claim(root, 'endpoint-consumed', 'POST /v1/orders')).verdict).toBe('refuted');
+  });
+
   it('refuted is scoped to this repository and names the external boundary', async () => {
     const r = await claim(repo(), 'endpoint-consumed', 'POST /v1/orders');
     expect(r.verdict).toBe('refuted');

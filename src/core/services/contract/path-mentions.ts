@@ -48,11 +48,22 @@ const PARAM_SEGMENT = /^(?:\{[^/{}]*\}|:[A-Za-z_][\w-]*|<[^/<>]*>)$/;
  * What a parameter segment matches in source: a template substitution, a placeholder, or one
  * concrete segment. Bounded, so no input makes the pattern slow.
  */
-const PARAM_IN_SOURCE = String.raw`(?:\$\{[^}\n]{0,200}\}|\{[A-Za-z_][\w-]{0,100}\}|:[A-Za-z_][\w-]{0,100}|<[^<>/\n]{0,100}>|[^/\s'"\x60?#{}()<>,;]{1,200})`;
-/** After the last segment: not more of the path. */
-const PATH_END = String.raw`(?=$|[?#'"\x60\s)\],;]|/(?:['"\x60?#\s]|$))`;
+const PARAM_IN_SOURCE = String.raw`(?:\$\{[^}\n]{0,200}\}|#\{[^}\n]{0,200}\}|\\\([^)\n]{0,200}\)|\{[A-Za-z_][\w-]{0,100}\}|\{\d{0,3}\}|:[A-Za-z_][\w-]{0,100}|<[^<>/\n]{0,100}>|[^/\s'"\x60?#{}()<>,;:]{1,200})`;
+/** Operators that join strings in the languages whose clients the extractor cannot read: `+`, PHP `.`, Lua `..`, VB `&`. */
+const JOIN = String.raw`(?:\+|\.\.?(?![\w(])|&(?!&))`;
+/** After the last segment: not more of the path. A trailing `/` that code concatenates onto is a longer path. */
+const PATH_END = String.raw`(?=$|[?#'"\x60\s)\],;]|/(?:['"\x60](?!\s*${JOIN})|[?#\s]|$))`;
 /** Before a parameter segment: the string ends there and code adds the rest (`'/v1/orders/' + id`). */
-const CONCATENATED = String.raw`(?=['"\x60]\s*\+)`;
+const CONCATENATED = String.raw`(?=['"\x60]\s*${JOIN})`;
+/**
+ * What may stand before the path's first `/`: the start of a string, a substitution's end, a space,
+ * a URL's host (`https://api.example.com/v1/orders`), or leading segments inside a string
+ * (`'/api/v1/orders'`). Not a module specifier: `'./orders'`, `'@/pages/orders'`,
+ * `"github.com/acme/orders"` and `'fixtures/orders'` are imports and file paths, not requests.
+ */
+const LEFT = String.raw`(?<=(?:^|[^\w.@$/\\-]|\/\/[^\s'"\x60]{1,500}|['"\x60](?:\/[\w.~%-]{1,100}){1,20})\/)`;
+/** A line that mounts a router or sets a route prefix (server code), or a browser route: not a request. */
+const NOT_A_REQUEST = /\.(?:use|mount|route|include_router)\s*\(|\bprefix\s*[=:]|<Route\b/;
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -70,7 +81,8 @@ export function pathPattern(path: string): RegExp | null {
       ? `/(?:${PARAM_IN_SOURCE}${build(i + 1)}|${CONCATENATED})`
       : `/${escape(seg)}${build(i + 1)}`;
   };
-  return new RegExp(build(0), 'g');
+  // The first `/` is matched before the look-behind, so it runs only where a `/` is.
+  return new RegExp(`\\/${LEFT}${build(0).slice(1)}`, 'g');
 }
 
 /**
@@ -117,7 +129,9 @@ export async function findPathMentions(root: string, targets: readonly PathMenti
       for (const line of [...lines].sort((a, b) => a - b)) {
         if (t.explainedLines.has(`${file}:${line + 1}`)) continue;
         const end = line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : text.length;
-        record(t.address, { file, line: line + 1, text: text.slice(lineStarts[line], end).trim().slice(0, 160) });
+        const source = text.slice(lineStarts[line], end);
+        if (NOT_A_REQUEST.test(source)) continue;
+        record(t.address, { file, line: line + 1, text: source.trim().slice(0, 160) });
       }
     }
   });

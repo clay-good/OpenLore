@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, entryPointReason, externalBasesFor, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeIds, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -922,11 +922,6 @@ export async function handleVerifyClaim(input: VerifyClaimInput): Promise<unknow
   };
 }
 
-/** A Python method the language calls without naming it (`__eq__`, `__call__`, `__init__`). */
-function isImplicitlyCalled(node: FunctionNode): boolean {
-  return node.language === 'Python' && /^__\w+__$/.test(node.name);
-}
-
 /**
  * The crossing that makes an absence claim unknowable, or null when the absence stands
  * (change: fix-unproven-absence-verdicts). In order: a method the language calls implicitly, or one
@@ -945,7 +940,7 @@ export async function absenceCrossing(
   }
   const base = (await externalBasesFor(absDir, cg, [subject])).get(subject.id);
   if (base) {
-    return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is a method of a class that extends or implements ${base}, a type outside the index; it may override a method that code outside the index calls.` };
+    return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is ${base}; code outside the index may call it with no edge in the graph.` };
   }
   const member = (await objectMembersFor(absDir, [subject])).get(subject.id);
   if (member) {

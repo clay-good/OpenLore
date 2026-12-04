@@ -146,6 +146,15 @@ describe('handleFindDeadCode', () => {
     expect(by.orphan.confidence).toBe('high');
   });
 
+  it('names a Python dunder method as implicitly called', async () => {
+    const dunder = node({ id: 'm.py::Money.__eq__', name: '__eq__', className: 'Money', filePath: 'm.py', language: 'Python' });
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ callGraph: graph([NODES[0], dunder], []) } as never);
+    const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; confidence: string; reason: string }> };
+    const d = r.candidateDead.find(c => c.name === '__eq__');
+    expect(d?.confidence).toBe('low');
+    expect(d?.reason).toContain('calls implicitly');
+  });
+
   it('reason explains why each looks dead', async () => {
     const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; reason: string }> };
     const orphan = r.candidateDead.find(d => d.name === 'orphan')!;

@@ -339,9 +339,13 @@ export async function changedContractsForSpecFiles(
 
   // A second source for "unbound" (change: fix-unproven-absence-verdicts): a line that mentions an
   // operation's path, which no matched call site explains, may be a client the extractor cannot
-  // read. Searched only for the operations no call site matched.
+  // read. Searched for every operation left with no call site after the host filter below: a call
+  // to another host on the same path is not this operation's consumer, so it cannot stand in for one.
   const { findPathMentions, mentionTargets, describePathMentions } = await import('./path-mentions.js');
-  const quietOps = ops.filter(({ op }) => !(consumers.get(op.address)?.length)).map(({ op }) => op);
+  const quietOps = ops.filter(({ op }) => {
+    const sites = (consumers.get(op.address) ?? []) as Array<{ url?: string }>;
+    return !sites.some(site => sameHost(site.url ?? '', hostsByAddress.get(op.address) ?? []));
+  }).map(({ op }) => op);
   const mentionScan = quietOps.length && !consumerScanFailed
     ? await findPathMentions(root, mentionTargets(quietOps, docs.map(d => d.file), routes, consumers as ReadonlyMap<string, ReadonlyArray<{ file: string; line: number }>>, normalizeUrl, stats.calls))
     : { complete: true, byAddress: new Map<string, { count: number; examples: Array<{ file: string; line: number; text: string }> }>() };
