@@ -290,7 +290,7 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
   // occurrences as splitting each file into identifiers, without tokenizing every file. A match
   // that fails the check lies inside a longer identifier, where no whole name can start.
   const names = [...byName.keys()].filter(n => WORD.test(n)).sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
-  const NAMES = names.length > 0 ? new RegExp(names.map(n => n.replace(/[$]/g, '\\$&')).join('|'), 'g') : null;
+  const NAMES = names.length > 0 ? new RegExp(names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null;
   // Remaining explained occurrences per target, keyed `file\0line`.
   const explained = new Map(targets.map(t => {
     const m = new Map<string, number>();
