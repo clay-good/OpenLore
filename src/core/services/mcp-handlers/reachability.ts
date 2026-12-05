@@ -34,6 +34,7 @@
  */
 
 import { emittedText, classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
+import { nextConventionRoots, repoStat } from './framework-conventions.js';
 import { loadRouteInventoryRoots, routeHandlerReason, type RouteInventoryRoots } from './route-inventory-roots.js';
 import { readFile, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
@@ -901,6 +902,8 @@ export async function entryPointReason(absDir: string, cg: SerializedCallGraph, 
   }
   const routes = await loadRouteInventoryRoots(absDir, [node]);
   if (routes.rootIds.has(node.id)) return 'it is a framework route handler that the route inventory names';
+  const convention = (await nextConventionRoots([node], boundedReader(absDir), repoStat(absDir))).get(node.id);
+  if (convention) return convention;
   if (node.name === 'main' || node.name === 'Main' || node.name === 'default') return `it is an entry point (\`${node.name}\`)`;
   const wiring = await loadExternalWiring(absDir);
   const receipts = wiring.byFile.get(wiringKey(node.filePath));
@@ -936,9 +939,10 @@ export async function deadCodeIds(
   // Applied in strict mode too: an inventoried route is a decorator literally above the
   // declaration, not a synthesized edge, so `directResolvedOnly` does not exclude it.
   const routeRoots = await loadRouteInventoryRoots(absDir, codeNodes);
+  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir), repoStat(absDir));
   const isMainLike = (n: FunctionNode) => n.name === 'main' || n.name === 'Main' || n.name === 'default';
   const isRoot = (n: FunctionNode): boolean =>
-    !!n.isTest || handlerRootIds.has(n.id) || routeRoots.rootIds.has(n.id) || isMainLike(n) ||
+    !!n.isTest || handlerRootIds.has(n.id) || routeRoots.rootIds.has(n.id) || conventionRoots.has(n.id) || isMainLike(n) ||
     wiredFiles.has(wiringKey(n.filePath)) ||
     (importedNames !== null && importedNames.has(n.name));
   const seedIds = codeNodes.filter(isRoot).map(r => r.id).sort();
@@ -1029,10 +1033,13 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   // Only a handler that pins to exactly ONE declaration in its file is rooted; every refusal is
   // counted in `routeRootsNotAssessed` rather than guessed.
   const routeRoots: RouteInventoryRoots = await loadRouteInventoryRoots(absDir, codeNodes);
+  // Functions Next.js calls by file and export name (change: root-nextjs-conventions).
+  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir), repoStat(absDir));
   const isRoot = (n: FunctionNode): boolean =>
     !!n.isTest ||
     httpHandlerIds.has(n.id) ||
     routeRoots.rootIds.has(n.id) ||
+    conventionRoots.has(n.id) ||
     isMainLike(n) ||
     isWired(n) ||
     (importedNames !== null && importedNames.has(n.name));
@@ -1456,6 +1463,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       graphqlResolvers: roots.filter(r => graphqlResolverIds.has(r.id) && !deployedIds.has(r.id) && !grpcHandlerIds.has(r.id)).length,
       httpHandlers: roots.filter(r => (httpHandlerIds.has(r.id) || routeRoots.rootIds.has(r.id)) && !deployedIds.has(r.id) && !grpcHandlerIds.has(r.id) && !graphqlResolverIds.has(r.id)).length,
       externallyWired: roots.filter(isWired).length,
+      frameworkConventions: roots.filter(r => conventionRoots.has(r.id)).length,
       deployed: roots.filter(r => deployedIds.has(r.id)).length,
     },
     // Function resources whose handler binds to no indexed function: the code they run can look dead.
