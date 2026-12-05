@@ -68,6 +68,7 @@ import { AnchorContext } from '../../decisions/anchor-adapter.js';
 import { loadDecisionStore } from '../../decisions/store.js';
 import { buildRetirementGraph } from './stale-decision-reference.js';
 import { ARTIFACT_FINGERPRINT, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../../constants.js';
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { MESSAGE_TOPOLOGY_RULE } from '../../analyzer/message-topology.js';
 import { symbolTestEvidence } from '../../analyzer/test-evidence.js';
@@ -131,9 +132,9 @@ interface ClaimResult {
   extra?: Record<string, unknown>;
 }
 
-/** A code node we can reason about (not an external symbol). */
+/** A code node we can reason about (not an external symbol, not a module caller). */
 function isCodeNode(n: FunctionNode): boolean {
-  return !n.isExternal;
+  return !n.isExternal && !isModuleCaller(n);
 }
 
 interface Resolution {

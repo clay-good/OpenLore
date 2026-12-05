@@ -149,7 +149,7 @@ import type {
   DynamicDispatchFacts,
   DynamicMessageSendFact,
 } from './call-graph-types.js';
-import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME } from './call-graph-types.js';
+import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller } from './call-graph-types.js';
 
 // Docstring/declaration extraction helpers — extracted to ./call-graph-extract.ts
 // (internal, not re-exported; see the banner at the original section site below).
@@ -192,7 +192,7 @@ export type {
   AmbiguousStrategy,
   FileExtractResult,
 } from './call-graph-types.js';
-export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME } from './call-graph-types.js';
+export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller, callerLabel } from './call-graph-types.js';
 // Re-export the extracted complexity estimator so it stays importable from call-graph.ts.
 export { computeCyclomaticComplexity } from './call-graph-complexity.js';
 
@@ -1179,7 +1179,7 @@ function linkCodeToInfra(
   // Index code (non-IaC, non-external) function nodes with known line ranges by file.
   const codeByFile = new Map<string, FunctionNode[]>();
   for (const n of allNodes.values()) {
-    if (n.isExternal) continue;
+    if (n.isExternal || isModuleCaller(n)) continue;
     if (isIacLanguage(n.language)) continue;
     if (n.startLine === undefined || n.endLine === undefined) continue;
     const arr = codeByFile.get(n.filePath);
@@ -3952,6 +3952,8 @@ function buildClassNodes(
   }>();
 
   for (const fn of allNodes.values()) {
+    // A module caller is not a member of anything (change: record-every-call-site).
+    if (isModuleCaller(fn)) continue;
     let key: string;
     let name: string;
     let isModule: boolean;
@@ -7286,11 +7288,13 @@ export class CallGraphBuilder {
       const pairKey = `${edge.calleeId}\0${caller.filePath}`;
       if (testedByPairs.has(pairKey)) continue;
       testedByPairs.add(pairKey);
+      // Module code in a test file (a call inside an anonymous `it` callback) is the test file
+      // itself, the same `::*` id an import-based link uses (change: record-every-call-site).
       edges.push({
         kind: 'tested_by',
         callerId: edge.calleeId,
-        calleeId: edge.callerId,
-        calleeName: caller.name,
+        calleeId: caller.isModule ? `${caller.filePath}::*` : edge.callerId,
+        calleeName: caller.isModule ? caller.filePath.split('/').pop()!.replace(/\.[tj]sx?$/, '') : caller.name,
         confidence: edge.confidence,
         callType: undefined,
       });
@@ -7437,7 +7441,9 @@ export class CallGraphBuilder {
     // 1,121 entry points were GitHub Actions jobs, Helm templates, Bicep modules and Serverless
     // stanzas, and `CODEBASE.md` prints that table under "the natural starting point for any
     // task".
-    const internalNodes = nodes.filter(n => !n.isExternal && !n.isTest && !isProjectedLanguage(n.language));
+    // A module caller is no code unit: not a hub, entry point or community member, and not counted
+    // (change: record-every-call-site).
+    const internalNodes = nodes.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && !isProjectedLanguage(n.language));
 
     const hubFunctions = internalNodes
       .filter(n => n.fanIn >= HUB_THRESHOLD)
@@ -7523,7 +7529,7 @@ export class CallGraphBuilder {
 
     // Pass 6: Cyclomatic complexity — regex over body slice for each internal node
     for (const node of allNodes.values()) {
-      if (node.isExternal || node.startIndex === undefined || node.endIndex === undefined) continue;
+      if (node.isExternal || isModuleCaller(node) || node.startIndex === undefined || node.endIndex === undefined) continue;
       const content = fileContents.get(node.filePath);
       if (!content) continue;
       const cyclomaticComplexity = computeCyclomaticComplexity(

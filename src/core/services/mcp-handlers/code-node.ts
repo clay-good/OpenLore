@@ -10,11 +10,12 @@
  */
 
 import { isProjectedLanguage } from '../../analyzer/projected-language.js';
-import type { FunctionNode } from '../../analyzer/call-graph.js';
+import { isModuleCaller, type FunctionNode } from '../../analyzer/call-graph-types.js';
 
 /** A code node we can reason about: not external, not a projected declaration (IaC, contract). */
 export function isCodeNode(n: FunctionNode): boolean {
-  return !n.isExternal && !isProjectedLanguage(n.language);
+  // A module caller is a caller, not a code unit to rank (change: record-every-call-site).
+  return !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language);
 }
 
 /**

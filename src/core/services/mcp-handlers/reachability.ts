@@ -56,6 +56,7 @@ import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.j
 import { extractsImports } from '../../analyzer/import-parser.js';
 import { findUnexplainedUses, describeUnexplainedUses, isModuleFile, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { escapeRegExp } from '../../../utils/misc.js';
 
@@ -254,9 +255,9 @@ export function wiringKey(filePath: string): string {
   return filePath.replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
-/** A code node we can reason about (not external, not infrastructure). */
+/** A code node we can reason about (not external, not infrastructure, not a module caller). */
 function isCodeNode(n: FunctionNode): boolean {
-  return !n.isExternal && !isProjectedLanguage(n.language);
+  return !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language);
 }
 
 /**

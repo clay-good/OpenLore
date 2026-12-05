@@ -159,6 +159,19 @@ export interface FunctionCallArity {
 /** The name of a file's module caller (see {@link FunctionNode.isModule}); no declaration has it. */
 export const MODULE_CALLER_NAME = '<module>';
 
+/**
+ * Whether `n` is a file's module caller. Read the reserved name too: the SQLite store does not keep
+ * `isModule`, and no declaration can be named {@link MODULE_CALLER_NAME}.
+ */
+export function isModuleCaller(n: { isModule?: boolean; name: string }): boolean {
+  return n.isModule === true || n.name === MODULE_CALLER_NAME;
+}
+
+/** How a caller is named to a reader: its name, or "module code in <file>" for a module caller. */
+export function callerLabel(n: { isModule?: boolean; name: string; filePath: string }): string {
+  return isModuleCaller(n) ? `module code in ${n.filePath}` : n.name;
+}
+
 export interface FunctionNode {
   /** Unique ID: "filepath::ClassName.methodName" or "filepath::functionName" */
   id: string;

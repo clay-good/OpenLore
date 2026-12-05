@@ -30,12 +30,19 @@ exports[`spec-08 no-regression — TypeScript extraction is unperturbed > matche
     },
   ],
   "edges": [
+    "regression/sample.ts::<module> -> regression/sample.ts::bootstrap",
     "regression/sample.ts::Repository.add -> regression/sample.ts::Repository.validate",
     "regression/sample.ts::Repository.findAll -> regression/sample.ts::Repository.load",
     "regression/sample.ts::bootstrap -> external::repo.add",
     "regression/sample.ts::bootstrap -> regression/sample.ts::createRepo",
   ],
   "nodes": [
+    {
+      "className": null,
+      "id": "regression/sample.ts::<module>",
+      "language": "TypeScript",
+      "name": "<module>",
+    },
     {
       "className": null,
       "id": "regression/sample.ts::bootstrap",

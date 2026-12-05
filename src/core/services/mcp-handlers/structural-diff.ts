@@ -41,6 +41,7 @@ import {
 } from './footprint-escape.js';
 import { findDeprecatedCalls, deprecatedCallFindings, DEPRECATED_CALLS_CAVEAT } from './deprecated-calls.js';
 import { checkWeakening } from '../check-weakening.js';
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
 
@@ -605,7 +606,8 @@ function editNatureOf(oldSrc: string, newSrc: string): EditNature {
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────────
-function isCode(n: FunctionNode): boolean { return !n.isExternal; }
+/** A symbol to match across versions: not external, not a file's module caller. */
+function isCode(n: FunctionNode): boolean { return !n.isExternal && !isModuleCaller(n); }
 function isCallEdge(e: { kind?: string; calleeId?: string }): boolean {
   return (!e.kind || e.kind === 'calls') && !!e.calleeId;
 }
