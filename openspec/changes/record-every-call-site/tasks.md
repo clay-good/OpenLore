@@ -23,8 +23,17 @@
 ## 4. Prove it
 
 - [x] 4.1 Run the committed comparison script with the same seed. Done when recall on call sites in indexed files is at least 95% on OpenLore and on a fixture that copies repository B's shapes, and precision is no more than 1 point below 3.9.0.
-   Result (seed 1, 150 functions, `scripts/check-call-site-recall.ts`): OpenLore recall 89.3% → 97.3%, precision 97.3% → 97.6% (main vs this branch). Repository B shapes fixture: recall 2.4% → 100%, precision 100% → 100%.
+   Result (`scripts/check-call-site-recall.ts`, 150 functions, the same functions on both indexes; main vs this branch):
+
+   | Seed | Recall | Precision |
+   |---|---|---|
+   | 1 | 91.6% → 97.0% | 92.7% → 93.1% |
+   | 2 | 93.7% → 98.8% | 74.7% → 75.2% |
+   | 3 | 92.0% → 95.0% | 82.5% → 83.0% |
+   | 4 | 88.7% → 98.2% | 90.1% → 90.4% |
+
+   Recall is at least 95% at every seed, and precision never drops. Precision under 95% is the same on main: it comes from synthesized same-name method edges (for example every `X.exists()` call to `TextLineIndex.exists`), not from this change. Repository B shapes fixture: recall 2.4% → 100%, precision 100% → 100%.
 - [x] 4.2 Run the Python check with Python's `ast` module as the independent source. Done when no function is absent because of its name, and recall is reported.
    Result (`scripts/check-python-functions.ts`, Python 3.14 stdlib `email`, `asyncio`, `json`, `http`): 1,018 public, 486 private and 251 dunder functions, all found (100% each).
 - [x] 4.3 Measure a cold build on OpenLore and the fixtures, 3 runs each. Done when the median time grows by at most 10% and the database by at most 25%, or the owner accepts the measured cost.
-   Result (OpenLore, 3 interleaved cold runs, main vs this branch): median 25.0 s → 25.5 s (+2%); database 87.8 MB → 104.9 MB (+19%).
+   Result (OpenLore, 3 interleaved cold runs, main vs this branch): median 25.0 s → 25.5 s (+2%); database 87.8 MB → 104.9 MB (+19%). Rechecked after the review rounds (`analyze --force --no-embed`, 2 runs): 18.1–18.6 s → 19.2–19.5 s (+5%); database 88 MB → 105 MB (+19%).

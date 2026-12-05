@@ -3,8 +3,8 @@
  * graph record, and how many of the graph's call edges does the compiler confirm? (change:
  * record-every-call-site, task 4.1)
  *
- * Samples functions and methods the index holds outside test files, with a fixed seed so two indexes
- * of the same source are compared on the same sample. For each, the compiler's references that are
+ * Samples functions and methods the index holds outside test files, ordered by a seeded hash of each
+ * id, so two indexes of the same source are compared on the same functions. For each, the compiler's references that are
  * calls (`f()`, `x.f()`, `new F()`) in non-test files are the truth, as `file:line`. The graph's
  * call edges into the function from non-test callers are the answer, as `file:line`.
  *   recall    = compiler call sites the graph records / compiler call sites
@@ -35,14 +35,13 @@ const valueArgs = new Set([flag('--sample'), flag('--seed')]);
 const root = resolve(args.find(a => !a.startsWith('--') && !valueArgs.has(a)) ?? process.cwd());
 const TS_FILE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
 
-/** mulberry32: a small seeded generator, so a sample is the same on every run. */
-function rng(s: number): () => number {
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** A seeded hash of a function id: ordering by it picks the same functions from two indexes
+ *  wherever their ids match, even when one index holds functions the other does not. */
+function rank(seed: number, id: string): number {
+  let h = (0x811c9dc5 ^ seed) >>> 0;
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193) >>> 0;
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d) >>> 0; h ^= h >>> 12;
+  return h >>> 0;
 }
 
 function languageService(files: string[]): ts.LanguageService {
@@ -109,14 +108,15 @@ async function main(): Promise<void> {
     for (const n of dep.nodes ?? []) if (n.file?.path) indexedFiles.add(n.file.path);
   } catch { /* no dependency graph: files with a node only */ }
 
-  // A stable population in a stable order, then a seeded sample of it.
+  // The population in a seeded order that depends only on each id, so two indexes of the same
+  // source sample the same functions.
   const population = cg.nodes
     .filter(n => !n.isExternal && !n.isTest && !n.isModule && n.name !== '<module>' && TS_FILE.test(n.filePath)
-      && !isTestFile(n.filePath) && n.name !== 'constructor' && /^[A-Za-z_$][\w$]*$/.test(n.name))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  const next = rng(seed);
-  const pool = [...population];
-  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(next() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+      && !isTestFile(n.filePath) && n.name !== 'constructor' && /^[A-Za-z_$][\w$]*$/.test(n.name));
+  const pool = population
+    .map(n => ({ n, r: rank(seed, n.id) }))
+    .sort((a, b) => a.r - b.r || (a.n.id < b.n.id ? -1 : a.n.id > b.n.id ? 1 : 0))
+    .map(x => x.n);
 
   const byId = new Map(cg.nodes.map(n => [n.id, n]));
   let truthTotal = 0, found = 0, graphTotal = 0, confirmed = 0, sampled = 0;
