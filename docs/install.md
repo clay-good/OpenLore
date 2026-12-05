@@ -487,6 +487,9 @@ or before-stop moment, so test runs recorded there are not yet stated at stop.
   fixed, decided, open, or not assessed (`hookHealth` and `hookOutcomes` in `--json`; the rules are in
   [session ledger](session-ledger.md#hook-runs-and-finding-outcomes)). With no run recorded, the line is absent. A run that never reached the hook (the CLI
   failed to load) is not counted.
+  A `Last stop` line follows when the last stop had notices with no action — what it did not fully
+  assess, and what it did not observe. Those notices are not on the stop's own line to the agent or
+  to you (`stopNotices` in `--json`).
   An `Evidence yield` line follows: per moment and kind, how many pushed lines the agent followed
   by use, and each kind pushed 20 times or more and never followed (`evidenceYield` in `--json`; see
   [evidence yield](session-ledger.md#evidence-yield)).

@@ -130,6 +130,36 @@ export interface SessionRecord {
   lastStop?: 'held' | 'free';
   /** Not stored: this writer set `lastStop` (only a stop does); any other writer keeps the record's. */
   lastStopSet?: boolean;
+  /**
+   * The content hash of each file dirty when this session's FIRST hook ran, by repository-relative
+   * path (change: make-stop-quiet-and-fast). The stop calls a file this session's own when its
+   * content differs from this record. An empty object is a real record (the tree was clean);
+   * `undefined` means no record was taken, and then nothing can be attributed to this session.
+   */
+  dirtyAtStart?: Record<string, string>;
+}
+
+/**
+ * Paths kept in a record's `dirtyAtStart`. Past it the record is dropped, and the session
+ * attributes nothing: a half record would make an untouched file look like this session's edit.
+ */
+const MAX_DIRTY_AT_START = 2000;
+
+/**
+ * A record's `dirtyAtStart` as written, or undefined when there is none or it is not a flat map of
+ * path to hash. An EMPTY object is kept: it says the tree was clean, which is a real answer.
+ */
+function readDirtyAtStart(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length > MAX_DIRTY_AT_START) return undefined;
+  const out: Record<string, string> = {};
+  for (const [path, hash] of entries) {
+    if (typeof path !== 'string' || !path || path.length > MAX_BRIEFED_CHARS) return undefined;
+    if (typeof hash !== 'string' || hash.length > 128) return undefined;
+    out[path] = hash;
+  }
+  return out;
 }
 
 /** Files kept in a record's `briefed` list; past it the oldest are dropped (and may be briefed again). */
@@ -544,6 +574,7 @@ function readSessionOrThrow(root: string, sessionId: string): SessionRecord {
   const startedAt = Array.isArray(v) ? undefined : (v as { startedAt?: unknown }).startedAt;
   const briefed = Array.isArray(v) ? [] : briefedList((v as { briefed?: unknown }).briefed);
   const tested = Array.isArray(v) ? [] : briefedList((v as { testsStated?: unknown }).testsStated);
+  const dirty = Array.isArray(v) ? undefined : readDirtyAtStart((v as { dirtyAtStart?: unknown }).dirtyAtStart);
   return {
     keys: new Set(keys.filter((x): x is string => typeof x === 'string')),
     findings: Array.isArray(v) ? {} : readFindings((v as { findings?: unknown }).findings),
@@ -553,6 +584,7 @@ function readSessionOrThrow(root: string, sessionId: string): SessionRecord {
     ...(briefed.length ? { briefed } : {}),
     ...(tested.length ? { testsStated: tested } : {}),
     ...(!Array.isArray(v) && ((v as { lastStop?: unknown }).lastStop === 'held' || (v as { lastStop?: unknown }).lastStop === 'free') ? { lastStop: (v as { lastStop: 'held' | 'free' }).lastStop } : {}),
+    ...(dirty ? { dirtyAtStart: dirty } : {}),
   };
 }
 
@@ -633,6 +665,14 @@ export function markFixed(rec: SessionRecord, check: string, files: readonly str
   }
 }
 
+/**
+ * Whether any finding in this session is still open: handed back or shown and not fixed since. A
+ * stop with no change AND nothing open has nothing to say (change: make-stop-quiet-and-fast).
+ */
+export function hasOpenFindings(rec: SessionRecord): boolean {
+  return Object.values(rec.findings).some(f => f.state === 'open');
+}
+
 /** The stop receipt still reports these: they are open (unless fixed later). */
 export function markOpen(rec: SessionRecord, reported: ReadonlySet<string>): void {
   for (const identity of reported) {
@@ -695,6 +735,9 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       ...(briefed.length ? { briefed } : {}),
       ...(tested.length ? { testsStated: tested } : {}),
       ...((rec.lastStopSet ? rec.lastStop : now.lastStop) ? { lastStop: rec.lastStopSet ? rec.lastStop : now.lastStop } : {}),
+      // The FIRST record of the session's dirty files wins: a later hook must never overwrite the
+      // start state with the tree as it stands after the agent's own edits.
+      ...(now.dirtyAtStart ?? rec.dirtyAtStart ? { dirtyAtStart: now.dirtyAtStart ?? rec.dirtyAtStart } : {}),
     }));
     await writeLastSession(root, sessionId, head);
     const cutoff = Date.now() - 7 * 24 * 3600 * 1000;

@@ -1914,3 +1914,50 @@ describe('handleAuditSpecCoverage', () => {
     expect(result.summary.coveragePct).toBeNull();
   });
 });
+
+/** A configuration the real validator accepts, with the spec corpus at `openspec/`. */
+const DRIFT_CONFIG = {
+  version: '1.2.0', projectType: 'nodejs', openspecPath: 'openspec',
+  analysis: { maxFiles: 1000, includePatterns: [], excludePatterns: [] },
+  generation: { model: 'claude-sonnet-4-6', domains: 'auto' },
+  createdAt: new Date().toISOString(), lastRun: null,
+};
+
+describe('handleCheckSpecDrift: an unreadable corpus is not "no spec source"', () => {
+  // A corpus that is there and could not be read is a FAILED read. Reporting it as "no spec source"
+  // made the caller class it not-applicable, which drops it from `checksIncomplete`, so nothing
+  // recorded that spec drift went unassessed: a disclosed gap became a silent one (round 3 review).
+  const run = process.platform === 'win32' ? it.skip : it;
+  run('reports a read failure without the no-spec-source reason', async () => {
+    const { chmod } = await import('node:fs/promises');
+    const { handleCheckSpecDrift } = await import('./analysis.js');
+    const dir = await mkdtemp(join(tmpdir(), 'olspecdrift-'));
+    spawnSync('git', ['init', '-q'], { cwd: dir });
+    await mkdir(join(dir, 'openspec', 'specs'), { recursive: true });
+    await writeFile(join(dir, 'openspec', 'specs', 'a.md'), '# Spec\n');
+    await mkdir(join(dir, OPENLORE_DIR), { recursive: true });
+    await writeFile(join(dir, OPENLORE_DIR, 'config.json'), JSON.stringify(DRIFT_CONFIG));
+    const utils = await import('./utils.js');
+    vi.mocked(utils.validateDirectory).mockResolvedValue(dir);
+    await chmod(join(dir, 'openspec'), 0o000);
+    try {
+      const r = await handleCheckSpecDrift(dir) as { error?: string; reason?: string };
+      expect(r.error).toContain('could not be read');
+      expect(r.reason).toBeUndefined();
+    } finally {
+      await chmod(join(dir, 'openspec'), 0o755);
+    }
+  });
+
+  run('still reports no spec source when the corpus is simply absent', async () => {
+    const { handleCheckSpecDrift } = await import('./analysis.js');
+    const dir = await mkdtemp(join(tmpdir(), 'olspecdrift-'));
+    spawnSync('git', ['init', '-q'], { cwd: dir });
+    await mkdir(join(dir, OPENLORE_DIR), { recursive: true });
+    await writeFile(join(dir, OPENLORE_DIR, 'config.json'), JSON.stringify(DRIFT_CONFIG));
+    const utils = await import('./utils.js');
+    vi.mocked(utils.validateDirectory).mockResolvedValue(dir);
+    const r = await handleCheckSpecDrift(dir) as { reason?: string };
+    expect(r.reason).toBe('no-spec-source');
+  });
+});

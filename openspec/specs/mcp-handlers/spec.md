@@ -5535,6 +5535,24 @@ that. The system SHALL NOT root an unexported or nested function, nor one outsid
 - **WHEN** no `next.config.*` file and no `next` dependency is found at the app root
 - **THEN** no function in that file is rooted by this rule
 
+### Requirement: NotApplicableIsNotIncomplete
+
+A check with no input in the repository SHALL be reported as not applicable and SHALL NOT appear
+in `checksIncomplete`. A check whose input exists but could not be read in full SHALL appear
+there.
+
+#### Scenario: No specifications
+
+- **GIVEN** a repository with no spec source
+- **WHEN** `verify_change` runs
+- **THEN** `checksIncomplete` does not contain `check_spec_drift`
+
+#### Scenario: An unreadable specification
+
+- **GIVEN** a repository whose spec file cannot be read
+- **WHEN** `verify_change` runs
+- **THEN** `checksIncomplete` contains `check_spec_drift`
+
 ## Decisions
 
 ### verify_change keeps a disclosed fallback for an explicit base that does not resolve

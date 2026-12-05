@@ -36,6 +36,9 @@ import { checkPhantomReferences, type PhantomReferenceResult } from '../phantom-
 import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type ClassifiedFinding, type EnforcementPolicy, type GovernanceFinding } from './enforcement-policy.js';
 import { addedLineText, addedSecrets, confirmCycles, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
+import { checkCoversDiff } from './check-coverage.js';
+import type { UseCompatibility } from './use-compatibility.js';
+import type { PublishedVerdict } from './published-package.js';
 
 type Severity = 'critical' | 'error' | 'warning' | 'info';
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, error: 1, warning: 2, info: 3 };
@@ -57,6 +60,13 @@ export interface ReceiptItem {
   consumers?: string[];
   /** A still-set env key: its name and the files that set it (its identity holds when lines move). */
   env?: { name: string; files: string[] };
+  /**
+   * For a breaking export: whether its known uses still fit the new declaration, and whether the
+   * symbol is published outside this repository. The before-stop hand-back rule reads these to pick
+   * one action (change: make-stop-quiet-and-fast); absent means not assessed, never "nothing breaks".
+   */
+  useCompatibility?: UseCompatibility;
+  published?: PublishedVerdict;
 }
 
 export interface VerifyChangeInput {
@@ -103,7 +113,7 @@ export interface PublicSurfaceFacts {
   /** Where the root sits in the repository: the surface names files by repository path. */
   rootPrefix?: string;
   findings: GovernanceFinding[];
-  changes: Array<{ name: string; file: string; changeKind: string; class: string; reasons?: string[]; consumers?: Array<{ file: string; at?: string }>; consumersTruncated?: number; rename?: { to: string; file: string } }>;
+  changes: Array<{ name: string; file: string; changeKind: string; class: string; reasons?: string[]; consumers?: Array<{ file: string; at?: string }>; consumersTruncated?: number; rename?: { to: string; file: string }; useCompatibility?: UseCompatibility; published?: PublishedVerdict }>;
   boundaries: string[];
 }
 
@@ -171,6 +181,25 @@ interface StructuralDiffShape {
 }
 
 /**
+ * What the use check made of a breaking export's known uses, as one sentence for the receipt line.
+ * Empty when the check was not run: its silence is never a clean result (change:
+ * make-stop-quiet-and-fast).
+ */
+function useText(v: UseCompatibility | undefined): string {
+  if (!v) return '';
+  const where = (u: { file: string; line?: number; detail: string }): string => `${u.file}${u.line ? `:${u.line}` : ''} ${u.detail}`;
+  const n = (listed: number, total?: number): number => total ?? listed;
+  // The verdict lists at most a handful and keeps the exact total, so a reader must be told the
+  // list is cut; the sibling clause about the census cap already says so (round 3 review).
+  const more = (listed: number, total?: number): string => (total && total > listed ? `, and ${total - listed} more` : '');
+  const parts: string[] = [];
+  if (v.incompatible.length) parts.push(`${n(v.incompatible.length, v.incompatibleTotal)} known use(s) do not fit the new declaration: ${v.incompatible.map(where).join('; ')}${more(v.incompatible.length, v.incompatibleTotal)}`);
+  if (v.unchecked.length) parts.push(`${n(v.unchecked.length, v.uncheckedTotal)} known use(s) could not be checked: ${v.unchecked.map(where).join('; ')}${more(v.unchecked.length, v.uncheckedTotal)}`);
+  if (v.fits) parts.push(`${v.fits} known use(s) fit the new declaration`);
+  return parts.length ? ` ${parts.join('. ')}.` : '';
+}
+
+/**
  * Project a blast-radius briefing and a structural diff into the ordered, severity-ranked receipt.
  * Pure (no I/O) so the projection is tested with synthetic inputs, not only via a real diff.
  */
@@ -182,6 +211,12 @@ export function projectVerifyReceipt(
   references?: PhantomReferenceResult | { error: string },
   payload?: (Omit<ReceiptPayload, 'partial'> & { partial?: true }) | { error: string },
   extras: ReceiptExtras = {},
+  /**
+   * The diff's changed paths. A check is named incomplete only when one of them is a file it
+   * covers, and is reported not applicable when the diff holds none (change:
+   * make-stop-quiet-and-fast, task 1.4). Absent: every check is named as before.
+   */
+  changedPaths: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> {
   offCodes = new Set<string>();
   const items: ReceiptItem[] = [];
@@ -234,12 +269,15 @@ export function projectVerifyReceipt(
         nextAction: !breaking
           ? `Compatibility is not proven from the signatures${change?.reasons?.length ? ` (${change.reasons.slice(0, 2).join('; ')})` : ''}.`
           : consumers.length
-            ? `Used in this repository by ${filesText(sites)}${change?.consumersTruncated ? `, and by ${change.consumersTruncated} more consumer(s) past the census cap` : ''}; consumers outside it are not assessed.`
+            ? `Used in this repository by ${filesText(sites)}${change?.consumersTruncated ? `, and by ${change.consumersTruncated} more consumer(s) past the census cap` : ''}; consumers outside it are not assessed.${useText(change?.useCompatibility)}`
             : 'No file in this repository uses it; consumers outside it are not assessed.',
         // One export, one break: identified by its rule codes, not by the signature text, so a further
         // edit of a still-broken signature is the same finding.
         finding: { ...findingRef(top), discriminator: [...new Set(fs.map(f => f.code))].sort().join(',') },
         ...(consumers.length ? { consumers: consumers.slice(0, 20) } : {}),
+        // The hand-back rule reads these; they state no new finding and change no severity.
+        ...(change?.useCompatibility ? { useCompatibility: change.useCompatibility } : {}),
+        ...(change?.published ? { published: change.published } : {}),
       });
     }
   }
@@ -534,7 +572,7 @@ export function projectVerifyReceipt(
   // The checks whose answer is missing or partial (failed, timed out, capped, or a file skipped):
   // the absence of an item from them proves nothing.
   const incomplete = (x: unknown) => !x || (typeof x === 'object' && ('error' in (x as object) || (x as { partial?: boolean }).partial === true));
-  const checksIncomplete = [
+  const incompleteRaw: string[] = [
     ...(sd.error ? ['structural_diff'] : []),
     // Files outside check weakening's languages are listed per file (notAssessedFiles), not as a gap
     // in the whole check.
@@ -549,8 +587,19 @@ export function projectVerifyReceipt(
     ...(incomplete(extras.cycles) ? ['import_cycles'] : []),
     ...(b.incomplete?.envDeclarations !== undefined ? ['env_declarations'] : []),
     ...(evidencePartial || b.tests.unavailable || b.incomplete?.testEvidenceOmitted ? ['test_evidence'] : []),
-    ...((b.driftAssessment && !b.driftAssessment.complete) || b.specs.items.length > 10 ? ['check_spec_drift'] : []),
+    // A repository with no spec source gave the pass no input: its silence is a true result, so
+    // the check is not applicable rather than incomplete.
+    ...((b.driftAssessment && !b.driftAssessment.complete && !b.driftAssessment.notApplicable) || b.specs.items.length > 10 ? ['check_spec_drift'] : []),
   ];
+  // A check the diff gave nothing to read is not an open question: it is not applicable. The
+  // distinction keeps the stop line to facts about THIS change (change: make-stop-quiet-and-fast).
+  const checksIncomplete = changedPaths.size ? incompleteRaw.filter(c => checkCoversDiff(c, changedPaths)) : incompleteRaw;
+  const checksNotApplicable = [
+    ...new Set([
+      ...(changedPaths.size ? incompleteRaw.filter(c => !checkCoversDiff(c, changedPaths)) : []),
+      ...(b.driftAssessment?.notApplicable ? ['check_spec_drift'] : []),
+    ]),
+  ].sort();
   const highest = kept[0]?.severity ?? 'info';
   return {
     tool: 'verify_change',
@@ -584,6 +633,9 @@ export function projectVerifyReceipt(
     items: kept,
     // Named so a caller never reads a missing or partial check as a clean one.
     checksIncomplete,
+    // Checks with no input in this repository or nothing in this diff to read. NOT a gap: their
+    // silence is a true result, which is why they are kept out of `checksIncomplete`.
+    ...(checksNotApplicable.length ? { checksNotApplicable } : {}),
     // Changed files a check could not read (a language outside its table): nothing about them is clean.
     ...(weakening?.notAssessed?.length ? { notAssessedFiles: [...new Set(weakening.notAssessed.map(n => n.file))].sort() } : {}),
     // Codes found but turned off by enforcement.policy: their absence from `items` is not a fix.
@@ -926,10 +978,12 @@ export async function handleVerifyChange(
       }
       const unassessed = (raw.unassessedCodeFiles ?? 0) + commonJs;
       const truncatedOf = new Map((raw.breaking ?? []).map(c => [`${c.file}::${c.name}`, (c as { consumersTruncated?: number }).consumersTruncated ?? 0]));
+      // The hand-back rule's evidence, computed by the surface against the working tree.
+      const usesOf = new Map((raw.breaking ?? []).map(c => [`${c.file}::${c.name}`, { ...(c.useCompatibility ? { useCompatibility: c.useCompatibility } : {}), ...(c.published ? { published: c.published } : {}) }]));
       const { getRepoPrefix } = await import('../../drift/git-diff.js');
       return {
         findings: raw.findings ?? [],
-        changes: (raw.changes ?? []).map(c => ({ ...c, consumers: consumersOf.get(`${c.file}::${c.name}`) ?? c.consumers, consumersTruncated: truncatedOf.get(`${c.file}::${c.name}`) ?? 0 })),
+        changes: (raw.changes ?? []).map(c => ({ ...c, consumers: consumersOf.get(`${c.file}::${c.name}`) ?? c.consumers, consumersTruncated: truncatedOf.get(`${c.file}::${c.name}`) ?? 0, ...usesOf.get(`${c.file}::${c.name}`) })),
         boundaries: [
           ...(raw.unassessedCodeFiles ? [`Public surface: ${raw.unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified, so their exports were not assessed.`] : []),
           ...(commonJs ? [`Public surface: ${commonJs} changed file(s) export through CommonJS (module.exports), which the surface does not read, so their exports were not assessed.`] : []),
@@ -996,6 +1050,6 @@ export async function handleVerifyChange(
 
   const receipt = projectVerifyReceipt(b, sd, guard, policy, references, payload, {
     publicSurface, contract, architecture: structure.architecture, cycles: structure.cycles, secrets,
-  });
+  }, changedPaths);
   return input.staged ? { ...receipt, staged: true } : receipt;
 }

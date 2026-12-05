@@ -80,6 +80,7 @@ Two more records, written by the agent-loop hooks (change: `hook-reliability`). 
 | `hook-delivered/<session>.json` | harness session | each finding shown, by identity (code, subject, proof): who saw it, and its state |
 | `hook-delivered/last-session.json` | repository (never pruned) | the newest session's HEAD and decision-ledger size at its last record write, and the session before it: the base of the next session's catch-up |
 | `hook-delivered/.<session>.catch-up.{start,json}` | harness session | the catch-up worker's claim and its result lines (change: `add-session-catch-up-briefing`); pruned with the records after 7 days |
+| `stop-notices.json` | repository (replaced each stop) | the last stop's notices with no action — what it did not fully assess, and what it did not observe. `openlore status` shows them; they are not on the stop's own line (change: `make-stop-quiet-and-fast`) |
 
 What happened to a finding the hooks showed, as `openlore status` counts it:
 
@@ -89,6 +90,29 @@ What happened to a finding the hooks showed, as `openlore status` counts it:
 | `decided` | a decision that is not rejected cites its id (`f:1a2b3c4d`) in its title, rationale, or consequences; joined when `openlore status` runs |
 | `open` | the session's stop receipt still reported it (a handed-back finding is reported to you once, in the block reason) |
 | `not assessed` | none of the above: the check did not run again |
+
+Each session record also holds `dirtyAtStart`: the content hash of every file that was already
+dirty at the session's first hook, which is the only hook that may take it, and never a stop. The
+paths are the repository's, so a monorepo project below the repository root sees them with its
+prefix. At stop, the session's own changes are the files whose content differs from that record,
+plus the commits made since; a shell or `git apply` edit counts. A submodule pointer is recorded as
+`gitlink`: whether its own contents moved is a question about another repository.
+
+A finding is withheld from the stop only when it names a file that was dirty at the start and has
+not moved since — somebody else's change, not the agent's — AND its check is one whose finding is
+caused by that file's own content: a secret, a hand-edited generated file, a relaxed check, a
+changed declaration or surface. A finding a change elsewhere can cause is always reported, whoever
+last wrote the file it names: deleting a module reports in the files that import it, even one that
+was already dirty.
+
+With no record what changed is not known, and the stop reports everything it computes. That is the
+case when the session's first hook IS a stop — the tree it could record already holds the session's
+work, and keeping that record would make the baseline of the next stop hold it too — and when git
+cannot be asked, when the tree holds more than 2,000 dirty paths, or when the comparison passes its
+own 3-second limit.
+
+When nothing changed and nothing is open, the stop prints nothing and does not open the index. The
+run is still recorded, so `openlore status` counts it.
 
 A finding the before-stop hook handed back to the agent records when (`handedBackAt`).
 `openlore status` also counts those alone, as fixed, decided, or still open (`hookOutcomes.handedBack`

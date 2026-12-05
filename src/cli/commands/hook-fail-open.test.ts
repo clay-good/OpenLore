@@ -17,6 +17,17 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+/**
+ * Record that this session already had a hook, without a dirty-file record: what it changed is then
+ * NOT KNOWN, so the stop reports every item it computes, which is what these tests are about
+ * (change: make-stop-quiet-and-fast).
+ */
+async function priorHook(root: string, session = 's1'): Promise<void> {
+  const { readSession, writeSession } = await import('../../core/services/hook-session.js');
+  await writeSession(root, session, readSession(root, session));
+}
+
+
 type RunHook = typeof import('./hook.js').runHook;
 type Moment = Parameters<RunHook>[0];
 
@@ -131,7 +142,9 @@ describe('control: the payloads make each moment speak when its checks work', ()
     mockSubagentBriefing();
     mockFileBriefing();
     const runHook = await loadRunHook();
-    const r = await runHook(moment, payload(moment, repo()));
+    const root = repo();
+    await priorHook(root);
+    const r = await runHook(moment, payload(moment, root));
     expect(r.exitCode).toBe(0);
     expect(r.stdout).not.toBe('');
     expect(() => JSON.parse(r.stdout)).not.toThrow();

@@ -41,8 +41,20 @@ function repo(files: Record<string, string>): string {
   execFileSync('git', ['commit', '-qm', 'init'], { cwd: root, env: GIT_ENV });
   return root;
 }
+
+/**
+ * Record that this session already had a hook, without a dirty-file record: what it changed is then
+ * NOT KNOWN, so the stop reports every item it computes, which is what these tests are about
+ * (change: make-stop-quiet-and-fast).
+ */
+async function priorHook(root: string, session = 's1'): Promise<void> {
+  const { readSession, writeSession } = await import('../../core/services/hook-session.js');
+  await writeSession(root, session, readSession(root, session));
+}
+
 /** What the stop said: the hand-back reason to the agent, or the user's line. */
 const stop = async (root: string): Promise<string> => {
+  await priorHook(root);
   const out = (await runHook('before-stop', JSON.stringify({ session_id: 's1', cwd: root }))).stdout;
   if (!out) return '';
   const o = JSON.parse(out) as { reason?: string; systemMessage?: string };

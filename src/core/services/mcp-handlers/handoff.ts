@@ -265,7 +265,9 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
     if (br.specs.willGoStale > br.specs.items.length) {
       boundaries.push(`${br.specs.willGoStale - br.specs.items.length} more spec item(s) may go stale; \`check_spec_drift\` lists them.`);
     }
-    if (!br.driftAssessment.complete) {
+    if (br.driftAssessment.notApplicable) {
+      boundaries.push(`This repository has no spec source, so spec, memory, and decision drift were not assessed (${br.driftAssessment.notApplicable}).`);
+    } else if (!br.driftAssessment.complete) {
       boundaries.push(`Spec, memory, and decision drift was not fully assessed${br.driftAssessment.unavailable ? ` (${br.driftAssessment.unavailable})` : ''}: an empty list here is not "no drift".`);
     }
     // "Behind" only when the index is stale: a boundary present for any other reason (a capped

@@ -434,7 +434,15 @@ export async function handleCheckSpecDrift(
   const specsPath = join(openspecPath, 'specs');
   try {
     await stat(specsPath);
-  } catch {
+  } catch (error) {
+    // Only an ABSENT spec corpus is "no spec source". A corpus that is there and could not be read
+    // (EACCES, ELOOP, a path component that is not a directory) is a failed read, and saying it
+    // does not apply turns a disclosed gap into a silent one: the caller drops it from
+    // `checksIncomplete`, so nothing records that spec drift went unassessed (round 3 review).
+    const code = (error as { code?: string } | undefined)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return { error: `The spec corpus at ${specsPath} could not be read (${code ?? 'unknown error'}); spec drift is not assessed.` };
+    }
     return { error: `${noSpecSourceText()}; spec drift is not assessed.`, reason: NO_SPEC_SOURCE, lookedFor: [...SPEC_SOURCES_LOOKED_FOR] };
   }
 

@@ -24,6 +24,7 @@ import { digestPointerLine } from '../../core/analyzer/ai-config-generator.js';
 import { LOOP_MOMENTS, readEvidenceYield, type EvidenceYield } from '../../core/services/hook-session.js';
 import { formatBuildProgress, readBuildProgress, type BuildProgress } from '../../core/services/build-progress.js';
 import { readFindingOutcomes, readHookHealth, type FindingOutcomes, type MomentHealth } from '../../core/services/hook-health.js';
+import { readStopNotices, type StopNoticeRecord } from '../../core/services/stop-notices.js';
 import { logger } from '../../utils/logger.js';
 import { palette } from '../../utils/colors.js';
 import { readLiveLedger, type LedgerSnapshot } from '../../core/services/session-ledger.js';
@@ -100,6 +101,12 @@ export interface IndexStatus {
   hookHealth?: MomentHealth[];
   /** What happened to the findings the hooks showed (change: hook-reliability, task 7.2). Absent with no hook run. */
   hookOutcomes?: FindingOutcomes;
+  /**
+   * What the LAST before-stop did not fully assess (change: make-stop-quiet-and-fast, task 1.5).
+   * These notices state a limit of that run, not a finding about the change, so they leave the
+   * stop's user line and are read here instead. Absent when the last stop recorded none.
+   */
+  stopNotices?: StopNoticeRecord;
   /**
    * Pushed lines per moment and kind over the last 7 days, and how many the agent followed (change:
    * add-pushed-evidence-yield). Absent when no line was recorded.
@@ -592,6 +599,8 @@ Read-only: this never builds, rebuilds, or locks the index.
       hookMoments: collectHookMoments(rootPath),
       ...(health.length ? { hookHealth: health, hookOutcomes: await readFindingOutcomes(rootPath) } : {}),
     };
+    const stopNotices = readStopNotices(rootPath);
+    if (stopNotices?.notices.length) status.stopNotices = stopNotices;
     const evidence = await collectEvidenceYield(rootPath);
     if (evidence) status.evidenceYield = evidence;
     Object.assign(status, await findDigestNotes(rootPath));
@@ -615,6 +624,10 @@ Read-only: this never builds, rebuilds, or locks the index.
       console.log(`  ${label('Loop hooks')} ${safe(moments.map(m => m.enabled ? m.moment : `${m.moment} (off)`).join(', '))}`);
     }
     if (status.hookHealth?.length) console.log(`  ${label('Hook health')} ${safe(formatHookHealth(status.hookHealth, Date.now(), status.hookOutcomes))}`);
+    if (status.stopNotices?.notices.length) {
+      console.log(`  ${label('Last stop')} ${c.dim(safe(`what it did not assess, ${formatAge(Date.now() - Date.parse(status.stopNotices.at))} ago`))}`);
+      for (const n of status.stopNotices.notices) console.log(`  ${' '.repeat(20)} ${safe(n.text)}`);
+    }
     if (status.evidenceYield) {
       const y = formatEvidenceYield(status.evidenceYield);
       console.log(`  ${label('Evidence yield')} ${c.dim(safe(`last 7 days; used = ${USED_MEANS}`))}`);
