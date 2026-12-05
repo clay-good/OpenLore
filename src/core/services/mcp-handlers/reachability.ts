@@ -1092,7 +1092,6 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     isWiredFile: f => wiring.byFile.has(wiringKey(f)),
     imports: dep?.imports ?? null,
   });
-  const seedIds = [...rootIds, ...moduleLive.loadedModuleIds].sort();
   const live = moduleLive.live;
 
   const exportSignal: 'dependency-graph' | 'none' = importedNames !== null ? 'dependency-graph' : 'none';
