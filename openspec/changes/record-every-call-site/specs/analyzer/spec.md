@@ -29,8 +29,8 @@ in the language-support registry.
 
 ### Requirement: ModuleCodeIsLiveWhenItsFileIsLoaded
 
-A module caller SHALL be live when its file is a liveness root, is imported by a live file, or is
-a test file. In a test file it SHALL be a test node. When OpenLore cannot show how its file is
+A module caller SHALL be live when its file is a test file, is invoked by a configuration, holds
+a live function, or is imported by a live file. In a test file it SHALL be a test node. When OpenLore cannot show how its file is
 loaded, a function that only it calls SHALL NOT be confirmed dead or safe to change.
 
 #### Scenario: A helper used by an imported rules file

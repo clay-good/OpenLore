@@ -74,6 +74,16 @@ describe('calls outside named functions get the module caller (change: record-ev
     expect([...b.nodes.keys()].filter(id => !id.startsWith('external::')).sort()).toEqual(['src/x.ts::a', 'src/x.ts::b']);
   });
 
+  it('keeps the ids of two same-named top-level functions when a module call is added', async () => {
+    const dup = 'export function dup() { return 1; }\nexport function dup2() { return dup(); }\nfunction dup() { return 2; }\n';
+    const ids = async (src: string) => [...(await graph([{ path: 'src/d.ts', content: src }])).nodes.keys()]
+      .filter(id => !id.startsWith('external::') && !id.endsWith('::<module>')).sort();
+    // Two same-named top-level functions share one id today; module calls must not change that.
+    const before = await ids(dup);
+    expect(before).toEqual(['src/d.ts::dup', 'src/d.ts::dup2']);
+    expect(await ids(`${dup}dup();\nconst X = [dup2()];\n`)).toEqual(before);
+  });
+
   it('marks the module caller of a test file as a test', async () => {
     const b = await graph([
       { path: 'src/m.ts', content: 'export function m() {}\n' },

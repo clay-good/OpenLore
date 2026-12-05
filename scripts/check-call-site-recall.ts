@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
+import { ARTIFACT_DEPENDENCY_GRAPH, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../src/constants.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
 import { escapeRegExp } from '../src/utils/misc.js';
@@ -100,7 +101,13 @@ async function main(): Promise<void> {
     .split('\0').filter(f => TS_FILE.test(f) && !f.endsWith('.d.ts') && !f.includes('node_modules/'));
   const service = languageService(tracked.map(f => join(root, f)));
   const program = service.getProgram();
+  // Every file the index read: the dependency graph lists files with no function too, which is
+  // where module code lives. A file the index skipped is a separate gap and is not counted.
   const indexedFiles = new Set(cg.nodes.filter(n => !n.isExternal).map(n => n.filePath));
+  try {
+    const dep = JSON.parse(readFileSync(join(root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH), 'utf8')) as { nodes?: Array<{ file?: { path?: string } }> };
+    for (const n of dep.nodes ?? []) if (n.file?.path) indexedFiles.add(n.file.path);
+  } catch { /* no dependency graph: files with a node only */ }
 
   // A stable population in a stable order, then a seeded sample of it.
   const population = cg.nodes
