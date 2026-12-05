@@ -1315,6 +1315,13 @@ const TS_CALL_QUERY = `
                    object: [(this) (super)] @call.self
                    property: [(property_identifier) (private_property_identifier)] @call.field)
                  property: (property_identifier) @call.name)]) @call.node
+
+  (call_expression
+    function: (await_expression
+      [(identifier) @call.name
+       (member_expression
+         object: [(identifier) (this)] @call.object
+         property: (property_identifier) @call.name)])) @call.node
 `;
 
 /** `new C(...)` with a plain identifier class — `new ns.C()` and `new (f())()` are not bound. */
@@ -1479,7 +1486,8 @@ async function extractTSGraph(
     // Detect call type from AST parent context
     let callType: CallType = objectCapture || selfCapture ? 'method' : 'direct';
     const parentType = nodeCapture.node.parent?.type;
-    if (parentType === 'await_expression') callType = 'awaited';
+    // `await f<T>(x)` parses as a call whose callee is `await f`; it is an awaited call too.
+    if (parentType === 'await_expression' || nodeCapture.node.childForFieldName('function')?.type === 'await_expression') callType = 'awaited';
     else if (parentType === 'new_expression') callType = 'constructor';
 
     rawEdges.push({

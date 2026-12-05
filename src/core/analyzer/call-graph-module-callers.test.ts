@@ -267,3 +267,20 @@ describe('alias order and incremental parity (review round 4)', () => {
     expect(out(full)).toEqual(['external::local external', 'src/lib.ts::helper name_only']);
   });
 });
+
+describe('an awaited generic call (review round 4)', () => {
+  it('records await f<T>(x) and await this.m<T>(x), which parse with the await inside the callee', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'src/j.ts', language: 'TypeScript', content: [
+      'async function readJsonFile<T>(p: string): Promise<T> { return JSON.parse(p) as T; }',
+      'class R {',
+      '  async load<T>(p: string): Promise<T> { return readJsonFile<T>(p); }',
+      '  async run() { return await this.load<string>("b"); }',
+      '}',
+      'export async function go() { return await readJsonFile<string>("a"); }',
+      '',
+    ].join('\n') }]);
+    const into = (id: string) => b.edges.filter(e => e.calleeId === id).map(e => `${e.callerId}@${e.line}:${e.callType}`).sort();
+    expect(into('src/j.ts::readJsonFile')).toEqual(['src/j.ts::R.load@3:direct', 'src/j.ts::go@6:awaited']);
+    expect(into('src/j.ts::R.load')).toEqual(['src/j.ts::R.run@4:awaited']);
+  });
+});

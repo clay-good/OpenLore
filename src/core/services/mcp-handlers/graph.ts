@@ -645,7 +645,7 @@ export async function handleGetCallGraph(directory: string): Promise<unknown> {
  * never-claim-complete-beside-a-refusal).
  */
 function ambiguousCallSitesBlock(
-  ctx: { callGraph?: { ambiguousSites?: AmbiguousCallSite[] }; edgeStore?: { getNode(id: string): { name: string } | null | undefined } | null },
+  ctx: { callGraph?: { ambiguousSites?: AmbiguousCallSite[] }; edgeStore?: { getNode(id: string): { name: string; filePath: string; isModule?: boolean } | null | undefined } | null },
   involvedIds: ReadonlySet<string>,
   seedIds: readonly string[],
 ): Record<string, unknown> {
@@ -661,7 +661,7 @@ function ambiguousCallSitesBlock(
         'in-scope means downstream is under-counted; a seed among the candidates means a ' +
         'potential hidden upstream caller. This answer is a lower bound here.',
       sample: inScope.slice(0, 10).map((s: AmbiguousCallSite) => ({
-        caller: ctx.edgeStore?.getNode(s.callerId)?.name ?? s.callerId,
+        caller: (() => { const n = ctx.edgeStore?.getNode(s.callerId); return n ? callerLabel(n) : s.callerId; })(),
         // A chained intra-object site's receiver is `this.<field>`, not the bare `this` the
         // raw edge carries; rendering the bare token names a call the source does not have
         // (change: shrink-receiver-resolution-boundary — same rule as error-propagation.ts).

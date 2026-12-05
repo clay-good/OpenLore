@@ -981,6 +981,20 @@ describe('handleAnalyzeImpact — edgeStore fast path', () => {
     expect(result.ambiguousCallSites?.sample[0]).toMatchObject({ caller: 'entry', callee: 'run', strategy: 'name_only', candidates: 2 });
   });
 
+  it('names a module-code caller in the ambiguity sample as module code (change: record-every-call-site)', async () => {
+    store.insertNodes([makeNode({ id: 'src/m.ts::<module>', name: '<module>', filePath: 'src/m.ts', isModule: true })]);
+    vi.mocked(readCachedContext).mockResolvedValueOnce({
+      edgeStore: store,
+      callGraph: {
+        ambiguousSites: [
+          { callerId: 'src/m.ts::<module>', calleeName: 'entry', line: 2, strategy: 'name_only', candidateIds: ['src/a.ts::entry', 'y.ts::entry'], candidateCount: 2 },
+        ],
+      },
+    } as never);
+    const result = await handleAnalyzeImpact(dir, 'entry', 2) as { ambiguousCallSites?: { sample: Array<{ caller: string }> } };
+    expect(result.ambiguousCallSites?.sample[0]?.caller).toBe('module code in src/m.ts');
+  });
+
   // change: shrink-receiver-resolution-boundary. A chained intra-object site carries the bare
   // `this` as its receiver plus the field separately. Rendering only the bare token names a call
   // site the source does not contain — a fabricated structural claim on a governance surface.
