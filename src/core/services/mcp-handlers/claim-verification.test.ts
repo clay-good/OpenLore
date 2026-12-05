@@ -935,6 +935,21 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
     await outsideBase('src/main/java/app/Auth.java', 'import org.springframework.web.servlet.HandlerInterceptor;\nclass Auth implements HandlerInterceptor {\n  boolean zzpreHandle() { return true; }\n}\n', 'Java', 'Auth', 'zzpreHandle', 'HandlerInterceptor', [hi]);
   });
 
+  it('never confirms a function Next.js calls by convention as dead or safe to change', async () => {
+    await put('package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }));
+    const text = "export const getServerSideProps = async () => ({ props: {} });\nexport default function UserPage() { return null; }\n";
+    await put('src/pages/users/[id].tsx', text);
+    const file = 'src/pages/users/[id].tsx';
+    useGraph([MAIN,
+      node({ id: `${file}::getServerSideProps`, name: 'getServerSideProps', filePath: file, startIndex: text.indexOf('getServerSideProps'), endIndex: text.indexOf(';') }),
+    ], []);
+    const dead = await ask('dead', 'getServerSideProps');
+    expect(dead.verdict).toBe('refuted');
+    const safe = await ask('safe-to-change', 'getServerSideProps');
+    expect(safe.verdict).toBe('unverifiable');
+    expect(safe.reason).toContain('Next.js calls the `getServerSideProps` export of a Next.js page');
+  });
+
   it('searches a constructor by its class name, not the word "constructor"', async () => {
     const text = 'export class ApiClient {\n  constructor(private base: string) {}\n}\n';
     await put('src/api.ts', text);
