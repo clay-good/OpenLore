@@ -757,6 +757,9 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   redactions: 'Secret redaction changes the text served, not what the structural conclusion covered.',
   federationNote: 'Names an opt-in flag that does not apply to this mode; the mode\'s own answer is unaffected.',
   unsupportedCapabilityNote: 'Descriptive capability-matrix prose, not a gap in a computed answer.',
+  // certify_service_contract's internal scan state; never a response field. A reached cap is
+  // stated in the response's `boundaries`, which is a channel.
+  capped: 'Internal scan-scope state of certify_service_contract, not a response field; a reached cap is pushed to `boundaries`.',
 };
 
 /** Precomputed path segments — the sweep never splits a string at request time. */
