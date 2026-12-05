@@ -40,6 +40,7 @@ import { MAX_GRAPHQL_FILES } from '../../analyzer/contract/project-graphql.js';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type GovernanceFinding } from './enforcement-policy.js';
 import { emittedText } from '../generated-file-guard.js';
+import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
 
 export interface CertifyServiceContractInput {
   directory: string;
@@ -713,6 +714,11 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
   if (!(await isGitRepository(root))) return { error: 'Not a git repository: specifications are listed through git.' };
 
   const boundaries: string[] = [];
+  /**
+   * Gaps this answer states outside `notAssessed` and `boundaries` (which the dispatch sweep reads
+   * itself), for `confidenceBoundary`.
+   */
+  const disclosures: string[] = [];
   const listed = await listSpecFiles(root, SPEC_EXT);
   const head = await headSpecs(root, listed.files);
   if (listed.excludedTotal) {
@@ -853,9 +859,18 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
     if (p.dynamic) boundaries.push(`${p.dynamic} route handler(s) with a dynamic path were not compared with the specifications.`);
     parity = { assessed: true, matched: p.matched, declaredUnimplemented: p.declaredUnimplemented.length, implementedUndeclared: p.implementedUndeclared.length };
   }
+  // With no OpenAPI document there is nothing to compare, which is not a gap.
+  if (head.docs.length && parity.assessed === false) disclosures.push(`Route parity was not assessed: ${String(parity.reason)}.`);
 
   // ── Literal request bodies against the required properties (add-contract-graph-projection) ──
-  const payload = await checkPayloads(root, head.docs, findings, boundaries).catch(e => ({ assessed: false, reason: e instanceof Error ? e.message.split('\n')[0] : String(e) }));
+  const payload: Record<string, unknown> = await checkPayloads(root, head.docs, findings, boundaries).catch(e => {
+    const reason = e instanceof Error ? e.message.split('\n')[0] : String(e);
+    disclosures.push(`Request bodies were not checked: ${reason}.`);
+    return { assessed: false, reason };
+  });
+  if (typeof payload.notAssessed === 'number' && payload.notAssessed > 0) {
+    disclosures.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y was' : 'ies were'} not checked (not a literal) — read \`payload.notAssessedSites\`.`);
+  }
 
   // ── Breaking-change verdicts against the merge-base ──
   let changesOut: Record<string, unknown> | undefined;
@@ -1067,11 +1082,14 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
       }
       mentions = scan.byAddress;
     }
+    const consumersUnread = new Set<string>();
+    let mentionedUncalled = 0;
     for (const c of changes.filter(x => x.class === 'breaking' || x.class === 'dangerous')) {
       const who = consumers.get(c.address) ?? [];
       const across = federated?.byAddress.get(c.address) ?? [];
       const subject = `${c.address}${c.element ? ` ${c.element}` : ''}`;
       const format = formatOf.get(c);
+      if (format) consumersUnread.add(format);
       if (format) {
         findings.push({
           code: 'contract-breaking', severity: c.class === 'breaking' ? 'error' : 'warning', source: 'service-contract', subject: emittedText(subject),
@@ -1084,6 +1102,7 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
       // found in anything censused — and the last one names what was censused, and every line that
       // mentions the path, so it is not read as "safe". A match is never "none exists".
       const mentioned = mentions.get(c.address);
+      if (mentioned && !who.length) mentionedUncalled++;
       const mention = mentioned
         ? `, but ${mentioned.count} line(s) mention the path without a matched call site (for example ${mentioned.examples.map(e => `${e.file}:${e.line}`).join(', ')}), and one may be a client the extractor cannot read`
         : '';
@@ -1106,6 +1125,9 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
         location: { path: emittedText(c.file), line: c.line },
       });
     }
+    if (consumersUnread.size) disclosures.push(`${[...consumersUnread].sort().join(' and ')} consumers of the changed operations are not read, so their callers are not assessed.`);
+    if (mentionedUncalled) disclosures.push(`${mentionedUncalled} changed operation(s) have lines that mention the path with no matched call site; one may be a caller the extractor cannot read.`);
+    if (res.fellBack) disclosures.push(`The base ref ${input.baseRef} was not found; the comparison used ${res.resolved} — read \`changes.baseRefFallback\`.`);
     if (federated) {
       for (const s of federated.census.skipped) {
         boundaries.push(`Sibling repository ${s.repo} was not censused for consumers (${s.reason}), so a caller there is not counted.`);
@@ -1146,6 +1168,8 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
         ? { suggestedBumpWithheld: `${uncomparedChanged} changed specification file(s) could not be compared, so compatibility is not proven` }
         : contractBump(changes) === null ? { suggestedBumpWithheld: 'a change is outside the model, so compatibility is not proven' } : {}),
     };
+    if (typeof changesOut.suggestedBumpWithheld === 'string') disclosures.push(`No version bump is suggested: ${changesOut.suggestedBumpWithheld}.`);
+    if (changes.length > limit) disclosures.push(`${changes.length - limit} contract change(s) past maxResults are not listed — read \`changes.omitted\`.`);
   }
 
   let policy;
@@ -1160,7 +1184,7 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
   const kept = gate.classified.filter(f => f.enforcementClass !== 'off');
   // Blocking findings are always listed, whatever the cap.
   const shown = [...gate.blocking, ...kept.filter(f => f.enforcementClass !== 'blocking').slice(0, Math.max(0, limit - gate.blocking.length))];
-  return {
+  const response: Record<string, unknown> = {
     tool: 'certify_service_contract',
     posture: 'advisory',
     specs,
@@ -1206,4 +1230,11 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
     ...(boundaries.length ? { boundaries } : {}),
     note: 'OpenAPI 3.x, Swagger 2.0, protobuf v3, and GraphQL SDL. Advisory: nothing blocks unless enforcement.policy says so.',
   };
+  // Lists cut at maxResults (`notAssessed` and its count are swept at dispatch).
+  const cuts: Array<[string, string]> = [['surfaceOmitted', 'operations of the surface'], ['findingsOmitted', 'findings'], ['federatedConsumersOmitted', 'federated consumers']];
+  for (const [field, what] of cuts) {
+    const n = response[field];
+    if (typeof n === 'number' && n > 0) disclosures.push(`${n} ${what} past the cap are not listed — read \`${field}\`.`);
+  }
+  return { ...response, confidenceBoundary: assembleBoundary({ staleness: await computeStaleness(root), disclosures }) };
 }

@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { handleCertifyServiceContract } from './service-contract.js';
+import { reconcileCompleteness, type ConfidenceBoundary } from './confidence-boundary.js';
 import { renderServiceContract } from '../../../cli/commands/certify-service-contract.js';
 
 const dirs: string[] = [];
@@ -1018,5 +1019,55 @@ describe('certify_service_contract: schema provenance and disclosure', () => {
     const client = (r.notAssessed as Array<{ reason: string }>).filter(n => n.reason.includes('client document'));
     expect(client).toHaveLength(1);
     expect(client[0].reason).toContain('1 GraphQL client document(s)');
+  });
+});
+
+describe('certify_service_contract: confidenceBoundary', () => {
+  /** The boundary as the agent receives it: after the dispatch sweep. */
+  const boundary = async (input: Parameters<typeof handleCertifyServiceContract>[0]) => {
+    const r = reconcileCompleteness(await handleCertifyServiceContract(input)) as { confidenceBoundary: ConfidenceBoundary };
+    const b = r.confidenceBoundary;
+    return { complete: b.complete, why: (b.incompleteBecause ?? []).map(x => x.detail).join(' | ') };
+  };
+
+  it('is complete when every operation is compared and nothing is cut', async () => {
+    const root = repo({ 'api/openapi.yaml': SPEC, '.openlore/analysis/route-inventory.json': routes([['GET', '/orders'], ['GET', '/orders/:id'], ['DELETE', '/orders/:id']]) });
+    expect(await boundary({ directory: root })).toEqual({ complete: true, why: '' });
+  });
+
+  it('is complete when there is no specification to compare', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    expect((await boundary({ directory: root })).complete).toBe(true);
+  });
+
+  it('is not complete when route parity could not be assessed', async () => {
+    const root = repo({ 'api/openapi.yaml': SPEC });
+    const b = await boundary({ directory: root });
+    expect(b.complete).toBe(false);
+    expect(b.why).toContain('Route parity was not assessed: no route inventory');
+  });
+
+  it('is not complete when a list is cut at maxResults', async () => {
+    const root = repo({ 'api/openapi.yaml': SPEC, '.openlore/analysis/route-inventory.json': routes([['GET', '/orders'], ['GET', '/orders/:id'], ['DELETE', '/orders/:id']]) });
+    const b = await boundary({ directory: root, maxResults: 1 });
+    expect(b.complete).toBe(false);
+    expect(b.why).toContain('2 operations of the surface past the cap are not listed');
+  });
+
+  it('is not complete when a changed path is mentioned with no matched call site', async () => {
+    const POST_SPEC = `openapi: 3.0.3
+info: {title: Orders, version: '1'}
+servers: [{url: 'https://api.example.com/v1'}]
+paths:
+  /orders:
+    post:
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {item: {type: string}, note: {type: string}}, required: [item]}}}}
+      responses: {'201': {description: ok}}
+`;
+    const root = repo({ 'api/openapi.yaml': POST_SPEC, 'src/wrapped.ts': "export const place = (o: unknown) => request('POST', '/v1/orders', o);\n" });
+    write(root, 'api/openapi.yaml', POST_SPEC.replace('required: [item]', 'required: [item, note]'));
+    const b = await boundary({ directory: root, baseRef: 'main' });
+    expect(b.complete).toBe(false);
+    expect(b.why).toContain('1 changed operation(s) have lines that mention the path with no matched call site');
   });
 });
