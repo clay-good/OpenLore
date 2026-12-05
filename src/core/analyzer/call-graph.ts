@@ -6122,8 +6122,12 @@ export class CallGraphBuilder {
           return lo + 1;
         };
         for (const node of result.nodes) {
-          node.startLine = byteToLine(node.startIndex);
-          node.endLine = byteToLine(node.endIndex);
+          // A module caller has no span, so it has no lines either (change: record-every-call-site):
+          // line 1–1 would make it the function "at" the top of its file.
+          if (!node.isModule) {
+            node.startLine = byteToLine(node.startIndex);
+            node.endLine = byteToLine(node.endIndex);
+          }
           allNodes.set(node.id, node);
         }
         allRawEdges.push(...result.rawEdges);

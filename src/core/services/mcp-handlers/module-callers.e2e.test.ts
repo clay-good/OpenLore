@@ -29,6 +29,7 @@ const FILES: Record<string, string> = {
     '];',
     '',
   ].join('\n'),
+  'src/checks.test.ts': "import { rule1 } from './checks.js';\ndeclare const it: (n: string, f: () => void) => void;\nit('checks', () => { rule1('a'); });\n",
   'src/rules.test.ts': "import { RULES } from './rules.js';\nexport function countRules(): number {\n  return RULES.length;\n}\n",
   // Same file: a by-name import is a liveness root of its own.
   'src/orphan.ts': 'function onlyOrphanCalls(): number {\n  return 1;\n}\nonlyOrphanCalls();\n',
@@ -74,6 +75,16 @@ describe('module code is live when its file is loaded (task 2.3)', () => {
     expect(v.reason).toContain('module code in src/orphan.ts');
     const s = await handleVerifyClaim({ directory: root, kind: 'safe-to-change', subject: 'onlyOrphanCalls' }) as { verdict: string };
     expect(s.verdict).not.toBe('confirmed');
+  });
+});
+
+describe('module code in a test file is the test file (review round 1)', () => {
+  it('select_tests lists the test file once, by its file label, never as `<module>`', async () => {
+    const { handleSelectTests } = await import('./test-impact.js');
+    const r = await handleSelectTests({ directory: root, changedSymbols: ['rule1'] }) as { selectedTests: Array<{ test: string; file: string; viaPath: string[] }> };
+    const here = r.selectedTests.filter(t => t.file === 'src/checks.test.ts');
+    expect(here.map(t => t.test)).toEqual(['checks.test']);
+    expect(has(r.selectedTests)).toBe(false);
   });
 });
 

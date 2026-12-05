@@ -51,6 +51,9 @@ describe('calls outside named functions get the module caller (change: record-ev
     expect(into.map(e => e.line)).toEqual(Array.from({ length: 40 }, (_, i) => i + 3));
     const mod = b.nodes.get('src/rules.ts::<module>')!;
     expect(mod).toMatchObject({ isModule: true, name: '<module>', filePath: 'src/rules.ts', startIndex: 0, endIndex: 0 });
+    // No span, so no lines: line 1–1 would make it the function at the top of the file (review round 1).
+    expect(mod.startLine).toBeUndefined();
+    expect(mod.endLine).toBeUndefined();
   });
 
   it('records a top-level call, a constructor, and a call in an anonymous .action() callback', async () => {

@@ -16,7 +16,7 @@
  * over-approximated; dynamic dispatch, reflection, and DI can under-select.
  */
 
-import { isModuleCaller } from '../../analyzer/call-graph-types.js';
+import { MODULE_CALLER_NAME, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { TEST_DETECTION_CAVEATS } from '../../analyzer/test-file.js';
 import { resolveFederationScope, findCrossRepoTests } from '../../federation/resolver.js';
@@ -473,6 +473,12 @@ export async function handleSelectTests(
     reason: string,
     structuralBasis?: SelectedTest['structuralBasis'],
   ) => {
+    // Module code in a test file is the test file itself: the label a whole-file `tested_by`
+    // link uses, so the file is listed once (change: record-every-call-site).
+    if (name === MODULE_CALLER_NAME) {
+      name = file.split('/').pop()!.replace(/\.[tj]sx?$/, '');
+      viaPath = viaPath.map(v => (v === MODULE_CALLER_NAME ? name : v));
+    }
     const key = testKey(file, name);
     (reasonsByTest.get(key) ?? reasonsByTest.set(key, new Set()).get(key)!).add(reason);
     const existing = byTest.get(key);
