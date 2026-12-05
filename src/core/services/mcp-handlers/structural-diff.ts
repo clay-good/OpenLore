@@ -41,7 +41,7 @@ import {
 } from './footprint-escape.js';
 import { findDeprecatedCalls, deprecatedCallFindings, DEPRECATED_CALLS_CAVEAT } from './deprecated-calls.js';
 import { checkWeakening } from '../check-weakening.js';
-import { isModuleCaller } from '../../analyzer/call-graph-types.js';
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
 
@@ -372,7 +372,7 @@ export async function handleStructuralDiff(input: StructuralDiffInput): Promise<
       const caller = ctx.edgeStore.getNode(e.callerId);
       if (!caller || caller.isExternal) continue;
       if (changedPaths.has(caller.filePath)) continue; // updated in this change
-      out.set(caller.id, { name: caller.name, file: caller.filePath });
+      out.set(caller.id, { name: callerLabel(caller), file: caller.filePath });
     }
     return [...out.values()].sort((a, b) => a.file.localeCompare(b.file) || a.name.localeCompare(b.name));
   };
@@ -616,7 +616,7 @@ function byFileName(a: { file: string; name: string }, b: { file: string; name: 
 }
 function edgePair(e: { callerId: string; calleeId: string; calleeName: string }, g: SerializedCallGraph) {
   const caller = g.nodes.find(n => n.id === e.callerId);
-  return { caller: caller?.name ?? e.callerId, callee: e.calleeName, file: caller?.filePath ?? '' };
+  return { caller: caller ? callerLabel(caller) : e.callerId, callee: e.calleeName, file: caller?.filePath ?? '' };
 }
 async function safeBuild(files: InFile[]): Promise<{ graph: SerializedCallGraph; failed: boolean; unparsed: Array<{ file: string; cause: string }> }> {
   // An empty file set is a legitimate empty snapshot (e.g. an all-added change has

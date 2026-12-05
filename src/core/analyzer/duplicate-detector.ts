@@ -10,6 +10,7 @@
  * Complexity: O(n) for Types 1-2, O(n²) for Type 3 (bounded by MAX_NEAR_FUNCTIONS).
  */
 
+import { isModuleCaller } from './call-graph-types.js';
 import { createHash } from 'node:crypto';
 import type { CallGraphResult } from './call-graph.js';
 import { buildLineIndex, lineFromIndex } from './line-index.js';
@@ -354,6 +355,7 @@ export function detectDuplicates(
   const lineIndexCache = new Map<string, number[]>();
 
   for (const node of callGraph.nodes.values()) {
+    if (isModuleCaller(node)) continue;
     const content = fileContentMap.get(node.filePath);
     if (!content) continue;
 
@@ -653,6 +655,7 @@ export function findClones(
   const lineIndexCache = new Map<string, number[]>();
 
   for (const node of nodes) {
+    if (isModuleCaller(node)) continue;
     const content = fileContentMap.get(node.filePath);
     if (!content) continue;
 

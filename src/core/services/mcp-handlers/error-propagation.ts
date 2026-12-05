@@ -19,6 +19,7 @@
  * explicit `unsupported` result, never an empty escape set.
  */
 
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { resolveQualifiedSymbol } from './symbol-query.js';
 import { relative } from 'node:path';
 import type Parser from 'tree-sitter';
@@ -127,7 +128,7 @@ export async function handleAnalyzeErrorPropagation(
   const namePart = sep >= 0 ? sym.slice(0, sep) : sym;
   const pathPart = sep >= 0 ? sym.slice(sep + 2) : undefined;
 
-  let candidates = allNodes.filter(n => n.name === namePart && !n.isExternal);
+  let candidates = allNodes.filter(n => n.name === namePart && !n.isExternal && !isModuleCaller(n));
   if (pathPart) {
     candidates = candidates.filter(n => n.filePath === pathPart || n.filePath.endsWith(pathPart));
   }

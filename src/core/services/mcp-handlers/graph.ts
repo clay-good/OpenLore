@@ -45,7 +45,7 @@ import {
   TRACE_PATH_EXPANSION_BUDGET,
 } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode, AmbiguousCallSite, CallEdge } from '../../analyzer/call-graph.js';
-import { EDGE_CONFIDENCE_VALUES } from '../../analyzer/call-graph-types.js';
+import { EDGE_CONFIDENCE_VALUES, callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { callDistance } from '../../analyzer/call-graph.js';
 import { recordPerfWork } from '../../analyzer/perf-counters.js';
 import type { DecisionNode } from '../../decisions/project.js';
@@ -439,7 +439,7 @@ export function recommendStrategy(
 
 export function nodeToSummary(n: FunctionNode | undefined) {
   if (!n) return { name: '', file: '', className: null, depth: 0 };
-  return { name: n.name, file: n.filePath, className: n.className ?? null, depth: 0 };
+  return { name: callerLabel(n), file: n.filePath, className: n.className ?? null, depth: 0 };
 }
 
 interface CallSiteEvidence {
@@ -767,7 +767,7 @@ export async function handleGetSubgraph(
         const callerN = resolveNode(e.callerId);
         const calleeN = resolveNode(e.calleeId);
         return {
-          caller: callerN?.name ?? e.callerId,
+          caller: callerN ? callerLabel(callerN) : e.callerId,
           callee: calleeN?.isExternal ? `[external] ${calleeN.name}` : (calleeN?.name ?? e.calleeId),
           callerFile: callerN?.filePath,
           calleeFile: calleeN?.filePath,
@@ -1334,7 +1334,7 @@ export async function handleGetLowRiskRefactorCandidates(
     const fanIn  = n.fanIn  ?? 0;
     const fanOut = n.fanOut ?? 0;
     // A projected declaration (an RPC, a schema, a resource) is not code to rename or rewrite.
-    return !n.isExternal && !n.isTest && !isProjectedLanguage(n.language) && fanIn <= LOW_RISK_MAX_FAN_IN && fanOut <= LOW_RISK_MAX_FAN_OUT && !hubIds.has(n.id) && !entryIds.has(n.id);
+    return !n.isExternal && !n.isTest && !isModuleCaller(n) && !isProjectedLanguage(n.language) && fanIn <= LOW_RISK_MAX_FAN_IN && fanOut <= LOW_RISK_MAX_FAN_OUT && !hubIds.has(n.id) && !entryIds.has(n.id);
   });
 
   if (filePattern) candidates = candidates.filter(n => n.filePath.includes(filePattern));
@@ -1381,7 +1381,7 @@ export async function handleGetLeafFunctions(
   // A declaration binding (handler → the operation it serves) is not a call, so it does not make
   // its caller a non-leaf; and a projected declaration is not a function at all.
   const hasOutgoing = new Set(cg.edges.filter(e => e.calleeId && !isDeclarationEdgeKind(e.kind)).map(e => e.callerId));
-  let leaves = cg.nodes.filter(n => !n.isExternal && !n.isTest && !isProjectedLanguage(n.language) && !hasOutgoing.has(n.id));
+  let leaves = cg.nodes.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && !isProjectedLanguage(n.language) && !hasOutgoing.has(n.id));
 
   if (filePattern) leaves = leaves.filter(n => n.filePath.includes(filePattern));
 
@@ -1434,7 +1434,7 @@ export async function handleGetCriticalHubs(
   );
 
   const hubs = cg.nodes
-    .filter(n => !n.isExternal && !n.isTest && (n.fanIn ?? 0) >= minFanIn)
+    .filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && (n.fanIn ?? 0) >= minFanIn)
     .map(n => {
       const fanIn        = n.fanIn  ?? 0;
       const fanOut       = n.fanOut ?? 0;
@@ -1475,7 +1475,7 @@ export async function handleGetCriticalHubs(
     .slice(0, limit);
 
   return {
-    totalHubs: cg.nodes.filter(n => !n.isExternal && !n.isTest && (n.fanIn ?? 0) >= minFanIn).length,
+    totalHubs: cg.nodes.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && (n.fanIn ?? 0) >= minFanIn).length,
     returned: hubs.length, minFanIn, hubs,
     guidance: 'Start with hubs that have the highest stabilityScore (easiest wins). Defer hubs with stabilityScore < 30 until their dependencies are cleaner.',
   };
@@ -1500,7 +1500,7 @@ export async function handleGetGodFunctions(
   if (filePath) {
     candidates = getFileGodFunctions(cg, filePath, fanOutThreshold);
   } else {
-    candidates = cg.nodes.filter(n => !n.isExternal && !n.isTest && n.fanOut >= fanOutThreshold);
+    candidates = cg.nodes.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && n.fanOut >= fanOutThreshold);
   }
 
   if (candidates.length === 0) {

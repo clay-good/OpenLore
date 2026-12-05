@@ -19,6 +19,7 @@
  * TODO(spec-05-followup): surface exported types/interfaces with line numbers.
  */
 
+import { isModuleCaller } from '../../../core/analyzer/call-graph-types.js';
 import type { FunctionNode, ClassNode } from '../../../core/analyzer/call-graph.js';
 
 export interface ExportEntry {
@@ -106,7 +107,7 @@ export function derivePublicSymbols(args: DerivePublicSymbolsArgs): PublicSymbol
   // Call-graph indices for resolving re-exported definitions to file+line.
   const freeFnIndex = new Map<string, FunctionNode>();
   for (const n of nodes) {
-    if (!n.isExternal && !n.isTest && !n.className) freeFnIndex.set(`${n.filePath}::${n.name}`, n);
+    if (!n.isExternal && !n.isTest && !n.className && !isModuleCaller(n)) freeFnIndex.set(`${n.filePath}::${n.name}`, n);
   }
   const classIndex = new Map<string, ClassNode>();
   for (const c of classes) classIndex.set(`${c.filePath}::${c.name}`, c);
@@ -143,7 +144,7 @@ export function derivePublicSymbols(args: DerivePublicSymbolsArgs): PublicSymbol
       for (const e of entries) add({ name: e.name, kind: e.kind, file, line: e.line });
     }
     for (const n of nodes) {
-      if (n.isExternal || n.isTest) continue;
+      if (n.isExternal || n.isTest || isModuleCaller(n)) continue;
       const name = n.className ? `${n.className}.${n.name}` : n.name;
       add({ name, kind: n.className ? 'method' : 'function', file: n.filePath, line: n.startLine ?? 0 });
     }
@@ -161,7 +162,7 @@ export function derivePublicSymbols(args: DerivePublicSymbolsArgs): PublicSymbol
     // Fallback for languages/files without export info: top-level non-underscore
     // free functions (covers Python etc. conservatively).
     for (const n of nodes) {
-      if (n.isExternal || n.isTest || n.className) continue;
+      if (n.isExternal || n.isTest || n.className || isModuleCaller(n)) continue;
       if (filesWithExports.has(n.filePath)) continue;
       if (isPublicName(n.name)) add({ name: n.name, kind: 'function', file: n.filePath, line: n.startLine ?? 0 });
     }

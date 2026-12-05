@@ -15,6 +15,7 @@
  * and the caveat says so.
  */
 
+import { callerLabel } from '../../analyzer/call-graph-types.js';
 import type { CallEdge, FunctionNode, SerializedCallGraph } from '../../analyzer/call-graph.js';
 import type { EdgeStore } from '../edge-store.js';
 import type { GovernanceFinding } from './enforcement-policy.js';
@@ -72,7 +73,7 @@ export function findDeprecatedCalls(
     if (!t || typeof t.node.deprecation !== 'string') continue;
     const caller = changed.get(e.callerId);
     out.push({
-      caller: caller?.name ?? e.callerId,
+      caller: caller ? callerLabel(caller) : e.callerId,
       callerFile: caller?.filePath ?? '',
       ...(e.line !== undefined ? { line: e.line } : {}),
       target: t.node.name,

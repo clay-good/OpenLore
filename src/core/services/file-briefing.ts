@@ -22,6 +22,7 @@
  *
  * Read-only, local, no LLM.
  */
+import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -251,7 +252,7 @@ export async function renderFileBriefing(root: string, file: string, moment: Fil
     // has none (its tests are not assessed): it gets the stale line, which corrects what the read
     // said (a read whose briefing already said it was stale marks its tests line as stated).
     if (state && opts.only === 'tests') return lines;
-    const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest);
+    const own = state ? [] : store.getNodesForFile(file).filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n));
     const built = state ? undefined : fullBuildAt(root);
     const tests = opts.only === 'tests';
     let callers = state || tests ? undefined : callersFromOtherFiles(store, file, unserved(own, file, opts.served ?? []));

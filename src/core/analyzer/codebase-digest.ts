@@ -19,6 +19,7 @@
  *   - Layer violations (if any)
  */
 
+import { isModuleCaller } from './call-graph-types.js';
 import { lstat, readdir, readFile, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -103,7 +104,7 @@ function fileCoupling(depGraph: DependencyGraphResult | null): Array<{ path: str
 function productionCounts(cg: NonNullable<LLMContext['callGraph']>): { functions: number; internalEdges: number; ids: Set<string> } {
   // CODEBASE.md's own count; byte-identical to before (the slim digest narrows it: `slimScope`).
   const prodNodes = cg.nodes.filter(
-    n => !n.isTest && !n.isExternal && !isProjectedLanguage(n.language),
+    n => !n.isTest && !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language),
   );
   const ids = new Set(prodNodes.map(n => n.id));
   const internalEdges = cg.edges.filter(
@@ -278,7 +279,7 @@ export function renderSlimDigest(input: SlimDigestInput): string {
  */
 function slimScope(cg: NonNullable<LLMContext['callGraph']>): Set<string> {
   return new Set(cg.nodes
-    .filter(n => !n.isTest && !n.isExternal && !isProjectedLanguage(n.language) && !isExcludedPath(n.filePath.replaceAll('\\', '/')))
+    .filter(n => !n.isTest && !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language) && !isExcludedPath(n.filePath.replaceAll('\\', '/')))
     .map(n => n.id));
 }
 
@@ -537,7 +538,7 @@ export async function generateCodebaseDigest(
       // Production functions only — test helpers and external (library) nodes are
       // not orchestrators of this codebase (see Overview note above).
       const gods = cg.nodes
-        .filter(n => !n.isTest && !n.isExternal && n.fanOut >= 8)
+        .filter(n => !n.isTest && !n.isExternal && !isModuleCaller(n) && n.fanOut >= 8)
         .sort((a, b) => b.fanOut - a.fanOut)
         .slice(0, maxGodFunctions);
 

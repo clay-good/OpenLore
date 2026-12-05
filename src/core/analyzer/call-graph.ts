@@ -149,7 +149,7 @@ import type {
   DynamicDispatchFacts,
   DynamicMessageSendFact,
 } from './call-graph-types.js';
-import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller } from './call-graph-types.js';
+import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller, callerLabel } from './call-graph-types.js';
 
 // Docstring/declaration extraction helpers — extracted to ./call-graph-extract.ts
 // (internal, not re-exported; see the banner at the original section site below).
@@ -7715,7 +7715,7 @@ export class CallGraphBuilder {
         calleeId: edge.calleeId,
         callerLayer: cls.fromLayer,
         calleeLayer: cls.toLayer,
-        reason: `${cls.fromLayer} calls ${cls.toLayer} (${caller.name} → ${callee.name})`,
+        reason: `${cls.fromLayer} calls ${cls.toLayer} (${callerLabel(caller)} → ${callee.name})`,
       });
     }
 
