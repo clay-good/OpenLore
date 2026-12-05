@@ -38,6 +38,8 @@ const FILES: Record<string, string> = {
   'src/chain/consts.ts': "import { B } from './impl.js';\nexport const C = B;\n",
   'src/chain/impl.ts': 'function bHelper(): number {\n  return 1;\n}\nexport const B = [bHelper()];\n',
   'src/chain/b.test.ts': "import { C } from './consts.js';\nexport function usesC(): unknown {\n  return C;\n}\n",
+  // Python names called by another spelling or by convention (review round 2).
+  'py/m.py': 'class Secret:\n    def __hidden(self):\n        return 1\n    def _repr_html_(self):\n        return "<b/>"\n\ndef entry():\n    s = Secret()\n    return s._Secret__hidden()\n\nif __name__ == "__main__":\n    entry()\n',
   'src/rules.test.ts': "import { RULES } from './rules.js';\nexport function countRules(): number {\n  return RULES.length;\n}\n",
   // Same file: a by-name import is a liveness root of its own.
   'src/orphan.ts': 'function onlyOrphanCalls(): number {\n  return 1;\n}\nonlyOrphanCalls();\n',
@@ -112,6 +114,17 @@ describe('review round 1: liveness', () => {
     expect(JSON.stringify(json)).not.toMatch(/"(name|caller)":"<module>"/);
     const mermaid = JSON.stringify(await handleGetSubgraph(root, 'rule3', 'upstream', 3, 'mermaid'));
     expect(mermaid).not.toContain('module code in src/rules.ts -->');
+  });
+});
+
+describe('review round 2: Python names called without their name', () => {
+  it('a name-mangled method and a `_repr_html_` hook are never confirmed dead or safe to change', async () => {
+    for (const subject of ['__hidden', '_repr_html_']) {
+      for (const kind of ['dead', 'safe-to-change'] as const) {
+        const v = await handleVerifyClaim({ directory: root, kind, subject }) as { verdict: string };
+        expect({ subject, kind, verdict: v.verdict }).not.toEqual({ subject, kind, verdict: 'confirmed' });
+      }
+    }
   });
 });
 

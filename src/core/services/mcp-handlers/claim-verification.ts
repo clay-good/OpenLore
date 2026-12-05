@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeAnalysis, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeAnalysis, entryPointReason, externalBasesFor, implicitCallReason, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -949,9 +949,8 @@ export async function absenceCrossing(
   subject: FunctionNode,
   kind: 'dead' | 'safe-to-change',
 ): Promise<KnownUnknowableCrossing | null> {
-  if (isImplicitlyCalled(subject)) {
-    return { kind: 'implicit-call', count: 1, detail: `Python calls "${subject.name}" implicitly, so no call to it appears in source.` };
-  }
+  const implicit = implicitCallReason(subject);
+  if (implicit) return { kind: 'implicit-call', count: 1, detail: `${implicit}.` };
   const base = (await externalBasesFor(absDir, cg, [subject])).get(subject.id);
   if (base) {
     return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is ${base}; code outside the index may call it with no edge in the graph.` };

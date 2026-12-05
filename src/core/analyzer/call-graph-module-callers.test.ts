@@ -24,6 +24,27 @@ describe('Python private and dunder functions are nodes (change: record-every-ca
     expect(edges).toEqual(['lib.py::_private_caller -> lib.py::public_target', 'lib.py::entry -> lib.py::_private_caller']);
   });
 
+  it('gives a decorator call and a default value to the scope that defines the function, not to the function (review round 2)', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'plug.py', language: 'Python', content: [
+      'def _register(name):',          // 1
+      '    return lambda f: f',        // 2
+      'def _make_default():',          // 3
+      '    return 1',                  // 4
+      'def _inner_default():',         // 5
+      '    return 2',                  // 6
+      '@_register("p")',               // 7
+      'def plugin(x=_make_default()):',// 8
+      '    def nested(y=_inner_default()):', // 9
+      '        return y',              // 10
+      '    return _make_default()',    // 11
+      '',
+    ].join('\n') }]);
+    const into = (callee: string) => b.edges.filter(e => e.calleeId === `plug.py::${callee}`).map(e => `${e.callerId}@${e.line}`).sort();
+    expect(into('_register')).toEqual(['plug.py::<module>@7']);
+    expect(into('_make_default')).toEqual(['plug.py::<module>@8', 'plug.py::plugin@11']);
+    expect(into('_inner_default')).toEqual(['plug.py::plugin@9']);
+  });
+
   it('records __call__ and __eq__ methods', async () => {
     const b = await new CallGraphBuilder().build([{ path: 'op.py', language: 'Python', content: [
       'class Op:',

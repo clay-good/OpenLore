@@ -457,9 +457,26 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
   return { symbols, classes, files, namesOmitted: 0, legacyTruncated };
 }
 
-/** A Python method the language calls without naming it (`__eq__`, `__call__`, `__init__`). */
+/**
+ * Why a Python function is called without its name in source, or null (change:
+ * record-every-call-site, which made private names nodes):
+ *   - a dunder method the language calls (`__eq__`, `__call__`, `__init__`);
+ *   - a name-mangled method (`__hidden` in a class), written `_Class__hidden` outside its class;
+ *   - a single-underscore hook a tool calls by convention (`_repr_html_`, `_missing_`).
+ */
+export function implicitCallReason(node: FunctionNode): string | null {
+  if (node.language !== 'Python') return null;
+  if (/^__\w+__$/.test(node.name)) return `Python calls "${node.name}" implicitly, so no call to it appears in source`;
+  if (node.className && /^__\w*[^_\W]_?$/.test(node.name)) {
+    return `Python mangles "${node.name}" to "_${node.className.replace(/^_+/, '')}${node.name}" outside its class, so a call by that spelling is not found by name`;
+  }
+  if (/^_[^_\W](?:\w*[^_\W])?_$/.test(node.name)) return `"${node.name}" is a hook name that tools call by convention (as IPython calls \`_repr_html_\`), so no call to it appears in source`;
+  return null;
+}
+
+/** A Python function called without its name in source: see {@link implicitCallReason}. */
 export function isImplicitlyCalled(node: FunctionNode): boolean {
-  return node.language === 'Python' && /^__\w+__$/.test(node.name);
+  return implicitCallReason(node) !== null;
 }
 
 /** Words in a class header that are not base names. */
@@ -1342,9 +1359,10 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         confidence = 'low';
         reasons.push(`${externalBase} — code outside the index may call it`);
       }
-      if (isImplicitlyCalled(n)) {
+      const implicit = implicitCallReason(n);
+      if (implicit) {
         confidence = 'low';
-        reasons.push('a Python method the language calls implicitly, so no call to it appears in source');
+        reasons.push(implicit);
       }
       const objectMember = objectMembers.get(n.id);
       if (objectMember) {

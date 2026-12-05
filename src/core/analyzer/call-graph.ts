@@ -1592,6 +1592,7 @@ async function extractPyGraph(
 
   // --- Extract function nodes ---
   const nodes: FunctionNode[] = [];
+  const pyBodyStart = new WeakMap<FunctionNode, number>();
   const cfgByStart = new Map<number, FunctionCfg>();
   const seen = new Set<number>(); // avoid duplicates from decorated_definition + function_definition
   const fnMatches = fnQuery.matches(tree.rootNode);
@@ -1634,7 +1635,7 @@ async function extractPyGraph(
       ? `${filePath}::${className}.${name}`
       : `${filePath}::${name}`;
 
-    nodes.push({
+    const pyNode: FunctionNode = {
       id,
       name,
       filePath,
@@ -1649,7 +1650,12 @@ async function extractPyGraph(
       ...deprecationOf(content, fnNode.startIndex, 'Python'),
       signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, 'Python'),
       callArity: declarationCallArity(nameCapture.node.parent ?? fnNode, 'Python', className !== undefined),
-    });
+    };
+    nodes.push(pyNode);
+    // Decorators, default values and annotations run where the function is defined, not when it
+    // is called: only a call in the body is the function's own (change: record-every-call-site).
+    const pyBody = nameCapture.node.parent?.childForFieldName('body');
+    if (pyBody) pyBodyStart.set(pyNode, pyBody.startIndex);
 
     const fnCfg = buildCfgFor(fnNode, 'Python');
     if (fnCfg) cfgByStart.set(fnNode.startIndex, fnCfg);
@@ -1660,7 +1666,17 @@ async function extractPyGraph(
   markCollapsedOverloads(nodes);
   const rawEdges: RawEdge[] = [];
 
-  const callers = callerLookup(nodes, filePath, 'Python');
+  const lookup = callerLookup(nodes, filePath, 'Python');
+  // A call before a function's body (a decorator, a default value) belongs to the scope that
+  // defines the function: the outer function, or module code.
+  const callers = {
+    at: (pos: number): FunctionNode => {
+      let n = lookup.at(pos);
+      while (!n.isModule && pos < (pyBodyStart.get(n) ?? -1)) n = lookup.at(n.startIndex - 1);
+      return n;
+    },
+    withModule: () => lookup.withModule(),
+  };
   const directCallQuery = nativeQuerySoft('Python', lang, PY_DIRECT_CALL_QUERY);
   const methodCallQuery = nativeQuerySoft('Python', lang, PY_METHOD_CALL_QUERY);
   if (!directCallQuery || !methodCallQuery) return emptyForUnavailable('Python');
