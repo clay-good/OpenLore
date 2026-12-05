@@ -6,6 +6,7 @@
  * get_middleware_inventory, get_schema_inventory, get_ui_components.
  */
 
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { resolveQualifiedSymbol } from './symbol-query.js';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
 import { readFile, stat } from 'node:fs/promises';
@@ -1495,7 +1496,7 @@ export async function handleGetMinimalContext(
       const n = nodeMap.get(id);
       if (!n || n.isExternal) return null;
       const callType = callTypeByEdge.get(`${id}\0${r.predecessor}`) ?? 'direct';
-      return { id, name: n.name, file: servedRelPath(absDir, confinedPath(n)!), sig: sig(n), callType, isExternal: false, distance: r.distance, hops: r.hops, _rank: n.fanIn, _rel: callerScores.get(id) ?? 0 };
+      return { id, name: callerLabel(n), file: servedRelPath(absDir, confinedPath(n)!), sig: isModuleCaller(n) ? callerLabel(n) : sig(n), callType, isExternal: false, distance: r.distance, hops: r.hops, _rank: n.fanIn, _rel: callerScores.get(id) ?? 0 };
     })
     .filter((n): n is NonNullable<typeof n> => !!n);
   const { list: callers, omitted: callersOmitted } = select(callerItems);

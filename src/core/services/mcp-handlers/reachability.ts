@@ -1102,8 +1102,10 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     if (!target) return { error: `Symbol "${input.ifDeleted}" not found in the code graph.` };
 
     const liveWithout = traversal.reachAll(seedIds, 'forward', edgeFilter, target.id);
+    // Module code whose loading is not shown may still call it, so it is not shown to become dead
+    // (change: record-every-call-site).
     const becomesDeadNodes = [...live]
-      .filter(id => id !== target.id && !liveWithout.has(id))
+      .filter(id => id !== target.id && !liveWithout.has(id) && !moduleLive.reachedByUnloaded.has(id))
       .map(id => nodeMap.get(id))
       .filter((n): n is FunctionNode => !!n && isCodeNode(n) && !n.isTest);
     const becomesDead = becomesDeadNodes

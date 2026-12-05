@@ -751,7 +751,7 @@ export async function handleGetSubgraph(
     .filter(n => !n.isExternal || n.externalKind !== 'stdlib' || seeds.some(s => s.id === n.id));
 
   const subNodes = visibleNodes.map(n => ({
-    name: n.isExternal ? `[external] ${n.name}` : n.name,
+    name: n.isExternal ? `[external] ${n.name}` : callerLabel(n),
     file: n.filePath,
     className: n.className,
     fanIn: n.fanIn, fanOut: n.fanOut, language: n.language,

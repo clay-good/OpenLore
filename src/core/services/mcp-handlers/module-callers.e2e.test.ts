@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleFindDeadCode } from './reachability.js';
 import { handleVerifyClaim } from './claim-verification.js';
-import { handleGetCriticalHubs, handleGetGodFunctions, handleGetLeafFunctions, handleGetLowRiskRefactorCandidates, handleAnalyzeImpact } from './graph.js';
+import { handleGetSubgraph, handleGetCriticalHubs, handleGetGodFunctions, handleGetLeafFunctions, handleGetLowRiskRefactorCandidates, handleAnalyzeImpact } from './graph.js';
 import { handleReportCoverageGaps } from './coverage-gaps.js';
 import { handleSearchCode } from './semantic.js';
 import { handleGetLandmarks } from './landmarks.js';
@@ -30,6 +30,14 @@ const FILES: Record<string, string> = {
     '',
   ].join('\n'),
   'src/checks.test.ts': "import { rule1 } from './checks.js';\ndeclare const it: (n: string, f: () => void) => void;\nit('checks', () => { rule1('a'); });\n",
+  // ifDeleted: `shared` is live through `target`, and unloaded module code reaches it through `helper2`.
+  'src/del/entry.ts': "import { target } from './t.js';\nexport function main(): void {\n  target();\n}\n",
+  'src/del/t.ts': 'export function target(): void {\n  shared();\n}\nfunction shared(): void {}\nexport function helper2(): void {\n  shared();\n}\n',
+  'src/del/orphan.ts': "import * as T from './t.js';\nT.helper2();\n",
+  // A file with no function passes loading on: the test loads consts.ts, which loads impl.ts.
+  'src/chain/consts.ts': "import { B } from './impl.js';\nexport const C = B;\n",
+  'src/chain/impl.ts': 'function bHelper(): number {\n  return 1;\n}\nexport const B = [bHelper()];\n',
+  'src/chain/b.test.ts': "import { C } from './consts.js';\nexport function usesC(): unknown {\n  return C;\n}\n",
   'src/rules.test.ts': "import { RULES } from './rules.js';\nexport function countRules(): number {\n  return RULES.length;\n}\n",
   // Same file: a by-name import is a liveness root of its own.
   'src/orphan.ts': 'function onlyOrphanCalls(): number {\n  return 1;\n}\nonlyOrphanCalls();\n',
@@ -75,6 +83,35 @@ describe('module code is live when its file is loaded (task 2.3)', () => {
     expect(v.reason).toContain('module code in src/orphan.ts');
     const s = await handleVerifyClaim({ directory: root, kind: 'safe-to-change', subject: 'onlyOrphanCalls' }) as { verdict: string };
     expect(s.verdict).not.toBe('confirmed');
+  });
+});
+
+describe('review round 1: liveness', () => {
+  it('a file imported through a file with no function is loaded, so its module code is live', async () => {
+    const v = await handleVerifyClaim({ directory: root, kind: 'dead', subject: 'bHelper' }) as { verdict: string };
+    expect(v.verdict).toBe('refuted');
+  });
+
+  it('ifDeleted does not list a function that unloaded module code still reaches', async () => {
+    const r = await handleFindDeadCode({ directory: root, ifDeleted: 'target' }) as { becomesDeadIfDeleted: Array<{ name: string }> };
+    expect(r.becomesDeadIfDeleted.map(n => n.name)).not.toContain('shared');
+  });
+
+  it('the refactor report does not call a function only module code calls unreachable', async () => {
+    const { handleGetRefactorReport } = await import('./analysis.js');
+    // The report lists only functions with an issue; before the fix all ten rules were `unreachable`.
+    const r = await handleGetRefactorReport(root) as { stats: { unreachable: number }; priorities: Array<{ function?: string; name?: string; issues: string[] }> };
+    const unreachable = r.priorities.filter(p => p.issues.includes('unreachable')).map(p => p.function ?? p.name);
+    expect(unreachable.filter(n => /^rule\d$/.test(String(n)))).toEqual([]);
+    expect(has(await handleGetRefactorReport(root))).toBe(false);
+  });
+
+  it('get_subgraph names module code, never `<module>`, in JSON and Mermaid', async () => {
+    const json = await handleGetSubgraph(root, 'rule3', 'upstream');
+    expect(JSON.stringify(json)).toContain('module code in src/rules.ts');
+    expect(JSON.stringify(json)).not.toMatch(/"(name|caller)":"<module>"/);
+    const mermaid = JSON.stringify(await handleGetSubgraph(root, 'rule3', 'upstream', 3, 'mermaid'));
+    expect(mermaid).not.toContain('module code in src/rules.ts -->');
   });
 });
 

@@ -1,3 +1,4 @@
+import { callerLabel } from '../../analyzer/call-graph-types.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 
@@ -66,7 +67,7 @@ export async function handleGetSurprisingConnections(input: GetSurprisingConnect
     }
 
     if (score === 0) continue;
-    edgeResults.push({ from: src.name, fromFile: src.filePath, to: tgt.name, toFile: tgt.filePath, score: Math.round(score * 100) / 100, reasons });
+    edgeResults.push({ from: callerLabel(src), fromFile: src.filePath, to: tgt.name, toFile: tgt.filePath, score: Math.round(score * 100) / 100, reasons });
   }
 
   // Group by target: multiple callers reaching the same surprising target is one finding.

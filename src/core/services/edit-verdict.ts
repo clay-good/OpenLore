@@ -8,6 +8,7 @@
  * content hash, then serve the already-derived findings.
  */
 
+import { callerLabel, isModuleCaller } from '../analyzer/call-graph-types.js';
 import { createHash } from 'node:crypto';
 import { access, open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -497,7 +498,8 @@ export function selectReachingTestsFromStore(
     const key = `${node.filePath}\0${node.name}`;
     if (seenTests.has(key)) return;
     seenTests.add(key);
-    tests.push({ test: node.name, file: node.filePath, viaPath, basisFiles: [...new Set(basisFiles)].sort(), confidence });
+    // Module code in a test file is the test file itself (change: record-every-call-site).
+    tests.push({ test: isModuleCaller(node) ? node.filePath.split('/').pop()!.replace(/\.[tj]sx?$/, '') : node.name, file: node.filePath, viaPath, basisFiles: [...new Set(basisFiles)].sort(), confidence });
   };
   for (const [id, d] of depth) {
     if (d === 0) continue;
@@ -510,7 +512,7 @@ export function selectReachingTestsFromStore(
     while (cur && !seen.has(cur)) {
       seen.add(cur);
       const pathNode = store.getNode(cur);
-      viaPath.push(pathNode?.name ?? cur);
+      viaPath.push(pathNode ? callerLabel(pathNode) : cur);
       if (pathNode) basisFiles.push(pathNode.filePath);
       cur = parent.get(cur);
     }

@@ -19,6 +19,7 @@
  *  - TODO(spec-04-followup): scip import (consume external SCIP into the graph).
  */
 
+import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../analyzer/call-graph.js';
 import {
   scipIndexType,
@@ -149,7 +150,8 @@ export function exportScip(graph: SerializedCallGraph, options: ExportScipOption
   // Real (non-synthetic) nodes that survive the include/exclude filter.
   const exportable = new Map<string, { node: FunctionNode; relPath: string }>();
   for (const node of graph.nodes) {
-    if (node.isExternal) continue;
+    // Module code is not a symbol (change: record-every-call-site).
+    if (node.isExternal || isModuleCaller(node)) continue;
     const relPath = toRelPath(node.filePath, options.projectRoot);
     if (!relPath) continue;
     if (includePatterns.length > 0 && !matchesAny(relPath, includePatterns)) continue;

@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, deadCodeAnalysis, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeAnalysis, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -395,10 +395,14 @@ async function verifyDead(absDir: string, cg: SerializedCallGraph, subject: Func
     };
   }
   const strictCg: SerializedCallGraph = { ...cg, edges: cg.edges.filter(e => e.confidence !== 'synthesized') };
-  const deadStrict = await deadCodeIds(absDir, strictCg, { externalWiring });
+  const strict = await deadCodeAnalysis(absDir, strictCg, { externalWiring });
+  const deadStrict = strict.dead;
+  // Live only through synthesized edges in the full graph, and through unloaded module code in the
+  // strict one: neither reaches it by a direct call from loaded code.
+  const strictUnproven = strict.unproven.has(subject.id);
 
   const inFull = deadFull.has(subject.id);
-  const inStrict = deadStrict.has(subject.id);
+  const inStrict = deadStrict.has(subject.id) || strictUnproven;
 
   if (inFull) {
     // `find_dead_code` never rates such a candidate high-confidence dead; neither may this confirm it.

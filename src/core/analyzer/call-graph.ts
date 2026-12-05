@@ -7457,7 +7457,9 @@ export class CallGraphBuilder {
     // manifest cost the deployed handler its entry-point status, leaving the YAML stanza as the
     // only entry point of the repository. Same exclusion as the degree loop, and as the store's
     // `recomputeStructuralMetrics`.
-    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind)).map(e => e.calleeId));
+    // A call from module code does not stop a function being an entry point: the module caller is
+    // not one, and the function is where the file's top-level code starts (change: record-every-call-site).
+    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind) && !e.callerId.endsWith(`::${MODULE_CALLER_NAME}`)).map(e => e.calleeId));
     const entryPoints = internalNodes
       .filter(n => !calledIds.has(n.id))
       .sort((a, b) => b.fanOut - a.fanOut);

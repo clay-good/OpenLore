@@ -32,6 +32,7 @@
  * or deletes any file.
  */
 
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { resolveQualifiedSymbol } from './symbol-query.js';
 import { createHash } from 'node:crypto';
 import { join, relative, sep } from 'node:path';
@@ -100,7 +101,7 @@ export async function handleLocateSymbolSpan(input: LocateSymbolSpanInput): Prom
   // symlink before it can participate in resolution or appear in output.
   const confinedPaths = new Map<SerNode, string>();
   const pool = allNodes.filter(n => {
-    if (n.isExternal) return false;
+    if (n.isExternal || isModuleCaller(n)) return false;
     try {
       confinedPaths.set(n, safeJoin(absDir, n.filePath));
       return true;
