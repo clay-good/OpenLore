@@ -82,6 +82,7 @@ describe('module code is live when its file is loaded (task 2.3)', () => {
     const c = r.candidateDead.find(x => x.name === 'onlyOrphanCalls');
     expect(c?.confidence).toBe('low');
     expect(c?.reason).toContain('called by module code in src/orphan.ts');
+    expect(c?.reason).not.toContain('module-level code has no call-graph node'); // review round 3: no contradiction
     const v = await handleVerifyClaim({ directory: root, kind: 'dead', subject: 'onlyOrphanCalls' }) as { verdict: string; reason: string };
     expect(v.verdict).toBe('unverifiable');
     expect(v.reason).toContain('module code in src/orphan.ts');

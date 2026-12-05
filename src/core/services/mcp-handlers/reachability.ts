@@ -57,7 +57,7 @@ import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.j
 import { extractsImports } from '../../analyzer/import-parser.js';
 import { findUnexplainedUses, describeUnexplainedUses, isModuleFile, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
-import { isModuleCaller } from '../../analyzer/call-graph-types.js';
+import { MODULE_CALLER_LANGUAGES, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { escapeRegExp } from '../../../utils/misc.js';
 
@@ -114,7 +114,7 @@ export function externalWiringCaveats(report: ExternalWiringReport): string[] {
     'Config wiring is read from the package.json of the repository root and of each DECLARED workspace member (bin, main, module, exports, scripts, jest), tsconfig.json files, vitest/vite/jest setup files, and POSIX-shell .github/workflows run steps. A manifest outside the declared workspace set, framework routing conventions, and other config formats are not read, so code wired only there can appear dead.',
   ];
   if (report.wired.length > 0) {
-    caveats.push('Every function in a file a config invokes is treated as live, because module-scope code has no call-graph node; unused helpers in such a file are not flagged.');
+    caveats.push('Every function in a file a config invokes is treated as live, because module-scope code that passes a function as a value (or, outside TypeScript, JavaScript and Python, calls it) makes no call edge; unused helpers in such a file are not flagged.');
   }
   const unresolved = report.boundaries.length + report.boundariesOmitted;
   if (unresolved > 0) {
@@ -1347,10 +1347,15 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         reasons.push(`defined inside \`${enclosing}\`, which is live — it is a value that function creates (a callback, visitor or returned closure), and what calls it is not visible`);
       }
 
+      // In a language with module callers a module-level CALL is an edge (and, from a file not
+      // shown loaded, already gave the reason above); a module-level use that is not a call, such
+      // as `process.on('exit', cleanup)`, is still no edge.
       const moduleLine = moduleScopeNamed.get(n.id);
-      if (moduleLine !== undefined) {
+      if (moduleLine !== undefined && !moduleLive.unproven.has(n.id)) {
         confidence = 'low';
-        reasons.push(`its file names it at module scope (line ${moduleLine}), outside every indexed function — module-level code has no call-graph node, so that use is not an edge`);
+        reasons.push(MODULE_CALLER_LANGUAGES.has(n.language)
+          ? `its file names it at module scope (line ${moduleLine}), outside every indexed function — a function passed there as a value is not a call edge`
+          : `its file names it at module scope (line ${moduleLine}), outside every indexed function — module-level code has no call-graph node, so that use is not an edge`);
       }
 
       const manifest = unreadManifest.get(n.filePath);

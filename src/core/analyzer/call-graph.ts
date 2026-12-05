@@ -22,6 +22,7 @@ import {
   GO_IMPORT_PACKAGE_PREFIX,
   EXTERNAL_IMPORT_PREFIX,
   EXTERNAL_QUALIFIER_PREFIX,
+  IMPORT_ALIAS_PREFIX,
   IMPORT_QUALIFIER_PREFIX,
   IMPORT_TOP_LEVEL_QUALIFIER,
   PACKAGE_SCOPE_IMPORT,
@@ -167,7 +168,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
 import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pyModulesByCrate, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiImportEvidence, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
-import { parseJSImports, parsePythonImports } from './import-parser.js';
+import { parseJSExports, parseJSImports, parsePythonImports } from './import-parser.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -1275,11 +1276,11 @@ const TS_FN_QUERY = `
 
   (assignment_expression
     left: [(identifier) (member_expression)] @fn.name
-    right: [(arrow_function) (function_expression)] @fn.value) @fn.node
+    right: [(arrow_function) (function_expression) (generator_function)] @fn.value) @fn.node
 
   (public_field_definition
     name: (property_identifier) @fn.name
-    value: [(arrow_function) (function_expression)] @fn.value) @fn.node
+    value: [(arrow_function) (function_expression) (generator_function)] @fn.value) @fn.node
 `;
 
 /** Node types that, encountered while walking UP from a function toward its class,
@@ -1707,6 +1708,20 @@ async function extractPyGraph(
       line: nodeCapture.node.startPosition.row + 1,
       callType,
       ...callArgumentFacts(nodeCapture.node, 'Python'),
+    });
+  }
+
+  // A bare decorator `@_register` calls `_register` with the function, but it is an identifier,
+  // not a call, so the query above never sees it (change: record-every-call-site). Like a
+  // decorator call, it belongs to the scope that defines the function.
+  for (const deco of tree.rootNode.descendantsOfType('decorator')) {
+    const target = deco.namedChildren[0];
+    if (target?.type !== 'identifier' || isIgnoredCallee(target.text, 'Python')) continue;
+    rawEdges.push({
+      callerId: callers.at(deco.startIndex).id,
+      calleeName: target.text,
+      line: deco.startPosition.row + 1,
+      callType: 'direct',
     });
   }
 
@@ -6298,6 +6313,22 @@ export class CallGraphBuilder {
 
     // Pass 2: Resolve raw edges — multi-strategy resolution
     const trie = new FunctionRegistryTrie();
+    // TS/JS names each file exports, read lazily: a function its file does not export cannot be what
+    // another file imports. Undefined when the file's exports cannot be listed (no explicit export,
+    // or `module.exports = …`, which the scan does not read).
+    const contentByPath = new Map(structuralFiles.map(f => [f.path, f.content]));
+    const exportsByFile = new Map<string, Set<string> | undefined>();
+    const fileExportNames = (filePath: string): Set<string> | undefined => {
+      if (exportsByFile.has(filePath)) return exportsByFile.get(filePath);
+      const content = contentByPath.get(filePath);
+      let names: Set<string> | undefined;
+      if (content !== undefined && !/\bmodule\.exports\b/.test(content)) {
+        const list = parseJSExports(content);
+        if (list.length > 0) names = new Set(list.map(e => e.name));
+      }
+      exportsByFile.set(filePath, names);
+      return names;
+    };
     for (const node of allNodes.values()) trie.insert(node);
     // Seed resolution with pre-existing nodes (incremental subset rebuilds) so
     // cross-file calls outside the re-parsed subset still resolve internally.
@@ -6819,9 +6850,23 @@ export class CallGraphBuilder {
         // A TypeScript/JavaScript or Python call cannot reach a function of another language by its
         // name alone: crossing a language takes a binding, which the cross-language join decides
         // with import evidence (change: add-ffi-boundary-edges). Binding it here would guess.
-        const candidates = importBoundAcrossFamily ? [] : trie.findBySimpleName(raw.calleeName)
+        // An aliased import (`import { sanitize as safe }`) names the function `sanitize`: bind
+        // the call to it, in the file it is imported from when that file holds it, else to the
+        // one function of that name. Never to a namesake of the local name.
+        const aliasOf = !raw.calleeObject ? callImportMap.get(callerNode.filePath)?.get(`${IMPORT_ALIAS_PREFIX}${raw.calleeName}`) : undefined;
+        if (aliasOf !== undefined) {
+          const importedFrom = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
+          const named = trie.findBySimpleName(aliasOf).filter(c => !c.className && inCallerFamily(callerNode, c));
+          const there = importedFrom ? named.filter(c => matchesImportedTarget(c.filePath, importedFrom)) : [];
+          if (there.length === 1) { calleeNode = there[0]; confidence = 'import'; }
+          else if (there.length === 0 && named.length === 1) { calleeNode = named[0]; confidence = 'name_only'; }
+          else continue;
+        }
+        const candidates = calleeNode || importBoundAcrossFamily ? [] : trie.findBySimpleName(raw.calleeName)
           .filter(c => inCallerFamily(callerNode, c));
-        if (candidates.length === 0) {
+        if (calleeNode) {
+          // Bound through an alias above.
+        } else if (candidates.length === 0) {
           // A synthesized super(...) edge whose parent class is not in the
           // analyzed code (e.g. `extends RuntimeException`) is dropped rather
           // than turned into an external leaf — keeps the external-node set clean.
@@ -6850,19 +6895,26 @@ export class CallGraphBuilder {
           const sameFile = nested[0] ?? recursive ?? sameFileCands[0];
           if (sameFile) { calleeNode = sameFile; confidence = 'same_file'; }
           else if (candidates.length === 1) {
-            // A UNIQUE cross-file candidate binds at name_only, unless the caller's file imports
-            // that local name from somewhere else: a package (`import { expect } from 'vitest'`)
-            // or another file under an alias (`import { x as safe }`). Strategy 3 has already
-            // failed to find it there, and the source says it is not the namesake.
+            // A UNIQUE cross-file candidate binds at name_only, unless the source rules it out:
+            //  - Python: the caller's file imports the name from a module outside the repository
+            //    (`from json import dumps`).
+            //  - TS/JS: the candidate's file lists its exports and the name is not one of them, so
+            //    no other file can reach it by name (a local `expect` against vitest's global or
+            //    imported `expect`). An exported candidate still binds: a bare specifier may be a
+            //    workspace package or a path alias, and an import may pass through a barrel the
+            //    map cannot follow.
             const fileImports = callImportMap.get(callerNode.filePath);
-            const importedFrom = fileImports?.get(raw.calleeName);
-            if (fileImports?.has(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`)) {
+            const cand = candidates[0];
+            const importsExternally = fileImports?.has(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`) ?? false;
+            const exported = cand.language === 'Python' || callerNode.language === 'Python' ? undefined : fileExportNames(cand.filePath);
+            const notExported = exported !== undefined && !exported.has(raw.calleeName);
+            if ((importsExternally && callerNode.language === 'Python') || (notExported && !fileImports?.has(raw.calleeName))) {
               calleeNode = getOrCreateExternalNode(raw.calleeName, allNodes);
               confidence = 'external';
-            } else if (importedFrom && !matchesImportedTarget(candidates[0].filePath, importedFrom)) {
+            } else if (notExported) {
               continue;
             } else {
-              calleeNode = candidates[0]; confidence = 'name_only';
+              calleeNode = cand; confidence = 'name_only';
             }
           } else {
             // >1 cross-file candidate and no same-file / import affinity (Strategy 3

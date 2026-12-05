@@ -45,6 +45,30 @@ describe('Python private and dunder functions are nodes (change: record-every-ca
     expect(into('_inner_default')).toEqual(['plug.py::plugin@9']);
   });
 
+  it('records a bare decorator as a call from the scope that defines the function (review round 3)', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'deco.py', language: 'Python', content: [
+      'def _unique(f):',               // 1
+      '    return f',                  // 2
+      '@_unique',                      // 3
+      'def top():',                    // 4
+      '    return 1',                  // 5
+      'class K:',                      // 6
+      '    @_unique',                  // 7
+      '    def m(self):',              // 8
+      '        @_unique',              // 9
+      '        def inner():',          // 10
+      '            return 2',          // 11
+      '        return inner',          // 12
+      '    @staticmethod',             // 13
+      '    def s():',                  // 14
+      '        return 3',              // 15
+      '',
+    ].join('\n') }]);
+    const into = b.edges.filter(e => e.calleeId === 'deco.py::_unique').map(e => `${e.callerId}@${e.line}`).sort();
+    expect(into).toEqual(['deco.py::<module>@3', 'deco.py::<module>@7', 'deco.py::K.m@9']);
+    expect(b.edges.some(e => e.calleeName === 'staticmethod')).toBe(false);
+  });
+
   it('records __call__ and __eq__ methods', async () => {
     const b = await new CallGraphBuilder().build([{ path: 'op.py', language: 'Python', content: [
       'class Op:',
@@ -130,13 +154,13 @@ describe('a name the file imports from elsewhere never binds to an in-repo names
     const b = await new CallGraphBuilder().build([
       { path: 'src/graphql.ts', language: 'TypeScript', content: 'function expect(t: string) { return t; }\nexport function parse() { return expect("x"); }\n' },
       { path: 'src/term.ts', language: 'TypeScript', content: 'export function sanitize(s: string) { return s; }\n' },
-      { path: 'src/telemetry.ts', language: 'TypeScript', content: 'export function safe(s: string) { return s; }\n' },
+      { path: 'src/telemetry.ts', language: 'TypeScript', content: 'function safe(s: string) { return s; }\nexport function report() { return safe("r"); }\n' },
       { path: 'src/a.test.ts', language: 'TypeScript', content: "import { expect, it } from 'vitest';\nit('x', () => { expect(1); });\n" },
       { path: 'src/cli.ts', language: 'TypeScript', content: "import { sanitize as safe } from './term.js';\nsafe('a');\nexport function run() { return safe('b'); }\n" },
     ]);
     const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
     expect(edges.filter(e => e.endsWith('src/graphql.ts::expect'))).toEqual(['src/graphql.ts::parse -> src/graphql.ts::expect']);
-    expect(edges.filter(e => e.endsWith('src/telemetry.ts::safe'))).toEqual([]);
+    expect(edges.filter(e => e.endsWith('src/telemetry.ts::safe'))).toEqual(['src/telemetry.ts::report -> src/telemetry.ts::safe']);
   });
 });
 
@@ -147,10 +171,12 @@ describe('a generator is a function, not module code (review round 2)', () => {
       'function* emit(x: string) { yield reindent(x); }',
       'const walk = function* (x: string) { yield reindent(x); };',
       'export async function* stream(x: string) { yield reindent(x); }',
+      'exports.assigned = function* (x: string) { yield reindent(x); };',
+      'class K { field = function* (x: string) { yield reindent(x); }; }',
       '',
     ].join('\n') }]);
     const callers = b.edges.filter(e => e.calleeId === 'src/gen.ts::reindent').map(e => e.callerId).sort();
-    expect(callers).toEqual(['src/gen.ts::emit', 'src/gen.ts::stream', 'src/gen.ts::walk']);
+    expect(callers).toEqual(['src/gen.ts::K.field', 'src/gen.ts::emit', 'src/gen.ts::exports.assigned', 'src/gen.ts::stream', 'src/gen.ts::walk']);
   });
 });
 
@@ -163,5 +189,48 @@ describe('module code of another file is a real caller (review round 2)', () => 
     const entries = b.entryPoints.map(n => n.id).sort();
     expect(entries).toContain('src/main.ts::main');
     expect(entries).not.toContain('src/lib.ts::helper');
+  });
+});
+
+describe('an exported namesake still binds by name (review round 3)', () => {
+  it('keeps the edge through an import-then-export barrel and through a bare workspace specifier', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/lib.ts', language: 'TypeScript', content: 'export function helper() { return 1; }\n' },
+      { path: 'src/barrel.ts', language: 'TypeScript', content: "import { helper } from './lib.js';\nexport { helper };\n" },
+      { path: 'src/use.ts', language: 'TypeScript', content: "import { helper } from './barrel.js';\nexport function run() { return helper(); }\n" },
+      { path: 'packages/utils/src/index.ts', language: 'TypeScript', content: 'export function shared() { return 2; }\n' },
+      { path: 'packages/web/src/use.ts', language: 'TypeScript', content: "import { shared } from '@org/utils';\nexport function page() { return shared(); }\n" },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges).toContain('src/use.ts::run -> src/lib.ts::helper');
+    expect(edges).toContain('packages/web/src/use.ts::page -> packages/utils/src/index.ts::shared');
+  });
+
+  it('keeps a Python call through a package that re-imports the function', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'pkg/impl.py', language: 'Python', content: 'def helper():\n    return 1\n' },
+      { path: 'pkg/__init__.py', language: 'Python', content: 'from .impl import helper\n' },
+      { path: 'app.py', language: 'Python', content: 'from pkg import helper\n\ndef run():\n    return helper()\n' },
+    ]);
+    expect(b.edges.map(e => `${e.callerId} -> ${e.calleeId}`)).toContain('app.py::run -> pkg/impl.py::helper');
+  });
+});
+
+describe('aliases and globals (review round 3)', () => {
+  it('binds an aliased call to the function it names, and a global call never to a private namesake', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/misc.ts', language: 'TypeScript', content: 'export function sanitizeForTerminal(s: string) { return s; }\n' },
+      { path: 'src/barrel.ts', language: 'TypeScript', content: "export { sanitizeForTerminal } from './misc.js';\n" },
+      { path: 'src/telemetry.ts', language: 'TypeScript', content: 'function safe(s: string) { return s; }\nexport function report() { return safe("r"); }\n' },
+      { path: 'src/a.ts', language: 'TypeScript', content: "import { sanitizeForTerminal as safe } from './misc.js';\nexport function run() { return safe('a'); }\n" },
+      { path: 'src/b.ts', language: 'TypeScript', content: "import { sanitizeForTerminal as safe } from './barrel.js';\nexport function go() { return safe('b'); }\n" },
+      { path: 'src/graphql.ts', language: 'TypeScript', content: 'export function parse() { function expect(t: string) { return t; } return expect("x"); }\n' },
+      { path: 'src/g.test.ts', language: 'TypeScript', content: "it('x', () => { expect(1); });\n" },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges).toContain('src/a.ts::run -> src/misc.ts::sanitizeForTerminal');
+    expect(edges).toContain('src/b.ts::go -> src/misc.ts::sanitizeForTerminal');
+    expect(edges.filter(e => e.endsWith('::safe'))).toEqual(['src/telemetry.ts::report -> src/telemetry.ts::safe']);
+    expect(edges.filter(e => e.startsWith('src/g.test.ts')).every(e => !e.includes('graphql'))).toBe(true);
   });
 });
