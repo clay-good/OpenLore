@@ -34,14 +34,14 @@ already dirty before the session look like the agent's own changes.
 - **Hand back only an exact, open break.** An export or signature finding is handed back with `fix` only when a known use is incompatible with the new declaration: its argument count is checked with the same rule as `edit-arity-mismatch` (`edit-verdict.ts`).
 - A use that cannot be checked is handed back with `decide` and names the line: spread arguments, a changed parameter type, or an unexplained use from `fix-unproven-absence-verdicts`. It never gets `fix`.
 - When every known use fits and nothing is unexplained, the finding stays on the user line, unless the symbol is published or is a declared contract. Then it is raised (ADR-0038 item 5). One action per finding, the first that applies: `fix`, then `raise`, then `decide`.
-- **What "changed" means**: at the session's first hook, record the content hash of each dirty file. At stop, the session's changes are files whose content differs from that record, plus commits since the session started. Shell edits, generated code and `git apply` count. A file that was dirty before and is unchanged does not.
+- **What "changed" means**: at the session's first hook, record the content hash of each dirty file — unless that first hook is the stop itself, which could only record the tree AFTER the session's work and so records nothing. At stop, the session's changes are files whose content differs from that record, plus commits since the session started. Shell edits, generated code and `git apply` count. A file that was dirty before and is unchanged does not, and its findings are withheld only for the checks whose finding its own content causes.
 - **Nothing changed, nothing runs.** With no change and no open item, the hook prints nothing and does not load the graph. It still records the run.
 - **Not applicable is not incomplete.** A check with no input (no spec source, no rules file, no contract) is not listed in `checksIncomplete`.
 - Notices with no action leave the user line and go to `openlore status`.
 
 ## What does not change
 
-- All 13 injected breaks are still found. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
+- Every break the replay injects is still found (the replay covers 6 breaks and 8 harmless edits; see task 3.3 for what it does not cover). No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
 - The rules for exact findings, the user line, the once-per-session rule and the `stop_hook_active` guard stay as they are.
 
 ## Measured profile (task 3.1)

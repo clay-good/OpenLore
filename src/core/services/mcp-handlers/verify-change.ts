@@ -185,7 +185,7 @@ interface StructuralDiffShape {
  * Empty when the check was not run: its silence is never a clean result (change:
  * make-stop-quiet-and-fast).
  */
-export function useText(v: UseCompatibility | undefined): string {
+function useText(v: UseCompatibility | undefined): string {
   if (!v) return '';
   const where = (u: { file: string; line?: number; detail: string }): string => `${u.file}${u.line ? `:${u.line}` : ''} ${u.detail}`;
   const n = (listed: number, total?: number): number => total ?? listed;

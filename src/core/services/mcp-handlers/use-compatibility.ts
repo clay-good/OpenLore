@@ -36,12 +36,13 @@ export const MAX_USE_FILES = 60;
  * before-stop moment has 20 seconds for every check: measured on this branch, 4 MB of TypeScript
  * took 6.8 s to build, 1.5 MB takes 2.4 s. Uses past the cap are reported unchecked, never fitting.
  */
-export const MAX_USE_BYTES = 1536 * 1024;
+const MAX_USE_BYTES = 1536 * 1024;
 /** Bytes read for one file: one generated or minified consumer must not take the whole budget. */
 const MAX_USE_FILE_BYTES = 256 * 1024;
-/** Uses listed per side of a verdict; the counts stay exact. */
-/** Uses listed in a verdict; the totals stay exact past it. Exported: a caller that adds uses of
- * its own must keep the same cap, or one changed export fills the stop line (round 2 review). */
+/**
+ * Uses listed in a verdict; the totals stay exact past it. Exported: a caller that adds uses of
+ * its own must keep the same cap, or one changed export fills the stop line (round 2 review).
+ */
 export const MAX_LISTED = 5;
 
 /** One use of a changed export, as the consumer census found it. */
@@ -162,44 +163,50 @@ function indexGraph(graph: SerializedCallGraph): GraphIndex {
   return { nodeOf, callsTo };
 }
 
-/** Lines one import or export statement may span before the scan gives up on it. */
-const MAX_CLAUSE_LINES = 8;
+/**
+ * The binding statements this rule recognizes. Each one must match a WHOLE statement, so what is
+ * left after removing them is code. Deliberately narrow: an occurrence this cannot account for
+ * leaves the name standing, which makes the file a use.
+ */
+const BINDING_CLAUSES: readonly RegExp[] = [
+  // `import { a, b } from 'm'`, `export { a } from 'm'`, `export type { a } from 'm'`, over any
+  // number of lines. No nested brace can appear in a clause, which bounds the match.
+  /\b(?:import|export)\s+(?:type\s+)?\{[^{}]*\}\s*from\s*['"][^'"\n]*['"]\s*;?/g,
+  // `export * from 'm'`, `export * as ns from 'm'`.
+  /\bexport\s+\*(?:\s+as\s+[\w$]+)?\s+from\s*['"][^'"\n]*['"]\s*;?/g,
+  // `import d from 'm'`, `import * as ns from 'm'`, `import d, { a } from 'm'`, `import 'm'`. The
+  // body may hold no `;`, `(`, `)`, `=` or brace beyond the clause, so it cannot run past the
+  // statement into code.
+  /\bimport[ \t]+(?:type[ \t]+)?[\w$*,{} \t]*?from[ \t]*['"][^'"\n]*['"][ \t]*;?/g,
+  /\bimport[ \t]*['"][^'"\n]*['"][ \t]*;?/g,
+  // Python and other languages with no specifier string: `from pkg.mod import a, b`, with or
+  // without parentheses, and `import pkg.mod as alias`. Whole line, by itself.
+  /^[ \t]*from\s+[\w.]+\s+import\s+\(?[\w\s,*]*\)?[ \t]*$/gm,
+  /^[ \t]*import\s+[\w.]+(?:\s+as\s+[\w$]+)?[ \t]*$/gm,
+];
 
 /**
- * Whether `text` binds `name` and never uses it: every occurrence of the name is inside an import
- * or export clause.
+ * Whether `text` binds `name` and never uses it: the name occurs only inside a binding statement.
  *
  * The call graph cannot answer this. A barrel (`export { greet } from './api.js'`) and a file that
  * calls the symbol through a local binding (`const f = greet; f('x')`) both leave NO edge of that
  * name, and a file whose parse failed leaves no edge at all — so "no edge" is not proof that the
- * file passes no argument, and treating it as proof silenced real breaks (round 3 review). The
- * file's own text is the proof, and it is only ever used to EXCLUDE a use: anything this cannot
- * settle stays unchecked, as it was before.
+ * file passes no argument, and treating it as proof silenced real breaks (round 3 review).
+ *
+ * The rule REMOVES the binding statements it recognizes and then asks whether the name still
+ * occurs. It therefore fails closed: a shape it does not recognize, a statement joined to an
+ * import by a semicolon, a minified line, `import.meta`, a dynamic `import(`, a comment or a
+ * string holding the name — each leaves the name standing and makes the file a use. Excusing the
+ * REST of a line that merely began with `import` is what let six real breaks through the first
+ * attempt at this (round 4 review). A wrong `true` is a break nobody mentions; a wrong `false`
+ * costs one hand-back the agent can dismiss.
  */
 export function bindsWithoutUsing(text: string, name: string): boolean {
   const occurs = new RegExp(`(?<![\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`);
   if (!occurs.test(text)) return true;
-  const lines = text.split(/\r?\n/);
-  // A statement that binds a name from elsewhere, in any language the extractors read: an
-  // `import` (JavaScript, TypeScript, Go, Rust, Java), `from x import y` (Python), and a
-  // re-export clause (`export { a } from …`, `export * from …`, `export type { a }`). A
-  // declaration such as `export function go(…) {` is NOT one of these: taking it for a clause
-  // opened a span over the function's body and excused every call inside it.
-  const starts = /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:type\s+)?[{*])/;
-  // Where such a statement ends: its module specifier, a semicolon, or the close of its clause.
-  const ends = /['"`]|;\s*$|[})]\s*;?\s*$/;
-  let open = 0;
-  for (const line of lines) {
-    const binding = open > 0 || starts.test(line);
-    if (binding && occurs.test(line)) {
-      // The name appears in a binding clause: not a use by itself.
-    } else if (occurs.test(line)) {
-      return false;
-    }
-    if (open > 0) open = ends.test(line) || open >= MAX_CLAUSE_LINES ? 0 : open + 1;
-    else if (starts.test(line) && !ends.test(line)) open = 1;
-  }
-  return true;
+  let rest = text;
+  for (const clause of BINDING_CLAUSES) rest = rest.replace(clause, ' ');
+  return !occurs.test(rest);
 }
 
 /** An empty verdict: nothing was checked and nothing is claimed. */
@@ -328,7 +335,7 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
   if (change.nameOnlyCallsTruncated) {
     unchecked.push({
       file: change.file,
-      detail: `${change.nameOnlyCallsTruncated} further call site(s) known only by the name ${change.name} were past the cap and were not weighed`,
+      detail: `at least ${change.nameOnlyCallsTruncated} further call site(s) known only by the name ${change.name} were not weighed`,
     });
   }
   return capped({ incompatible, unchecked, fits });

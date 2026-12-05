@@ -298,3 +298,46 @@ describe('a file that only binds the symbol (round 3 review)', () => {
     expect(bindsWithoutUsing("export const greeting = greeter();\n", 'greet')).toBe(true);
   });
 });
+
+describe('a binding statement is proved, not assumed (round 4 review)', () => {
+  // Each line here was PROVEN to silence a real break when the rule excused the rest of any line
+  // that merely began with `import`. The name must survive the removal of the binding statements.
+  const cases: Array<[string, string, boolean]> = [
+    // A real binding: the only thing the rule may drop.
+    ["export { greet } from './api.js';\n", 'a re-export clause', true],
+    ["export {\n  greet,\n  other,\n} from './api.js';\n", 'a multi-line re-export clause', true],
+    ["export * from './api.js';\nexport * as api from './api.js';\n", 'a star re-export', true],
+    ["import { greet } from './api.js';\n", 'a plain re-import', true],
+    ['from api import greet\n', 'a Python import', true],
+    ['from api import (\n    greet,\n    other,\n)\n', 'a parenthesised Python import', true],
+    // Every one of these is a use.
+    ['import os\nf = greet\nprint(os, f("a", "b", "c"))\n', 'a bare import before a local alias', false],
+    ['import Foundation\nlet f = greet\nlet out = f("a", "b", "c")\n', 'a Swift import before a local alias', false],
+    ["import { greet } from './api.js'; const f = greet; export const out = f('a');\n", 'a statement joined by a semicolon', false],
+    ['import{greet}from"./api.js";const f=greet;export const out=f("a");\n', 'a minified module on one line', false],
+    ["import { greet } from './api.js';\nimport.meta.env;\nconst f = greet;\nexport const out = f('a');\n", 'import.meta before a local alias', false],
+    ["import('./api.js').then(m => m.greet('a'));\n", 'a dynamic import at the start of a line', false],
+    ['import os\n# one\n# two\n# three\n# four\n# five\n# six\n# seven\nx = greet("a")\n', 'a call past the old span cap', false],
+    // Removing a clause may never reach across a statement into the code beside it.
+    ["import a from 'x';\ngreet;\nimport b from 'y';\n", 'a bare use between two imports', false],
+    ["import { a } from 'x';\ngreet;\nimport { b } from 'y';\n", 'a bare use between two brace clauses', false],
+  ];
+  for (const [text, what, binding] of cases) {
+    it(`${binding ? 'is a binding' : 'is a use'}: ${what}`, () => {
+      expect(bindsWithoutUsing(text, 'greet')).toBe(binding);
+    });
+  }
+
+  it('is a use end to end: a bare import before a local alias', async () => {
+    const root = await repo({
+      'src/api.py': 'def greet(name, loud):\n    return name if loud else name\n',
+      'src/caller.py': 'import os\nf = greet\nprint(os, f("a", "b", "c"))\n',
+    });
+    const v = (await checkKnownUses(root, [change({
+      name: 'greet', file: 'src/api.py',
+      before: 'def greet(name)', after: 'def greet(name, loud)',
+      uses: [{ file: 'src/caller.py', via: 'import' }],
+    })])).get('src/api.py::greet')!;
+    expect(v.incompatible.length + v.unchecked.length, 'the stop would say nothing').toBeGreaterThan(0);
+  });
+});

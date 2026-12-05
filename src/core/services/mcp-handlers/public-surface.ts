@@ -760,13 +760,12 @@ async function diffSurface(
   };
 }
 
-/** A breaking change with the hand-back rule's evidence attached. */
 /**
  * The uses this verdict could not cover, added to its `unchecked` list: the consumers past the
  * census cap, and the consumers in sibling repositories (named and resolved, but outside this
  * working tree, so the arity rule never saw them). Without this they would read as fitting.
  */
-function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange, underRoot: (f: string) => string = (f) => f): UseCompatibility {
+function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange, underRoot: (f: string) => string): UseCompatibility {
   const extra: UseCompatibility['unchecked'] = [];
   // Root paths, like every other path in this verdict: in a monorepo sub-root the surface names
   // the declaration by its repository path, and the two spellings sat in one sentence.
@@ -787,20 +786,12 @@ function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange, unde
   };
 }
 
-export type BreakingWithUses = WeightedBreakingChange & {
+/** A breaking change with the hand-back rule's evidence attached. */
+type BreakingWithUses = WeightedBreakingChange & {
   useCompatibility?: UseCompatibility;
   published?: PublishedVerdict;
 };
 
-/**
- * Attach, to each breaking change, whether its known uses still fit the new declaration and
- * whether the symbol is published (change: make-stop-quiet-and-fast, tasks 2.1 and 2.2).
- *
- * The surface names files by repository path and the consumer census by root path; both are
- * converted to root paths here, because the working tree is read from the analyzed root. The whole
- * step is best-effort: a failure leaves the fields absent, which the hand-back rule reads as "not
- * assessed", never as "nothing breaks".
- */
 /** Name-only call sites reported per changed export: enough to weigh, never a list to read. */
 const MAX_NAME_ONLY_CALLS = 25;
 
@@ -808,6 +799,17 @@ const MAX_NAME_ONLY_CALLS = 25;
 const NAME_ONLY_SCAN = 500;
 
 type NameOnlySite = { file: string; line?: number; argCount?: number; argCountLowerBound?: boolean };
+
+/** The name-only evidence of one changed export, as `ChangedExportUses` carries it. */
+function nameOnlyOf(found: { sites: NameOnlySite[]; truncated: number } | undefined): {
+  nameOnlyCalls?: NameOnlySite[]; nameOnlyCallsTruncated?: number;
+} {
+  if (!found) return {};
+  return {
+    ...(found.sites.length ? { nameOnlyCalls: found.sites } : {}),
+    ...(found.truncated ? { nameOnlyCallsTruncated: found.truncated } : {}),
+  };
+}
 
 /**
  * Call sites bound to a changed export's NAME only, keyed `file::name`, outside its own census.
@@ -848,6 +850,15 @@ export function nameOnlyCallSites(
   return out;
 }
 
+/**
+ * Attach, to each breaking change, whether its known uses still fit the new declaration and
+ * whether the symbol is published (change: make-stop-quiet-and-fast, tasks 2.1 and 2.2).
+ *
+ * The surface names files by repository path and the consumer census by root path; both are
+ * converted to root paths here, because the working tree is read from the analyzed root. The whole
+ * step is best-effort: a failure leaves the fields absent, which the hand-back rule reads as "not
+ * assessed", never as "nothing breaks".
+ */
 async function describeBreakingUses(
   absDir: string,
   breaking: readonly WeightedBreakingChange[],
@@ -875,8 +886,7 @@ async function describeBreakingUses(
       // member is in NEITHER list, and without these a census that lists one of two callers reads
       // as complete (round 2 review). The binding is unproven, so the rule may only leave such a
       // call unchecked.
-      ...(nameOnly.get(`${underRoot(c.file)}::${c.name}`)?.sites.length ? { nameOnlyCalls: nameOnly.get(`${underRoot(c.file)}::${c.name}`)!.sites } : {}),
-      ...(nameOnly.get(`${underRoot(c.file)}::${c.name}`)?.truncated ? { nameOnlyCallsTruncated: nameOnly.get(`${underRoot(c.file)}::${c.name}`)!.truncated } : {}),
+      ...nameOnlyOf(nameOnly.get(`${underRoot(c.file)}::${c.name}`)),
     }));
     const [uses, cache] = [await checkKnownUses(absDir, changes), new Map<string, PublishedVerdict>()];
     const out: BreakingWithUses[] = [];

@@ -682,7 +682,7 @@ const PUSHED_KIND: Record<string, PushedKind> = {
  * Without the use check (it did not run) the item keeps the action its check gave it: silence must
  * never be read as "every use fits".
  */
-export function exportAction(i: {
+function exportAction(i: {
   consumers?: string[];
   useCompatibility?: { incompatible: unknown[]; unchecked: unknown[]; fits: number };
   published?: { published: boolean };
@@ -1015,13 +1015,16 @@ async function afterRead(root: string, sessionId: string | undefined, files: rea
     const firstHook = session.startedAt === undefined && !session.startHead;
     session.startedAt ??= new Date().toISOString();
     // The first read is usually the session's first hook: its dirty files are recorded here, so a
-    // later stop can tell the agent's own edits from a tree that was already dirty.
-    await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, timeoutMs), firstHook);
+    // later stop can tell the agent's own edits from a tree that was already dirty. It shares this
+    // moment's limit with the briefing rather than adding to it: the two were separate budgets, so
+    // the worst case was the sum of both, past the moment's own timeout (round 4 review).
+    const until = Date.now() + timeoutMs;
+    await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, until - Date.now()), firstHook);
     const items = await withinMs<HookItem[] | undefined | 'timeout'>(withLoggerOptions({ quiet: true }, () => briefingItems(root, file, 'after-read', session)).catch((e: unknown) => {
       report.outcome = 'error';
       report.reason = errorReason(e);
       return undefined;
-    }), timeoutMs, 'timeout' as const);
+    }), Math.max(0, until - Date.now()), 'timeout' as const);
     // Briefed once, shown or not: a briefing that did not finish is not tried on every later read.
     // One that could not read the index (none yet, not ready, an error) is tried at the next read.
     if (items !== undefined) markBriefed(session, file);
@@ -1320,7 +1323,9 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         session.lastStop = 'free';
         session.lastStopSet = true;
         await writeSession(root, payload.sessionId, session);
-        await recordStopNotices(root, []);
+        // The notices of the last stop that DID assess something are left standing: this stop
+        // assessed nothing, so it has nothing to say about what was not assessed, and the record
+        // carries its own date for `openlore status` to show (round 4 review).
         return silent;
       }
     } else if (moment === 'before-edit') {
