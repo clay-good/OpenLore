@@ -156,6 +156,9 @@ export interface FunctionCallArity {
   overloaded?: true;
 }
 
+/** The name of a file's module caller (see {@link FunctionNode.isModule}); no declaration has it. */
+export const MODULE_CALLER_NAME = '<module>';
+
 export interface FunctionNode {
   /** Unique ID: "filepath::ClassName.methodName" or "filepath::functionName" */
   id: string;
@@ -187,6 +190,13 @@ export interface FunctionNode {
   externalKind?: ExternalKind;
   /** True for nodes whose source file is a test file (*.test.ts, *_test.py, etc.) */
   isTest?: boolean;
+  /**
+   * The module caller of its file (change: record-every-call-site): the caller of calls made at
+   * module level, outside any named function. One per file, named {@link MODULE_CALLER_NAME}, with
+   * no span (`startIndex` = `endIndex` = 0). It is a direct caller of what it calls, but it is not a
+   * code unit: no hub, dead-code, search or public-surface list may name it.
+   */
+  isModule?: boolean;
   /** 1-based line number of the function start (computed from startIndex at build time) */
   startLine?: number;
   /** 1-based line number of the function end (computed from endIndex at build time) */

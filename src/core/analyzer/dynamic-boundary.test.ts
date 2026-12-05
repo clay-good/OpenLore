@@ -974,18 +974,17 @@ class Config:
     expect(kindsOf(lower)).toEqual(['computed-member']);
   });
 
-  it('a construct no indexed symbol contains is unattributed, never claimed module-level', async () => {
-    // Python's extractor emits no node for a dunder other than `__init__`, so a construct inside
-    // `__eq__` finds no enclosing symbol. Claiming module scope there is a false statement — 23 such
-    // sites were found across two real repositories.
+  it('a construct inside a dunder method is attributed to it, never claimed module-level', async () => {
+    // Python dunders other than `__init__` once had no node, so a construct inside `__eq__` found no
+    // enclosing symbol (23 such sites across two real repositories). They are nodes now (change:
+    // record-every-call-site), so the site names its method.
     const sites = await sitesOf('a.py', 'Python', `
 class Response:
     def __eq__(self, other):
         return getattr(other, "value", None)()
 `);
     expect(sites).toHaveLength(1);
-    expect(sites[0].symbolId).toBeUndefined();
-    expect(sites[0].unattributed).toBe(true);
+    expect(sites[0].symbolId).toBe('a.py::Response.__eq__');
     expect(JSON.stringify(sites[0])).not.toContain('moduleLevel');
   });
 });

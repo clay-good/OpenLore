@@ -150,7 +150,7 @@ def compute():
     expect(entries[0].docstring).toBe('Compute the result.');
   });
 
-  it('skips private methods when there are already more than 2 entries', () => {
+  it('keeps private functions wherever they appear (change: record-every-call-site)', () => {
     const { entries } = extractSignatures('model.py', `
 def pub_a():
     pass
@@ -164,7 +164,7 @@ def pub_c():
 def _private():
     pass
 `);
-    expect(entries.map(e => e.name)).not.toContain('_private');
+    expect(entries.map(e => e.name)).toContain('_private');
   });
 
   it('keeps __init__ regardless of position', () => {

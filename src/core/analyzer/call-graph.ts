@@ -149,7 +149,7 @@ import type {
   DynamicDispatchFacts,
   DynamicMessageSendFact,
 } from './call-graph-types.js';
-import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP } from './call-graph-types.js';
+import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME } from './call-graph-types.js';
 
 // Docstring/declaration extraction helpers — extracted to ./call-graph-extract.ts
 // (internal, not re-exported; see the banner at the original section site below).
@@ -192,7 +192,7 @@ export type {
   AmbiguousStrategy,
   FileExtractResult,
 } from './call-graph-types.js';
-export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP } from './call-graph-types.js';
+export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME } from './call-graph-types.js';
 // Re-export the extracted complexity estimator so it stays importable from call-graph.ts.
 export { computeCyclomaticComplexity } from './call-graph-complexity.js';
 
@@ -1056,6 +1056,30 @@ function markCollapsedOverloads(nodes: FunctionNode[]): void {
   }
 }
 
+/**
+ * A file's module caller (change: record-every-call-site): the caller of a call no named function
+ * encloses. It has no span, so it is added to the file's nodes only after every enclosing lookup, and
+ * no existing node id changes.
+ */
+function makeModuleCaller(filePath: string, language: string): FunctionNode {
+  return {
+    id: `${filePath}::${MODULE_CALLER_NAME}`, name: MODULE_CALLER_NAME, filePath, isAsync: false, language,
+    startIndex: 0, endIndex: 0, fanIn: 0, fanOut: 0, isModule: true,
+  };
+}
+
+/** The enclosing named function at `pos`, or the file's module caller, created on first use. */
+function callerLookup(nodes: FunctionNode[], filePath: string, language: string): {
+  at(pos: number): FunctionNode;
+  withModule(): FunctionNode[];
+} {
+  let moduleCaller: FunctionNode | undefined;
+  return {
+    at: (pos) => findEnclosingFunction(nodes, pos) ?? (moduleCaller ??= makeModuleCaller(filePath, language)),
+    withModule: () => (moduleCaller ? [...nodes, moduleCaller] : nodes),
+  };
+}
+
 function findEnclosingFunction(
   nodes: FunctionNode[],
   callPos: number,
@@ -1420,6 +1444,7 @@ async function extractTSGraph(
   ensureUniqueNodeIds(nodes);
   markCollapsedOverloads(nodes);
   const rawEdges: RawEdge[] = [];
+  const callers = callerLookup(nodes, filePath, language);
   const callMatches = callQuery.matches(tree.rootNode);
 
   for (const match of callMatches) {
@@ -1442,8 +1467,7 @@ async function extractTSGraph(
     if (!isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
 
     // Detect call type from AST parent context
     let callType: CallType = objectCapture || selfCapture ? 'method' : 'direct';
@@ -1470,8 +1494,7 @@ async function extractTSGraph(
       const nameCapture = match.captures.find(c => c.name === 'new.name');
       const nodeCapture = match.captures.find(c => c.name === 'new.node');
       if (!nameCapture || !nodeCapture) continue;
-      const caller = findEnclosingFunction(nodes, nodeCapture.node.startIndex);
-      if (!caller) continue;
+      const caller = callers.at(nodeCapture.node.startIndex);
       rawEdges.push({
         callerId: caller.id,
         calleeName: nameCapture.node.text,
@@ -1500,7 +1523,7 @@ async function extractTSGraph(
   const httpCalls = await extractHttpCalls(filePath, content);
   const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -1600,8 +1623,9 @@ async function extractPyGraph(
       cursor = cursor.parent;
     }
 
-    // Skip private methods (underscore prefix) unless they're __init__ or there are very few nodes
-    if (name.startsWith('_') && name !== '__init__') continue;
+    // A leading underscore is a naming convention, not proof that nothing calls the function:
+    // private and dunder functions are nodes, and their calls are edges (change:
+    // record-every-call-site).
 
     const isAsync = fnNode.text.startsWith('async ') ||
       (fnNode.type === 'function_definition' && fnNode.children[0]?.text === 'async');
@@ -1636,6 +1660,7 @@ async function extractPyGraph(
   markCollapsedOverloads(nodes);
   const rawEdges: RawEdge[] = [];
 
+  const callers = callerLookup(nodes, filePath, 'Python');
   const directCallQuery = nativeQuerySoft('Python', lang, PY_DIRECT_CALL_QUERY);
   const methodCallQuery = nativeQuerySoft('Python', lang, PY_METHOD_CALL_QUERY);
   if (!directCallQuery || !methodCallQuery) return emptyForUnavailable('Python');
@@ -1650,8 +1675,7 @@ async function extractPyGraph(
     if (isIgnoredCallee(calleeName, 'Python')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
 
     // In Python tree-sitter, `await expr` wraps the call: parent type is 'await'
     const callType: CallType = nodeCapture.node.parent?.type === 'await' ? 'awaited' : 'direct';
@@ -1677,8 +1701,7 @@ async function extractPyGraph(
     if (!isSelfReceiver(objectCapture.node.text) && isIgnoredCallee(calleeName, 'Python')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
 
     const methodCallType: CallType = nodeCapture.node.parent?.type === 'await' ? 'awaited' : 'method';
     rawEdges.push({
@@ -1708,6 +1731,7 @@ async function extractPyGraph(
     const calleeName = nameCapture.node.text;
     if (isIgnoredCallee(calleeName, 'Python')) continue;
 
+    // `self` at module level names no instance: a module caller would bind nothing real.
     const caller = findEnclosingFunction(nodes, nodeCapture.node.startIndex);
     if (!caller) continue;
 
@@ -1739,7 +1763,7 @@ async function extractPyGraph(
   const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes, content);
   const ffi = collectFfiFacts('Python', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================

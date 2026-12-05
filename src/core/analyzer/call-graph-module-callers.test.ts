@@ -1,0 +1,84 @@
+/**
+ * change: record-every-call-site — calls made outside named functions, and Python private functions.
+ */
+import { describe, it, expect } from 'vitest';
+import { CallGraphBuilder } from './call-graph.js';
+
+describe('Python private and dunder functions are nodes (change: record-every-call-site)', () => {
+  it('records a private function in the middle of a chain, and both calls', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'lib.py', language: 'Python', content: [
+      'def public_target(x):',
+      '    return x',
+      '',
+      'def _private_caller(x):',
+      '    return public_target(x)',
+      '',
+      'def entry(x):',
+      '    return _private_caller(x)',
+      '',
+      '',
+    ].join('\n') }]);
+    const ids = [...b.nodes.values()].filter(n => !n.isExternal).map(n => n.id).sort();
+    expect(ids).toEqual(['lib.py::_private_caller', 'lib.py::entry', 'lib.py::public_target']);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`).sort();
+    expect(edges).toEqual(['lib.py::_private_caller -> lib.py::public_target', 'lib.py::entry -> lib.py::_private_caller']);
+  });
+
+  it('records __call__ and __eq__ methods', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'op.py', language: 'Python', content: [
+      'class Op:',
+      '    def __call__(self, x):',
+      '        return x',
+      '    def __eq__(self, other):',
+      '        return self is other',
+      '',
+    ].join('\n') }]);
+    const ids = [...b.nodes.values()].filter(n => !n.isExternal).map(n => n.id).sort();
+    expect(ids).toEqual(['op.py::Op.__call__', 'op.py::Op.__eq__']);
+  });
+});
+
+describe('calls outside named functions get the module caller (change: record-every-call-site)', () => {
+  const graph = (files: Array<{ path: string; content: string; language?: string }>) =>
+    new CallGraphBuilder().build(files.map(f => ({ language: 'TypeScript', ...f })));
+
+  it('records every call in a module-level array, each at its line', async () => {
+    const rules = `const presence = (s: unknown) => s;\nexport const RULES = [\n${Array.from({ length: 40 }, (_, i) => `  presence({ id: ${i} }),`).join('\n')}\n];\n`;
+    const b = await graph([{ path: 'src/rules.ts', content: rules }]);
+    const into = b.edges.filter(e => e.calleeId === 'src/rules.ts::presence');
+    expect(into).toHaveLength(40);
+    expect(new Set(into.map(e => e.callerId))).toEqual(new Set(['src/rules.ts::<module>']));
+    expect(into.map(e => e.line)).toEqual(Array.from({ length: 40 }, (_, i) => i + 3));
+    const mod = b.nodes.get('src/rules.ts::<module>')!;
+    expect(mod).toMatchObject({ isModule: true, name: '<module>', filePath: 'src/rules.ts', startIndex: 0, endIndex: 0 });
+  });
+
+  it('records a top-level call, a constructor, and a call in an anonymous .action() callback', async () => {
+    const b = await graph([
+      { path: 'src/update.ts', content: 'export function runUpdate() {}\nexport class Store {}\n' },
+      { path: 'src/cli.ts', content: "import { runUpdate, Store } from './update';\nrunUpdate();\nconst s = new Store();\nprogram.command('up').action(async () => {\n  await runUpdate();\n});\n" },
+    ]);
+    const from = b.edges.filter(e => e.callerId === 'src/cli.ts::<module>').map(e => `${e.calleeId}@${e.line}`).sort();
+    expect(from).toContain('src/update.ts::runUpdate@2');
+    expect(from).toContain('src/update.ts::runUpdate@5');
+  });
+
+  it('records a module-level Python call', async () => {
+    const b = await graph([{ path: 'app.py', language: 'Python', content: 'def setup():\n    pass\n\nsetup()\n' }]);
+    expect(b.edges.filter(e => e.calleeId === 'app.py::setup').map(e => `${e.callerId}@${e.line}`)).toEqual(['app.py::<module>@4']);
+  });
+
+  it('adds no module caller to a file whose calls are all inside functions, and changes no other id', async () => {
+    const src = 'export function a() { b(); }\nfunction b() {}\n';
+    const b = await graph([{ path: 'src/x.ts', content: src }]);
+    expect([...b.nodes.keys()].filter(id => !id.startsWith('external::')).sort()).toEqual(['src/x.ts::a', 'src/x.ts::b']);
+  });
+
+  it('marks the module caller of a test file as a test', async () => {
+    const b = await graph([
+      { path: 'src/m.ts', content: 'export function m() {}\n' },
+      { path: 'src/m.test.ts', content: "import { m } from './m';\nm();\n" },
+    ]);
+    expect(b.nodes.get('src/m.test.ts::<module>')?.isTest).toBe(true);
+  });
+});
