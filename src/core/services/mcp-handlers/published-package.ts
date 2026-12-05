@@ -68,13 +68,24 @@ export function manifestPublishes(kind: Manifest, text: string): boolean | undef
  */
 export async function isPublished(root: string, file: string, cache?: Map<string, PublishedVerdict>): Promise<PublishedVerdict> {
   const dirs: string[] = [];
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
+  for (let dir = dirname(file); ; ) {
     dirs.push(dir === '.' ? '' : dir);
     if (dir === '.' || dir === '' || dir === '/') break;
+    const up = dirname(dir);
+    // `dirname` has fixpoints (`C:\\`, `\\`, a UNC share root on Windows, and `/` everywhere):
+    // without this the loop would never end and would grow `dirs` until the process died.
+    if (up === dir) break;
+    dir = up;
   }
+  const walked: string[] = [];
   for (const dir of dirs) {
     const hit = cache?.get(dir);
-    if (hit) return hit;
+    if (hit) {
+      // Every directory below this one has no manifest either: the walk reached here.
+      for (const d of walked) cache?.set(d, hit);
+      return hit;
+    }
+    walked.push(dir);
     for (const kind of MANIFESTS) {
       const path = dir ? join(dir, kind) : kind;
       const text = await readFileConfined(root, path, MAX_MANIFEST_BYTES).catch(() => undefined);
@@ -86,11 +97,13 @@ export async function isPublished(root: string, file: string, cache?: Map<string
         manifest: path,
         reason: decided ? `${path} declares a published package` : `${path} marks the package private`,
       };
-      cache?.set(dir, verdict);
+      // Every directory the walk passed has no manifest of its own, so each takes this verdict:
+      // the next file in the same package is then one lookup, not another walk of failed reads.
+      for (const d of walked) cache?.set(d, verdict);
       return verdict;
     }
   }
   const undecided: PublishedVerdict = { published: true, reason: 'no manifest above this file could be read, so it counts as published' };
-  cache?.set(dirname(file), undecided);
+  for (const d of walked) cache?.set(d, undecided);
   return undecided;
 }

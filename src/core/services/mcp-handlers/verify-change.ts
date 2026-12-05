@@ -569,7 +569,7 @@ export function projectVerifyReceipt(
   // The checks whose answer is missing or partial (failed, timed out, capped, or a file skipped):
   // the absence of an item from them proves nothing.
   const incomplete = (x: unknown) => !x || (typeof x === 'object' && ('error' in (x as object) || (x as { partial?: boolean }).partial === true));
-  const incompleteRaw = [
+  const incompleteRaw: string[] = [
     ...(sd.error ? ['structural_diff'] : []),
     // Files outside check weakening's languages are listed per file (notAssessedFiles), not as a gap
     // in the whole check.

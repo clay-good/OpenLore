@@ -4247,6 +4247,12 @@ most 5 seconds for a one-file edit, before the CI multiplier.
 - **GIVEN** a session that changed a file only with `sed -i`
 - **WHEN** the agent stops
 - **THEN** the change is checked as the session's own
+#### Scenario: The stop is the session's first hook
+
+- **GIVEN** a session whose first hook is the stop itself, so no record of the tree was taken before its changes
+- **WHEN** the agent stops
+- **THEN** what the session changed is not known, the stop reports everything it computes, and the record is taken for the stops after it
+
 
 ### Requirement: StopUserLineHasOnlyFacts
 

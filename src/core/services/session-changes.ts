@@ -32,6 +32,16 @@ export const MAX_DIRTY_FILES = 2000;
 /** Bytes read per file when hashing; a larger file is hashed by its size and mtime instead. */
 const MAX_HASH_BYTES = 4 * 1024 * 1024;
 
+/**
+ * Bytes read across one whole snapshot. Past it the remaining paths are recorded as unknown, which
+ * counts them as changed: a tree of a few hundred large dirty files must not cost the stop seconds
+ * (round 1 review).
+ */
+const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
+
+/** Time one git call in here may take: a cold or network-mounted tree must not stall a hook. */
+const GIT_MS = 5_000;
+
 /** The hash of a file that is there but could not be read: a path whose content is unknown. */
 const UNREADABLE = 'unreadable';
 /** The hash of a path git lists as dirty that is not in the working tree (a deletion). */
@@ -48,6 +58,13 @@ export interface SessionChanges {
    * attributed to one of them. Its edits count as this session's changes.
    */
   otherSessions?: number;
+  /**
+   * Files that were already dirty when the session started and whose content has not moved since.
+   * These are the ONLY files whose findings are not this session's business: a file the session
+   * never touched but that was clean at the start can still hold a finding its change caused
+   * (a deleted module's importer, a call site of a changed schema), so it is never in this set.
+   */
+  preexisting: string[];
 }
 
 /**
@@ -56,7 +73,10 @@ export interface SessionChanges {
  * stop would ever be quiet.
  */
 function isOwnBookkeeping(path: string): boolean {
-  return path === OPENLORE_DIR || path.startsWith(`${OPENLORE_DIR}/`);
+  // git reports paths from the REPOSITORY root, which may sit above the project root, so the
+  // directory can appear with a prefix (`packages/app/.openlore/…`). Any segment matches.
+  return path === OPENLORE_DIR || path.startsWith(`${OPENLORE_DIR}/`)
+    || path.includes(`/${OPENLORE_DIR}/`) || path.endsWith(`/${OPENLORE_DIR}`);
 }
 
 /** A git-reported path; `-z` porcelain gives a rename as `XY new\0old`. */
@@ -79,16 +99,26 @@ function porcelainPaths(stdout: string): string[] {
 }
 
 /** A stable hash of one file's content; its size and mtime when it is too large to read. */
-async function hashFile(root: string, path: string): Promise<string> {
+async function hashFile(root: string, path: string, budget?: { left: number }): Promise<string> {
+  let size: number;
+  let mtime: number;
   try {
     const st = lstatSync(join(root, path));
     if (!st.isFile()) return ABSENT;
-    if (st.size > MAX_HASH_BYTES) return `size:${st.size}:${Math.floor(st.mtimeMs)}`;
+    size = st.size;
+    mtime = Math.floor(st.mtimeMs);
+    if (st.size > MAX_HASH_BYTES) return `size:${size}:${mtime}`;
   } catch {
     return ABSENT;
   }
+  // Past the snapshot's read budget nothing more is read. UNREADABLE is the honest answer: it
+  // never compares equal to anything, so those paths count as changed.
+  if (budget && budget.left <= 0) return UNREADABLE;
+  if (budget) budget.left -= size;
   const text = await readFileConfined(root, path, MAX_HASH_BYTES).catch(() => undefined);
-  return text === undefined ? UNREADABLE : createHash('sha256').update(text).digest('hex');
+  // The size is part of the hash: the read decodes as text, so two different byte strings of the
+  // same length could otherwise decode to the same string and read as unchanged.
+  return text === undefined ? UNREADABLE : createHash('sha256').update(`${size}\0`).update(text).digest('hex');
 }
 
 /**
@@ -100,21 +130,22 @@ async function hashFile(root: string, path: string): Promise<string> {
 export async function dirtySnapshot(root: string): Promise<DirtyRecord | undefined> {
   let paths: string[];
   try {
-    const { stdout } = await execFileGit('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await execFileGit('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, maxBuffer: 64 * 1024 * 1024, timeout: GIT_MS });
     paths = [...new Set(porcelainPaths(String(stdout)))].filter(p => !isOwnBookkeeping(p));
   } catch {
     return undefined;
   }
   if (paths.length > MAX_DIRTY_FILES) return undefined;
   const out: DirtyRecord = {};
-  for (const path of paths.sort()) out[path] = await hashFile(root, path);
+  const budget = { left: MAX_SNAPSHOT_BYTES };
+  for (const path of paths.sort()) out[path] = await hashFile(root, path, budget);
   return out;
 }
 
 /** Repository-relative paths the commits in `range` touched; `undefined` when git cannot say. */
 async function committedFiles(root: string, range: string): Promise<string[] | undefined> {
   try {
-    const { stdout } = await execFileGit('git', gitPathArgs('diff', '-z', '--name-only', '--no-ext-diff', range), { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await execFileGit('git', gitPathArgs('diff', '-z', '--name-only', '--no-ext-diff', range), { cwd: root, maxBuffer: 64 * 1024 * 1024, timeout: GIT_MS });
     return String(stdout).split('\0').filter(Boolean);
   } catch {
     return undefined;
@@ -124,7 +155,7 @@ async function committedFiles(root: string, range: string): Promise<string[] | u
 /** How many commits `range` holds; `undefined` when git cannot say. */
 async function commitCount(root: string, range: string): Promise<number | undefined> {
   try {
-    const { stdout } = await execFileGit('git', ['rev-list', '--count', range], { cwd: root });
+    const { stdout } = await execFileGit('git', ['rev-list', '--count', range], { cwd: root, timeout: GIT_MS });
     const n = Number(String(stdout).trim());
     return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
   } catch {
@@ -166,7 +197,12 @@ export async function sessionChanges(
   const now = await dirtySnapshot(root);
   if (!now) return undefined;
   const files = new Set<string>();
-  for (const [path, hash] of Object.entries(now)) if (atStart[path] !== hash) files.add(path);
+  // An unknown on either side (unreadable, or a path that is not a file in the working tree) is
+  // NOT a hash: two unknowns are no proof the content is the same, so the path counts as changed.
+  const unknown = (h: string | undefined) => h === UNREADABLE || h === ABSENT;
+  for (const [path, hash] of Object.entries(now)) {
+    if (unknown(hash) || unknown(atStart[path]) || atStart[path] !== hash) files.add(path);
+  }
   // A path dirty at the start that git no longer reports: it was committed or reverted. Either way
   // its content is no longer what the record holds, so it is this session's change.
   for (const path of Object.keys(atStart)) if (!(path in now) && !isOwnBookkeeping(path)) files.add(path);
@@ -179,16 +215,22 @@ export async function sessionChanges(
       // A HEAD that moved in a way git cannot count (a reset to an unrelated commit) is still a
       // move: the files are read below, and the count is left at the one commit we can prove.
       commits = n ?? 1;
-      for (const f of (await committedFiles(root, `${startHead}..${head}`)) ?? []) if (!isOwnBookkeeping(f)) files.add(f);
+      const committed = await committedFiles(root, `${startHead}..${head}`);
+      // git could not list what those commits touched (an unborn start commit, a reset to an
+      // unrelated history, a transient failure). Those files are then NOT KNOWN, and an empty list
+      // would read as "no file changed": the whole answer is withheld instead.
+      if (committed === undefined) return undefined;
+      for (const f of committed) if (!isOwnBookkeeping(f)) files.add(f);
     }
   }
+  const preexisting = Object.keys(atStart).filter(p => !files.has(p) && p in now).sort();
   const others = otherSessionsSince(root, opts.sessionId, opts.startedAt ?? 0);
-  return { files: [...files].sort(), commits, ...(others ? { otherSessions: others } : {}) };
+  return { files: [...files].sort(), commits, preexisting, ...(others ? { otherSessions: others } : {}) };
 }
 
 async function currentCommit(root: string): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileGit('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root });
+    const { stdout } = await execFileGit('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root, timeout: GIT_MS });
     const sha = String(stdout).trim();
     return /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
   } catch {

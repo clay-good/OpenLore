@@ -761,6 +761,24 @@ async function diffSurface(
 }
 
 /** A breaking change with the hand-back rule's evidence attached. */
+/**
+ * The uses this verdict could not cover, added to its `unchecked` list: the consumers past the
+ * census cap, and the consumers in sibling repositories (named and resolved, but outside this
+ * working tree, so the arity rule never saw them). Without this they would read as fitting.
+ */
+function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange): UseCompatibility {
+  const extra: UseCompatibility['unchecked'] = [];
+  if (c.consumersTruncated) extra.push({ file: c.file, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` });
+  for (const x of c.crossRepoConsumers ?? []) extra.push({ file: x.file, detail: `used in the sibling repository ${x.repo} (${x.name}), which is outside this working tree and was not checked` });
+  if (c.crossRepoConsumersTruncated) extra.push({ file: c.file, detail: `${c.crossRepoConsumersTruncated} further consumer(s) in sibling repositories were past the cap and were not checked` });
+  if (!extra.length) return verdict;
+  return {
+    ...verdict,
+    unchecked: [...verdict.unchecked, ...extra],
+    uncheckedTotal: (verdict.uncheckedTotal ?? verdict.unchecked.length) + extra.length,
+  };
+}
+
 export type BreakingWithUses = WeightedBreakingChange & {
   useCompatibility?: UseCompatibility;
   published?: PublishedVerdict;
@@ -803,13 +821,10 @@ async function describeBreakingUses(
       const published = await isPublished(absDir, underRoot(c.file), cache).catch(() => undefined);
       out.push({
         ...c,
-        // A capped consumer census means a use OpenLore never listed: the verdict is then a lower
-        // bound, so it is recorded with that use named unchecked.
-        ...(verdict
-          ? { useCompatibility: c.consumersTruncated
-            ? { ...verdict, unchecked: [...verdict.unchecked, { file: c.file, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` }] }
-            : verdict }
-          : {}),
+        // Every use the verdict could NOT cover is named unchecked, so it is never read as fitting:
+        // a capped consumer census (a use OpenLore never listed), and a consumer in a sibling
+        // repository, which is outside this working tree and so was never re-read here.
+        ...(verdict ? { useCompatibility: withUnlisted(verdict, c) } : {}),
         ...(published ? { published } : {}),
       });
     }

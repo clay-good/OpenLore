@@ -117,17 +117,32 @@ export function typeChanged(before: string | undefined, after: string | undefine
   return false;
 }
 
-/** The edges of `graph` that call `nodeId`, grouped by the calling file. */
-function callsByFile(graph: SerializedCallGraph, nodeId: string): Map<string, CallEdge[]> {
-  const byFile = new Map<string, CallEdge[]>();
-  const fileOf = new Map(graph.nodes.map(n => [n.id, n.filePath]));
+/**
+ * One index over the whole graph: the declaring node of each `file::name`, and every call edge by
+ * callee and by calling file. Built ONCE per {@link checkKnownUses}: rescanning all nodes and all
+ * edges for each changed export is quadratic, and this runs inside the stop's budget.
+ */
+interface GraphIndex {
+  nodeOf: Map<string, FunctionNode>;
+  callsTo: Map<string, Map<string, CallEdge[]>>;
+}
+
+function indexGraph(graph: SerializedCallGraph): GraphIndex {
+  const nodeOf = new Map<string, FunctionNode>();
+  const fileOf = new Map<string, string>();
+  for (const n of graph.nodes) {
+    fileOf.set(n.id, n.filePath);
+    const key = `${n.filePath}::${n.name}`;
+    if (!n.isExternal && !nodeOf.has(key)) nodeOf.set(key, n);
+  }
+  const callsTo = new Map<string, Map<string, CallEdge[]>>();
   for (const e of graph.edges) {
-    if (e.calleeId !== nodeId) continue;
     const file = fileOf.get(e.callerId);
     if (file === undefined) continue;
+    const byFile = callsTo.get(e.calleeId) ?? callsTo.set(e.calleeId, new Map()).get(e.calleeId)!;
     (byFile.get(file) ?? byFile.set(file, []).get(file)!).push(e);
   }
-  return byFile;
+  return { nodeOf, callsTo };
 }
 
 /** An empty verdict: nothing was checked and nothing is claimed. */
@@ -152,7 +167,7 @@ function capped(v: { incompatible: NamedUse[]; unchecked: NamedUse[]; fits: numb
  * Exported for tests: `graph` is the build over the defining and consumer files, `readFiles` the
  * files that build actually covers (a use in a file left out is unchecked, never compatible).
  */
-export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph | undefined, readFiles: ReadonlySet<string>): UseCompatibility {
+export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph | undefined, readFiles: ReadonlySet<string>, index?: GraphIndex): UseCompatibility {
   const incompatible: NamedUse[] = [];
   const unchecked: NamedUse[] = [];
   let fits = 0;
@@ -170,12 +185,21 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
     return capped({ incompatible, unchecked, fits });
   }
 
+  // Only a surviving declaration whose signature changed may be judged on an argument count. Any
+  // other kind (today `added`, and whatever is added to the union later) is left unchecked: an
+  // arity says nothing about it, and `fits` must never be reached by a kind nobody weighed.
+  if (change.changeKind !== 'signature') {
+    for (const u of change.uses) unchecked.push({ file: u.file, detail: `a ${change.changeKind} export is not checked against an argument count` });
+    return capped({ incompatible, unchecked, fits });
+  }
+
   if (!graph) {
     for (const u of change.uses) unchecked.push({ file: u.file, detail: 'the working tree could not be re-read to check this use' });
     return capped({ incompatible, unchecked, fits });
   }
 
-  const node = graph.nodes.find(n => n.filePath === change.file && n.name === change.name && !n.isExternal);
+  const idx = index ?? indexGraph(graph);
+  const node = idx.nodeOf.get(`${change.file}::${change.name}`);
   const arity = exactArity(node);
   const language = detectLanguage(change.file);
   // One reason for the whole export: the new declaration states no exact arity, or a type changed.
@@ -191,7 +215,7 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
     return capped({ incompatible, unchecked, fits });
   }
 
-  const byFile = callsByFile(graph, node!.id);
+  const byFile = idx.callsTo.get(node!.id) ?? new Map<string, CallEdge[]>();
   for (const u of change.uses) {
     if (!readFiles.has(u.file)) {
       unchecked.push({ file: u.file, detail: 'this file was not re-read (past the check\'s read budget)' });
@@ -242,9 +266,17 @@ export async function checkKnownUses(root: string, changes: readonly ChangedExpo
     return out;
   }
 
-  // Declaration files first: without one its export cannot be judged at all.
-  const wanted: string[] = [...new Set(needsGraph.map(c => c.file))];
-  for (const c of needsGraph) for (const u of c.uses) if (!wanted.includes(u.file)) wanted.push(u.file);
+  // Declaration files first: without one its export cannot be judged at all. A Set, and it stops
+  // at the cap: `includes` over a list that grows with every use is quadratic and synchronous, so
+  // no time limit could interrupt it (round 1 review).
+  const wantedSet = new Set<string>(needsGraph.map(c => c.file));
+  outer: for (const c of needsGraph) {
+    for (const u of c.uses) {
+      if (wantedSet.size >= MAX_USE_FILES) break outer;
+      wantedSet.add(u.file);
+    }
+  }
+  const wanted = [...wantedSet];
 
   const files: Array<{ path: string; content: string; language: string }> = [];
   const read = new Set<string>();
@@ -264,6 +296,7 @@ export async function checkKnownUses(root: string, changes: readonly ChangedExpo
   } catch {
     graph = undefined;
   }
-  for (const c of changes) out.set(key(c), judgeUses(c, graph, read));
+  const index = graph ? indexGraph(graph) : undefined;
+  for (const c of changes) out.set(key(c), judgeUses(c, graph, read, index));
   return out;
 }

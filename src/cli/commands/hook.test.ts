@@ -1455,7 +1455,11 @@ describe('a stop says nothing when this session changed nothing (StopIsSilentWhe
   };
 
   it('a read-only turn prints nothing, never opens the index, and the run is still recorded', async () => {
-    const root = repo();
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    // A read-only turn read something first: that read is the session's first hook and records the
+    // tree, so the stop can tell that nothing changed after it.
+    await runHook('after-read', JSON.stringify({ session_id: 's1', cwd: root, tool_name: 'Read', tool_input: { file_path: join(root, 'src/a.ts') }, tool_response: {} }));
+    expect(readSession(root, 's1').dirtyAtStart).toEqual({});
     const verifyMock = vi.mocked((await import('../../core/services/mcp-handlers/verify-change.js')).handleVerifyChange);
     verify.result = { items: [phantomItem], findings: [] };
     const before = verifyMock.mock.calls.length;
@@ -1507,6 +1511,18 @@ describe('a stop says nothing when this session changed nothing (StopIsSilentWhe
     await priorHook(root); // a hook ran, but took no record
     expect(readSession(root, 's1').dirtyAtStart).toBeUndefined();
     expect(JSON.parse((await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }))).stdout).decision).toBe('block');
+  });
+
+  it('a stop that IS the session first hook reports everything: it cannot compare its own record', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    // Edited before any hook ran, so the record the stop takes now already holds the edit.
+    // Comparing it with itself would say "nothing changed" about EVERY such session.
+    write(root, 'src/a.ts', 'export const a = 2;\n');
+    verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
+    const r = await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }));
+    expect(JSON.parse(r.stdout).decision).toBe('block');
+    // The record is still taken, so the next stop in this session can compare against it.
+    expect(readSession(root, 's1').dirtyAtStart).toBeDefined();
   });
 
   it('the first hook records the tree, and a later hook never overwrites it', async () => {
@@ -1562,6 +1578,23 @@ describe('the hand-back rule for a changed export (SignatureBreaksAreHandedBackO
     const root = repo();
     verify.result = { items: [surfaceItem({ useCompatibility: { incompatible: [{ file: 'src/app.ts', detail: 'x' }], unchecked: [{ file: 'src/b.ts', detail: 'y' }], fits: 0 }, published: { published: true } })], findings: [] };
     expect((await stopOut(root)).block).toMatch(/exported add .*action: fix/);
+  });
+
+  it('an export with no listed consumer keeps its action: an empty census is not "no consumer"', async () => {
+    const root = repo();
+    // The census found nothing — no index, or a const with no resolved call. All three empty means
+    // NOTHING was checked, so the finding must not leave the agent view.
+    verify.result = { items: [surfaceItem({ consumers: [], useCompatibility: { incompatible: [], unchecked: [], fits: 0 }, published: { published: false } })], findings: [] };
+    expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
+  });
+
+  it('a consumer in a sibling repository is unchecked, so the finding is still handed back', async () => {
+    const root = repo();
+    verify.result = { items: [surfaceItem({
+      useCompatibility: { incompatible: [], unchecked: [{ file: 'web/src/x.ts', detail: 'used in the sibling repository web (x), which is outside this working tree and was not checked' }], fits: 2 },
+      published: { published: false },
+    })], findings: [] };
+    expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
   });
 
   it('without the use check the item keeps its own action: silence is not "every use fits"', async () => {

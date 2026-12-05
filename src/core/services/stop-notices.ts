@@ -63,6 +63,10 @@ export async function recordStopNotices(root: string, notices: readonly StopNoti
 
 /** The last stop's notices, or undefined when none were recorded or the record is unusable. */
 export function readStopNotices(root: string): StopNoticeRecord | undefined {
+  // The same guard the write path applies: a repository can commit `.openlore/session-ledger` as a
+  // symlink, and `O_NOFOLLOW` guards only the LAST component, so without this the read would serve
+  // up to 64 KB from outside the repository (round 1 review).
+  if (!plainDirs(root, [OPENLORE_DIR, 'session-ledger'])) return undefined;
   const text = readSmallRegularFile(stopNoticesPath(root), MAX_BYTES);
   if (text === undefined) return undefined;
   try {
@@ -72,7 +76,9 @@ export function readStopNotices(root: string): StopNoticeRecord | undefined {
       .filter((n): n is StopNotice => !!n && typeof n === 'object'
         && typeof (n as StopNotice).code === 'string' && typeof (n as StopNotice).subject === 'string' && typeof (n as StopNotice).text === 'string')
       .slice(0, MAX_NOTICES);
-    return { at: v.at, notices };
+    // The write path caps each text; a record written by hand may not be capped, and one long line
+    // would run across the user's terminal.
+    return { at: v.at, notices: notices.map(n => (n.text.length > MAX_TEXT ? { ...n, text: n.text.slice(0, MAX_TEXT) } : n)) };
   } catch {
     return undefined;
   }

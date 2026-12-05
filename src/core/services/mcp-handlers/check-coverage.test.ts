@@ -49,3 +49,79 @@ describe('checkCoversDiff', () => {
     expect(checkCoversDiff('secret_added', [])).toBe(false);
   });
 });
+
+describe('the table stays in step with the receipt (round 1 review)', () => {
+  /**
+   * The dangerous direction is a check the receipt names that this table does not: `checkCoversDiff`
+   * returns true for an unknown name, so the check is always reported — safe — but a check RENAMED
+   * on one side only would leave a stale entry that still matches nothing, and the real name would
+   * stop being filtered at all. Either way the two lists must be the same, and no test could see
+   * that from the values alone, so the receipt's own source is read.
+   */
+  it('names exactly the checks verify_change can report incomplete', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('./verify-change.ts', import.meta.url), 'utf8');
+    const start = src.indexOf('const incompleteRaw: string[] = [');
+    expect(start, 'the incompleteRaw list moved: this guard must be pointed at it again').toBeGreaterThan(0);
+    const body = src.slice(start, src.indexOf('\n  ];', start));
+    const named = [...new Set([...body.matchAll(/\['([a-z_]+)'\]/g)].map(m => m[1]))].sort();
+    expect(named.length).toBeGreaterThan(10);
+    expect(named).toEqual([...COVERED_CHECKS].sort());
+  });
+
+  /**
+   * The table restates a few patterns the checks own, because the hook may not load a check module
+   * (`hook-fail-open.test.ts`). The test may, so the originals are the oracle here: every path the
+   * owner recognizes must be a path the table covers.
+   */
+  it('is a superset of each check own predicate', async () => {
+    const { checkConfigKind } = await import('../check-weakening.js');
+    const { isDockerfilePath } = await import('../../analyzer/language-detection.js');
+    const configs = [
+      '.github/workflows/ci.yml', '.gitlab-ci.yml', '.eslintignore', '.stylelintignore', '.eslintrc.json',
+      'eslint.config.mjs', '.golangci.yml', 'ruff.toml', '.flake8', '.pylintrc', 'pylintrc', 'mypy.ini',
+      'biome.jsonc', '.nycrc', '.c8rc.json', '.coveragerc', 'codecov.yml', 'vitest.config.ts',
+      'jest.config.json', '.mocharc.json', 'pytest.ini', 'package.json', 'pyproject.toml', 'setup.cfg', 'tox.ini',
+    ];
+    for (const p of configs) {
+      // Only a path the owner itself calls a check config is required of the table.
+      if (checkConfigKind(p) === null) continue;
+      expect(checkCoversDiff('check_weakening', [p]), `check_weakening misses ${p}`).toBe(true);
+    }
+    for (const p of ['Dockerfile', 'Containerfile', 'api.dockerfile', 'docker/Dockerfile.prod']) {
+      if (!isDockerfilePath(p)) continue;
+      expect(checkCoversDiff('env_declarations', [p]), `env_declarations misses ${p}`).toBe(true);
+    }
+    // The edge delta's own two patterns, which architecture and import_cycles are built on.
+    const FILE_RESOLVED = /\.(?:[cm]?[jt]sx?|py|pyw|java)$/i;
+    const PACKAGE_RESOLVED = /\.(?:go|rs|cs|rb|php|swift|scala|kts?|dart|ex|exs|hs|ml|fs|c|cc|cpp|h|hpp)$/i;
+    const src = (await import('node:fs')).readFileSync(new URL('../diff-structure-checks.ts', import.meta.url), 'utf8');
+    expect(src, 'the edge delta import patterns changed: update check-coverage.ts and this test').toContain(`const FILE_RESOLVED = ${FILE_RESOLVED.toString()}`);
+    expect(src).toContain(`const PACKAGE_RESOLVED = ${PACKAGE_RESOLVED.toString()}`);
+    for (const p of ['a.pyw', 'a.hs', 'a.ml', 'a.fs', 'a.go', 'a.kt', 'a.ex', 'a.cpp']) {
+      expect(FILE_RESOLVED.test(p) || PACKAGE_RESOLVED.test(p)).toBe(true);
+      for (const check of ['architecture', 'import_cycles']) {
+        expect(checkCoversDiff(check, [p]), `${check} misses ${p}`).toBe(true);
+      }
+    }
+  });
+
+  it('covers the file kinds each check really reads', () => {
+    // Every row here was a real miss in round 1: the check reads the file, the table said it did not.
+    expect(checkCoversDiff('check_weakening', ['package.json'])).toBe(true);
+    expect(checkCoversDiff('check_weakening', ['.coveragerc'])).toBe(true);
+    expect(checkCoversDiff('check_weakening', ['.github/workflows/ci.yml'])).toBe(true);
+    expect(checkCoversDiff('check_weakening', ['.openlore/config.json'])).toBe(true);
+    expect(checkCoversDiff('structural_diff', ['deploy/main.tf'])).toBe(true);
+    expect(checkCoversDiff('structural_diff', ['infra/main.bicep'])).toBe(true);
+    expect(checkCoversDiff('architecture', ['app/main.pyw'])).toBe(true);
+    expect(checkCoversDiff('import_cycles', ['app/main.pyw'])).toBe(true);
+    expect(checkCoversDiff('env_declarations', ['Containerfile'])).toBe(true);
+    expect(checkCoversDiff('env_declarations', ['api.dockerfile'])).toBe(true);
+    expect(checkCoversDiff('env_declarations', ['serverless.json'])).toBe(true);
+    expect(checkCoversDiff('service_contract', ['.graphqlconfig'])).toBe(true);
+    // Still out of scope: a prose file says nothing about an export or a call.
+    expect(checkCoversDiff('public_surface', ['README.md'])).toBe(false);
+    expect(checkCoversDiff('test_evidence', ['docs/guide.md'])).toBe(false);
+  });
+});

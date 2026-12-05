@@ -79,7 +79,7 @@ describe('sessionChanges', () => {
     const root = repo({ 'src/a.ts': 'a\n' });
     write(root, 'src/a.ts', 'b\n');
     const atStart = (await dirtySnapshot(root))!;
-    expect(await sessionChanges(root, atStart, head(root))).toEqual({ files: [], commits: 0 });
+    expect(await sessionChanges(root, atStart, head(root))).toMatchObject({ files: [], commits: 0 });
   });
 
   it('an edit of a file that was already dirty is a change', async () => {
@@ -107,7 +107,7 @@ describe('sessionChanges', () => {
     write(root, 'src/a.ts', 'b\n');
     execFileSync('git', ['commit', '-aqm', 'work'], { cwd: root, env: GIT_ENV });
     const changes = (await sessionChanges(root, atStart, start))!;
-    expect(changes).toEqual({ files: ['src/a.ts'], commits: 1 });
+    expect(changes).toMatchObject({ files: ['src/a.ts'], commits: 1 });
   });
 
   it('discloses another session that wrote a hook record in this worktree', async () => {
@@ -121,5 +121,61 @@ describe('sessionChanges', () => {
     expect(otherSessionsSince(root, 'mine', 0)).toBe(1);
     // Nor does one written before the session started.
     expect(otherSessionsSince(root, 'mine', Date.now() + 60_000)).toBe(0);
+  });
+});
+
+describe('what is NOT this session work (round 1 review)', () => {
+  it('names only the files dirty at the start whose content has not moved', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'export const b = 1;\n' });
+    // Dirty before the session: one of them is edited in it, the other is not.
+    write(root, 'src/a.ts', 'export const a = 2;\n');
+    write(root, 'src/b.ts', 'export const b = 2;\n');
+    const atStart = (await dirtySnapshot(root))!;
+    write(root, 'src/a.ts', 'export const a = 3;\n');
+    const changes = (await sessionChanges(root, atStart, head(root)))!;
+    expect(changes.files).toEqual(['src/a.ts']);
+    // Not the session's work, so its findings are not the agent's. A file that was CLEAN at the
+    // start is never here, even when the session did not touch it: a finding on it can still be
+    // the session's doing (a deleted module's importer).
+    expect(changes.preexisting).toEqual(['src/b.ts']);
+  });
+
+  it('a file untouched and clean at the start is neither changed nor pre-existing', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/untouched.ts': 'export const u = 1;\n' });
+    const atStart = (await dirtySnapshot(root))!;
+    write(root, 'src/a.ts', 'export const a = 2;\n');
+    const changes = (await sessionChanges(root, atStart, head(root)))!;
+    expect([changes.files, changes.preexisting]).toEqual([['src/a.ts'], []]);
+  });
+
+  it('withholds the whole answer when git cannot list what the commits touched', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    const atStart = (await dirtySnapshot(root))!;
+    write(root, 'src/a.ts', 'export const a = 2;\n');
+    execFileSync('git', ['commit', '-aqm', 'work'], { cwd: root, env: GIT_ENV });
+    // A start commit this repository does not hold (an unborn start, a reset to an unrelated
+    // history): `git diff <that>..HEAD` fails, so the committed files are NOT KNOWN. An empty list
+    // would read as "no file changed" and filter every finding away.
+    expect(await sessionChanges(root, atStart, '0'.repeat(40))).toBeUndefined();
+  });
+
+  it('an unreadable path never compares equal to itself, so it counts as changed', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    write(root, 'src/gone.ts', 'export const g = 1;\n');
+    const atStart = (await dirtySnapshot(root))!;
+    // Recorded as a path whose content could not be read on either side.
+    const unknown = { ...atStart, 'src/unknown.ts': 'unreadable' };
+    write(root, 'src/unknown.ts', 'export const u = 1;\n');
+    const changes = (await sessionChanges(root, unknown, head(root)))!;
+    expect(changes.files).toContain('src/unknown.ts');
+    expect(changes.preexisting).not.toContain('src/unknown.ts');
+  });
+
+  it('ignores OpenLore own bookkeeping below a repository root', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    // git reports from the REPOSITORY root, so the directory can arrive with a prefix.
+    const atStart = { 'packages/app/.openlore/session-ledger/x.json': 'abc' };
+    const changes = (await sessionChanges(root, atStart, head(root)))!;
+    expect(changes.files).toEqual([]);
   });
 });

@@ -71,6 +71,12 @@ describe('judgeUses without a graph', () => {
     expect(v.unchecked[0].detail).toContain('could not be re-read');
   });
 
+  it('leaves a kind the arity rule does not weigh unchecked, never fitting', () => {
+    const v = judgeUses(change({ changeKind: 'added' }), undefined, new Set(['src/caller.ts']));
+    expect([v.fits, v.incompatible.length]).toEqual([0, 0]);
+    expect(v.unchecked[0].detail).toContain('is not checked against an argument count');
+  });
+
   it('claims nothing about an export with no known use', () => {
     expect(judgeUses(change({ uses: [] }), undefined, new Set())).toEqual({ incompatible: [], unchecked: [], fits: 0 });
   });

@@ -44,6 +44,7 @@ import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
 import { recordStopNotices, type StopNotice } from '../../core/services/stop-notices.js';
+import { COVERED_CHECKS } from '../../core/services/mcp-handlers/check-coverage.js';
 import { HOOK_MOMENTS, armWait, claimFirstTouch, findingIdentity, markBriefed, markFixed, markHandedBack, markOpen, markPushed, hasOpenFindings, markSettledAtStop, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasHandedBack, wasShown, writeSession, type FindingProof, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 
 export { HOOK_MOMENTS, repoPath, type HookMoment };
@@ -679,6 +680,10 @@ export function exportAction(i: {
   if (v.incompatible.length) return { action: 'fix', handBack: true };
   if (i.published?.published !== false) return { action: 'raise', handBack: true };
   if (v.unchecked.length) return { action: 'decide', handBack: true };
+  // All three empty means NO use was checked, not that every use fits: the consumer census is a
+  // lower bound (no index, a const or type with no resolved call, an unresolved import), and its
+  // emptiness proves nothing. Only a use actually checked and found to fit may clear the action.
+  if (!v.fits) return {};
   // Nothing to repair and nobody outside to warn. The finding is still stated, to the user: the
   // action and the hand-back the check gave it are CLEARED, so the stop never holds for it.
   return { action: undefined, handBack: undefined };
@@ -697,7 +702,7 @@ interface StopResult {
 /** Time kept back from the before-stop limit for the record, the render, and the write. */
 const STOP_MARGIN_MS = 4_000;
 
-async function beforeStop(root: string, baseline: string | undefined, sessionId?: string, deadline?: number, changed?: ReadonlySet<string>): Promise<StopResult> {
+async function beforeStop(root: string, baseline: string | undefined, sessionId?: string, deadline?: number, preexisting?: ReadonlySet<string>, itemPrefix?: string): Promise<StopResult> {
   const runItem = await testRunItem(root, sessionId).catch(() => undefined);
   const { handleVerifyChange } = await import('../../core/services/mcp-handlers/verify-change.js');
   // The certificates start with verify_change and run beside it; a failure there costs only them.
@@ -712,14 +717,17 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     findings?: Array<{ code: string; subject: string; message: string; enforcementClass?: string; remediation?: string; discriminator?: string; location?: { path: string; line?: number } }>;
     gated?: boolean;
     checksIncomplete?: string[];
+    checksNotApplicable?: string[];
     codesOff?: string[];
     notAssessedFiles?: string[];
     truncated?: { omitted: number };
   };
   const certified = (await certificates).flat();
   if (r.error) return { items: [...certified, ...(runItem ? [runItem] : [])] };
-  const prefix = await repoPrefix(root).catch(() => '');
-  const rel = (p?: string) => (p && p.startsWith(prefix) ? p.slice(prefix.length) : p);
+  // Given by the caller when it already resolved one, so the items and the pre-existing set are
+  // always named in the same form: two independent reads could disagree and drop every item.
+  const prefix = itemPrefix ?? await repoPrefix(root).catch(() => '');
+  const rel = (p?: string) => (p && prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   const items: HookItem[] = [];
   for (const i of r.items ?? []) {
     // The verify_change receipt is the proof of its own items; a trade-off (who else this reaches)
@@ -779,21 +787,29 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
   }
   items.push(...certified);
   if (runItem) items.push(runItem);
-  // Only this session's own changes (change: make-stop-quiet-and-fast, task 1.1): a file the tree
-  // already held dirty when the session started, and that the session did not touch, is not the
-  // agent's work and is not reported as if it were. An item with no file of its own is kept: the
-  // change set cannot settle it either way.
-  if (changed) {
+  // Not this session's work (change: make-stop-quiet-and-fast, task 1.1): a file the tree already
+  // held dirty when the session started, and whose content has not moved since, is somebody else's
+  // change and is not reported as if it were the agent's.
+  //
+  // ONLY those files. A file the session never touched can still hold a finding the session caused
+  // — the importer of a module it deleted, the call site of a schema it changed — so "not in the
+  // changed set" is NOT a reason to drop an item. An item with no file of its own is always kept.
+  const dropped: HookItem[] = [];
+  if (preexisting?.size) {
     for (let k = items.length - 1; k >= 0; k--) {
       const f = items[k].file;
-      if (f !== undefined && !changed.has(f)) items.splice(k, 1);
+      if (f !== undefined && preexisting.has(f)) dropped.push(...items.splice(k, 1));
     }
   }
-  // A check that ran to completion over a receipt that was not cut proves its absent findings fixed.
+  // A check that ran to completion over a receipt that was not cut proves its absent findings
+  // fixed. A check that was not applicable to this diff proved nothing, and a check whose item was
+  // dropped above was not allowed to speak: neither may settle anything (round 1 review).
+  const notApplicable = new Set(r.checksNotApplicable ?? []);
+  const silenced = new Set(dropped.map(d => d.check).filter((c): c is string => c !== undefined));
   const settled = r.truncated?.omitted ? new Set<string>() : new Set(
-    ['structural_diff', 'check_weakening', 'generated_file_guard', 'phantom_references', 'contract_payload', 'public_surface', 'service_contract',
-      'architecture', 'secret_added', 'import_cycles', 'test_evidence', 'check_spec_drift', 'env_declarations']
-      .filter(c => !(r.checksIncomplete ?? []).includes(c)).map(c => SAME_FINDING[c] ?? c),
+    COVERED_CHECKS
+      .filter(c => !(r.checksIncomplete ?? []).includes(c) && !notApplicable.has(c) && !silenced.has(c))
+      .map(c => SAME_FINDING[c] ?? c),
   );
   const off = new Set(r.codesOff ?? []);
   const unread = new Set((r.notAssessedFiles ?? []).map(p => rel(p) ?? p));
@@ -810,10 +826,11 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
     });
   }
   // A disclosure that states no finding about the change is a notice too: the test-run line that
-  // only says runs were not observed.
+  // only says runs were not observed. An item that carries a registered finding id is never one of
+  // those, even with no action left: a settled export break is still stated (round 1 review).
   for (let k = items.length - 1; k >= 0; k--) {
     const it = items[k];
-    if (it.severity !== 'info' || it.action) continue;
+    if (it.severity !== 'info' || it.action || it.id) continue;
     notices.push({ code: it.code ?? it.key, subject: it.subject ?? it.key, text: it.text });
     items.splice(k, 1);
   }
@@ -960,10 +977,12 @@ async function afterRead(root: string, sessionId: string | undefined, files: rea
     return silent;
   }
   try {
+    // Read before `startedAt` is stamped: that stamp is what says a hook already ran.
+    const firstHook = session.startedAt === undefined && !session.startHead;
     session.startedAt ??= new Date().toISOString();
     // The first read is usually the session's first hook: its dirty files are recorded here, so a
     // later stop can tell the agent's own edits from a tree that was already dirty.
-    await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, timeoutMs));
+    await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, timeoutMs), firstHook);
     const items = await withinMs<HookItem[] | undefined | 'timeout'>(withLoggerOptions({ quiet: true }, () => briefingItems(root, file, 'after-read', session)).catch((e: unknown) => {
       report.outcome = 'error';
       report.reason = errorReason(e);
@@ -1008,18 +1027,27 @@ async function markServedUse(root: string, session: SessionRecord): Promise<numb
  * An EMPTY record is a real answer (the tree was clean); only `undefined` means none was taken,
  * and then the stop attributes nothing to this session. Bounded by `ms`: a tree with many dirty
  * files must never cost a moment its budget.
+ *
+ * ONLY the session's first hook may take it (`first`). A later moment's snapshot would already hold
+ * whatever the session did through the shell before it, and recording that as the starting state
+ * would launder a real edit into the baseline (round 1 review). The start commit is stamped with
+ * it, so a session that commits its work still has the commits counted.
  */
-async function ensureDirtyRecord(root: string, session: SessionRecord, ms: number): Promise<boolean> {
-  if (session.dirtyAtStart !== undefined || ms <= 0) return false;
+async function ensureDirtyRecord(root: string, session: SessionRecord, ms: number, first: boolean): Promise<boolean> {
+  if (!first || session.dirtyAtStart !== undefined || ms <= 0) return false;
   const { dirtySnapshot } = await import('../../core/services/session-changes.js');
   const snapshot = await withinMs(dirtySnapshot(root).catch(() => undefined), ms, undefined);
   if (snapshot === undefined) return false;
   session.dirtyAtStart = snapshot;
+  session.startHead ??= (await headSha(root)) ?? EMPTY_TREE;
   return true;
 }
 
 /** Time a dirty-file record may take inside one moment. */
 const DIRTY_RECORD_MS = 2_000;
+
+/** Time the stop may spend working out what this session changed, before its own clock starts. */
+const SESSION_CHANGES_MS = 3_000;
 
 /** `p`, or `fallback` once `ms` pass. */
 async function withinMs<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -1236,15 +1264,20 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     // and then the stop reports as it did before — silence is never read as "nothing changed".
     let changes: Awaited<ReturnType<typeof import('../../core/services/session-changes.js').sessionChanges>>;
     if (moment === 'before-stop' && payload.sessionId) {
-      // A stop that IS the session's first hook records the tree now, so nothing is attributed to
-      // a session that never edited anything through a hook.
-      if (firstHook) await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, deadline - Date.now() - STOP_MARGIN_MS));
-      if (session.dirtyAtStart !== undefined) {
+      // A stop that IS the session's first hook records the tree for the stops after it, but that
+      // record is of the tree AFTER whatever this session already did: comparing it with itself
+      // would say "nothing changed" about every such session. So what changed stays NOT KNOWN here
+      // and the stop reports everything it computes.
+      await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, deadline - Date.now() - STOP_MARGIN_MS), firstHook);
+      if (!firstHook && session.dirtyAtStart !== undefined) {
         const { sessionChanges } = await import('../../core/services/session-changes.js');
-        changes = await sessionChanges(root, session.dirtyAtStart, session.startHead, {
+        // Bounded like the record it compares against: this runs BEFORE the stop's own race, so an
+        // unbounded read here would spend the whole budget before the receipt starts. Past the
+        // limit what changed is not known, and the stop reports everything (round 1 review).
+        changes = await withinMs(sessionChanges(root, session.dirtyAtStart, session.startHead, {
           sessionId: payload.sessionId,
           ...(session.startedAt ? { startedAt: Date.parse(session.startedAt) } : {}),
-        }).catch(() => undefined);
+        }).catch(() => undefined), Math.max(0, Math.min(SESSION_CHANGES_MS, deadline - Date.now() - STOP_MARGIN_MS)), undefined);
       }
       // Nothing changed and nothing is open: the stop says nothing and never opens the index. The
       // run is still recorded (`report.root` is set), so `openlore status` counts it.
@@ -1259,7 +1292,7 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       // Before the edit lands: the record is of the tree as the agent found it. `after-tools` runs
       // AFTER its edit, so a record taken there would hold that edit and under-report; it only
       // marks the session (writeSession below), leaving what changed unknown.
-      await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, deadline - Date.now() - BRIEFING_MARGIN_MS));
+      await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, deadline - Date.now() - BRIEFING_MARGIN_MS), firstHook);
     }
     // Quiet: the hook's stdout is the harness's JSON channel, so no log line may reach it.
     const work = withLoggerOptions({ quiet: true }, async () => {
@@ -1290,11 +1323,13 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
         const ran = new Set<string>();
         return { items: await afterTools(root, files, baseline, ran), ran };
       }
-      // The change set is named in repository paths (git's own spelling); the items are named in
-      // root paths, so it is converted once, here, to the form the filter compares.
-      const prefix = changes ? await repoPrefix(root).catch(() => '') : '';
+      // The pre-existing set is named in repository paths (git's own spelling); the items are named
+      // in root paths, so it is converted once, here, to the form the filter compares. One prefix
+      // for both, so a transient git failure can never make the two disagree.
+      const itemPrefix = await repoPrefix(root).catch(() => '');
       return beforeStop(root, baseline, payload.sessionId, deadline,
-        changes ? new Set(changes.files.map(f => (prefix && f.startsWith(prefix) ? f.slice(prefix.length) : f))) : undefined);
+        changes ? new Set(changes.preexisting.map(f => (itemPrefix && f.startsWith(itemPrefix) ? f.slice(itemPrefix.length) : f))) : undefined,
+        itemPrefix);
     });
     const done = await Promise.race([work, timeout]);
     if (done === 'timeout') {

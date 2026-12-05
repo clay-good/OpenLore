@@ -757,7 +757,10 @@ export async function computeBlastRadius(
     specs: { willGoStale: specItems.length, items: specItems.slice(0, 20) },
     decisions: { affected: decisionItems.length, orphaned: decisionsOrphaned, items: decisionItems.slice(0, 20), orphanFindings: decisionOrphanFindings },
     driftAssessment: {
-      complete: driftUnavailable === null && driftFilesOmitted === 0 && !driftDetailsTruncated,
+      // `notApplicable` keeps this FALSE: the pass returned before it computed memory or decision
+      // freshness, so nothing about orphan debt was assessed, and `openlore enforce` reads this
+      // field to decide whether it may shrink that debt (change: make-stop-quiet-and-fast).
+      complete: driftUnavailable === null && driftNotApplicable === null && driftFilesOmitted === 0 && !driftDetailsTruncated,
       filesOmitted: driftFilesOmitted,
       detailsTruncated: driftDetailsTruncated,
       ...(driftUnavailable ? { unavailable: driftUnavailable } : {}),
