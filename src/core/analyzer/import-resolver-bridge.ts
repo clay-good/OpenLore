@@ -85,6 +85,14 @@ export const EXTERNAL_QUALIFIER_PREFIX = '\0external-qualifier:';
 const PACKAGE_ROOT_PREFIXES = ['src/', 'lib/', 'app/'] as const;
 export const IMPORT_TOP_LEVEL_QUALIFIER = '\0top-level';
 
+/**
+ * Key prefix recording the name an aliased TS/JS import binds (`import { sanitize as safe }` →
+ * `\0alias:safe` = `sanitize`), so a call to the local name resolves to the function it names
+ * rather than to an unrelated function that happens to share the local name
+ * (change: record-every-call-site).
+ */
+export const IMPORT_ALIAS_PREFIX = '\0alias:';
+
 type TargetIndex = Map<string, Set<string>>;
 
 function addTarget(index: TargetIndex, name: string, path: string): void {
@@ -728,6 +736,17 @@ export function buildResolvedImportMap(
         f.language === 'Python' && imp.source.startsWith('.')
           ? resolvePythonRelative(dir, imp.source)
           : stripModuleExt(posix.normalize(posix.join(dir, imp.source)));
+      // Local and source names of the named imports are listed in the same order; a default
+      // import (`import d, { a as b }`) comes first among the local names and has no source name.
+      if (tsjs && imp.importedSourceNames) {
+        const locals = imp.hasDefault ? imp.importedNames.slice(1) : imp.importedNames;
+        if (locals.length === imp.importedSourceNames.length) {
+          locals.forEach((local, i) => {
+            const source = imp.importedSourceNames![i];
+            if (source !== local) fileMap.set(`${IMPORT_ALIAS_PREFIX}${local}`, source);
+          });
+        }
+      }
       for (const name of imp.importedNames) {
         if (tsjs && moduleExports.size > 0) {
           const r = resolveDef(name, target, new Set(), 0);

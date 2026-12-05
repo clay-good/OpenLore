@@ -1082,7 +1082,10 @@ describe('handleSearchCode — edgeStore fast path', () => {
       { id: 'src/a.ts::doA', name: 'doA', filePath: 'src/a.ts', isAsync: false, language: 'TypeScript', startIndex: 0, endIndex: 10, fanIn: 1, fanOut: 0 },
       { id: 'src/b.ts::doB', name: 'doB', filePath: 'src/b.ts', isAsync: false, language: 'TypeScript', startIndex: 0, endIndex: 10, fanIn: 0, fanOut: 1 },
     ]);
-    store.insertEdges([{ callerId: 'src/b.ts::doB', calleeId: 'src/a.ts::doA', calleeName: 'doA', confidence: 'import' }]);
+    store.insertEdges([
+      { callerId: 'src/b.ts::doB', calleeId: 'src/a.ts::doA', calleeName: 'doA', confidence: 'import', line: 3 },
+      { callerId: 'src/b.ts::doB', calleeId: 'src/a.ts::doA', calleeName: 'doA', confidence: 'import', line: 7 },
+    ]);
     store.close();
   });
 
@@ -1108,6 +1111,8 @@ describe('handleSearchCode — edgeStore fast path', () => {
     const callers = results[0].callers as Array<{ name: string }> | undefined;
     expect(callers).toBeDefined();
     expect(callers?.some(c => c.name === 'doB')).toBe(true);
+    // One entry per calling function, however many times it calls (change: record-every-call-site).
+    expect(callers?.filter(c => c.name === 'doB')).toHaveLength(1);
   });
 });
 

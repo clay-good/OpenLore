@@ -15,6 +15,7 @@
  * your terms".
  */
 
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { buildOverlayDisclosure, buildWorkingTreeOverlay, type OverlayDisclosure } from '../../analyzer/working-tree-overlay.js';
 import { detectLanguage } from '../../analyzer/language-detection.js';
 import { vectorMatchEvidence, type MatchEvidence } from '../../analyzer/retrieval-evidence.js';
@@ -148,7 +149,7 @@ export async function overlayResults<T extends OverlayableResult>(
   for (const node of overlay.nodes) {
     if (additions.length >= MAX_OVERLAY_ADDITIONS) break;
     const identity = `${node.filePath}::${node.className ?? ''}::${node.name}`;
-    if (known.has(identity)) continue;
+    if (known.has(identity) || isModuleCaller(node)) continue;
     if (!namedByQuery(node, tokens)) continue;
     additions.push({
       name: node.name,

@@ -22,6 +22,7 @@ import {
   GO_IMPORT_PACKAGE_PREFIX,
   EXTERNAL_IMPORT_PREFIX,
   EXTERNAL_QUALIFIER_PREFIX,
+  IMPORT_ALIAS_PREFIX,
   IMPORT_QUALIFIER_PREFIX,
   IMPORT_TOP_LEVEL_QUALIFIER,
   PACKAGE_SCOPE_IMPORT,
@@ -149,7 +150,7 @@ import type {
   DynamicDispatchFacts,
   DynamicMessageSendFact,
 } from './call-graph-types.js';
-import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP } from './call-graph-types.js';
+import { classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller, callerLabel } from './call-graph-types.js';
 
 // Docstring/declaration extraction helpers — extracted to ./call-graph-extract.ts
 // (internal, not re-exported; see the banner at the original section site below).
@@ -167,7 +168,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
 import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pyModulesByCrate, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiImportEvidence, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
-import { parseJSImports, parsePythonImports } from './import-parser.js';
+import { isBuiltinModule, parseJSImports, parsePythonImports } from './import-parser.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -192,7 +193,7 @@ export type {
   AmbiguousStrategy,
   FileExtractResult,
 } from './call-graph-types.js';
-export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP } from './call-graph-types.js';
+export { CALL_DISTANCE_COSTS, callDistance, layerOf, classifyLayerEdge, AMBIGUOUS_CANDIDATE_CAP, MODULE_CALLER_NAME, isModuleCaller, callerLabel } from './call-graph-types.js';
 // Re-export the extracted complexity estimator so it stays importable from call-graph.ts.
 export { computeCyclomaticComplexity } from './call-graph-complexity.js';
 
@@ -1056,6 +1057,30 @@ function markCollapsedOverloads(nodes: FunctionNode[]): void {
   }
 }
 
+/**
+ * A file's module caller (change: record-every-call-site): the caller of a call no named function
+ * encloses. It has no span, so it is added to the file's nodes only after every enclosing lookup, and
+ * no existing node id changes.
+ */
+function makeModuleCaller(filePath: string, language: string): FunctionNode {
+  return {
+    id: `${filePath}::${MODULE_CALLER_NAME}`, name: MODULE_CALLER_NAME, filePath, isAsync: false, language,
+    startIndex: 0, endIndex: 0, fanIn: 0, fanOut: 0, isModule: true,
+  };
+}
+
+/** The enclosing named function at `pos`, or the file's module caller, created on first use. */
+function callerLookup(nodes: FunctionNode[], filePath: string, language: string): {
+  at(pos: number): FunctionNode;
+  withModule(): FunctionNode[];
+} {
+  let moduleCaller: FunctionNode | undefined;
+  return {
+    at: (pos) => findEnclosingFunction(nodes, pos) ?? (moduleCaller ??= makeModuleCaller(filePath, language)),
+    withModule: () => (moduleCaller ? [...nodes, moduleCaller] : nodes),
+  };
+}
+
 function findEnclosingFunction(
   nodes: FunctionNode[],
   callPos: number,
@@ -1155,7 +1180,7 @@ function linkCodeToInfra(
   // Index code (non-IaC, non-external) function nodes with known line ranges by file.
   const codeByFile = new Map<string, FunctionNode[]>();
   for (const n of allNodes.values()) {
-    if (n.isExternal) continue;
+    if (n.isExternal || isModuleCaller(n)) continue;
     if (isIacLanguage(n.language)) continue;
     if (n.startLine === undefined || n.endLine === undefined) continue;
     const arr = codeByFile.get(n.filePath);
@@ -1220,6 +1245,9 @@ const TS_FN_QUERY = `
   (function_declaration
     name: (identifier) @fn.name) @fn.node
 
+  (generator_function_declaration
+    name: (identifier) @fn.name) @fn.node
+
   (function_signature
     name: (identifier) @fn.name) @fn.node
 
@@ -1239,20 +1267,20 @@ const TS_FN_QUERY = `
   (lexical_declaration
     (variable_declarator
       name: (identifier) @fn.name
-      value: [(arrow_function) (function_expression)] @fn.value)) @fn.node
+      value: [(arrow_function) (function_expression) (generator_function)] @fn.value)) @fn.node
 
   (variable_declaration
     (variable_declarator
       name: (identifier) @fn.name
-      value: [(arrow_function) (function_expression)] @fn.value)) @fn.node
+      value: [(arrow_function) (function_expression) (generator_function)] @fn.value)) @fn.node
 
   (assignment_expression
     left: [(identifier) (member_expression)] @fn.name
-    right: [(arrow_function) (function_expression)] @fn.value) @fn.node
+    right: [(arrow_function) (function_expression) (generator_function)] @fn.value) @fn.node
 
   (public_field_definition
     name: (property_identifier) @fn.name
-    value: [(arrow_function) (function_expression)] @fn.value) @fn.node
+    value: [(arrow_function) (function_expression) (generator_function)] @fn.value) @fn.node
 `;
 
 /** Node types that, encountered while walking UP from a function toward its class,
@@ -1287,6 +1315,13 @@ const TS_CALL_QUERY = `
                    object: [(this) (super)] @call.self
                    property: [(property_identifier) (private_property_identifier)] @call.field)
                  property: (property_identifier) @call.name)]) @call.node
+
+  (call_expression
+    function: (await_expression
+      [(identifier) @call.name
+       (member_expression
+         object: [(identifier) (this)] @call.object
+         property: (property_identifier) @call.name)])) @call.node
 `;
 
 /** `new C(...)` with a plain identifier class — `new ns.C()` and `new (f())()` are not bound. */
@@ -1420,6 +1455,7 @@ async function extractTSGraph(
   ensureUniqueNodeIds(nodes);
   markCollapsedOverloads(nodes);
   const rawEdges: RawEdge[] = [];
+  const callers = callerLookup(nodes, filePath, language);
   const callMatches = callQuery.matches(tree.rootNode);
 
   for (const match of callMatches) {
@@ -1442,13 +1478,16 @@ async function extractTSGraph(
     if (!isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
+    // `this` in module code names no instance of a class: binding it would invent an edge
+    // (change: record-every-call-site; Python skips `self` the same way).
+    if (caller.isModule && (selfCapture || isSelfReceiver(objectCapture?.node.text))) continue;
 
     // Detect call type from AST parent context
     let callType: CallType = objectCapture || selfCapture ? 'method' : 'direct';
     const parentType = nodeCapture.node.parent?.type;
-    if (parentType === 'await_expression') callType = 'awaited';
+    // `await f<T>(x)` parses as a call whose callee is `await f`; it is an awaited call too.
+    if (parentType === 'await_expression' || nodeCapture.node.childForFieldName('function')?.type === 'await_expression') callType = 'awaited';
     else if (parentType === 'new_expression') callType = 'constructor';
 
     rawEdges.push({
@@ -1470,8 +1509,7 @@ async function extractTSGraph(
       const nameCapture = match.captures.find(c => c.name === 'new.name');
       const nodeCapture = match.captures.find(c => c.name === 'new.node');
       if (!nameCapture || !nodeCapture) continue;
-      const caller = findEnclosingFunction(nodes, nodeCapture.node.startIndex);
-      if (!caller) continue;
+      const caller = callers.at(nodeCapture.node.startIndex);
       rawEdges.push({
         callerId: caller.id,
         calleeName: nameCapture.node.text,
@@ -1500,7 +1538,7 @@ async function extractTSGraph(
   const httpCalls = await extractHttpCalls(filePath, content);
   const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -1569,6 +1607,7 @@ async function extractPyGraph(
 
   // --- Extract function nodes ---
   const nodes: FunctionNode[] = [];
+  const pyBodyStart = new WeakMap<FunctionNode, number>();
   const cfgByStart = new Map<number, FunctionCfg>();
   const seen = new Set<number>(); // avoid duplicates from decorated_definition + function_definition
   const fnMatches = fnQuery.matches(tree.rootNode);
@@ -1600,8 +1639,9 @@ async function extractPyGraph(
       cursor = cursor.parent;
     }
 
-    // Skip private methods (underscore prefix) unless they're __init__ or there are very few nodes
-    if (name.startsWith('_') && name !== '__init__') continue;
+    // A leading underscore is a naming convention, not proof that nothing calls the function:
+    // private and dunder functions are nodes, and their calls are edges (change:
+    // record-every-call-site).
 
     const isAsync = fnNode.text.startsWith('async ') ||
       (fnNode.type === 'function_definition' && fnNode.children[0]?.text === 'async');
@@ -1610,7 +1650,7 @@ async function extractPyGraph(
       ? `${filePath}::${className}.${name}`
       : `${filePath}::${name}`;
 
-    nodes.push({
+    const pyNode: FunctionNode = {
       id,
       name,
       filePath,
@@ -1625,7 +1665,12 @@ async function extractPyGraph(
       ...deprecationOf(content, fnNode.startIndex, 'Python'),
       signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, 'Python'),
       callArity: declarationCallArity(nameCapture.node.parent ?? fnNode, 'Python', className !== undefined),
-    });
+    };
+    nodes.push(pyNode);
+    // Decorators, default values and annotations run where the function is defined, not when it
+    // is called: only a call in the body is the function's own (change: record-every-call-site).
+    const pyBody = nameCapture.node.parent?.childForFieldName('body');
+    if (pyBody) pyBodyStart.set(pyNode, pyBody.startIndex);
 
     const fnCfg = buildCfgFor(fnNode, 'Python');
     if (fnCfg) cfgByStart.set(fnNode.startIndex, fnCfg);
@@ -1636,6 +1681,17 @@ async function extractPyGraph(
   markCollapsedOverloads(nodes);
   const rawEdges: RawEdge[] = [];
 
+  const lookup = callerLookup(nodes, filePath, 'Python');
+  // A call before a function's body (a decorator, a default value) belongs to the scope that
+  // defines the function: the outer function, or module code.
+  const callers = {
+    at: (pos: number): FunctionNode => {
+      let n = lookup.at(pos);
+      while (!n.isModule && pos < (pyBodyStart.get(n) ?? -1)) n = lookup.at(n.startIndex - 1);
+      return n;
+    },
+    withModule: () => lookup.withModule(),
+  };
   const directCallQuery = nativeQuerySoft('Python', lang, PY_DIRECT_CALL_QUERY);
   const methodCallQuery = nativeQuerySoft('Python', lang, PY_METHOD_CALL_QUERY);
   if (!directCallQuery || !methodCallQuery) return emptyForUnavailable('Python');
@@ -1650,8 +1706,7 @@ async function extractPyGraph(
     if (isIgnoredCallee(calleeName, 'Python')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
 
     // In Python tree-sitter, `await expr` wraps the call: parent type is 'await'
     const callType: CallType = nodeCapture.node.parent?.type === 'await' ? 'awaited' : 'direct';
@@ -1661,6 +1716,20 @@ async function extractPyGraph(
       line: nodeCapture.node.startPosition.row + 1,
       callType,
       ...callArgumentFacts(nodeCapture.node, 'Python'),
+    });
+  }
+
+  // A bare decorator `@_register` calls `_register` with the function, but it is an identifier,
+  // not a call, so the query above never sees it (change: record-every-call-site). Like a
+  // decorator call, it belongs to the scope that defines the function.
+  for (const deco of tree.rootNode.descendantsOfType('decorator')) {
+    const target = deco.namedChildren[0];
+    if (target?.type !== 'identifier' || isIgnoredCallee(target.text, 'Python')) continue;
+    rawEdges.push({
+      callerId: callers.at(deco.startIndex).id,
+      calleeName: target.text,
+      line: deco.startPosition.row + 1,
+      callType: 'direct',
     });
   }
 
@@ -1677,8 +1746,7 @@ async function extractPyGraph(
     if (!isSelfReceiver(objectCapture.node.text) && isIgnoredCallee(calleeName, 'Python')) continue;
 
     const callPos = nodeCapture.node.startIndex;
-    const caller = findEnclosingFunction(nodes, callPos);
-    if (!caller) continue;
+    const caller = callers.at(callPos);
 
     const methodCallType: CallType = nodeCapture.node.parent?.type === 'await' ? 'awaited' : 'method';
     rawEdges.push({
@@ -1708,6 +1776,7 @@ async function extractPyGraph(
     const calleeName = nameCapture.node.text;
     if (isIgnoredCallee(calleeName, 'Python')) continue;
 
+    // `self` at module level names no instance: a module caller would bind nothing real.
     const caller = findEnclosingFunction(nodes, nodeCapture.node.startIndex);
     if (!caller) continue;
 
@@ -1739,7 +1808,7 @@ async function extractPyGraph(
   const logTemplates = collectLogTemplates('Python', lang, tree.rootNode, nodes, content);
   const ffi = collectFfiFacts('Python', filePath, tree.rootNode, nodes, content, source => safeQuery(lang, source, tree.rootNode) as unknown as FfiMatch[]);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, 'Python');
-  return { nodes, rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(ffi ? { ffi } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================
@@ -3928,6 +3997,8 @@ function buildClassNodes(
   }>();
 
   for (const fn of allNodes.values()) {
+    // A module caller is not a member of anything (change: record-every-call-site).
+    if (isModuleCaller(fn)) continue;
     let key: string;
     let name: string;
     let isModule: boolean;
@@ -6096,8 +6167,12 @@ export class CallGraphBuilder {
           return lo + 1;
         };
         for (const node of result.nodes) {
-          node.startLine = byteToLine(node.startIndex);
-          node.endLine = byteToLine(node.endIndex);
+          // A module caller has no span, so it has no lines either (change: record-every-call-site):
+          // line 1–1 would make it the function "at" the top of its file.
+          if (!node.isModule) {
+            node.startLine = byteToLine(node.startIndex);
+            node.endLine = byteToLine(node.endIndex);
+          }
           allNodes.set(node.id, node);
         }
         allRawEdges.push(...result.rawEdges);
@@ -6254,13 +6329,24 @@ export class CallGraphBuilder {
     // authoritative for those files, so a stale node (e.g. a symbol this edit
     // renamed away) must not leak back in and re-bind a caller to the old id
     // (fix-transitive-incremental-staleness).
+    // Every function node of each file, seeds included, so a candidate can be checked for being
+    // a closure: a function nested in another one is a local value, not a name another file can
+    // call (change: record-every-call-site). Spans only, so an incremental build sees the same.
+    const fnsByFile = new Map<string, FunctionNode[]>();
+    const addSpan = (node: FunctionNode): void => {
+      if (node.isExternal || node.isModule) return;
+      (fnsByFile.get(node.filePath) ?? fnsByFile.set(node.filePath, []).get(node.filePath)!).push(node);
+    };
+    for (const node of allNodes.values()) addSpan(node);
     if (resolutionNodes) {
       const subsetFiles = new Set(files.map((f) => f.path));
       for (const node of resolutionNodes) {
         if (subsetFiles.has(node.filePath)) continue;
-        if (!allNodes.has(node.id) && !node.isExternal) trie.insert(node);
+        if (!allNodes.has(node.id) && !node.isExternal) { trie.insert(node); addSpan(node); }
       }
     }
+    const isClosure = (c: FunctionNode): boolean => (fnsByFile.get(c.filePath) ?? []).some(m => m !== c
+      && m.startIndex <= c.startIndex && c.endIndex <= m.endIndex && (m.endIndex - m.startIndex) > (c.endIndex - c.startIndex));
 
     // Build per-function-body content slices for type inference (keyed by functionId)
     const fileContents = new Map<string, string>();
@@ -6656,6 +6742,22 @@ export class CallGraphBuilder {
         }
       }
 
+      // An aliased import (`import { sanitize as safe }`) names the function `sanitize`: bind the
+      // call to it, in the file it is imported from when that file holds it, else to the one
+      // function of that name; never to a namesake of the local name. A function of the caller's
+      // own file with the local name shadows the import, so the usual same-file rules decide.
+      if (!calleeNode && !raw.calleeObject) {
+        const aliasOf = callImportMap.get(callerNode.filePath)?.get(`${IMPORT_ALIAS_PREFIX}${raw.calleeName}`);
+        if (aliasOf !== undefined && !trie.findBySimpleName(raw.calleeName).some(c => c.filePath === callerNode.filePath)) {
+          const importedFrom = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
+          const named = trie.findBySimpleName(aliasOf).filter(c => !c.className && inCallerFamily(callerNode, c));
+          const there = importedFrom ? named.filter(c => matchesImportedTarget(c.filePath, importedFrom)) : [];
+          if (there.length === 1) { calleeNode = there[0]; confidence = 'import'; }
+          else if (there.length === 0 && named.length === 1) { calleeNode = named[0]; confidence = 'name_only'; }
+          else continue;
+        }
+      }
+
       // Strategy 3 — import/package resolution, re-export aware for TS/JS.
       // The map resolves an imported name to its true-definition module even when it
       // arrives through a barrel; an anchored prefix match (`x.` / `x/`, never bare
@@ -6798,8 +6900,24 @@ export class CallGraphBuilder {
           const sameFile = nested[0] ?? recursive ?? sameFileCands[0];
           if (sameFile) { calleeNode = sameFile; confidence = 'same_file'; }
           else if (candidates.length === 1) {
-            // A UNIQUE cross-file candidate still binds at name_only, exactly as before.
-            calleeNode = candidates[0]; confidence = 'name_only';
+            // A UNIQUE cross-file candidate binds at name_only, unless the source rules it out:
+            //  - the caller's file imports the name from outside the repository, and that is
+            //    certain: a Python module no project file matches, or a Node built-in
+            //    (`import { isAbsolute } from 'node:path'`). Another bare specifier may be a
+            //    workspace package or a path alias, so it still binds;
+            //  - the candidate is a closure, nested in another function: no other file can name it
+            //    (a local `expect` inside `parse` against vitest's `expect`).
+            // Both read only the caller's file and node spans, so an incremental build agrees.
+            const cand = candidates[0];
+            const externalFrom = callImportMap.get(callerNode.filePath)?.get(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`);
+            const certainlyExternal = externalFrom !== undefined
+              && (callerNode.language === 'Python' || isBuiltinModule(externalFrom));
+            if (certainlyExternal || isClosure(cand)) {
+              calleeNode = getOrCreateExternalNode(raw.calleeName, allNodes);
+              confidence = 'external';
+            } else {
+              calleeNode = cand; confidence = 'name_only';
+            }
           } else {
             // >1 cross-file candidate and no same-file / import affinity (Strategy 3
             // already ran): binding candidates[0] here was the highest-impact guess —
@@ -7262,11 +7380,13 @@ export class CallGraphBuilder {
       const pairKey = `${edge.calleeId}\0${caller.filePath}`;
       if (testedByPairs.has(pairKey)) continue;
       testedByPairs.add(pairKey);
+      // Module code in a test file (a call inside an anonymous `it` callback) is the test file
+      // itself, the same `::*` id an import-based link uses (change: record-every-call-site).
       edges.push({
         kind: 'tested_by',
         callerId: edge.calleeId,
-        calleeId: edge.callerId,
-        calleeName: caller.name,
+        calleeId: caller.isModule ? `${caller.filePath}::*` : edge.callerId,
+        calleeName: caller.isModule ? caller.filePath.split('/').pop()!.replace(/\.[tj]sx?$/, '') : caller.name,
         confidence: edge.confidence,
         callType: undefined,
       });
@@ -7413,7 +7533,9 @@ export class CallGraphBuilder {
     // 1,121 entry points were GitHub Actions jobs, Helm templates, Bicep modules and Serverless
     // stanzas, and `CODEBASE.md` prints that table under "the natural starting point for any
     // task".
-    const internalNodes = nodes.filter(n => !n.isExternal && !n.isTest && !isProjectedLanguage(n.language));
+    // A module caller is no code unit: not a hub, entry point or community member, and not counted
+    // (change: record-every-call-site).
+    const internalNodes = nodes.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && !isProjectedLanguage(n.language));
 
     const hubFunctions = internalNodes
       .filter(n => n.fanIn >= HUB_THRESHOLD)
@@ -7423,7 +7545,12 @@ export class CallGraphBuilder {
     // manifest cost the deployed handler its entry-point status, leaving the YAML stanza as the
     // only entry point of the repository. Same exclusion as the degree loop, and as the store's
     // `recomputeStructuralMetrics`.
-    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind)).map(e => e.calleeId));
+    // A call from its OWN file's module code does not stop a function being an entry point: the
+    // module caller is not one, and the function is where the file's top-level code starts. Module
+    // code of another file is a real caller (change: record-every-call-site).
+    const fileOf = new Map(internalNodes.map(n => [n.id, n.filePath]));
+    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind)
+      && e.callerId !== `${fileOf.get(e.calleeId)}::${MODULE_CALLER_NAME}`).map(e => e.calleeId));
     const entryPoints = internalNodes
       .filter(n => !calledIds.has(n.id))
       .sort((a, b) => b.fanOut - a.fanOut);
@@ -7499,7 +7626,7 @@ export class CallGraphBuilder {
 
     // Pass 6: Cyclomatic complexity — regex over body slice for each internal node
     for (const node of allNodes.values()) {
-      if (node.isExternal || node.startIndex === undefined || node.endIndex === undefined) continue;
+      if (node.isExternal || isModuleCaller(node) || node.startIndex === undefined || node.endIndex === undefined) continue;
       const content = fileContents.get(node.filePath);
       if (!content) continue;
       const cyclomaticComplexity = computeCyclomaticComplexity(
@@ -7685,7 +7812,7 @@ export class CallGraphBuilder {
         calleeId: edge.calleeId,
         callerLayer: cls.fromLayer,
         calleeLayer: cls.toLayer,
-        reason: `${cls.fromLayer} calls ${cls.toLayer} (${caller.name} → ${callee.name})`,
+        reason: `${cls.fromLayer} calls ${cls.toLayer} (${callerLabel(caller)} → ${callee.name})`,
       });
     }
 

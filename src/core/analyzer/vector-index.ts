@@ -20,6 +20,7 @@ import type { FilePolicyResolver } from '../configuration/policy.js';
 import { constants, existsSync, readFileSync, writeFileSync, rmSync, openSync, readSync, writeSync, closeSync, statSync, fstatSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
+import { isModuleCaller } from './call-graph-types.js';
 import type { CallEdge, FunctionNode } from './call-graph.js';
 import type { FileSignatureMap } from './signature-extractor.js';
 import type { Embedder } from './embedding-service.js';
@@ -287,8 +288,9 @@ function rowToRecord(row: Record<string, unknown>): Omit<FunctionRecord, 'vector
 }
 
 /** change: fix-empty-orient-and-corpus-honesty */
-function isRepoFunction(node: Pick<FunctionNode, 'id' | 'filePath' | 'isExternal'>): boolean {
-  return !node.isExternal && node.filePath !== 'external' && !node.id.startsWith('external::');
+function isRepoFunction(node: Pick<FunctionNode, 'id' | 'name' | 'filePath' | 'isExternal' | 'isModule'>): boolean {
+  // A module caller is not a symbol to search for (change: record-every-call-site).
+  return !node.isExternal && !isModuleCaller(node) && node.filePath !== 'external' && !node.id.startsWith('external::');
 }
 
 function isRepoFunctionRow(row: Record<string, unknown>): boolean {

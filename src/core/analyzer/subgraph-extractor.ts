@@ -9,6 +9,7 @@
  * information about complex orchestration code.
  */
 
+import { callerLabel, isModuleCaller } from './call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from './call-graph.js';
 import type { FileSignatureMap } from './signature-extractor.js';
 
@@ -72,7 +73,7 @@ export function getFileGodFunctions(
 ): FunctionNode[] {
   const normalised = filePath.replace(/\\/g, '/');
   return callGraph.nodes.filter(
-    n => n.filePath.replace(/\\/g, '/').endsWith(normalised) && n.fanOut >= fanOutThreshold,
+    n => !isModuleCaller(n) && n.filePath.replace(/\\/g, '/').endsWith(normalised) && n.fanOut >= fanOutThreshold,
   );
 }
 
@@ -107,7 +108,7 @@ export function extractSubgraph(
       const calleeNode = nodeMap.get(edge.calleeId);
       if (!callerNode || !calleeNode) continue;
 
-      edges.push([callerNode.name, calleeNode.name]);
+      edges.push([callerLabel(callerNode), calleeNode.name]);
 
       if (!visited.has(edge.calleeId)) {
         resultNodes.push({

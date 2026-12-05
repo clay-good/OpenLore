@@ -106,12 +106,6 @@ function extractPython(content: string): ExtractedSignature[] {
       const params = funcMatch[3].trim();
       const ret = funcMatch[4]?.trim() ?? '';
 
-      // Skip private methods (leading underscore) unless very few entries so far
-      if (name.startsWith('_') && name !== '__init__' && entries.length > 2) {
-        pendingDecorator = undefined;
-        continue;
-      }
-
       const asyncPrefix = isAsync ? 'async ' : '';
       const returnSuffix = ret ? ` -> ${ret}` : '';
       // Compact params: remove 'self' from display

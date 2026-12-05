@@ -9,6 +9,7 @@
  * arrays are sorted, so re-emitting on the same graph + commit is byte-stable.
  */
 
+import { isModuleCaller } from '../../core/analyzer/call-graph-types.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -202,7 +203,7 @@ function toolVersion(): string {
 // ── stats / languages ────────────────────────────────────────────────────────
 
 function computeStats(graph: SerializedCallGraph): Manifest['stats'] {
-  const real = graph.nodes.filter(n => !n.isExternal);
+  const real = graph.nodes.filter(n => !n.isExternal && !isModuleCaller(n));
   const files = new Set(real.map(n => n.filePath));
   const clusters = new Set(real.map(n => n.communityId).filter((c): c is string => !!c));
   const mccabe = real.map(n => n.cyclomaticComplexity).filter((c): c is number => typeof c === 'number');
@@ -219,7 +220,7 @@ function computeStats(graph: SerializedCallGraph): Manifest['stats'] {
 function computeLanguages(nodes: FunctionNode[]): Manifest['languages'] {
   const byLang = new Map<string, { files: Set<string>; functions: number }>();
   for (const n of nodes) {
-    if (n.isExternal) continue;
+    if (n.isExternal || isModuleCaller(n)) continue;
     const lang = n.language.toLowerCase();
     let entry = byLang.get(lang);
     if (!entry) { entry = { files: new Set(), functions: 0 }; byLang.set(lang, entry); }

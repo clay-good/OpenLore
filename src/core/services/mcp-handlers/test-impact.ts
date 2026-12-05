@@ -16,6 +16,7 @@
  * over-approximated; dynamic dispatch, reflection, and DI can under-select.
  */
 
+import { MODULE_CALLER_NAME, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { TEST_DETECTION_CAVEATS } from '../../analyzer/test-file.js';
 import { resolveFederationScope, findCrossRepoTests } from '../../federation/resolver.js';
@@ -183,7 +184,7 @@ function resolveSymbolSeeds(cg: SerializedCallGraph, symbols: string[]): SymbolS
   // the order the old `cg.nodes.filter(...)` produced, which seeds and `examples` depend on.
   const byLowerName = new Map<string, Array<{ i: number; node: FunctionNode }>>();
   cg.nodes.forEach((n, i) => {
-    if (n.isExternal || n.isTest) return;
+    if (n.isExternal || n.isTest || isModuleCaller(n)) return;
     const key = n.name.toLowerCase();
     const bucket = byLowerName.get(key);
     if (bucket) bucket.push({ i, node: n });
@@ -230,7 +231,7 @@ function fileMatches(nodeFile: string, changed: string): boolean {
 export function seedsFromFiles(cg: SerializedCallGraph, files: string[]): FunctionNode[] {
   const out = new Map<string, FunctionNode>();
   for (const n of cg.nodes) {
-    if (n.isExternal || n.isTest) continue;
+    if (n.isExternal || n.isTest || isModuleCaller(n)) continue;
     if (files.some(f => fileMatches(n.filePath, f))) out.set(n.id, n);
   }
   return [...out.values()];
@@ -472,6 +473,12 @@ export async function handleSelectTests(
     reason: string,
     structuralBasis?: SelectedTest['structuralBasis'],
   ) => {
+    // Module code in a test file is the test file itself: the label a whole-file `tested_by`
+    // link uses, so the file is listed once (change: record-every-call-site).
+    if (name === MODULE_CALLER_NAME) {
+      name = file.split('/').pop()!.replace(/\.[tj]sx?$/, '');
+      viaPath = viaPath.map(v => (v === MODULE_CALLER_NAME ? name : v));
+    }
     const key = testKey(file, name);
     (reasonsByTest.get(key) ?? reasonsByTest.set(key, new Set()).get(key)!).add(reason);
     const existing = byTest.get(key);

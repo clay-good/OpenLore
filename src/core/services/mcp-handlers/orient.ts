@@ -14,6 +14,7 @@
  * → suggest_insertion_points manually.
  */
 
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { toolIsWired } from './active-surface.js';
 import { join, relative } from 'node:path';
@@ -454,7 +455,7 @@ export async function handleOrient(
     const toNeighbour = (n: ReturnType<typeof es.getNode>, via: string | undefined): CallNeighbour | null =>
       n && !n.isExternal
         ? {
-          name: n.name, filePath: n.filePath, provenance: analysisProvenance,
+          name: callerLabel(n), filePath: n.filePath, provenance: analysisProvenance,
           ...(n.className ? { className: n.className } : {}),
           ...(isIacLanguage(n.language) ? { domain: 'infra' as const } : {}),
           // A declared operation is not code the agent can edit; say which domain it is
@@ -970,6 +971,11 @@ export async function handleOrient(
         // Undirected weighted adjacency: a nearby caller OR callee is "near".
         const { forward, backward } = buildWeightedAdjacency(cg);
         const undirected = mergeUndirected(forward, backward);
+        // Module code is not a function: two functions one file's top-level code calls are not
+        // neighbours of each other, so the walk never passes through a module caller.
+        const moduleIds = new Set(cg.nodes.filter(isModuleCaller).map(n => n.id));
+        for (const id of moduleIds) undirected.delete(id);
+        for (const [k, arr] of undirected) undirected.set(k, arr.filter(e => !moduleIds.has(e.to)));
         // Default: order the task's nearby structural anchors by call-distance proximity.
         // Opt-in pagerank mode: order the SAME candidates by query-conditioned connectivity
         // (personalized PageRank seeded on the matched functions) over the same bounded

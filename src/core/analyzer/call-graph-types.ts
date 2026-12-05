@@ -156,6 +156,30 @@ export interface FunctionCallArity {
   overloaded?: true;
 }
 
+/** The name of a file's module caller (see {@link FunctionNode.isModule}); no declaration has it. */
+export const MODULE_CALLER_NAME = '<module>';
+
+/**
+ * The languages whose extractor gives a call outside every named function to its file's module
+ * caller (change: record-every-call-site). In any other language such a call is not recorded: a
+ * quiet caller list there does not mean nothing calls the function. The language-support registry
+ * reads this set, and its test builds a fixture for every member.
+ */
+export const MODULE_CALLER_LANGUAGES: ReadonlySet<string> = new Set(['TypeScript', 'JavaScript', 'Python']);
+
+/**
+ * Whether `n` is a file's module caller. Read the reserved name too: the SQLite store does not keep
+ * `isModule`, and no declaration can be named {@link MODULE_CALLER_NAME}.
+ */
+export function isModuleCaller(n: { isModule?: boolean; name: string }): boolean {
+  return n.isModule === true || n.name === MODULE_CALLER_NAME;
+}
+
+/** How a caller is named to a reader: its name, or "module code in <file>" for a module caller. */
+export function callerLabel(n: { isModule?: boolean; name: string; filePath: string }): string {
+  return isModuleCaller(n) ? `module code in ${n.filePath}` : n.name;
+}
+
 export interface FunctionNode {
   /** Unique ID: "filepath::ClassName.methodName" or "filepath::functionName" */
   id: string;
@@ -187,6 +211,13 @@ export interface FunctionNode {
   externalKind?: ExternalKind;
   /** True for nodes whose source file is a test file (*.test.ts, *_test.py, etc.) */
   isTest?: boolean;
+  /**
+   * The module caller of its file (change: record-every-call-site): the caller of calls made at
+   * module level, outside any named function. One per file, named {@link MODULE_CALLER_NAME}, with
+   * no span (`startIndex` = `endIndex` = 0). It is a direct caller of what it calls, but it is not a
+   * code unit: no hub, dead-code, search or public-surface list may name it.
+   */
+  isModule?: boolean;
   /** 1-based line number of the function start (computed from startIndex at build time) */
   startLine?: number;
   /** 1-based line number of the function end (computed from endIndex at build time) */

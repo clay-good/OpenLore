@@ -33,6 +33,7 @@
  * synthesized edges and get the strict directly-resolved reachability instead.
  */
 
+import { moduleLiveness } from './module-liveness.js';
 import { emittedText, classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { nextConventionRoots, repoStat } from './framework-conventions.js';
 import { loadRouteInventoryRoots, routeHandlerReason, type RouteInventoryRoots } from './route-inventory-roots.js';
@@ -56,6 +57,7 @@ import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.j
 import { extractsImports } from '../../analyzer/import-parser.js';
 import { findUnexplainedUses, describeUnexplainedUses, isModuleFile, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
+import { MODULE_CALLER_LANGUAGES, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { escapeRegExp } from '../../../utils/misc.js';
 
@@ -112,7 +114,7 @@ export function externalWiringCaveats(report: ExternalWiringReport): string[] {
     'Config wiring is read from the package.json of the repository root and of each DECLARED workspace member (bin, main, module, exports, scripts, jest), tsconfig.json files, vitest/vite/jest setup files, and POSIX-shell .github/workflows run steps. A manifest outside the declared workspace set, framework routing conventions, and other config formats are not read, so code wired only there can appear dead.',
   ];
   if (report.wired.length > 0) {
-    caveats.push('Every function in a file a config invokes is treated as live, because module-scope code has no call-graph node; unused helpers in such a file are not flagged.');
+    caveats.push('Every function in a file a config invokes is treated as live, because module-scope code that passes a function as a value (or, outside TypeScript, JavaScript and Python, calls it) makes no call edge; unused helpers in such a file are not flagged.');
   }
   const unresolved = report.boundaries.length + report.boundariesOmitted;
   if (unresolved > 0) {
@@ -254,9 +256,9 @@ export function wiringKey(filePath: string): string {
   return filePath.replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
-/** A code node we can reason about (not external, not infrastructure). */
+/** A code node we can reason about (not external, not infrastructure, not a module caller). */
 function isCodeNode(n: FunctionNode): boolean {
-  return !n.isExternal && !isProjectedLanguage(n.language);
+  return !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language);
 }
 
 /**
@@ -455,9 +457,26 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
   return { symbols, classes, files, namesOmitted: 0, legacyTruncated };
 }
 
-/** A Python method the language calls without naming it (`__eq__`, `__call__`, `__init__`). */
+/**
+ * Why a Python function is called without its name in source, or null (change:
+ * record-every-call-site, which made private names nodes):
+ *   - a dunder method the language calls (`__eq__`, `__call__`, `__init__`);
+ *   - a name-mangled method (`__hidden` in a class), written `_Class__hidden` outside its class;
+ *   - a single-underscore hook a tool calls by convention (`_repr_html_`, `_missing_`).
+ */
+export function implicitCallReason(node: FunctionNode): string | null {
+  if (node.language !== 'Python') return null;
+  if (/^__\w+__$/.test(node.name)) return `a Python method the language calls implicitly ("${node.name}"), so no call to it appears in source`;
+  if (node.className && /^__\w*[^_\W]_?$/.test(node.name)) {
+    return `Python mangles "${node.name}" to "_${node.className.replace(/^_+/, '')}${node.name}" outside its class, so a call by that spelling is not found by name`;
+  }
+  if (/^_[^_\W](?:\w*[^_\W])?_$/.test(node.name)) return `"${node.name}" is a hook name that tools call by convention (as IPython calls \`_repr_html_\`), so no call to it appears in source`;
+  return null;
+}
+
+/** A Python function called without its name in source: see {@link implicitCallReason}. */
 export function isImplicitlyCalled(node: FunctionNode): boolean {
-  return node.language === 'Python' && /^__\w+__$/.test(node.name);
+  return implicitCallReason(node) !== null;
 }
 
 /** Words in a class header that are not base names. */
@@ -808,7 +827,8 @@ export async function unexplainedChainUses(
       for (let i = 0; i < chain.length; i++) {
         for (const c of callersOf.get(chain[i].id) ?? []) {
           const caller = byId.get(c.callerId);
-          if (!caller || seen.has(caller.id) || caller.isExternal) continue;
+          // Module code has no name to search for, so it does not lengthen the chain.
+          if (!caller || seen.has(caller.id) || caller.isExternal || isModuleCaller(caller)) continue;
           seen.add(caller.id);
           chain.push(caller);
           if (opts.maxChain !== undefined && chain.length > opts.maxChain) {
@@ -923,6 +943,19 @@ export async function deadCodeIds(
   cg: SerializedCallGraph,
   opts?: { directResolvedOnly?: boolean; externalWiring?: Map<string, WiringReceipt[]> },
 ): Promise<Set<string>> {
+  return (await deadCodeAnalysis(absDir, cg, opts)).dead;
+}
+
+/**
+ * {@link deadCodeIds} and, apart from it, the code reached only through module code whose loading is
+ * not shown (change: record-every-call-site): such code is neither live nor dead, so it is in
+ * neither set.
+ */
+export async function deadCodeAnalysis(
+  absDir: string,
+  cg: SerializedCallGraph,
+  opts?: { directResolvedOnly?: boolean; externalWiring?: Map<string, WiringReceipt[]> },
+): Promise<{ dead: Set<string>; unproven: Map<string, string | null> }> {
   // Strict mode (opt-in): drop synthesized dynamic-dispatch edges from both the
   // reachability walk AND the synthesized route-handler roots, so a caller that
   // computes its own partition with `directResolvedOnly` gets a dead set grounded
@@ -946,10 +979,16 @@ export async function deadCodeIds(
     wiredFiles.has(wiringKey(n.filePath)) ||
     (importedNames !== null && importedNames.has(n.name));
   const seedIds = codeNodes.filter(isRoot).map(r => r.id).sort();
-  const live = traversal.reachAll(seedIds, 'forward', { directResolvedOnly: strict });
-  return new Set(codeNodes
-    .filter(n => !n.isTest && !live.has(n.id) && !isAmbientDeclarationFile(n.filePath))
+  const { live, unproven } = moduleLiveness({
+    nodes: cg.nodes, edges: cg.edges, seedIds,
+    reach: ids => traversal.reachAll(ids, 'forward', { directResolvedOnly: strict }),
+    isWiredFile: f => wiredFiles.has(wiringKey(f)),
+    imports: dep?.imports ?? null,
+  });
+  const dead = new Set(codeNodes
+    .filter(n => !n.isTest && !live.has(n.id) && !unproven.has(n.id) && !isAmbientDeclarationFile(n.filePath))
     .map(n => n.id));
+  return { dead, unproven };
 }
 
 export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unknown> {
@@ -1045,8 +1084,15 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     (importedNames !== null && importedNames.has(n.name));
 
   const roots = codeNodes.filter(isRoot);
-  const seedIds = [...roots].map(r => r.id).sort();
-  const live = traversal.reachAll(seedIds, 'forward', edgeFilter);
+  const rootIds = [...roots].map(r => r.id).sort();
+  // Module code runs when its file is loaded (change: record-every-call-site).
+  const moduleLive = moduleLiveness({
+    nodes: cg.nodes, edges: cg.edges, seedIds: rootIds,
+    reach: ids => traversal.reachAll(ids, 'forward', edgeFilter),
+    isWiredFile: f => wiring.byFile.has(wiringKey(f)),
+    imports: dep?.imports ?? null,
+  });
+  const live = moduleLive.live;
 
   const exportSignal: 'dependency-graph' | 'none' = importedNames !== null ? 'dependency-graph' : 'none';
   const languages = [...new Set(codeNodes.map(n => n.language))].sort();
@@ -1072,9 +1118,18 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       ?? codeNodes.find(n => n.name.toLowerCase() === input.ifDeleted!.toLowerCase());
     if (!target) return { error: `Symbol "${input.ifDeleted}" not found in the code graph.` };
 
-    const liveWithout = traversal.reachAll(seedIds, 'forward', edgeFilter, target.id);
+    // Which module code is loaded is decided again without the target: a file loaded only because
+    // the target was live is not loaded any more (change: record-every-call-site).
+    const without = moduleLiveness({
+      nodes: cg.nodes, edges: cg.edges, seedIds: rootIds.filter(id => id !== target.id),
+      reach: ids => traversal.reachAll(ids, 'forward', edgeFilter, target.id),
+      isWiredFile: f => wiring.byFile.has(wiringKey(f)),
+      imports: dep?.imports ?? null,
+    });
+    const liveWithout = without.live;
+    // Module code whose loading is not shown may still call it, so it is not shown to become dead.
     const becomesDeadNodes = [...live]
-      .filter(id => id !== target.id && !liveWithout.has(id))
+      .filter(id => id !== target.id && !liveWithout.has(id) && !without.reachedByUnloaded.has(id))
       .map(id => nodeMap.get(id))
       .filter((n): n is FunctionNode => !!n && isCodeNode(n) && !n.isTest);
     const becomesDead = becomesDeadNodes
@@ -1202,6 +1257,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         reasons.push(`reachable via a synthesized ${synthRule} edge whose dispatcher is not itself reached — likely live through dynamic dispatch`);
       }
 
+      // Reached only through module code whose file is not shown to be loaded (change:
+      // record-every-call-site): that code may run, so this is not shown to be dead.
+      if (moduleLive.unproven.has(n.id)) {
+        confidence = 'low';
+        const file = moduleLive.unproven.get(n.id);
+        reasons.push(`${file ? `called by module code in ${file}` : 'reached through module code'}, and how that file is loaded is not shown — the module code may run, so it may be live`);
+      }
+
       // A node named by an unresolved-ambiguous call site has a potential caller the
       // resolver refused to bind — never high-confidence dead (change:
       // harden-call-resolution-ambiguity).
@@ -1284,10 +1347,15 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         reasons.push(`defined inside \`${enclosing}\`, which is live — it is a value that function creates (a callback, visitor or returned closure), and what calls it is not visible`);
       }
 
+      // In a language with module callers a module-level CALL is an edge (and, from a file not
+      // shown loaded, already gave the reason above); a module-level use that is not a call, such
+      // as `process.on('exit', cleanup)`, is still no edge.
       const moduleLine = moduleScopeNamed.get(n.id);
-      if (moduleLine !== undefined) {
+      if (moduleLine !== undefined && !moduleLive.unproven.has(n.id)) {
         confidence = 'low';
-        reasons.push(`its file names it at module scope (line ${moduleLine}), outside every indexed function — module-level code has no call-graph node, so that use is not an edge`);
+        reasons.push(MODULE_CALLER_LANGUAGES.has(n.language)
+          ? `its file names it at module scope (line ${moduleLine}), outside every indexed function — a function passed there as a value is not a call edge`
+          : `its file names it at module scope (line ${moduleLine}), outside every indexed function — module-level code has no call-graph node, so that use is not an edge`);
       }
 
       const manifest = unreadManifest.get(n.filePath);
@@ -1303,9 +1371,10 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
         confidence = 'low';
         reasons.push(`${externalBase} — code outside the index may call it`);
       }
-      if (isImplicitlyCalled(n)) {
+      const implicit = implicitCallReason(n);
+      if (implicit) {
         confidence = 'low';
-        reasons.push('a Python method the language calls implicitly, so no call to it appears in source');
+        reasons.push(implicit);
       }
       const objectMember = objectMembers.get(n.id);
       if (objectMember) {

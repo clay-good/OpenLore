@@ -26,6 +26,7 @@
  *    pure function so it is unit-tested without disk.
  */
 
+import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, MEMORY_NOTES_FILE } from '../../constants.js';
@@ -100,7 +101,7 @@ export function snapshotOldNodes(storeDir: string): OldNodeSnapshot[] {
     return [];
   }
   try {
-    return store.getAllInternalNodes().map((n) => ({
+    return store.getAllInternalNodes().filter((n) => !isModuleCaller(n)).map((n) => ({
       id: n.id,
       ...(n.stableId ? { stableId: n.stableId } : {}),
       name: n.name,
@@ -209,7 +210,7 @@ function buildContinuity(
   }
   if (disappeared.length === 0) return { pairs: [], ambiguous: [] };
 
-  const allNew = store.getAllInternalNodes();
+  const allNew = store.getAllInternalNodes().filter((n) => !isModuleCaller(n));
 
   // Pass 1 (cheap): read + hash spans ONLY for the appeared (new, non-test) nodes —
   // the carry candidates. On a rename this is a handful of nodes, not the whole graph.

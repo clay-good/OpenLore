@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeAnalysis, entryPointReason, externalBasesFor, implicitCallReason, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -68,6 +68,7 @@ import { AnchorContext } from '../../decisions/anchor-adapter.js';
 import { loadDecisionStore } from '../../decisions/store.js';
 import { buildRetirementGraph } from './stale-decision-reference.js';
 import { ARTIFACT_FINGERPRINT, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../../constants.js';
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { MESSAGE_TOPOLOGY_RULE } from '../../analyzer/message-topology.js';
 import { symbolTestEvidence } from '../../analyzer/test-evidence.js';
@@ -131,9 +132,9 @@ interface ClaimResult {
   extra?: Record<string, unknown>;
 }
 
-/** A code node we can reason about (not an external symbol). */
+/** A code node we can reason about (not an external symbol, not a module caller). */
 function isCodeNode(n: FunctionNode): boolean {
-  return !n.isExternal;
+  return !n.isExternal && !isModuleCaller(n);
 }
 
 interface Resolution {
@@ -383,12 +384,25 @@ async function dynamicHitFor(absDir: string, subject: FunctionNode): Promise<Qua
 async function verifyDead(absDir: string, cg: SerializedCallGraph, subject: FunctionNode): Promise<ClaimResult> {
   const wiring = await loadExternalWiring(absDir);
   const externalWiring = wiring.byFile;
-  const deadFull = await deadCodeIds(absDir, cg, { externalWiring });
+  const full = await deadCodeAnalysis(absDir, cg, { externalWiring });
+  const deadFull = full.dead;
+  if (full.unproven.has(subject.id)) {
+    // Neither live nor dead (change: record-every-call-site).
+    const file = full.unproven.get(subject.id);
+    return {
+      verdict: 'unverifiable',
+      reason: `"${subject.name}" is ${file ? `called by module code in ${file}` : 'reached only through module code'}, and how that file is loaded is not shown — whether that code runs, and so whether "${subject.name}" is dead, cannot be decided.`,
+    };
+  }
   const strictCg: SerializedCallGraph = { ...cg, edges: cg.edges.filter(e => e.confidence !== 'synthesized') };
-  const deadStrict = await deadCodeIds(absDir, strictCg, { externalWiring });
+  const strict = await deadCodeAnalysis(absDir, strictCg, { externalWiring });
+  const deadStrict = strict.dead;
+  // Live only through synthesized edges in the full graph, and through unloaded module code in the
+  // strict one: neither reaches it by a direct call from loaded code.
+  const strictUnproven = strict.unproven.has(subject.id);
 
   const inFull = deadFull.has(subject.id);
-  const inStrict = deadStrict.has(subject.id);
+  const inStrict = deadStrict.has(subject.id) || strictUnproven;
 
   if (inFull) {
     // `find_dead_code` never rates such a candidate high-confidence dead; neither may this confirm it.
@@ -935,9 +949,8 @@ export async function absenceCrossing(
   subject: FunctionNode,
   kind: 'dead' | 'safe-to-change',
 ): Promise<KnownUnknowableCrossing | null> {
-  if (isImplicitlyCalled(subject)) {
-    return { kind: 'implicit-call', count: 1, detail: `Python calls "${subject.name}" implicitly, so no call to it appears in source.` };
-  }
+  const implicit = implicitCallReason(subject);
+  if (implicit) return { kind: 'implicit-call', count: 1, detail: `${implicit}.` };
   const base = (await externalBasesFor(absDir, cg, [subject])).get(subject.id);
   if (base) {
     return { kind: 'implicit-call', count: 1, detail: `"${subject.name}" is ${base}; code outside the index may call it with no edge in the graph.` };

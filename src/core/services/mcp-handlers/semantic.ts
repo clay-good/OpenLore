@@ -3,6 +3,7 @@
  * search_code, suggest_insertion_points, search_specs.
  */
 
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
 import {
@@ -449,12 +450,12 @@ export async function handleSearchCode(
       provenance: analysisProvenance,
       linkedSpecs: mappingIdx ? specsForFile(mappingIdx, r.record.filePath) : undefined,
       callers: llmCtx?.edgeStore
-        ? llmCtx.edgeStore.getCallers(r.record.id)
-            .map(e => { const n = llmCtx!.edgeStore!.getNode(e.callerId); return n && !n.isExternal ? { name: n.name, filePath: n.filePath } : null; })
+        ? [...new Set(llmCtx.edgeStore.getCallers(r.record.id).map(e => e.callerId))].map(callerId => ({ callerId }))
+            .map(e => { const n = llmCtx!.edgeStore!.getNode(e.callerId); return n && !n.isExternal ? { name: callerLabel(n), filePath: n.filePath } : null; })
             .filter((x): x is Neighbour => x !== null)
         : undefined,
       callees: llmCtx?.edgeStore
-        ? llmCtx.edgeStore.getCallees(r.record.id)
+        ? [...new Set(llmCtx.edgeStore.getCallees(r.record.id).map(e => e.calleeId))].map(calleeId => ({ calleeId }))
             .map(e => { const n = llmCtx!.edgeStore!.getNode(e.calleeId); return n && !n.isExternal ? { name: n.name, filePath: n.filePath } : null; })
             .filter((x): x is Neighbour => x !== null)
         : undefined,
@@ -666,7 +667,8 @@ export async function handleSuggestInsertionPoints(
       const callerIds = llmCtx.edgeStore.getCallers(seedResult.record.id).map(e => e.callerId);
       for (const callerId of callerIds) {
         const callerNode = llmCtx.edgeStore.getNode(callerId);
-        if (!callerNode) continue;
+        // Module code is not a function to add logic to (change: record-every-call-site).
+        if (!callerNode || isModuleCaller(callerNode)) continue;
         const key = `${callerNode.filePath}::${callerNode.name}`;
         if (existingIds.has(key) || seedIds.has(callerId)) continue;
         existingIds.add(key);

@@ -18,6 +18,7 @@
  * known-unknowable boundary rather than implied to be absent.
  */
 
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { readFile, realpath } from 'node:fs/promises';
 import { readDependencyGraphCached } from './artifact-cache.js';
 import { readFileConfined } from '../../../utils/path-confinement.js';
@@ -307,7 +308,7 @@ async function buildSurface(
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
   for (const node of snap.nodes) {
-    if (node.isExternal || node.isTest || node.className) continue; // top-level functions only
+    if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
     const content = contentByFile.get(node.filePath);
     if (content === undefined) continue;
     const spanText = content.slice(node.startIndex, node.endIndex);

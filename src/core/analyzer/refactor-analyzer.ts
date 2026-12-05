@@ -21,6 +21,8 @@
  *   in_clone_group    — appears in a duplicate code clone group
  */
 
+import { MODULE_CALLER_NAME } from './call-graph-types.js';
+import { isModuleCaller } from './call-graph-types.js';
 import {
   MAX_FAN_IN_SCORE_BOOST,
   MAX_FAN_OUT_SCORE_BOOST,
@@ -149,9 +151,11 @@ function computeDepths(
   const depths = new Map<string, number>();
   const queue: string[] = [];
 
-  // Entry points (no internal callers) start at depth 0
+  // Entry points (no internal callers) start at depth 0. A function only module code calls is one
+  // too: module code is not in `nodes` (change: record-every-call-site).
+  const calledByCode = new Set(edges.filter(e => e.calleeId && !e.callerId.endsWith(`::${MODULE_CALLER_NAME}`)).map(e => e.calleeId));
   for (const node of nodes) {
-    if (node.fanIn === 0) {
+    if (node.fanIn === 0 || !calledByCode.has(node.id)) {
       depths.set(node.id, 0);
       queue.push(node.id);
     }
@@ -288,7 +292,7 @@ export function analyzeForRefactoring(
   // call structure: two JSON schemas that name each other are an ordinary recursive type, not a
   // dependency cycle to go and break — and this report is what the generated architecture
   // document prints.
-  const nodes = callGraph.nodes.filter(n => !n.isExternal && !isProjectedLanguage(n.language));
+  const nodes = callGraph.nodes.filter(n => !n.isExternal && !isModuleCaller(n) && !isProjectedLanguage(n.language));
   // Only calls. A `tested_by` edge (production fn → test) is the derived reverse of a test's call,
   // and an `overrides` edge (base → override) is dispatch, not a call: counting them closed a false
   // cycle between every function and each test that calls it, and between every override that

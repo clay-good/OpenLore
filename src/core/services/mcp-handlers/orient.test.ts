@@ -469,6 +469,33 @@ describe('handleOrient', () => {
     expect('landmarks' in lean).toBe(false); // lean omits the enrichment
   });
 
+  it('never makes two functions neighbours because one file\'s module code calls both (change: record-every-call-site)', async () => {
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([
+      makeSearchResult({ name: 'seedFn', filePath: 'src/a.ts', id: 'src/a.ts::seedFn' }),
+    ]);
+    const mk = (id: string, fanIn: number, fanOut: number, extra: Record<string, unknown> = {}) => ({
+      id, name: id.split('::')[1], filePath: id.split('::')[0], isAsync: false, language: 'typescript',
+      startIndex: 0, endIndex: 1, fanIn, fanOut, isExternal: false, isTest: false, ...extra,
+    });
+    const seed = mk('src/a.ts::seedFn', 1, 0);
+    const hub = mk('src/b.ts::hubFn', 40, 2);
+    const mod = mk('src/cli.ts::<module>', 0, 2, { isModule: true });
+    vi.mocked(readCachedContext).mockResolvedValue({
+      callGraph: {
+        nodes: [seed, hub, mod],
+        edges: [
+          { callerId: mod.id, calleeId: seed.id, calleeName: 'seedFn', confidence: 'import', kind: 'calls' },
+          { callerId: mod.id, calleeId: hub.id, calleeName: 'hubFn', confidence: 'import', kind: 'calls' },
+        ],
+        classes: [], inheritanceEdges: [], hubFunctions: [hub], entryPoints: [], layerViolations: [],
+        stats: { totalNodes: 3, totalEdges: 2, avgFanIn: 0, avgFanOut: 0 },
+      },
+    } as never);
+    const full = await handleOrient('/tmp/proj', 'work on seedFn', 5, undefined, false) as { landmarks?: Array<{ name: string }> };
+    expect((full.landmarks ?? []).map(l => l.name)).not.toContain('hubFn');
+  });
+
   it('opt-in pagerank mode reorders landmarks by connectivity; default ordering is unchanged', async () => {
     vi.mocked(VectorIndex.exists).mockReturnValue(true);
     vi.mocked(VectorIndex.search).mockResolvedValue([

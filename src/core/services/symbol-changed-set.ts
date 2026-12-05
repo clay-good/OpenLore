@@ -34,6 +34,7 @@
  * rather than letting the caller read the silence as "unchanged".
  */
 
+import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { escapeRegExp } from '../../utils/misc.js';
 import type { ChangedFile } from '../../types/index.js';
 import type { FunctionNode, SerializedCallGraph } from '../analyzer/call-graph.js';
@@ -507,7 +508,7 @@ export async function computeSymbolChangedSet(input: {
 
   const indexByFile = new Map<string, FunctionNode[]>();
   for (const n of input.callGraph.nodes) {
-    if (n.isExternal || n.isTest) continue;
+    if (n.isExternal || n.isTest || isModuleCaller(n)) continue;
     (indexByFile.get(n.filePath) ?? indexByFile.set(n.filePath, []).get(n.filePath)!).push(n);
   }
 

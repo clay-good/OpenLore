@@ -1,3 +1,4 @@
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import type { SerializedCallGraph, FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 import { volatilityLevel } from '../../provenance/change-coupling.js';
@@ -87,7 +88,7 @@ function computeUntestedHotspots(nodes: FunctionNode[], edges: CallEdge[], topN:
   // 1-hop transitive: testNode → Y → X
   for (const e of edges) { if (testedIds.has(e.callerId)) testedIds.add(e.calleeId); }
   return nodes
-    .filter(n => !n.isTest && !n.isExternal && !testedIds.has(n.id))
+    .filter(n => !n.isTest && !n.isExternal && !isModuleCaller(n) && !testedIds.has(n.id))
     .map(n => ({ id: n.id, name: n.name, file: n.filePath, degree: (n.fanIn ?? 0) + (n.fanOut ?? 0) }))
     .filter(e => e.degree >= UNTESTED_MIN_DEGREE)
     .sort((a, b) => b.degree - a.degree)

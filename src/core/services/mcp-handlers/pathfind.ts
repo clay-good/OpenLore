@@ -11,6 +11,7 @@
  * weighted traversal (weightedBfs) from add-call-distance-scoping.
  */
 
+import { isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { resolveQualifiedSymbol } from './symbol-query.js';
 import { relative, isAbsolute } from 'node:path';
 import { isProjectedLanguage } from '../../analyzer/projected-language.js';
@@ -48,7 +49,7 @@ export function resolveEndpoint(
 ): ResolvedEndpoint {
   // A projected declaration is never a `role:` endpoint: "find the path from a hub" must not
   // resolve to a manifest stanza (change: fix-projection-integrity).
-  const real = (ns: FunctionNode[]) => ns.filter(n => !n.isExternal && !n.isTest && !isProjectedLanguage(n.language));
+  const real = (ns: FunctionNode[]) => ns.filter(n => !n.isExternal && !n.isTest && !isModuleCaller(n) && !isProjectedLanguage(n.language));
 
   if (spec.startsWith('role:')) {
     const role = spec.slice(5);

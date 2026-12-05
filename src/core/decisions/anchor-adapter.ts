@@ -13,6 +13,7 @@
  * edge store (e.g. orient) can reuse it instead of opening a second handle.
  */
 
+import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
@@ -245,6 +246,9 @@ export type SpanNotRecordedReason = 'no-symbol' | 'not-found' | 'ambiguous' | 'u
 
 /** Hash a node's source span (code-unit offsets) against current file content. */
 function hashNodeSpan(rootPath: string, node: FunctionNode, cache: Map<string, string | null>): string | undefined {
+  // Module code has no span: an empty-span hash never changes, so it would anchor nothing (change:
+  // record-every-call-site). Not a symbol to anchor.
+  if (isModuleCaller(node)) return undefined;
   const text = nodeSpanText(rootPath, node, cache);
   return text === undefined ? undefined : hashSpan(text);
 }

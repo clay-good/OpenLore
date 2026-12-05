@@ -400,6 +400,17 @@ describe('review round 3: what the index can vouch for, and what each exclusion 
     expect(kinds(await renderFileBriefing(r, 'src/selfish.ts', 'after-read'))).not.toContain('callers');
   }, 120_000);
 
+  it('module code that calls a symbol is named as module code, not counted as a calling function (change: record-every-call-site)', async () => {
+    const r = await fixture();
+    writeFileSync(join(r, 'src/rules.ts'), "import { parseConfig } from './config.js';\nexport const RULES = [parseConfig('a'), parseConfig('b')];\n");
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 4 calling functions and module code in 4 files');
+    writeFileSync(join(r, 'src/a.ts'), "import { parseConfig } from './config.js';\nparseConfig('x');\n");
+    writeFileSync(join(r, 'src/rules.ts'), "export const RULES = [];\n");
+    await reindex(r);
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 2 calling functions and module code in 3 files');
+  }, 120_000);
+
   it('a caller in a test file is not counted', async () => {
     const r = await fixture();
     const { DatabaseSync } = await import('node:sqlite');
@@ -452,13 +463,16 @@ describe('review round 3: what the index can vouch for, and what each exclusion 
 });
 
 describe('review round 4', () => {
-  it('a test that imports through a barrel is not linked: "none" says so; a non-test re-export makes it not assessed', async () => {
+  it('a test that calls through a barrel is linked but not assessed; a non-test re-export makes it not assessed', async () => {
     const r = await fixture();
     writeFileSync(join(r, 'src/x.ts'), 'export function foo(n: number): number {\n  return n + 1;\n}\n');
     writeFileSync(join(r, 'src/barrel.ts'), "export * from './x.js';\n");
     writeFileSync(join(r, 'src/x-barrel.test.ts'), "import { expect, it } from 'vitest';\nimport { foo } from './barrel.js';\nit('adds', () => { expect(foo(1)).toBe(2); });\n");
     await reindex(r);
-    expect(line(await renderFileBriefing(r, 'src/x.ts', 'before-edit'), 'tests')).toBe('No test the index links asserts on its symbols (1 symbol checked; a test importing them through a re-export is not linked). Proof: test evidence from the index.');
+    // The test's call inside its anonymous `it` callback is now an edge (change: record-every-call-site),
+    // so the test file is linked; its import goes through the barrel, which the assertion reader does
+    // not follow, so the evidence is not assessed rather than "none".
+    expect(line(await renderFileBriefing(r, 'src/x.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: a linked test file was past a cap, unreadable, or in an unrecognized framework.');
     writeFileSync(join(r, 'src/uses-barrel.ts'), "import { foo } from './barrel.js';\nexport function viaBarrel(): number { return foo(2); }\n");
     await reindex(r);
     expect(line(await renderFileBriefing(r, 'src/x.ts', 'before-edit'), 'tests')).toBe('Asserting tests are not assessed for it: its symbols are re-exported, and a test through the re-export is not linked.');

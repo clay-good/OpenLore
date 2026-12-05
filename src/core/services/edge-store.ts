@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { CallEdge, FunctionNode, ClassNode, InheritanceEdge } from '../analyzer/call-graph.js';
-import { EDGE_CONFIDENCE_VALUES, EDGE_KIND_VALUES } from '../analyzer/call-graph-types.js';
+import { EDGE_CONFIDENCE_VALUES, EDGE_KIND_VALUES, MODULE_CALLER_NAME, isModuleCaller } from '../analyzer/call-graph-types.js';
 import { CONTRACT_EDGE_KINDS } from '../analyzer/contract/project.js';
 import { PROJECTED_LANGUAGE_SQL } from '../analyzer/projected-language.js';
 import { MAX_DEPRECATION_HINT } from '../analyzer/call-graph-extract.js';
@@ -858,7 +858,7 @@ export class EdgeStore {
    */
   getInternalNodesByName(name: string): FunctionNode[] {
     return (
-      this.db.prepare('SELECT * FROM nodes WHERE is_external = 0 AND name = ?').all(name) as unknown as RawNode[]
+      this.db.prepare(`SELECT * FROM nodes WHERE is_external = 0 AND name = ? AND name <> '${MODULE_CALLER_NAME}'`).all(name) as unknown as RawNode[]
     ).map(rawToFunctionNode);
   }
 
@@ -874,7 +874,7 @@ export class EdgeStore {
           .prepare(`
             SELECT n.* FROM nodes_fts f
             JOIN nodes n ON n.id = f.node_id
-            WHERE nodes_fts MATCH ? AND n.is_external = 0
+            WHERE nodes_fts MATCH ? AND n.is_external = 0 AND n.name <> '${MODULE_CALLER_NAME}'
             LIMIT ?
           `)
           .all(phrase, limit) as unknown as RawNode[]
@@ -882,7 +882,7 @@ export class EdgeStore {
     }
     return (
       this.db
-        .prepare('SELECT * FROM nodes WHERE name LIKE ? AND is_external = 0 LIMIT ?')
+        .prepare(`SELECT * FROM nodes WHERE name LIKE ? AND is_external = 0 AND name <> '${MODULE_CALLER_NAME}' LIMIT ?`)
         .all(`%${pattern}%`, limit) as unknown as RawNode[]
     ).map(rawToFunctionNode);
   }
@@ -1000,6 +1000,8 @@ export class EdgeStore {
     // (change: add-contract-node-projection).
     const notContract = `kind IS NULL OR kind NOT IN (${DECLARATION_EDGE_KIND_SQL})`;
     const notProjected = `language IS NULL OR language NOT IN (${PROJECTED_LANGUAGE_SQL})`;
+    // A module caller (change: record-every-call-site) is never a hub or an entry point.
+    const notModule = `name <> '${MODULE_CALLER_NAME}'`;
     this.db.exec(`
       UPDATE nodes SET
         fan_in = (
@@ -1015,9 +1017,9 @@ export class EdgeStore {
           )
         );
       UPDATE nodes SET
-        is_hub = CASE WHEN is_external = 0 AND (${notProjected}) AND fan_in >= ${HUB_THRESHOLD} THEN 1 ELSE 0 END,
-        is_entry_point = CASE WHEN is_external = 0 AND (${notProjected}) AND NOT EXISTS (
-          SELECT 1 FROM edges WHERE callee_id = nodes.id AND (${notContract})
+        is_hub = CASE WHEN is_external = 0 AND (${notProjected}) AND (${notModule}) AND fan_in >= ${HUB_THRESHOLD} THEN 1 ELSE 0 END,
+        is_entry_point = CASE WHEN is_external = 0 AND (${notProjected}) AND (${notModule}) AND NOT EXISTS (
+          SELECT 1 FROM edges WHERE callee_id = nodes.id AND (${notContract}) AND caller_id <> nodes.file_path || '::${MODULE_CALLER_NAME}'
         ) THEN 1 ELSE 0 END;
       UPDATE classes SET
         fan_in = COALESCE((
@@ -1068,7 +1070,7 @@ export class EdgeStore {
           '@callArity':    n.callArity ? JSON.stringify(n.callArity) : null,
           '@deprecation':  typeof n.deprecation === 'string' ? n.deprecation.slice(0, MAX_DEPRECATION_HINT) : null,
         });
-        if (!n.isExternal) ftsStmt.run(n.id, n.name);
+        if (!n.isExternal && !isModuleCaller(n)) ftsStmt.run(n.id, n.name);
       }
     });
   }
@@ -2386,6 +2388,7 @@ function rawToFunctionNode(r: RawNode): FunctionNode {
     ...(r.docstring    && { docstring:    r.docstring }),
     ...(r.signature    && { signature:    r.signature }),
     ...(r.is_external  && { isExternal:   true }),
+    ...(r.name === MODULE_CALLER_NAME && { isModule: true }),
     ...(r.external_kind && { externalKind: r.external_kind as FunctionNode['externalKind'] }),
     ...(r.stable_id    && { stableId:     r.stable_id }),
     ...(callArity && { callArity }),

@@ -20,6 +20,7 @@
  * Every repository-derived string is screened before it is served. Deterministic and offline.
  */
 
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { assembleBoundary, computeStaleness, type KnownUnknowableCrossing } from './confidence-boundary.js';
 import { readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
@@ -107,7 +108,7 @@ async function graphBinding(
     edges++;
     if (e.synthesizedBy === 'operationId') operationIdBound++;
     const caller = cg.nodes.find(n => n.id === e.callerId);
-    if (caller) callers.add(`${caller.name} (${caller.filePath})`);
+    if (caller) callers.add(isModuleCaller(caller) ? callerLabel(caller) : `${caller.name} (${caller.filePath})`);
   }
   return edges ? { edges, callers: [...callers].sort().slice(0, 5), operationIdBound } : null;
 }
