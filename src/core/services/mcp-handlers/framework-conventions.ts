@@ -51,6 +51,8 @@ const ROOT_FILES = new Map<string, FileSpec>([
   ['proxy', { names: ['proxy'], callsDefault: true }],
   ['instrumentation', { names: ['register', 'onRequestError'], callsDefault: false }],
   ['instrumentation-client', { names: ['onRouterTransitionStart'], callsDefault: false }],
+  // `@next/mdx` with the App Router requires it.
+  ['mdx-components', { names: ['useMDXComponents'], callsDefault: false }],
 ]);
 
 interface NextApp {
@@ -161,25 +163,55 @@ export function repoStat(absDir: string): Stat {
 
 const IDENT = String.raw`[A-Za-z_$][\w$]*`;
 
-/** What `masked` (code with comments and strings blanked) exports, in one pass. */
-function readExports(masked: string): FileExports {
-  const named = new Map<string, Set<string>>();
-  const defaults = new Set<string>();
+/** Longest export expression read: `export default wrap(X)`, `export const GET = wrap(handler)`. */
+const MAX_EXPRESSION = 400;
+/** Longest `export { … }` list read. */
+const MAX_EXPORT_LIST = 4000;
+const IDENT_IN = new RegExp(String.raw`(?<![\w$.])${IDENT}(?![\w$])`, 'g');
+
+/**
+ * The expression starting at `from`: up to a `;`, or the end of its line, but across lines while a
+ * bracket is open (Prettier's `export default withAuth(\n  Page,\n)`). At most {@link MAX_EXPRESSION}.
+ */
+function expressionAt(text: string, from: number): string {
+  let depth = 0;
+  const end = Math.min(text.length, from + MAX_EXPRESSION);
+  for (let i = from; i < end; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') { if (--depth < 0) return text.slice(from, i); }
+    else if (c === ';' || (c === '\n' && depth === 0)) return text.slice(from, i);
+  }
+  return text.slice(from, end);
+}
+
+/** What `code` exports, in one pass over it. */
+function readExports(code: string, into: FileExports = { named: new Map(), defaults: new Set() }): FileExports {
+  const { named, defaults } = into;
   const add = (local: string, as: string) => {
     const set = named.get(local) ?? new Set<string>();
     set.add(as);
     named.set(local, set);
   };
-  const decl = new RegExp(String.raw`\bexport\s+(default\s+)?(?:async\s+)?(?:function\s*\*?\s*(${IDENT})|(?:const|let|var)\s+(${IDENT}))`, 'g');
-  for (const m of masked.matchAll(decl)) {
+  // One `\s*` between tokens, never two adjacent: two would make a long blank run quadratic.
+  const decl = new RegExp(String.raw`\bexport\s+(default\s+)?(?:async\s+)?(?:function(?:\s*\*)?\s*(${IDENT})|(?:const|let|var)\s+(${IDENT}))`, 'g');
+  for (const m of code.matchAll(decl)) {
     const name = m[2] ?? m[3];
-    if (m[1]) defaults.add(name);
-    else add(name, name);
+    if (m[1]) { defaults.add(name); continue; }
+    add(name, name);
+    // `export const GET = handler` / `= wrap(handler)`: Next.js calls what the value names.
+    if (m[3]) {
+      const eq = /^\s*(?::[^=\n]{0,200})?=(?!=)/.exec(code.slice(m.index + m[0].length, m.index + m[0].length + 210));
+      if (eq) for (const id of expressionAt(code, m.index + m[0].length + eq[0].length).matchAll(IDENT_IN)) add(id[0], name);
+    }
   }
   // `export { a, b as c }` — but not `export { x } from '…'`, whose names are another module's.
-  for (const m of masked.matchAll(/\bexport\s*\{([^}]*)\}(\s*from\b)?/g)) {
-    if (m[2]) continue;
-    for (const part of m[1].split(',')) {
+  for (const m of code.matchAll(/\bexport\s*\{/g)) {
+    const open = m.index + m[0].length;
+    const close = code.indexOf('}', open);
+    if (close < 0) break;
+    if (close - open > MAX_EXPORT_LIST || /^\s*from\b/.test(code.slice(close + 1, close + 40))) continue;
+    for (const part of code.slice(open, close).split(',')) {
       const spec = new RegExp(String.raw`^\s*(${IDENT})(?:\s+as\s+(${IDENT}))?\s*$`).exec(part);
       if (!spec) continue;
       if (spec[2] === 'default') defaults.add(spec[1]);
@@ -187,10 +219,30 @@ function readExports(masked: string): FileExports {
     }
   }
   // `export default X;` or `export default wrap(memo(X), opts);` — every bare identifier in it.
-  for (const m of masked.matchAll(/\bexport\s+default\s+(?!(?:async\s+)?function\b|class\b)([^;\n]{1,400})/g)) {
-    for (const id of m[1].matchAll(new RegExp(String.raw`(?<![\w$.])${IDENT}(?![\w$])`, 'g'))) defaults.add(id[0]);
+  for (const m of code.matchAll(/\bexport\s+default\s+(?!(?:async\s+)?function\b|class\b)/g)) {
+    for (const id of expressionAt(code, m.index + m[0].length).matchAll(IDENT_IN)) defaults.add(id[0]);
   }
-  return { named, defaults };
+  return into;
+}
+
+/** Exports that start a line (`export …` with only indentation before it). */
+const LINE_EXPORT = /^[ \t]*export\b/gm;
+
+/**
+ * What a file exports. The masked text is read, so an `export` in a comment or string does not
+ * count. A mask can over-run (a backtick in JSX text opens a "template" to the end of the file), so
+ * when it hides an `export` that starts a line, those lines are read too: a false root is the safe
+ * error, a missed one is a wrong "dead".
+ */
+function fileExports(text: string): FileExports {
+  const masked = maskNonCode(text, 'js');
+  const exp = readExports(masked);
+  const raw = text.match(LINE_EXPORT)?.length ?? 0;
+  if (raw > (masked.match(LINE_EXPORT)?.length ?? 0)) {
+    const lines = text.split('\n').filter(l => /^[ \t]*export\b/.test(l)).join('\n');
+    readExports(lines, exp);
+  }
+  return exp;
 }
 
 /** Whether `n` is declared at the top level of its file (its id has no enclosing scope). */
@@ -213,7 +265,7 @@ export async function nextConventionRoots(nodes: readonly FunctionNode[], read: 
     if (n.isTest || !isTopLevel(n)) continue;
     const path = n.filePath.replace(/\\/g, '/');
     // Cheap filter first: only a path through `pages/` or `app/`, or a root-file name, is read further.
-    if (!/(?:^|\/)(?:pages|app)\//.test(path) && !/(?:^|\/)(?:middleware|proxy|instrumentation(?:-client)?)\.[^/]+$/.test(path)) continue;
+    if (!/(?:^|\/)(?:pages|app)\//.test(path) && !/(?:^|\/)(?:middleware|proxy|instrumentation(?:-client)?|mdx-components)\.[^/]+$/.test(path)) continue;
     // The nearest app root above the file.
     const dirs = path.split('/').slice(0, -1);
     let found: { rel: string; app: NextApp } | null = null;
@@ -227,7 +279,7 @@ export async function nextConventionRoots(nodes: readonly FunctionNode[], read: 
     if (!convention) continue;
     let ex = exportsOf.get(n.filePath);
     if (!ex) {
-      exportsOf.set(n.filePath, ex = read(n.filePath).then(t => (t ? readExports(maskNonCode(t, 'js')) : null)));
+      exportsOf.set(n.filePath, ex = read(n.filePath).then(t => (t ? fileExports(t) : null)));
     }
     const exp = await ex;
     if (!exp) continue;

@@ -155,6 +155,35 @@ describe('nextConventionRoots', () => {
     expect(roots.size).toBe(4);
   });
 
+  it('still roots exports after a backtick in JSX text, which the mask reads as an open template', async () => {
+    const text = 'export default function P() {\n  return <p>a `tick here</p>;\n}\nexport async function generateStaticParams() { return []; }\n';
+    const roots = await rootsOf({ 'package.json': NEXT_PKG, 'app/x/page.tsx': text }, [fn('app/x/page.tsx', 'P'), fn('app/x/page.tsx', 'generateStaticParams')]);
+    expect(roots.size).toBe(2);
+  });
+
+  it('reads a default export wrapped across lines, and the handler an exported const names', async () => {
+    const page = "function MultiLinePage() {}\nexport default withAuth(\n  MultiLinePage,\n  { role: 'admin' },\n);\n";
+    const route = 'async function handler() {}\nasync function other() {}\nexport const GET = handler;\nexport const POST = wrap(other);\n';
+    const roots = await rootsOf({ 'package.json': NEXT_PKG, 'app/ml/page.tsx': page, 'app/api/route.ts': route },
+      [fn('app/ml/page.tsx', 'MultiLinePage'), fn('app/api/route.ts', 'handler'), fn('app/api/route.ts', 'other')]);
+    expect(roots.size).toBe(3);
+  });
+
+  it('roots useMDXComponents in mdx-components', async () => {
+    const roots = await rootsOf({ 'package.json': NEXT_PKG, 'mdx-components.tsx': 'export function useMDXComponents(c) { return c; }\n' }, [fn('mdx-components.tsx', 'useMDXComponents')]);
+    expect(roots.size).toBe(1);
+  });
+
+  it.each([
+    ['a long blank run after `function`', `export default function ${' '.repeat(300_000)}() {}`],
+    ['many unclosed export lists', 'export { a\n'.repeat(60_000)],
+    ['a long blank run after `export const x =`', `export const x =${' '.repeat(300_000)}`],
+  ])('reads exports in linear time: %s', async (_label, text) => {
+    const started = performance.now();
+    await rootsOf({ 'package.json': NEXT_PKG, 'pages/r.tsx': text }, [fn('pages/r.tsx', 'getStaticProps')]);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+
   it('reads nothing for a node whose path matches no convention', async () => {
     const seen: string[] = [];
     await nextConventionRoots([fn('src/lib/a.ts', 'getStaticProps')], async p => { seen.push(p); return ''; }, async p => { seen.push(p); return null; });
