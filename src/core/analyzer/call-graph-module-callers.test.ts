@@ -108,6 +108,14 @@ describe('calls outside named functions get the module caller (change: record-ev
     expect(await ids(`${dup}dup();\nconst X = [dup2()];\n`)).toEqual(before);
   });
 
+  it('binds no `this` call to module code: `this` there names no instance (review round 2)', async () => {
+    const b = await graph([
+      { path: 'src/a.ts', content: 'export class A {\n  x = this.helper();\n  static y = this.make();\n  helper() {}\n  static make() {}\n}\nthis.go();\n' },
+      { path: 'src/b.ts', content: 'export class B {\n  helper() {}\n  make() {}\n}\nexport function go() {}\n' },
+    ]);
+    expect(b.edges.filter(e => e.callerId === 'src/a.ts::<module>')).toEqual([]);
+  });
+
   it('marks the module caller of a test file as a test', async () => {
     const b = await graph([
       { path: 'src/m.ts', content: 'export function m() {}\n' },

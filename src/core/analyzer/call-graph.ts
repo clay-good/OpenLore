@@ -1468,6 +1468,9 @@ async function extractTSGraph(
 
     const callPos = nodeCapture.node.startIndex;
     const caller = callers.at(callPos);
+    // `this` in module code names no instance of a class: binding it would invent an edge
+    // (change: record-every-call-site; Python skips `self` the same way).
+    if (caller.isModule && (selfCapture || isSelfReceiver(objectCapture?.node.text))) continue;
 
     // Detect call type from AST parent context
     let callType: CallType = objectCapture || selfCapture ? 'method' : 'direct';

@@ -21,7 +21,6 @@
  * across re-analyses of a fixed repository state.
  */
 
-import { MODULE_CALLER_NAME } from './call-graph-types.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
@@ -146,7 +145,7 @@ export function computeAttestation(
     schemaVersion,
     committed: {
       files: files.size,
-      functions: nodes.filter(n => !n.id.endsWith(`::${MODULE_CALLER_NAME}`)).length,
+      functions: nodes.length,
       edges: edges.length,
       classes: classes.length,
     },

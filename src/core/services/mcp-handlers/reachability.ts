@@ -827,7 +827,8 @@ export async function unexplainedChainUses(
       for (let i = 0; i < chain.length; i++) {
         for (const c of callersOf.get(chain[i].id) ?? []) {
           const caller = byId.get(c.callerId);
-          if (!caller || seen.has(caller.id) || caller.isExternal) continue;
+          // Module code has no name to search for, so it does not lengthen the chain.
+          if (!caller || seen.has(caller.id) || caller.isExternal || isModuleCaller(caller)) continue;
           seen.add(caller.id);
           chain.push(caller);
           if (opts.maxChain !== undefined && chain.length > opts.maxChain) {
@@ -1118,11 +1119,18 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       ?? codeNodes.find(n => n.name.toLowerCase() === input.ifDeleted!.toLowerCase());
     if (!target) return { error: `Symbol "${input.ifDeleted}" not found in the code graph.` };
 
-    const liveWithout = traversal.reachAll(seedIds, 'forward', edgeFilter, target.id);
-    // Module code whose loading is not shown may still call it, so it is not shown to become dead
-    // (change: record-every-call-site).
+    // Which module code is loaded is decided again without the target: a file loaded only because
+    // the target was live is not loaded any more (change: record-every-call-site).
+    const without = moduleLiveness({
+      nodes: cg.nodes, edges: cg.edges, seedIds: rootIds.filter(id => id !== target.id),
+      reach: ids => traversal.reachAll(ids, 'forward', edgeFilter, target.id),
+      isWiredFile: f => wiring.byFile.has(wiringKey(f)),
+      imports: dep?.imports ?? null,
+    });
+    const liveWithout = without.live;
+    // Module code whose loading is not shown may still call it, so it is not shown to become dead.
     const becomesDeadNodes = [...live]
-      .filter(id => id !== target.id && !liveWithout.has(id) && !moduleLive.reachedByUnloaded.has(id))
+      .filter(id => id !== target.id && !liveWithout.has(id) && !without.reachedByUnloaded.has(id))
       .map(id => nodeMap.get(id))
       .filter((n): n is FunctionNode => !!n && isCodeNode(n) && !n.isTest);
     const becomesDead = becomesDeadNodes
