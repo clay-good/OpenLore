@@ -106,6 +106,21 @@ describe('the table stays in step with the receipt (round 1 review)', () => {
     }
   });
 
+  it('fails when checkConfigKind itself gains a pattern', async () => {
+    // The path list above can only test the patterns somebody remembered to add to it: a new
+    // pattern in the owner is simply absent from it and nothing fails (round 2 review). The owner's
+    // own text is pinned instead, so widening it is a decision, not an accident.
+    const { createHash } = await import('node:crypto');
+    const owner = (await import('node:fs')).readFileSync(new URL('../check-weakening.ts', import.meta.url), 'utf8');
+    const from = owner.indexOf('export function checkConfigKind');
+    const body = owner.slice(from, owner.indexOf('\n}\n', from) + 3);
+    expect(from, 'checkConfigKind moved or was renamed').toBeGreaterThan(-1);
+    expect(
+      createHash('sha256').update(body).digest('hex'),
+      'checkConfigKind changed: widen isCheckConfig in check-coverage.ts to stay a superset, add the new paths to `configs` above, then re-pin this hash',
+    ).toBe('e58ba1fccbe363faa9e0e0b220c1eca5266ad50c240aba1c9c0a13df33935510');
+  });
+
   it('covers the file kinds each check really reads', () => {
     // Every row here was a real miss in round 1: the check reads the file, the table said it did not.
     expect(checkCoversDiff('check_weakening', ['package.json'])).toBe(true);

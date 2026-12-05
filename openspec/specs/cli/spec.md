@@ -4242,6 +4242,12 @@ most 5 seconds for a one-file edit, before the CI multiplier.
 - **WHEN** the agent stops
 - **THEN** that file is not reported as the agent's change
 
+#### Scenario: A finding in a file the session did not open
+
+- **GIVEN** the session deletes a module, and the finding names a file that imports it, which the session never edited
+- **WHEN** the agent stops
+- **THEN** the finding is reported: only a file dirty before the session and unchanged since is withheld
+
 #### Scenario: A shell edit
 
 - **GIVEN** a session that changed a file only with `sed -i`

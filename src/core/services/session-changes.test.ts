@@ -171,6 +171,24 @@ describe('what is NOT this session work (round 1 review)', () => {
     expect(changes.preexisting).not.toContain('src/unknown.ts');
   });
 
+  it('hashes a monorepo project against the REPOSITORY root, not the project root', async () => {
+    // git reports porcelain paths relative to the repository root, so a project analyzed at
+    // `packages/app` sees `packages/app/src/a.ts`. Resolving that against the project root found
+    // nothing, so every dirty path read as absent: no file was ever pre-existing, no stop was ever
+    // quiet, and somebody else's change was handed back as the agent's (round 2 review).
+    const repoRoot = repo({ 'packages/app/src/a.ts': 'export const a = 1;\n', 'packages/app/src/b.ts': 'export const b = 1;\n' });
+    const project = join(repoRoot, 'packages/app');
+    write(repoRoot, 'packages/app/src/a.ts', 'export const a = 2;\n');
+    write(repoRoot, 'packages/app/src/b.ts', 'export const b = 2;\n');
+    const atStart = (await dirtySnapshot(project))!;
+    // A real hash, not the absent sentinel.
+    expect(atStart['packages/app/src/a.ts']).toMatch(/^[0-9a-f]{64}$/);
+    write(repoRoot, 'packages/app/src/a.ts', 'export const a = 3;\n');
+    const changes = (await sessionChanges(project, atStart, head(repoRoot)))!;
+    expect(changes.files).toEqual(['packages/app/src/a.ts']);
+    expect(changes.preexisting).toEqual(['packages/app/src/b.ts']);
+  });
+
   it('ignores OpenLore own bookkeeping below a repository root', async () => {
     const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
     // git reports from the REPOSITORY root, so the directory can arrive with a prefix.

@@ -648,6 +648,19 @@ const RAISE_CODES = new Set(['contract-breaking', 'secret-added']);
 const SAME_FINDING: Record<string, string> = { phantom_references: 'phantom', check_weakening: 'weakening', test_evidence: 'test-evidence', generated_file_guard: 'generated' };
 /** The checks whose finding line is a line the diff added (so the working tree holds it). */
 const CITES_ADDED_LINE = new Set(['phantom_references']);
+
+/**
+ * The checks whose finding can only be caused by the content of the file it cites: a secret in
+ * that file, a check relaxed in that file, a generated file edited by hand, a declaration removed
+ * or re-signed in that file. Only these may be withheld when their file is somebody else's
+ * pre-existing change.
+ *
+ * Every other check reports a finding a change ELSEWHERE can cause — a phantom reference to a
+ * module this session deleted, a layer rule broken by a new import, a contract the session's
+ * schema edit stopped covering — so its finding is kept whoever last wrote the file it names
+ * (round 2 review). A check absent from this set is never withheld.
+ */
+const CAUSED_BY_ITS_FILE = new Set(['secret_added', 'generated_file_guard', 'check_weakening', 'weakening', 'generated', 'structural_diff', 'public_surface']);
 const PUSHED_KIND: Record<string, PushedKind> = {
   phantom_references: 'phantom-reference', check_weakening: 'check-weakening', test_evidence: 'test-evidence',
   public_surface: 'public-surface', service_contract: 'service-contract',
@@ -683,6 +696,11 @@ export function exportAction(i: {
   // All three empty means NO use was checked, not that every use fits: the consumer census is a
   // lower bound (no index, a const or type with no resolved call, an unresolved import), and its
   // emptiness proves nothing. Only a use actually checked and found to fit may clear the action.
+  //
+  // `fits` alone is not proof that the census ENUMERATED every use, which is why the ways it can
+  // be short are each turned into an unchecked use above and caught by the branch before this one:
+  // a capped census, a sibling-repository consumer, and a call the index knows only by name whose
+  // argument count the new declaration refuses (round 2 review).
   if (!v.fits) return {};
   // Nothing to repair and nobody outside to warn. The finding is still stated, to the user: the
   // action and the hand-back the check gave it are CLEARED, so the stop never holds for it.
@@ -794,21 +812,37 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
   // ONLY those files. A file the session never touched can still hold a finding the session caused
   // — the importer of a module it deleted, the call site of a schema it changed — so "not in the
   // changed set" is NOT a reason to drop an item. An item with no file of its own is always kept.
+  //
+  // And only the checks whose finding is caused by the content of the file it cites. A phantom
+  // reference, a broken layer rule or an uncovered contract in somebody else's dirty file can be
+  // the session's own doing — it deleted the module, moved the layer, changed the schema — so
+  // those are kept whatever the file is. Dropping them was a false silence the round 2 review
+  // proved: a session that deleted a module said nothing about the importer that was already
+  // dirty. The cost of keeping them is a finding attributed to the wrong author, which the agent
+  // can see is not its work; the cost of dropping them is a broken build nobody mentions.
   const dropped: HookItem[] = [];
   if (preexisting?.size) {
     for (let k = items.length - 1; k >= 0; k--) {
       const f = items[k].file;
-      if (f !== undefined && preexisting.has(f)) dropped.push(...items.splice(k, 1));
+      const check = items[k].check;
+      if (f !== undefined && preexisting.has(f) && check !== undefined && CAUSED_BY_ITS_FILE.has(check)) {
+        dropped.push(...items.splice(k, 1));
+      }
     }
   }
   // A check that ran to completion over a receipt that was not cut proves its absent findings
   // fixed. A check that was not applicable to this diff proved nothing, and a check whose item was
   // dropped above was not allowed to speak: neither may settle anything (round 1 review).
   const notApplicable = new Set(r.checksNotApplicable ?? []);
-  const silenced = new Set(dropped.map(d => d.check).filter((c): c is string => c !== undefined));
+  // An item that carries a finding holds that finding's check name, which is already mapped
+  // through `SAME_FINDING`; `COVERED_CHECKS` holds the raw names. Comparing the two directly let
+  // a dropped `phantom`, `weakening`, `test-evidence` or `generated` finding be marked fixed by
+  // the very check that was not allowed to speak (round 2 review), so both forms are subtracted.
+  const silenced = new Set(dropped.flatMap(d => (d.check ? [d.check, SAME_FINDING[d.check] ?? d.check] : [])));
   const settled = r.truncated?.omitted ? new Set<string>() : new Set(
     COVERED_CHECKS
-      .filter(c => !(r.checksIncomplete ?? []).includes(c) && !notApplicable.has(c) && !silenced.has(c))
+      .filter(c => !(r.checksIncomplete ?? []).includes(c) && !notApplicable.has(c)
+        && !silenced.has(c) && !silenced.has(SAME_FINDING[c] ?? c))
       .map(c => SAME_FINDING[c] ?? c),
   );
   const off = new Set(r.codesOff ?? []);
@@ -1264,11 +1298,12 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
     // and then the stop reports as it did before — silence is never read as "nothing changed".
     let changes: Awaited<ReturnType<typeof import('../../core/services/session-changes.js').sessionChanges>>;
     if (moment === 'before-stop' && payload.sessionId) {
-      // A stop that IS the session's first hook records the tree for the stops after it, but that
-      // record is of the tree AFTER whatever this session already did: comparing it with itself
-      // would say "nothing changed" about every such session. So what changed stays NOT KNOWN here
-      // and the stop reports everything it computes.
-      await ensureDirtyRecord(root, session, Math.min(DIRTY_RECORD_MS, deadline - Date.now() - STOP_MARGIN_MS), firstHook);
+      // A stop that IS the session's first hook takes NO record. The tree it would record is the
+      // tree AFTER whatever this session already did, so comparing it with itself says "nothing
+      // changed" about this stop, and keeping it would launder every one of those edits into the
+      // baseline of the NEXT stop as well (round 2 review). What this session changed stays not
+      // known for the whole session, and every stop reports everything it computes. A session whose
+      // other moments are wired records the tree at the first of them, before any edit.
       if (!firstHook && session.dirtyAtStart !== undefined) {
         const { sessionChanges } = await import('../../core/services/session-changes.js');
         // Bounded like the record it compares against: this runs BEFORE the stop's own race, so an

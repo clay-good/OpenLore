@@ -122,12 +122,36 @@ async function hashFile(root: string, path: string, budget?: { left: number }): 
 }
 
 /**
+ * The repository's own root. `git status --porcelain` always reports paths relative to it, never
+ * to the directory git ran in, so in a monorepo analyzed at `packages/app` every reported path
+ * carries the `packages/app/` prefix and must be resolved against this directory. Resolving them
+ * against the project root instead made every dirty path read as absent, so no file was ever
+ * pre-existing, no stop was ever quiet, and somebody else's change was handed back as the
+ * agent's (round 2 review).
+ */
+async function repositoryRoot(root: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileGit('git', ['rev-parse', '--show-toplevel'], { cwd: root, timeout: GIT_MS });
+    const top = String(stdout).trim();
+    return top || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The content hash of each file git reports as dirty (tracked changes, staged changes, and
  * untracked files that are not ignored). `undefined` when git cannot be asked or the tree holds
  * more than {@link MAX_DIRTY_FILES} dirty paths: an incomplete snapshot would make an untouched
  * file look like this session's edit.
+ *
+ * Both the keys and the hashes are the repository's, not the project's: a caller that compares a
+ * record against a project-relative path must strip the project's prefix itself.
  */
 export async function dirtySnapshot(root: string): Promise<DirtyRecord | undefined> {
+  const repo = await repositoryRoot(root);
+  // Not a git work tree, or git could not be asked: nothing can be attributed.
+  if (!repo) return undefined;
   let paths: string[];
   try {
     const { stdout } = await execFileGit('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, maxBuffer: 64 * 1024 * 1024, timeout: GIT_MS });
@@ -138,7 +162,7 @@ export async function dirtySnapshot(root: string): Promise<DirtyRecord | undefin
   if (paths.length > MAX_DIRTY_FILES) return undefined;
   const out: DirtyRecord = {};
   const budget = { left: MAX_SNAPSHOT_BYTES };
-  for (const path of paths.sort()) out[path] = await hashFile(root, path, budget);
+  for (const path of paths.sort()) out[path] = await hashFile(repo, path, budget);
   return out;
 }
 

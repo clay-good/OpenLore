@@ -140,10 +140,23 @@ describe('checkKnownUses over the working tree', () => {
     expect(v.unchecked[0].detail).toContain('no exact argument count');
   });
 
-  it('a using file with no attributable call is unchecked', async () => {
+  it('a file that re-exports the symbol and never calls it is not a use at all', async () => {
     const root = await repo({
       'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
       'src/caller.ts': "export { greet } from './api.js';\n",
+    });
+    const v = (await checkKnownUses(root, [change({ uses: [{ file: 'src/caller.ts', via: 'import' }] })])).get('src/api.ts::greet')!;
+    // A barrel passes no argument, so the new arity cannot break it. Calling it unchecked forced a
+    // `decide` hand-back on a change whose every caller was updated (round 2 review).
+    expect([v.incompatible, v.unchecked, v.fits]).toEqual([[], [], 0]);
+  });
+
+  it('a file that names the symbol in a call it cannot place is unchecked', async () => {
+    const root = await repo({
+      'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
+      // The call is there, by name, on an object the resolver cannot follow: an edge to an
+      // external node of that name, which is NOT proof that the file passes no argument.
+      'src/caller.ts': "export function go(mod: Record<string, (s: string) => string>): string {\n  return mod.greet('x');\n}\n",
     });
     const v = (await checkKnownUses(root, [change({ uses: [{ file: 'src/caller.ts', via: 'import' }] })])).get('src/api.ts::greet')!;
     expect(v.incompatible).toEqual([]);
@@ -180,6 +193,29 @@ describe('checkKnownUses over the working tree', () => {
     expect(v.incompatibleTotal! + v.uncheckedTotal!).toBe(uses.length);
   }, 60_000);
 
+  it('stops at the byte budget, naming the rest unchecked and never fitting', async () => {
+    // One consumer past the per-file cap, and enough bytes to pass the whole-check budget: the
+    // uses it could not read must be named, so the stop still holds for them.
+    const filler = `\nexport const pad = '${'x'.repeat(300 * 1024)}';\n`;
+    const files: Record<string, string> = {
+      'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
+      'src/big.ts': `import { greet } from './api.js';\nexport const b = (): string => greet('a', true);${filler}`,
+    };
+    const uses = ['src/big.ts'];
+    for (let i = 0; i < 8; i++) {
+      const f = `src/c${i}.ts`;
+      files[f] = `import { greet } from './api.js';\nexport const c${i} = (): string => greet('a', true);${filler}`;
+      uses.push(f);
+    }
+    const root = await repo(files);
+    const v = (await checkKnownUses(root, [change({ uses: uses.map(file => ({ file, via: 'call' })) })])).get('src/api.ts::greet')!;
+    // Every use is accounted for: the ones read fit, the ones past the budget are named unchecked.
+    const total = (v.incompatibleTotal ?? v.incompatible.length) + (v.uncheckedTotal ?? v.unchecked.length) + v.fits;
+    expect(total).toBe(uses.length);
+    expect((v.uncheckedTotal ?? v.unchecked.length)).toBeGreaterThan(0);
+    expect(v.unchecked.some(u => u.detail.includes('not re-read'))).toBe(true);
+  }, 60_000);
+
   it('judges several changed exports from one build', async () => {
     const root = await repo({
       'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
@@ -192,5 +228,36 @@ describe('checkKnownUses over the working tree', () => {
     ]);
     expect(map.get('src/api.ts::greet')!.fits).toBe(1);
     expect(map.get('src/other.ts::wave')!.fits).toBe(1);
+  });
+});
+
+describe('a census is a lower bound (round 2 review)', () => {
+  it('a call known only by name, with an arity the new declaration refuses, is unchecked', async () => {
+    const root = await repo({
+      'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
+      'src/caller.ts': "import { greet } from './api.js';\n\nexport function go(): string {\n  return greet('a', true);\n}\n",
+    });
+    // One static caller, updated. A second caller reached the symbol through a dynamic import, so
+    // the census never listed it: on `fits` alone the whole break was cleared and never handed back.
+    const map = await checkKnownUses(root, [change({
+      uses: [{ file: 'src/caller.ts', via: 'call' }],
+      nameOnlyCalls: [{ file: 'src/dyn.ts', line: 3, argCount: 1 }],
+    })]);
+    const v = map.get('src/api.ts::greet')!;
+    expect([v.fits, v.incompatible]).toEqual([1, []]);
+    expect(v.unchecked).toEqual([{ file: 'src/dyn.ts', line: 3, detail: expect.stringContaining('by name only supplies 1 argument(s)') }]);
+  });
+
+  it('a call known only by name whose arity fits says nothing: a same-named call is not evidence', async () => {
+    const root = await repo({
+      'src/api.ts': 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n',
+      'src/caller.ts': "import { greet } from './api.js';\n\nexport function go(): string {\n  return greet('a', true);\n}\n",
+    });
+    const map = await checkKnownUses(root, [change({
+      uses: [{ file: 'src/caller.ts', via: 'call' }],
+      nameOnlyCalls: [{ file: 'src/elsewhere.ts', line: 9, argCount: 2 }, { file: 'src/spread.ts', argCount: 1, argCountLowerBound: true }],
+    })]);
+    const v = map.get('src/api.ts::greet')!;
+    expect([v.fits, v.incompatible, v.unchecked]).toEqual([1, [], []]);
   });
 });

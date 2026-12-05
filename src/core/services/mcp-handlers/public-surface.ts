@@ -61,7 +61,7 @@ import {
   type AcceptedBreakage,
   type DecisionCurrency,
 } from './public-surface-baseline.js';
-import { checkKnownUses, type ChangedExportUses, type UseCompatibility } from './use-compatibility.js';
+import { MAX_LISTED, checkKnownUses, type ChangedExportUses, type UseCompatibility } from './use-compatibility.js';
 import { isPublished, type PublishedVerdict } from './published-package.js';
 import { verifyDecisionCurrent } from './claim-verification.js';
 import { loadDecisionStore } from '../../decisions/store.js';
@@ -367,7 +367,7 @@ function callerToConsumer(callerId: string, via: Consumer['via']): Consumer {
 interface EdgeStoreLike {
   getCallers(nodeId: string): Array<{ callerId: string; calleeName?: string }>;
   /** Unresolved (`external`) call sites to this exact name. */
-  getExternalConsumers?(symbolName: string): Array<{ callerId: string }>;
+  getExternalConsumers?(symbolName: string): Array<{ callerId: string; line?: number; argCount?: number; argCountLowerBound?: true }>;
 }
 
 /** Files that import `name` from `file` (by name, or as a whole module), from the dependency graph. */
@@ -728,7 +728,7 @@ async function diffSurface(
   // Whether each breaking change's known uses still fit its new declaration, and whether the
   // symbol is published outside this repository. Advisory evidence for the before-stop hand-back
   // rule (change: make-stop-quiet-and-fast); it changes no class, finding, or severity here.
-  const withUses = await describeBreakingUses(absDir, breaking, rootPrefix);
+  const withUses = await describeBreakingUses(absDir, breaking, rootPrefix, ctx?.edgeStore as EdgeStoreLike | undefined);
 
   return {
     mode: 'diff',
@@ -772,10 +772,15 @@ function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange): Use
   for (const x of c.crossRepoConsumers ?? []) extra.push({ file: x.file, detail: `used in the sibling repository ${x.repo} (${x.name}), which is outside this working tree and was not checked` });
   if (c.crossRepoConsumersTruncated) extra.push({ file: c.file, detail: `${c.crossRepoConsumersTruncated} further consumer(s) in sibling repositories were past the cap and were not checked` });
   if (!extra.length) return verdict;
+  // The true total first, then the same display cap the verdict itself keeps. Appending past the
+  // cap put up to 32 clauses (one per sibling-repo consumer) on the stop line the change exists to
+  // keep short, and made the total read "32 of 32" (round 2 review).
+  const total = (verdict.uncheckedTotal ?? verdict.unchecked.length) + extra.length;
+  const listed = [...verdict.unchecked, ...extra].slice(0, MAX_LISTED);
   return {
     ...verdict,
-    unchecked: [...verdict.unchecked, ...extra],
-    uncheckedTotal: (verdict.uncheckedTotal ?? verdict.unchecked.length) + extra.length,
+    unchecked: listed,
+    ...(total > listed.length ? { uncheckedTotal: total } : {}),
   };
 }
 
@@ -793,14 +798,43 @@ export type BreakingWithUses = WeightedBreakingChange & {
  * step is best-effort: a failure leaves the fields absent, which the hand-back rule reads as "not
  * assessed", never as "nothing breaks".
  */
+/** Name-only call sites reported per changed export: enough to weigh, never a list to read. */
+const MAX_NAME_ONLY_CALLS = 25;
+
+/** Call sites bound to a changed export's NAME only, per name, outside its own census. */
+function nameOnlyCallSites(
+  breaking: readonly WeightedBreakingChange[],
+  rootPrefix: string,
+  edgeStore?: EdgeStoreLike,
+): Map<string, Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>> {
+  const out = new Map<string, Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>>();
+  if (!edgeStore?.getExternalConsumers) return out;
+  const underRoot = (f: string): string => (rootPrefix && f.startsWith(rootPrefix) ? f.slice(rootPrefix.length) : f);
+  for (const name of new Set(breaking.filter((c) => c.changeKind === 'signature').map((c) => c.name))) {
+    const sites: Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }> = [];
+    // A common name can have many such sites; the rule reports at most a handful, and each one it
+    // keeps is one whose argument count it can weigh.
+    for (const e of edgeStore.getExternalConsumers(name).slice(0, MAX_NAME_ONLY_CALLS)) {
+      // The same file rule the census uses, so a site here lines up with a consumer entry.
+      const file = underRoot(callerToConsumer(e.callerId, 'call').file);
+      if (!file) continue;
+      sites.push({ file, ...(e.line ? { line: e.line } : {}), ...(e.argCount !== undefined ? { argCount: e.argCount } : {}), ...(e.argCountLowerBound ? { argCountLowerBound: true } : {}) });
+    }
+    if (sites.length) out.set(name, sites);
+  }
+  return out;
+}
+
 async function describeBreakingUses(
   absDir: string,
   breaking: readonly WeightedBreakingChange[],
   rootPrefix: string,
+  edgeStore?: EdgeStoreLike,
 ): Promise<BreakingWithUses[]> {
   if (!breaking.length) return [...breaking];
   const underRoot = (f: string): string => (rootPrefix && f.startsWith(rootPrefix) ? f.slice(rootPrefix.length) : f);
   try {
+    const nameOnly = nameOnlyCallSites(breaking, rootPrefix, edgeStore);
     const changes: ChangedExportUses[] = breaking.map((c) => ({
       name: c.name,
       file: underRoot(c.file),
@@ -813,6 +847,12 @@ async function describeBreakingUses(
         file,
         via: c.consumers.find((u) => u.file === file)?.via,
       })),
+      // Call sites the index knows only by this name. The census is built from resolved edges and
+      // imports, so a caller that reached the symbol through a dynamic `import()` or a computed
+      // member is in NEITHER list, and without these a census that lists one of two callers reads
+      // as complete (round 2 review). The binding is unproven, so the rule may only leave such a
+      // call unchecked.
+      ...(nameOnly.get(c.name)?.length ? { nameOnlyCalls: nameOnly.get(c.name) } : {}),
     }));
     const [uses, cache] = [await checkKnownUses(absDir, changes), new Map<string, PublishedVerdict>()];
     const out: BreakingWithUses[] = [];

@@ -1477,15 +1477,30 @@ describe('a stop says nothing when this session changed nothing (StopIsSilentWhe
     // Dirty before the session started, and not touched since.
     write(root, 'src/a.ts', 'export const a = 2;\n');
     const dirty = await dirtyNow(root);
-    verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
+    // A secret in that file is caused by that file's own content, so it is somebody else's.
+    verify.result = { items: [{ subject: 'src/a.ts', check: 'secret_added', severity: 'error', nextAction: 'Remove it.', finding: { code: 'secret-added', subject: 'src/a.ts', discriminator: 'src/a.ts:1', location: { path: 'src/a.ts' } } }], findings: [] };
     expect((await stopAfter(root, dirty)).stdout).toBe('');
+  });
+
+  it('a finding somewhere else can cause is kept even in a pre-existing dirty file', async () => {
+    const root = repo({ 'src/a.ts': "import './x.js';\n", 'src/x.ts': 'export const x = 1;\n' });
+    // Somebody else left src/a.ts dirty. THIS session then deletes the module it imports, so the
+    // phantom reference in their file is the session's own break: withholding it would say nothing
+    // about a build this session broke (round 2 review).
+    write(root, 'src/a.ts', "import './x.js';\n// theirs\n");
+    const dirty = await dirtyNow(root);
+    rmSync(join(root, 'src/x.ts'));
+    verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
+    expect(JSON.parse((await stopAfter(root, dirty)).stdout).decision).toBe('block');
   });
 
   it('a shell edit of a file counts as this session own change', async () => {
     const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
     const dirty = await dirtyNow(root); // clean tree
     // Edited through the shell, not through an edit tool: no hook saw it.
-    execFileSync('sed', ['-i', '', 's/a = 1/a = 2/', join(root, 'src/a.ts')]);
+    // `sed -i` is not portable (BSD wants a suffix argument, GNU does not, Windows has no sed), so
+    // the out-of-band edit is made by a separate process that is not an edit tool either.
+    execFileSync(process.execPath, ['-e', 'const f=process.argv[1],fs=require("node:fs");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace("a = 1","a = 2"))', join(root, 'src/a.ts')]);
     verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
     expect(JSON.parse((await stopAfter(root, dirty)).stdout).decision).toBe('block');
   });
@@ -1513,6 +1528,16 @@ describe('a stop says nothing when this session changed nothing (StopIsSilentWhe
     expect(JSON.parse((await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }))).stdout).decision).toBe('block');
   });
 
+  it('a finding in a file the session never touched is still reported: a change propagates', async () => {
+    const root = repo({ 'src/a.ts': "import './x.js';\n", 'src/x.ts': 'export const x = 1;\n' });
+    const dirty = await dirtyNow(root); // clean tree at the start
+    // The session deletes the module. The finding lands in src/a.ts, which it never opened —
+    // withholding it would be the worst false silence this change could cause (round 1 review).
+    rmSync(join(root, 'src/x.ts'));
+    verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
+    expect(JSON.parse((await stopAfter(root, dirty)).stdout).decision).toBe('block');
+  });
+
   it('a stop that IS the session first hook reports everything: it cannot compare its own record', async () => {
     const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
     // Edited before any hook ran, so the record the stop takes now already holds the edit.
@@ -1521,8 +1546,24 @@ describe('a stop says nothing when this session changed nothing (StopIsSilentWhe
     verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
     const r = await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }));
     expect(JSON.parse(r.stdout).decision).toBe('block');
-    // The record is still taken, so the next stop in this session can compare against it.
-    expect(readSession(root, 's1').dirtyAtStart).toBeDefined();
+    // And it takes NO record. The tree it would record already holds this session's edit, so
+    // keeping it would launder that edit into the baseline of the next stop too (round 2 review).
+    expect(readSession(root, 's1').dirtyAtStart).toBeUndefined();
+  });
+
+  it('a stop after that one still runs: a stop-only session launders no edit into its baseline', async () => {
+    const root = repo({ 'src/a.ts': 'export const a = 1;\n' });
+    verify.result = { items: [{ ...phantomItem, finding: { ...phantomItem.finding, location: { path: 'src/a.ts' } } }], findings: [] };
+    // Only the stop moment is wired (the others turned off, or a harness that wires Stop alone).
+    await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }));
+    // The agent then works and stops again. If stop 1 had taken a record, this edit would be part
+    // of the baseline and stop 2 would exit silently without opening the index (round 2 review).
+    write(root, 'src/a.ts', 'export const a = 2;\n');
+    const verifyMock = vi.mocked((await import('../../core/services/mcp-handlers/verify-change.js')).handleVerifyChange);
+    const before = verifyMock.mock.calls.length;
+    await runHook('before-stop', payload(root, undefined, { stop_hook_active: false }));
+    expect(verifyMock.mock.calls.length).toBeGreaterThan(before);
+    expect(readSession(root, 's1').dirtyAtStart).toBeUndefined();
   });
 
   it('the first hook records the tree, and a later hook never overwrites it', async () => {

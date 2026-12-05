@@ -31,12 +31,18 @@ const PRECISE_CALL_CONFIDENCES = new Set<CallEdge['confidence']>(['import', 're_
 
 /** Files read and parsed for one whole check: a stop must stay inside its own limit. */
 export const MAX_USE_FILES = 60;
-/** Bytes read for one whole check. */
-export const MAX_USE_BYTES = 4 * 1024 * 1024;
-/** Bytes read for one file. */
-const MAX_USE_FILE_BYTES = 1024 * 1024;
+/**
+ * Bytes read for one whole check. Parsing costs roughly in proportion to this, and the whole
+ * before-stop moment has 20 seconds for every check: measured on this branch, 4 MB of TypeScript
+ * took 6.8 s to build, 1.5 MB takes 2.4 s. Uses past the cap are reported unchecked, never fitting.
+ */
+export const MAX_USE_BYTES = 1536 * 1024;
+/** Bytes read for one file: one generated or minified consumer must not take the whole budget. */
+const MAX_USE_FILE_BYTES = 256 * 1024;
 /** Uses listed per side of a verdict; the counts stay exact. */
-const MAX_LISTED = 5;
+/** Uses listed in a verdict; the totals stay exact past it. Exported: a caller that adds uses of
+ * its own must keep the same cap, or one changed export fills the stop line (round 2 review). */
+export const MAX_LISTED = 5;
 
 /** One use of a changed export, as the consumer census found it. */
 export interface KnownUse {
@@ -57,6 +63,15 @@ export interface ChangedExportUses {
   /** The head signature, when the symbol exists after. */
   after?: string;
   uses: readonly KnownUse[];
+  /**
+   * Call sites the index binds to this symbol's NAME ONLY (`confidence: 'external'`): a caller
+   * that reached it through a dynamic `import()`, a computed member, or a module the index could
+   * not resolve. None of them is in {@link uses} — the consumer census is built from resolved
+   * edges and imports — so without them a census that lists one of two callers reads as complete
+   * and a real break is never handed back (round 2 review). The binding is unproven, so a
+   * mismatch here is `unchecked`, never a break.
+   */
+  nameOnlyCalls?: ReadonlyArray<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>;
 }
 
 /** One use named in a verdict. */
@@ -125,6 +140,14 @@ export function typeChanged(before: string | undefined, after: string | undefine
 interface GraphIndex {
   nodeOf: Map<string, FunctionNode>;
   callsTo: Map<string, Map<string, CallEdge[]>>;
+  /**
+   * Every callee NAME called from each file, however the call resolved. A file that binds a symbol
+   * and never names it in a call position cannot pass it any argument: a barrel that re-exports it
+   * is such a file, and so is a module that only re-imports it. Even a call the resolver cannot
+   * place leaves an edge to an external node of that name (`external::m.add`), so the absence of
+   * the name here is proof of the absence of a call, not a failure to find one.
+   */
+  namesCalledIn: Map<string, Set<string>>;
 }
 
 function indexGraph(graph: SerializedCallGraph): GraphIndex {
@@ -136,13 +159,18 @@ function indexGraph(graph: SerializedCallGraph): GraphIndex {
     if (!n.isExternal && !nodeOf.has(key)) nodeOf.set(key, n);
   }
   const callsTo = new Map<string, Map<string, CallEdge[]>>();
+  const namesCalledIn = new Map<string, Set<string>>();
   for (const e of graph.edges) {
     const file = fileOf.get(e.callerId);
     if (file === undefined) continue;
     const byFile = callsTo.get(e.calleeId) ?? callsTo.set(e.calleeId, new Map()).get(e.calleeId)!;
     (byFile.get(file) ?? byFile.set(file, []).get(file)!).push(e);
+    if (e.kind === undefined || e.kind === 'calls') {
+      const name = e.calleeName ?? '';
+      if (name) (namesCalledIn.get(file) ?? namesCalledIn.set(file, new Set()).get(file)!).add(name);
+    }
   }
-  return { nodeOf, callsTo };
+  return { nodeOf, callsTo, namesCalledIn };
 }
 
 /** An empty verdict: nothing was checked and nothing is claimed. */
@@ -223,6 +251,12 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
     }
     const edges = byFile.get(u.file) ?? [];
     if (!edges.length) {
+      // A file that never names the symbol in a call position passes it no argument, so the new
+      // arity cannot break it: a barrel that re-exports it, or a module that only re-imports it.
+      // That is not an unchecked use — counting it as one forced a `decide` hand-back on a change
+      // whose every caller was updated, which is the quiet case this change exists for (round 2
+      // review). An unresolvable call still leaves an edge of that name, so silence here is proof.
+      if (!idx.namesCalledIn.get(u.file)?.has(change.name)) continue;
       unchecked.push({ file: u.file, detail: `no call to ${change.name} could be attributed in this file, so its use is not checked` });
       continue;
     }
@@ -242,6 +276,21 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
         detail: `supplies ${e.argCount} argument(s) to ${change.name}, whose new arity is ${arity!.required === arity!.total ? arity!.total : `${arity!.required}-${arity!.total}`}`,
       });
     }
+  }
+  // A call site the index knows only by name, in a file no consumer entry names: a dynamic
+  // `import()`, a computed member, an unresolved module. Its binding is unproven, so it is never a
+  // break — but when its argument count does not fit the new declaration it is a use this rule
+  // cannot settle, and the agent must weigh it rather than be told every use fits. One that fits
+  // is left silent: a same-named call elsewhere in the repository is not evidence of anything.
+  const consumerFiles = new Set(change.uses.map(u => u.file));
+  for (const c of change.nameOnlyCalls ?? []) {
+    if (consumerFiles.has(c.file) || c.file === change.file) continue;
+    if (c.argCountLowerBound || c.argCount === undefined) continue;
+    if (c.argCount >= arity!.required && c.argCount <= arity!.total) continue;
+    unchecked.push({
+      file: c.file, ...(c.line ? { line: c.line } : {}),
+      detail: `a call to ${change.name} by name only supplies ${c.argCount} argument(s), which the new arity ${arity!.required === arity!.total ? arity!.total : `${arity!.required}-${arity!.total}`} does not accept; the index could not prove it binds to this declaration`,
+    });
   }
   return capped({ incompatible, unchecked, fits });
 }

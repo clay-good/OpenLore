@@ -92,11 +92,19 @@ What happened to a finding the hooks showed, as `openlore status` counts it:
 | `not assessed` | none of the above: the check did not run again |
 
 Each session record also holds `dirtyAtStart`: the content hash of every file that was already
-dirty at the session's first hook. At stop, the session's own changes are the files whose content
-differs from that record, plus the commits made since. A file that was dirty before the session and
-is unchanged is not the session's change, and a shell or `git apply` edit is. With no such record
-(the session's first hook IS the stop) what changed is not known, and the stop reports everything it
-computes.
+dirty at the session's first hook, which is the only hook that may take it. At stop, the session's
+own changes are the files whose content differs from that record, plus the commits made since; a
+shell or `git apply` edit counts.
+
+A finding is withheld from the stop only when it names a file that was dirty at the start and has
+not moved since: somebody else's change, not the agent's. Everything else is reported, including a
+finding on a file the session never opened — a break shows where it shows, so deleting a module
+reports in the files that import it.
+
+With no record (the session's first hook IS the stop, so the record it takes already holds the
+session's work) what changed is not known, and the stop reports everything it computes. The same
+holds when git cannot be asked, when the tree holds more than 2,000 dirty paths, or when the
+comparison passes its own 3-second limit.
 
 When nothing changed and nothing is open, the stop prints nothing and does not open the index. The
 run is still recorded, so `openlore status` counts it.

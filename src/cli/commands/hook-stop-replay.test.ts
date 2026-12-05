@@ -110,6 +110,24 @@ const HARMLESS: Array<[string, Record<string, string>]> = [
   }],
 ];
 
+describe('a file dirty before the session is still withheld (round 1 review)', () => {
+  it('reports nothing about it when the session did not touch it', async () => {
+    // Dirty before the session takes its record, and not touched after: somebody else's change.
+    write('src/report.ts', "import { half } from './math.js';\n\nexport function shown(): number {\n  return half();\n}\n");
+    const session = 'replay-preexisting';
+    const rec = readSession(root, session);
+    rec.dirtyAtStart = (await (await import('../../core/services/session-changes.js')).dirtySnapshot(root))!;
+    rec.startedAt = new Date().toISOString();
+    await writeSession(root, session, rec);
+    try {
+      const out = (await runHook('before-stop', JSON.stringify({ session_id: session, cwd: root, stop_hook_active: false }))).stdout;
+      expect(out === '' || !out.includes('src/report.ts')).toBe(true);
+    } finally {
+      write('src/report.ts', BASE['src/report.ts']);
+    }
+  }, 300_000);
+});
+
 describe('the stop replay (task 3.3)', () => {
   const said = new Map<string, Said>();
 
