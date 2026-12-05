@@ -160,6 +160,14 @@ export interface FunctionCallArity {
 export const MODULE_CALLER_NAME = '<module>';
 
 /**
+ * The languages whose extractor gives a call outside every named function to its file's module
+ * caller (change: record-every-call-site). In any other language such a call is not recorded: a
+ * quiet caller list there does not mean nothing calls the function. The language-support registry
+ * reads this set, and its test builds a fixture for every member.
+ */
+export const MODULE_CALLER_LANGUAGES: ReadonlySet<string> = new Set(['TypeScript', 'JavaScript', 'Python']);
+
+/**
  * Whether `n` is a file's module caller. Read the reserved name too: the SQLite store does not keep
  * `isModule`, and no declaration can be named {@link MODULE_CALLER_NAME}.
  */

@@ -58,6 +58,7 @@ import {
   SCRIPT_CONTAINER_LIMITATIONS,
 } from './sfc-script-extractor.js';
 import { FFI_BRIDGE_LANGUAGES, ffiCounterparts } from './ffi-bindings.js';
+import { MODULE_CALLER_LANGUAGES } from './call-graph-types.js';
 import {
   detectLanguage as detectCanonicalLanguage,
   SCRIPT_CONTAINER_FORMATS,
@@ -85,6 +86,7 @@ export const CAPABILITIES = [
   'deprecationMarkers',
   'assertionRecognition',
   'ffiBridges',
+  'moduleCallers',
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
@@ -110,6 +112,7 @@ export const CAPABILITY_DESCRIPTIONS: Record<Capability, string> = {
   ffiBridges: 'Cross-language binding edges: a declared binding (napi-rs `#[napi]` and wasm-bindgen `#[wasm_bindgen]` called from TypeScript/JavaScript; pyo3 `#[pyfunction]`/`#[pymethods]` called from Python) is joined by its exact bound name to a call that names it, as an `ffi-<kind>` synthesized edge, only when the caller\'s file imports that name under its own name (or the module a free function is called on) from the binding\'s crate (a relative path to the crate, or to its napi-rs `index`/`*.node` or wasm-pack `pkg/` output; for Python, exactly a module the crate declares with `#[pymodule]`); a call that resolves through such an import to the crate\'s generated `.d.ts` declaration joins too. A package-name import, an alias, or a re-export is not evidence. A name two bindings declare joins nothing and is a disclosed ambiguity. cgo `//export` functions and `#[pymodule]` init functions are disclosed as bindings, never joined; a foreign name computed at run time (`dlsym`, `ctypes` `getattr`) joins nothing and is disclosed by the conclusions it can affect. A method binding joins only a call that names its class. In a repository-scoped matrix the cell is on only when a language on the other side of a bridge is present. JNI, N-API C registration, and `ctypes` declarations are not claimed.',
   messageTopology: 'Message-topology recovery: an object literal with a static discriminant (`type`/`kind`/`action`/`event`/`op`/`cmd`/`command`/`tag` set to a literal or a module-bound `Const.MEMBER`) that is handed to a transport call (`send`, `postMessage`, `dispatch`, …, or via `JSON.stringify`) is paired with each clause selecting the same field and tag (`switch` case, `if (m.type === …)`, an early-exit `!==` guard, a ternary) as a `message-topology` synthesized edge. A computed or spread-overridden tag pairs nothing; a send no recognized clause selects is a disclosed `message-send` dynamic-boundary site. A message hop is never a call: claims, error propagation and test reach do not treat it as one. A language WITHOUT this recovers no message hop.',
   deprecationMarkers: 'Deprecation markers: the language\'s standard marker (JSDoc `@deprecated`, a Go `Deprecated:` comment paragraph, a Python PEP 702 `@deprecated` decorator) is recorded on the symbol, and `structural_diff` reports added calls into marked symbols as `deprecated-symbol-use`. A language WITHOUT this records no marker, so no call into it is reported.',
+  moduleCallers: 'A call outside every named function (a top-level call, a module-level array or object, an anonymous callback at module level) is an edge from its file\'s module code, shown as "module code in <file>", at the real call line. Module code is live when its file is loaded (a test file, a file a configuration invokes, a file with a live function, a file a live file imports); a function that only unloaded module code calls is not assessed, never dead. A language WITHOUT this records no such call, so a quiet caller list there does not mean nothing calls the function.',
   assertionRecognition: 'Test assertion recognition (`verify_claim` kind `tested`, test `evidence` on `select_tests`/`blast_radius`/`verify_change`): a recognizer identifies the test framework\'s assertion calls and their asserted arguments, so a test relationship is classed `asserts-on` / `exercises` / `reaches`. A language WITHOUT this classes every test relationship `reaches` with the reason stated, and never calls a symbol untested.',
 };
 
@@ -200,6 +203,7 @@ function deriveCapabilities(language: string): Capability[] {
   if (DEPRECATION_MARKER_LANGUAGES.has(language)) out.push('deprecationMarkers');
   if (ASSERTION_RECOGNITION_LANGUAGES.has(language)) out.push('assertionRecognition');
   if (FFI_BRIDGE_LANGUAGES.has(language)) out.push('ffiBridges');
+  if (MODULE_CALLER_LANGUAGES.has(language)) out.push('moduleCallers');
   // Return in canonical CAPABILITIES order for determinism.
   return CAPABILITIES.filter(c => out.includes(c));
 }

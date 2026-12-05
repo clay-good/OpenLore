@@ -787,3 +787,23 @@ describe('ffiBridges (change: add-ffi-boundary-edges)', () => {
     expect(cell(['C', 'Go'])).toEqual({ C: true, Go: true });
   });
 });
+
+describe('moduleCallers (change: record-every-call-site)', () => {
+  it('is on exactly for MODULE_CALLER_LANGUAGES, and each member records a top-level call from its module caller', async () => {
+    const { CallGraphBuilder } = await import('./call-graph.js');
+    const { MODULE_CALLER_LANGUAGES } = await import('./call-graph-types.js');
+    const on = languageCoverageMatrix().rows.filter(r => r.supported.moduleCallers).map(r => r.language).sort();
+    expect(on).toEqual([...MODULE_CALLER_LANGUAGES].sort());
+    const fixtures: Record<string, { path: string; content: string }> = {
+      TypeScript: { path: 'm.ts', content: 'function setup(): void {}\nsetup();\n' },
+      JavaScript: { path: 'm.js', content: 'function setup() {}\nsetup();\n' },
+      Python: { path: 'm.py', content: 'def setup():\n    pass\n\nsetup()\n' },
+      Ruby: { path: 'm.rb', content: 'def setup\nend\n\nsetup\n' },
+    };
+    for (const [language, f] of Object.entries(fixtures)) {
+      const b = await new CallGraphBuilder().build([{ ...f, language }]);
+      const fromModule = b.edges.filter(e => e.callerId === `${f.path}::<module>` && e.calleeId === `${f.path}::setup`);
+      expect({ language, recorded: fromModule.length > 0 }).toEqual({ language, recorded: MODULE_CALLER_LANGUAGES.has(language) });
+    }
+  });
+});

@@ -995,6 +995,36 @@ describe('incremental watch converges to analyze --force (parity oracle)', () =>
     expect(await watcher.buildVerdictBasis({ ...input, basisSnapshots: new Map([['src/api.ts', apiHash]]) }, [])).toBeNull();
   });
 
+  it('a module call added, moved and removed converges to analyze --force, line included (change: record-every-call-site)', async () => {
+    const lib = 'export function setup(): number { return 1; }\nexport function other(): number { return 2; }\n';
+    const v1: Files = { 'src/lib.ts': lib, 'src/main.ts': "import { setup } from './lib.js';\nexport function run(): number { return setup(); }\n" };
+    await writeFiles(v1);
+    const store = EdgeStore.open(EdgeStore.dbPath(outputPath));
+    seedStore(store, v1, await fullBuild(v1));
+    store.close();
+    const moduleEdges = (edges: CallEdge[]) => edges.filter(e => e.callerId.endsWith('::<module>'))
+      .map(e => `${e.callerId}->${e.calleeId}@${e.line}`).sort();
+    const { McpWatcher } = await import('./mcp-watcher.js');
+    const steps: Array<[string, string]> = [
+      ['added', "import { setup } from './lib.js';\nexport function run(): number { return setup(); }\nsetup();\n"],
+      ['moved', "import { setup, other } from './lib.js';\n\n\nsetup();\nexport const ALL = [other()];\nexport function run(): number { return setup(); }\n"],
+      ['removed', "import { setup } from './lib.js';\nexport function run(): number { return setup(); }\n"],
+    ];
+    for (const [step, main] of steps) {
+      const v: Files = { ...v1, 'src/main.ts': main };
+      await writeFiles({ 'src/main.ts': main });
+      await new McpWatcher({ rootPath: root, outputPath, embed: false }).handleChange(join(root, 'src/main.ts'));
+      const oracle = await fullBuild(v);
+      const s2 = EdgeStore.open(EdgeStore.dbPath(outputPath));
+      try {
+        expect({ step, graph: storedGraphProjection(s2) }).toEqual({ step, graph: graphProjection(oracle) });
+        expect({ step, lines: moduleEdges(s2.getAllEdges()) }).toEqual({ step, lines: moduleEdges(oracle.edges) });
+      } finally { s2.close(); }
+      if (step === 'moved') expect(moduleEdges(oracle.edges)).toEqual(['src/main.ts::<module>->src/lib.ts::other@5', 'src/main.ts::<module>->src/lib.ts::setup@4']);
+      if (step === 'removed') expect(oracle.nodes.some(n => n.id === 'src/main.ts::<module>')).toBe(false);
+    }
+  });
+
   it('Scenario 2: a newly-added symbol is resolved by a prior NON-caller', async () => {
     // v1: x calls foo(), which does not exist yet → x→external::foo.
     const v1: Files = {
