@@ -1371,6 +1371,15 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
       report.outcome = 'overrun';
       if (briefStarted) { markBriefed(session, briefStarted); markBriefed(session, briefStarted, 'tests'); }
       if (used || briefStarted) await writeSession(root, payload.sessionId, session);
+      // A stop that ran out of time assessed nothing, and it is the run most likely to have had
+      // incomplete checks. Writing nothing left the PREVIOUS stop's notices standing under "Last
+      // stop" in `openlore status`, where they read as this stop's (round 3 review).
+      if (moment === 'before-stop') {
+        await recordStopNotices(root, [{
+          code: 'notice', subject: 'overrun',
+          text: 'The last stop ran out of time, so nothing it computes was assessed and its silence is not a clean result.',
+        }]);
+      }
       return silent;
     }
     // Once per session per audience: the before-stop receipt is the user's, every other moment

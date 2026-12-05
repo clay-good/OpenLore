@@ -53,7 +53,11 @@ beforeAll(async () => {
   await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: root }));
 }, 300_000);
 
-afterAll(() => { if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterAll(() => {
+  // A temp tree a child process may still hold open: on Windows the unlink raises EPERM, and a
+  // failed cleanup must not fail a suite whose assertions all passed.
+  if (root) try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* left for the OS to reap */ }
+});
 
 /** What one stop said: the hand-back reason to the agent, and the user's line. */
 interface Said { handedBack: string | undefined; user: string | undefined }

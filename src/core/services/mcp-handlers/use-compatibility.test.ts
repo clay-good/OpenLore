@@ -9,7 +9,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkKnownUses, judgeUses, typeChanged, MAX_USE_FILES, type ChangedExportUses } from './use-compatibility.js';
+import { bindsWithoutUsing, checkKnownUses, judgeUses, typeChanged, MAX_USE_FILES, type ChangedExportUses } from './use-compatibility.js';
 
 async function repo(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'ol-usecompat-'));
@@ -259,5 +259,42 @@ describe('a census is a lower bound (round 2 review)', () => {
     })]);
     const v = map.get('src/api.ts::greet')!;
     expect([v.fits, v.incompatible, v.unchecked]).toEqual([1, [], []]);
+  });
+});
+
+describe('a file that only binds the symbol (round 3 review)', () => {
+  // Each shape here was PROVEN silent when the graph decided this: no edge of the symbol's name
+  // exists, yet the file really does pass arguments to it. A silent one is a real break the stop
+  // never mentions, which is the worst thing this change could do.
+  const decl = 'export function greet(name: string, loud: boolean): string {\n  return loud ? name : name;\n}\n';
+  const shapes: Array<[string, string]> = [
+    ['a local alias', "import { greet } from './api.js';\nconst f = greet;\nexport const out = f('x');\n"],
+    ['a class field', "import { greet } from './api.js';\nexport class C {\n  g = greet;\n  run(): string { return this.g('x'); }\n}\n"],
+    ['a renamed dynamic-import binding', "export async function go(): Promise<string> {\n  const { greet: g } = await import('./api.js');\n  return g('x');\n}\n"],
+    ['a file that does not parse', "import { greet } from './api.js';\nexport function go( {\n  return greet('x');\n"],
+    ['a call through a value the resolver cannot follow', "import { greet } from './api.js';\nexport function go(m: Record<string, typeof greet>): string {\n  return m.greet('x');\n}\n"],
+  ];
+  for (const [what, content] of shapes) {
+    it(`is a use, not a binding: ${what}`, async () => {
+      const root = await repo({ 'src/api.ts': decl, 'src/caller.ts': content });
+      const v = (await checkKnownUses(root, [change({ uses: [{ file: 'src/caller.ts', via: 'import' }] })])).get('src/api.ts::greet')!;
+      expect(v.incompatible.length + v.unchecked.length, `${what} was dropped: the stop would say nothing`).toBeGreaterThan(0);
+    });
+  }
+
+  it('names only what the text proves is a binding', () => {
+    // A re-export clause, single and multi-line, and a Python import: a binding.
+    expect(bindsWithoutUsing("export { greet } from './api.js';\n", 'greet')).toBe(true);
+    expect(bindsWithoutUsing("export {\n  greet,\n  other,\n} from './api.js';\n", 'greet')).toBe(true);
+    expect(bindsWithoutUsing('from api import greet\n', 'greet')).toBe(true);
+    expect(bindsWithoutUsing("import { greet } from './api.js';\n", 'greet')).toBe(true);
+    // A name that never appears cannot be used.
+    expect(bindsWithoutUsing("export const x = 1;\n", 'greet')).toBe(true);
+    // A declaration is not a clause: its body must still be read.
+    expect(bindsWithoutUsing("export function go() {\n  return greet('x');\n}\n", 'greet')).toBe(false);
+    // A use of the bare name outside any clause, even with no call.
+    expect(bindsWithoutUsing("import { greet } from './api.js';\nexport const f = greet;\n", 'greet')).toBe(false);
+    // A longer identifier that merely contains the name is not the name.
+    expect(bindsWithoutUsing("export const greeting = greeter();\n", 'greet')).toBe(true);
   });
 });

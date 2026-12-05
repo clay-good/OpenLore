@@ -6,7 +6,7 @@
 - [x] 1.2 Exit before loading the graph when nothing changed and nothing is open, and still record the run. Done when a read-only turn prints nothing, does not open the index, and `openlore status` counts the run.
 - [x] 1.3 Return a "not applicable" state for checks with no input, and register it in `confidence-boundary.ts`. Done when a repository without specs never lists `check_spec_drift`, a spec read that fails still does, and `completeness-invariant.test.ts` passes.
 - [x] 1.4 Define, for each check, which changed files it covers. Name an incomplete check only when the diff has such a file. Done when a test covers each check in `verify-change.ts`.
-- [x] 1.5 Move notices with no action from the stop line to `openlore status`. Done when the 11 harmless edits print no such notice, and status shows it.
+- [x] 1.5 Move notices with no action from the stop line to `openlore status`. Done when the harmless edits of the replay print no such notice, and status shows it.
 
 ## 2. Hand-back rule
 

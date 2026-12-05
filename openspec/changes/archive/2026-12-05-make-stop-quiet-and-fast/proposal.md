@@ -1,6 +1,6 @@
 # Make the stop check fast, and hand back only a break the agent can act on
 
-> Priority: P0 · Not built
+> Priority: P0 · Built and archived 2026-12-05
 > Reaches the agent through: the before-stop hook, in Claude Code and Codex
 > Why it helps the agent: it spends an extra turn only on an exact, open break, and the user line stays short.
 > Evidence (2026-11-30, OpenLore 3.9.0): OpenLore's own source; repository B, a private TypeScript application of about 1,300 source files; repository C, a private Python project of about 1,150 source files. Private code is never committed: tests reproduce its shapes in fixtures.

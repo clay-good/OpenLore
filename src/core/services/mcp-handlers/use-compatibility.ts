@@ -72,6 +72,8 @@ export interface ChangedExportUses {
    * mismatch here is `unchecked`, never a break.
    */
   nameOnlyCalls?: ReadonlyArray<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>;
+  /** Name-only call sites past the cap, so a verdict never reads as if it weighed them all. */
+  nameOnlyCallsTruncated?: number;
 }
 
 /** One use named in a verdict. */
@@ -140,14 +142,6 @@ export function typeChanged(before: string | undefined, after: string | undefine
 interface GraphIndex {
   nodeOf: Map<string, FunctionNode>;
   callsTo: Map<string, Map<string, CallEdge[]>>;
-  /**
-   * Every callee NAME called from each file, however the call resolved. A file that binds a symbol
-   * and never names it in a call position cannot pass it any argument: a barrel that re-exports it
-   * is such a file, and so is a module that only re-imports it. Even a call the resolver cannot
-   * place leaves an edge to an external node of that name (`external::m.add`), so the absence of
-   * the name here is proof of the absence of a call, not a failure to find one.
-   */
-  namesCalledIn: Map<string, Set<string>>;
 }
 
 function indexGraph(graph: SerializedCallGraph): GraphIndex {
@@ -159,18 +153,53 @@ function indexGraph(graph: SerializedCallGraph): GraphIndex {
     if (!n.isExternal && !nodeOf.has(key)) nodeOf.set(key, n);
   }
   const callsTo = new Map<string, Map<string, CallEdge[]>>();
-  const namesCalledIn = new Map<string, Set<string>>();
   for (const e of graph.edges) {
     const file = fileOf.get(e.callerId);
     if (file === undefined) continue;
     const byFile = callsTo.get(e.calleeId) ?? callsTo.set(e.calleeId, new Map()).get(e.calleeId)!;
     (byFile.get(file) ?? byFile.set(file, []).get(file)!).push(e);
-    if (e.kind === undefined || e.kind === 'calls') {
-      const name = e.calleeName ?? '';
-      if (name) (namesCalledIn.get(file) ?? namesCalledIn.set(file, new Set()).get(file)!).add(name);
-    }
   }
-  return { nodeOf, callsTo, namesCalledIn };
+  return { nodeOf, callsTo };
+}
+
+/** Lines one import or export statement may span before the scan gives up on it. */
+const MAX_CLAUSE_LINES = 8;
+
+/**
+ * Whether `text` binds `name` and never uses it: every occurrence of the name is inside an import
+ * or export clause.
+ *
+ * The call graph cannot answer this. A barrel (`export { greet } from './api.js'`) and a file that
+ * calls the symbol through a local binding (`const f = greet; f('x')`) both leave NO edge of that
+ * name, and a file whose parse failed leaves no edge at all — so "no edge" is not proof that the
+ * file passes no argument, and treating it as proof silenced real breaks (round 3 review). The
+ * file's own text is the proof, and it is only ever used to EXCLUDE a use: anything this cannot
+ * settle stays unchecked, as it was before.
+ */
+export function bindsWithoutUsing(text: string, name: string): boolean {
+  const occurs = new RegExp(`(?<![\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`);
+  if (!occurs.test(text)) return true;
+  const lines = text.split(/\r?\n/);
+  // A statement that binds a name from elsewhere, in any language the extractors read: an
+  // `import` (JavaScript, TypeScript, Go, Rust, Java), `from x import y` (Python), and a
+  // re-export clause (`export { a } from …`, `export * from …`, `export type { a }`). A
+  // declaration such as `export function go(…) {` is NOT one of these: taking it for a clause
+  // opened a span over the function's body and excused every call inside it.
+  const starts = /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:type\s+)?[{*])/;
+  // Where such a statement ends: its module specifier, a semicolon, or the close of its clause.
+  const ends = /['"`]|;\s*$|[})]\s*;?\s*$/;
+  let open = 0;
+  for (const line of lines) {
+    const binding = open > 0 || starts.test(line);
+    if (binding && occurs.test(line)) {
+      // The name appears in a binding clause: not a use by itself.
+    } else if (occurs.test(line)) {
+      return false;
+    }
+    if (open > 0) open = ends.test(line) || open >= MAX_CLAUSE_LINES ? 0 : open + 1;
+    else if (starts.test(line) && !ends.test(line)) open = 1;
+  }
+  return true;
 }
 
 /** An empty verdict: nothing was checked and nothing is claimed. */
@@ -195,7 +224,7 @@ function capped(v: { incompatible: NamedUse[]; unchecked: NamedUse[]; fits: numb
  * Exported for tests: `graph` is the build over the defining and consumer files, `readFiles` the
  * files that build actually covers (a use in a file left out is unchecked, never compatible).
  */
-export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph | undefined, readFiles: ReadonlySet<string>, index?: GraphIndex): UseCompatibility {
+export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph | undefined, readFiles: ReadonlySet<string>, index?: GraphIndex, textOf?: ReadonlyMap<string, string>): UseCompatibility {
   const incompatible: NamedUse[] = [];
   const unchecked: NamedUse[] = [];
   let fits = 0;
@@ -251,12 +280,16 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
     }
     const edges = byFile.get(u.file) ?? [];
     if (!edges.length) {
-      // A file that never names the symbol in a call position passes it no argument, so the new
-      // arity cannot break it: a barrel that re-exports it, or a module that only re-imports it.
-      // That is not an unchecked use — counting it as one forced a `decide` hand-back on a change
-      // whose every caller was updated, which is the quiet case this change exists for (round 2
-      // review). An unresolvable call still leaves an edge of that name, so silence here is proof.
-      if (!idx.namesCalledIn.get(u.file)?.has(change.name)) continue;
+      // A file that only binds the symbol passes it no argument, so the new arity cannot break it:
+      // a barrel that re-exports it, or a module that only re-imports it. That is not an unchecked
+      // use — counting it as one forced a `decide` hand-back on a change whose every caller was
+      // updated, which is the quiet case this change exists for (round 2 review).
+      //
+      // The file's TEXT decides, not the graph: a file that calls the symbol through a local
+      // binding (`const f = greet; f('x')`) and a file whose parse failed leave no edge of that
+      // name either, and dropping those silenced real breaks (round 3 review).
+      const text = textOf?.get(u.file);
+      if (text !== undefined && bindsWithoutUsing(text, change.name)) continue;
       unchecked.push({ file: u.file, detail: `no call to ${change.name} could be attributed in this file, so its use is not checked` });
       continue;
     }
@@ -290,6 +323,12 @@ export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph 
     unchecked.push({
       file: c.file, ...(c.line ? { line: c.line } : {}),
       detail: `a call to ${change.name} by name only supplies ${c.argCount} argument(s), which the new arity ${arity!.required === arity!.total ? arity!.total : `${arity!.required}-${arity!.total}`} does not accept; the index could not prove it binds to this declaration`,
+    });
+  }
+  if (change.nameOnlyCallsTruncated) {
+    unchecked.push({
+      file: change.file,
+      detail: `${change.nameOnlyCallsTruncated} further call site(s) known only by the name ${change.name} were past the cap and were not weighed`,
     });
   }
   return capped({ incompatible, unchecked, fits });
@@ -346,6 +385,8 @@ export async function checkKnownUses(root: string, changes: readonly ChangedExpo
     graph = undefined;
   }
   const index = graph ? indexGraph(graph) : undefined;
-  for (const c of changes) out.set(key(c), judgeUses(c, graph, read, index));
+  // The text of each file that was read: what proves a file only BINDS the symbol.
+  const textOf = new Map(files.map(f => [f.path, f.content]));
+  for (const c of changes) out.set(key(c), judgeUses(c, graph, read, index, textOf));
   return out;
 }

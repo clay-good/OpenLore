@@ -900,3 +900,30 @@ describe('break discriminators (add-public-surface-acceptance-baseline)', () => 
     expect(r2.findings[0].discriminator).not.toBe(r1.findings[0].discriminator);
   });
 });
+
+describe('name-only call sites past the cap (round 3 review)', () => {
+  const base = (file: string, name: string, consumers: string[]) => ([{
+    name, file, changeKind: 'signature' as const, class: 'breaking' as const,
+    consumers: consumers.map((f) => ({ id: `${f}::use`, name: 'use', file: f, via: 'call' as const })),
+  }] as never);
+
+  it('drops a censused or declaring file BEFORE the cap, so a refusing site is still weighed', async () => {
+    const { nameOnlyCallSites } = await import('./public-surface.js');
+    // 25 sites in the file the census already lists, then the one site that matters. Counting the
+    // censused ones against the cap threw the last one away and nothing disclosed it.
+    const rows = [
+      ...Array.from({ length: 25 }, () => ({ callerId: 'b.ts::use' })),
+      { callerId: 'a.ts::self' },
+      { callerId: 'zzz.ts::dyn', line: 7, argCount: 1 },
+    ];
+    const map = nameOnlyCallSites(base('a.ts', 'greet', ['b.ts']), '', { getCallers: () => [], getExternalConsumers: () => rows });
+    expect(map.get('a.ts::greet')).toEqual({ sites: [{ file: 'zzz.ts', line: 7, argCount: 1 }], truncated: 0 });
+  });
+
+  it('counts what it could not keep, so a verdict never reads as if it weighed them all', async () => {
+    const { nameOnlyCallSites } = await import('./public-surface.js');
+    const rows = Array.from({ length: 30 }, (_, i) => ({ callerId: `f${i}.ts::use`, argCount: 1 }));
+    const got = nameOnlyCallSites(base('a.ts', 'greet', []), '', { getCallers: () => [], getExternalConsumers: () => rows }).get('a.ts::greet')!;
+    expect([got.sites.length, got.truncated]).toEqual([25, 5]);
+  });
+});

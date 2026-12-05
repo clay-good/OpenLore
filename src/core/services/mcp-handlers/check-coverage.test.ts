@@ -111,10 +111,14 @@ describe('the table stays in step with the receipt (round 1 review)', () => {
     // pattern in the owner is simply absent from it and nothing fails (round 2 review). The owner's
     // own text is pinned instead, so widening it is a decision, not an accident.
     const { createHash } = await import('node:crypto');
-    const owner = (await import('node:fs')).readFileSync(new URL('../check-weakening.ts', import.meta.url), 'utf8');
+    // Line endings are normalized first: a CRLF checkout found no `\n}\n` and hashed the empty
+    // string, so the guard failed on Windows for a reason that has nothing to do with the table.
+    const owner = (await import('node:fs')).readFileSync(new URL('../check-weakening.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     const from = owner.indexOf('export function checkConfigKind');
-    const body = owner.slice(from, owner.indexOf('\n}\n', from) + 3);
     expect(from, 'checkConfigKind moved or was renamed').toBeGreaterThan(-1);
+    const end = owner.indexOf('\n}\n', from);
+    expect(end, 'checkConfigKind body has no closing brace at column 0').toBeGreaterThan(from);
+    const body = owner.slice(from, end + 3);
     expect(
       createHash('sha256').update(body).digest('hex'),
       'checkConfigKind changed: widen isCheckConfig in check-coverage.ts to stay a superset, add the new paths to `configs` above, then re-pin this hash',

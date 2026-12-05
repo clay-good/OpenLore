@@ -189,9 +189,12 @@ export function useText(v: UseCompatibility | undefined): string {
   if (!v) return '';
   const where = (u: { file: string; line?: number; detail: string }): string => `${u.file}${u.line ? `:${u.line}` : ''} ${u.detail}`;
   const n = (listed: number, total?: number): number => total ?? listed;
+  // The verdict lists at most a handful and keeps the exact total, so a reader must be told the
+  // list is cut; the sibling clause about the census cap already says so (round 3 review).
+  const more = (listed: number, total?: number): string => (total && total > listed ? `, and ${total - listed} more` : '');
   const parts: string[] = [];
-  if (v.incompatible.length) parts.push(`${n(v.incompatible.length, v.incompatibleTotal)} known use(s) do not fit the new declaration: ${v.incompatible.map(where).join('; ')}`);
-  if (v.unchecked.length) parts.push(`${n(v.unchecked.length, v.uncheckedTotal)} known use(s) could not be checked: ${v.unchecked.map(where).join('; ')}`);
+  if (v.incompatible.length) parts.push(`${n(v.incompatible.length, v.incompatibleTotal)} known use(s) do not fit the new declaration: ${v.incompatible.map(where).join('; ')}${more(v.incompatible.length, v.incompatibleTotal)}`);
+  if (v.unchecked.length) parts.push(`${n(v.unchecked.length, v.uncheckedTotal)} known use(s) could not be checked: ${v.unchecked.map(where).join('; ')}${more(v.unchecked.length, v.uncheckedTotal)}`);
   if (v.fits) parts.push(`${v.fits} known use(s) fit the new declaration`);
   return parts.length ? ` ${parts.join('. ')}.` : '';
 }

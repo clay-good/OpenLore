@@ -616,12 +616,14 @@ export class EdgeStore {
    * Matched on the exact name; arity/signature is unavailable at an external call
    * site, so callers must disclose name-collision risk.
    */
-  getExternalConsumers(symbolName: string): CallEdge[] {
-    return (
-      this.db
-        .prepare("SELECT * FROM edges WHERE callee_name = ? AND confidence = 'external'")
-        .all(symbolName) as unknown as RawEdge[]
-    ).flatMap(rawToCallEdge);
+  getExternalConsumers(symbolName: string, limit?: number): CallEdge[] {
+    // `limit` bounds the rows READ, for a caller on a latency-sensitive path (the stop hook asks
+    // this per changed signature). A common name can have thousands of unresolved call sites; a
+    // caller that passes a limit must treat a full result as possibly cut, not as all of them.
+    const rows = limit !== undefined && Number.isSafeInteger(limit) && limit > 0
+      ? this.db.prepare("SELECT * FROM edges WHERE callee_name = ? AND confidence = 'external' LIMIT ?").all(symbolName, limit)
+      : this.db.prepare("SELECT * FROM edges WHERE callee_name = ? AND confidence = 'external'").all(symbolName);
+    return (rows as unknown as RawEdge[]).flatMap(rawToCallEdge);
   }
 
   /**

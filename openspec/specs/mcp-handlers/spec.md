@@ -5553,7 +5553,6 @@ there.
 - **WHEN** `verify_change` runs
 - **THEN** `checksIncomplete` contains `check_spec_drift`
 
-
 ## Decisions
 
 ### verify_change keeps a disclosed fallback for an explicit base that does not resolve

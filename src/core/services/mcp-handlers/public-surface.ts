@@ -367,7 +367,7 @@ function callerToConsumer(callerId: string, via: Consumer['via']): Consumer {
 interface EdgeStoreLike {
   getCallers(nodeId: string): Array<{ callerId: string; calleeName?: string }>;
   /** Unresolved (`external`) call sites to this exact name. */
-  getExternalConsumers?(symbolName: string): Array<{ callerId: string; line?: number; argCount?: number; argCountLowerBound?: true }>;
+  getExternalConsumers?(symbolName: string, limit?: number): Array<{ callerId: string; line?: number; argCount?: number; argCountLowerBound?: true }>;
 }
 
 /** Files that import `name` from `file` (by name, or as a whole module), from the dependency graph. */
@@ -766,11 +766,14 @@ async function diffSurface(
  * census cap, and the consumers in sibling repositories (named and resolved, but outside this
  * working tree, so the arity rule never saw them). Without this they would read as fitting.
  */
-function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange): UseCompatibility {
+function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange, underRoot: (f: string) => string = (f) => f): UseCompatibility {
   const extra: UseCompatibility['unchecked'] = [];
-  if (c.consumersTruncated) extra.push({ file: c.file, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` });
+  // Root paths, like every other path in this verdict: in a monorepo sub-root the surface names
+  // the declaration by its repository path, and the two spellings sat in one sentence.
+  const own = underRoot(c.file);
+  if (c.consumersTruncated) extra.push({ file: own, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` });
   for (const x of c.crossRepoConsumers ?? []) extra.push({ file: x.file, detail: `used in the sibling repository ${x.repo} (${x.name}), which is outside this working tree and was not checked` });
-  if (c.crossRepoConsumersTruncated) extra.push({ file: c.file, detail: `${c.crossRepoConsumersTruncated} further consumer(s) in sibling repositories were past the cap and were not checked` });
+  if (c.crossRepoConsumersTruncated) extra.push({ file: own, detail: `${c.crossRepoConsumersTruncated} further consumer(s) in sibling repositories were past the cap and were not checked` });
   if (!extra.length) return verdict;
   // The true total first, then the same display cap the verdict itself keeps. Appending past the
   // cap put up to 32 clauses (one per sibling-repo consumer) on the stop line the change exists to
@@ -801,26 +804,46 @@ export type BreakingWithUses = WeightedBreakingChange & {
 /** Name-only call sites reported per changed export: enough to weigh, never a list to read. */
 const MAX_NAME_ONLY_CALLS = 25;
 
-/** Call sites bound to a changed export's NAME only, per name, outside its own census. */
-function nameOnlyCallSites(
+/** Rows read per name before the scan itself is treated as cut. */
+const NAME_ONLY_SCAN = 500;
+
+type NameOnlySite = { file: string; line?: number; argCount?: number; argCountLowerBound?: boolean };
+
+/**
+ * Call sites bound to a changed export's NAME only, keyed `file::name`, outside its own census.
+ * Exported for tests: which sites survive the cap is the whole point of it.
+ */
+export function nameOnlyCallSites(
   breaking: readonly WeightedBreakingChange[],
   rootPrefix: string,
   edgeStore?: EdgeStoreLike,
-): Map<string, Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>> {
-  const out = new Map<string, Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }>>();
+): Map<string, { sites: NameOnlySite[]; truncated: number }> {
+  const out = new Map<string, { sites: NameOnlySite[]; truncated: number }>();
   if (!edgeStore?.getExternalConsumers) return out;
   const underRoot = (f: string): string => (rootPrefix && f.startsWith(rootPrefix) ? f.slice(rootPrefix.length) : f);
-  for (const name of new Set(breaking.filter((c) => c.changeKind === 'signature').map((c) => c.name))) {
-    const sites: Array<{ file: string; line?: number; argCount?: number; argCountLowerBound?: boolean }> = [];
-    // A common name can have many such sites; the rule reports at most a handful, and each one it
-    // keeps is one whose argument count it can weigh.
-    for (const e of edgeStore.getExternalConsumers(name).slice(0, MAX_NAME_ONLY_CALLS)) {
+  for (const c of breaking) {
+    if (c.changeKind !== 'signature') continue;
+    const declaring = underRoot(c.file);
+    // A site in a file the census already lists, or in the declaration's own file, says nothing:
+    // that file's uses are judged from the working tree. Those are dropped BEFORE the cap — the
+    // store returns rows in no particular order, so letting them fill the cap threw away the one
+    // site whose arity the new declaration refuses, with nothing disclosing it (round 3 review).
+    const censused = new Set(c.consumers.map((u) => underRoot(u.file)));
+    const sites: NameOnlySite[] = [];
+    let truncated = 0;
+    // Bounded: the stop asks this per changed signature, and a common name can have thousands of
+    // unresolved call sites. A full read is treated as possibly cut, so the verdict still says a
+    // site may not have been weighed.
+    const rows = edgeStore.getExternalConsumers(c.name, NAME_ONLY_SCAN);
+    if (rows.length >= NAME_ONLY_SCAN) truncated++;
+    for (const e of rows) {
       // The same file rule the census uses, so a site here lines up with a consumer entry.
       const file = underRoot(callerToConsumer(e.callerId, 'call').file);
-      if (!file) continue;
+      if (!file || file === declaring || censused.has(file)) continue;
+      if (sites.length >= MAX_NAME_ONLY_CALLS) { truncated++; continue; }
       sites.push({ file, ...(e.line ? { line: e.line } : {}), ...(e.argCount !== undefined ? { argCount: e.argCount } : {}), ...(e.argCountLowerBound ? { argCountLowerBound: true } : {}) });
     }
-    if (sites.length) out.set(name, sites);
+    if (sites.length || truncated) out.set(`${declaring}::${c.name}`, { sites, truncated });
   }
   return out;
 }
@@ -852,7 +875,8 @@ async function describeBreakingUses(
       // member is in NEITHER list, and without these a census that lists one of two callers reads
       // as complete (round 2 review). The binding is unproven, so the rule may only leave such a
       // call unchecked.
-      ...(nameOnly.get(c.name)?.length ? { nameOnlyCalls: nameOnly.get(c.name) } : {}),
+      ...(nameOnly.get(`${underRoot(c.file)}::${c.name}`)?.sites.length ? { nameOnlyCalls: nameOnly.get(`${underRoot(c.file)}::${c.name}`)!.sites } : {}),
+      ...(nameOnly.get(`${underRoot(c.file)}::${c.name}`)?.truncated ? { nameOnlyCallsTruncated: nameOnly.get(`${underRoot(c.file)}::${c.name}`)!.truncated } : {}),
     }));
     const [uses, cache] = [await checkKnownUses(absDir, changes), new Map<string, PublishedVerdict>()];
     const out: BreakingWithUses[] = [];
@@ -864,7 +888,7 @@ async function describeBreakingUses(
         // Every use the verdict could NOT cover is named unchecked, so it is never read as fitting:
         // a capped consumer census (a use OpenLore never listed), and a consumer in a sibling
         // repository, which is outside this working tree and so was never re-read here.
-        ...(verdict ? { useCompatibility: withUnlisted(verdict, c) } : {}),
+        ...(verdict ? { useCompatibility: withUnlisted(verdict, c, underRoot) } : {}),
         ...(published ? { published } : {}),
       });
     }

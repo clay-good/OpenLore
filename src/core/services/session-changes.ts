@@ -18,7 +18,7 @@
 
 import { createHash } from 'node:crypto';
 import { readdirSync, lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
 import { execFileGit } from '../../utils/git-exec.js';
@@ -46,6 +46,12 @@ const GIT_MS = 5_000;
 const UNREADABLE = 'unreadable';
 /** The hash of a path git lists as dirty that is not in the working tree (a deletion). */
 const ABSENT = 'absent';
+/**
+ * The hash of a submodule pointer. It is a stable value, so the path compares equal to itself and
+ * a dirty submodule is not reported as a change at every stop. Whether the submodule's own
+ * contents moved is a question about another repository, which this record does not answer.
+ */
+const GITLINK = 'gitlink';
 
 /** What this session changed. */
 export interface SessionChanges {
@@ -104,6 +110,10 @@ async function hashFile(root: string, path: string, budget?: { left: number }): 
   let mtime: number;
   try {
     const st = lstatSync(join(root, path));
+    // A directory git lists as dirty is a submodule pointer (a gitlink), not content this record
+    // can hash. Recording it as absent made it differ from itself at every stop, so no session in
+    // a repository with a dirty submodule ever had a quiet stop (round 3 review).
+    if (st.isDirectory()) return GITLINK;
     if (!st.isFile()) return ABSENT;
     size = st.size;
     mtime = Math.floor(st.mtimeMs);
@@ -132,8 +142,11 @@ async function hashFile(root: string, path: string, budget?: { left: number }): 
 async function repositoryRoot(root: string): Promise<string | undefined> {
   try {
     const { stdout } = await execFileGit('git', ['rev-parse', '--show-toplevel'], { cwd: root, timeout: GIT_MS });
+    // git prints a POSIX path even on Windows (`D:/a/repo`). `resolve` makes it the platform's own
+    // spelling, which path confinement and `join` both need: without it every read was refused and
+    // every dirty path read as unreadable, so nothing was ever pre-existing on Windows.
     const top = String(stdout).trim();
-    return top || undefined;
+    return top ? resolve(top) : undefined;
   } catch {
     return undefined;
   }
