@@ -18,6 +18,7 @@ import { handleReportCoverageGaps } from './coverage-gaps.js';
 import { handleSearchCode } from './semantic.js';
 import { handleGetLandmarks } from './landmarks.js';
 import { EdgeStore } from '../edge-store.js';
+import { _resetContextCacheForTesting } from './utils.js';
 import { OPENLORE_ANALYSIS_REL_PATH } from '../../../constants.js';
 
 const RULE_NAMES = Array.from({ length: 10 }, (_, i) => `rule${i}`);
@@ -64,7 +65,11 @@ beforeAll(async () => {
   execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root, env });
   await withLoggerOptions({ quiet: true }, () => openloreAnalyze({ rootPath: root, force: true }));
 }, 120_000);
-afterAll(() => { if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+afterAll(() => {
+  // Close the cached graph store first: Windows will not delete an open SQLite file.
+  _resetContextCacheForTesting();
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 const has = (v: unknown) => JSON.stringify(v).includes('<module>');
 
