@@ -736,12 +736,16 @@ export function buildResolvedImportMap(
         f.language === 'Python' && imp.source.startsWith('.')
           ? resolvePythonRelative(dir, imp.source)
           : stripModuleExt(posix.normalize(posix.join(dir, imp.source)));
-      // Named imports only: there local and source names are listed in the same order.
-      if (tsjs && !imp.hasDefault && imp.importedSourceNames && imp.importedSourceNames.length === imp.importedNames.length) {
-        imp.importedNames.forEach((local, i) => {
-          const source = imp.importedSourceNames![i];
-          if (source !== local) fileMap.set(`${IMPORT_ALIAS_PREFIX}${local}`, source);
-        });
+      // Local and source names of the named imports are listed in the same order; a default
+      // import (`import d, { a as b }`) comes first among the local names and has no source name.
+      if (tsjs && imp.importedSourceNames) {
+        const locals = imp.hasDefault ? imp.importedNames.slice(1) : imp.importedNames;
+        if (locals.length === imp.importedSourceNames.length) {
+          locals.forEach((local, i) => {
+            const source = imp.importedSourceNames![i];
+            if (source !== local) fileMap.set(`${IMPORT_ALIAS_PREFIX}${local}`, source);
+          });
+        }
       }
       for (const name of imp.importedNames) {
         if (tsjs && moduleExports.size > 0) {

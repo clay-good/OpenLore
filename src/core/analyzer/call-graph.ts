@@ -168,7 +168,7 @@ import { computeCyclomaticComplexity } from './call-graph-complexity.js';
 // re-exported); wraps buildFunctionCfg with body-resolution + fail-soft.
 import { buildCfgFor } from './call-graph-cfg.js';
 import { cUnresolvedSites, extractGoBindings, extractRustBindings, joinFfiEdges, pyModulesByCrate, pythonUnresolvedSites, type FfiBindingFact, type FfiCallSite, type FfiImportEvidence, type FfiNode, type FileFfiFacts } from './ffi-bindings.js';
-import { parseJSExports, parseJSImports, parsePythonImports } from './import-parser.js';
+import { isBuiltinModule, parseJSImports, parsePythonImports } from './import-parser.js';
 import { extractLogTemplates, logTemplateQueryFor, LOG_TEMPLATE_LANGUAGES, type FileLogTemplates, type LogTemplateMatch } from './log-template-extractor.js';
 
 // Callee-ignore predicates — extracted to ./call-graph-builtins.ts (internal, not
@@ -6313,22 +6313,6 @@ export class CallGraphBuilder {
 
     // Pass 2: Resolve raw edges — multi-strategy resolution
     const trie = new FunctionRegistryTrie();
-    // TS/JS names each file exports, read lazily: a function its file does not export cannot be what
-    // another file imports. Undefined when the file's exports cannot be listed (no explicit export,
-    // or `module.exports = …`, which the scan does not read).
-    const contentByPath = new Map(structuralFiles.map(f => [f.path, f.content]));
-    const exportsByFile = new Map<string, Set<string> | undefined>();
-    const fileExportNames = (filePath: string): Set<string> | undefined => {
-      if (exportsByFile.has(filePath)) return exportsByFile.get(filePath);
-      const content = contentByPath.get(filePath);
-      let names: Set<string> | undefined;
-      if (content !== undefined && !/\bmodule\.exports\b/.test(content)) {
-        const list = parseJSExports(content);
-        if (list.length > 0) names = new Set(list.map(e => e.name));
-      }
-      exportsByFile.set(filePath, names);
-      return names;
-    };
     for (const node of allNodes.values()) trie.insert(node);
     // Seed resolution with pre-existing nodes (incremental subset rebuilds) so
     // cross-file calls outside the re-parsed subset still resolve internally.
@@ -6337,13 +6321,24 @@ export class CallGraphBuilder {
     // authoritative for those files, so a stale node (e.g. a symbol this edit
     // renamed away) must not leak back in and re-bind a caller to the old id
     // (fix-transitive-incremental-staleness).
+    // Every function node of each file, seeds included, so a candidate can be checked for being
+    // a closure: a function nested in another one is a local value, not a name another file can
+    // call (change: record-every-call-site). Spans only, so an incremental build sees the same.
+    const fnsByFile = new Map<string, FunctionNode[]>();
+    const addSpan = (node: FunctionNode): void => {
+      if (node.isExternal || node.isModule) return;
+      (fnsByFile.get(node.filePath) ?? fnsByFile.set(node.filePath, []).get(node.filePath)!).push(node);
+    };
+    for (const node of allNodes.values()) addSpan(node);
     if (resolutionNodes) {
       const subsetFiles = new Set(files.map((f) => f.path));
       for (const node of resolutionNodes) {
         if (subsetFiles.has(node.filePath)) continue;
-        if (!allNodes.has(node.id) && !node.isExternal) trie.insert(node);
+        if (!allNodes.has(node.id) && !node.isExternal) { trie.insert(node); addSpan(node); }
       }
     }
+    const isClosure = (c: FunctionNode): boolean => (fnsByFile.get(c.filePath) ?? []).some(m => m !== c
+      && m.startIndex <= c.startIndex && c.endIndex <= m.endIndex && (m.endIndex - m.startIndex) > (c.endIndex - c.startIndex));
 
     // Build per-function-body content slices for type inference (keyed by functionId)
     const fileContents = new Map<string, string>();
@@ -6739,6 +6734,22 @@ export class CallGraphBuilder {
         }
       }
 
+      // An aliased import (`import { sanitize as safe }`) names the function `sanitize`: bind the
+      // call to it, in the file it is imported from when that file holds it, else to the one
+      // function of that name; never to a namesake of the local name. A function of the caller's
+      // own file with the local name shadows the import, so the usual same-file rules decide.
+      if (!calleeNode && !raw.calleeObject) {
+        const aliasOf = callImportMap.get(callerNode.filePath)?.get(`${IMPORT_ALIAS_PREFIX}${raw.calleeName}`);
+        if (aliasOf !== undefined && !trie.findBySimpleName(raw.calleeName).some(c => c.filePath === callerNode.filePath)) {
+          const importedFrom = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
+          const named = trie.findBySimpleName(aliasOf).filter(c => !c.className && inCallerFamily(callerNode, c));
+          const there = importedFrom ? named.filter(c => matchesImportedTarget(c.filePath, importedFrom)) : [];
+          if (there.length === 1) { calleeNode = there[0]; confidence = 'import'; }
+          else if (there.length === 0 && named.length === 1) { calleeNode = named[0]; confidence = 'name_only'; }
+          else continue;
+        }
+      }
+
       // Strategy 3 — import/package resolution, re-export aware for TS/JS.
       // The map resolves an imported name to its true-definition module even when it
       // arrives through a barrel; an anchored prefix match (`x.` / `x/`, never bare
@@ -6850,23 +6861,9 @@ export class CallGraphBuilder {
         // A TypeScript/JavaScript or Python call cannot reach a function of another language by its
         // name alone: crossing a language takes a binding, which the cross-language join decides
         // with import evidence (change: add-ffi-boundary-edges). Binding it here would guess.
-        // An aliased import (`import { sanitize as safe }`) names the function `sanitize`: bind
-        // the call to it, in the file it is imported from when that file holds it, else to the
-        // one function of that name. Never to a namesake of the local name.
-        const aliasOf = !raw.calleeObject ? callImportMap.get(callerNode.filePath)?.get(`${IMPORT_ALIAS_PREFIX}${raw.calleeName}`) : undefined;
-        if (aliasOf !== undefined) {
-          const importedFrom = callImportMap.get(callerNode.filePath)?.get(raw.calleeName);
-          const named = trie.findBySimpleName(aliasOf).filter(c => !c.className && inCallerFamily(callerNode, c));
-          const there = importedFrom ? named.filter(c => matchesImportedTarget(c.filePath, importedFrom)) : [];
-          if (there.length === 1) { calleeNode = there[0]; confidence = 'import'; }
-          else if (there.length === 0 && named.length === 1) { calleeNode = named[0]; confidence = 'name_only'; }
-          else continue;
-        }
-        const candidates = calleeNode || importBoundAcrossFamily ? [] : trie.findBySimpleName(raw.calleeName)
+        const candidates = importBoundAcrossFamily ? [] : trie.findBySimpleName(raw.calleeName)
           .filter(c => inCallerFamily(callerNode, c));
-        if (calleeNode) {
-          // Bound through an alias above.
-        } else if (candidates.length === 0) {
+        if (candidates.length === 0) {
           // A synthesized super(...) edge whose parent class is not in the
           // analyzed code (e.g. `extends RuntimeException`) is dropped rather
           // than turned into an external leaf — keeps the external-node set clean.
@@ -6896,23 +6893,20 @@ export class CallGraphBuilder {
           if (sameFile) { calleeNode = sameFile; confidence = 'same_file'; }
           else if (candidates.length === 1) {
             // A UNIQUE cross-file candidate binds at name_only, unless the source rules it out:
-            //  - Python: the caller's file imports the name from a module outside the repository
-            //    (`from json import dumps`).
-            //  - TS/JS: the candidate's file lists its exports and the name is not one of them, so
-            //    no other file can reach it by name (a local `expect` against vitest's global or
-            //    imported `expect`). An exported candidate still binds: a bare specifier may be a
-            //    workspace package or a path alias, and an import may pass through a barrel the
-            //    map cannot follow.
-            const fileImports = callImportMap.get(callerNode.filePath);
+            //  - the caller's file imports the name from outside the repository, and that is
+            //    certain: a Python module no project file matches, or a Node built-in
+            //    (`import { isAbsolute } from 'node:path'`). Another bare specifier may be a
+            //    workspace package or a path alias, so it still binds;
+            //  - the candidate is a closure, nested in another function: no other file can name it
+            //    (a local `expect` inside `parse` against vitest's `expect`).
+            // Both read only the caller's file and node spans, so an incremental build agrees.
             const cand = candidates[0];
-            const importsExternally = fileImports?.has(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`) ?? false;
-            const exported = cand.language === 'Python' || callerNode.language === 'Python' ? undefined : fileExportNames(cand.filePath);
-            const notExported = exported !== undefined && !exported.has(raw.calleeName);
-            if ((importsExternally && callerNode.language === 'Python') || (notExported && !fileImports?.has(raw.calleeName))) {
+            const externalFrom = callImportMap.get(callerNode.filePath)?.get(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`);
+            const certainlyExternal = externalFrom !== undefined
+              && (callerNode.language === 'Python' || isBuiltinModule(externalFrom));
+            if (certainlyExternal || isClosure(cand)) {
               calleeNode = getOrCreateExternalNode(raw.calleeName, allNodes);
               confidence = 'external';
-            } else if (notExported) {
-              continue;
             } else {
               calleeNode = cand; confidence = 'name_only';
             }

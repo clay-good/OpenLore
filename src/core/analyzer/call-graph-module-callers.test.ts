@@ -152,7 +152,9 @@ describe('calls outside named functions get the module caller (change: record-ev
 describe('a name the file imports from elsewhere never binds to an in-repo namesake (review round 2)', () => {
   it('binds a package import to an external leaf and drops an aliased import whose namesake lives in another file', async () => {
     const b = await new CallGraphBuilder().build([
-      { path: 'src/graphql.ts', language: 'TypeScript', content: 'function expect(t: string) { return t; }\nexport function parse() { return expect("x"); }\n' },
+      { path: 'src/graphql.ts', language: 'TypeScript', content: 'export function parse() {\n  function expect(t: string) { return t; }\n  return expect("x");\n}\n' },
+      { path: 'src/doctor.ts', language: 'TypeScript', content: 'function isAbsolute(p: string) { return p; }\nexport function check() { return isAbsolute("/"); }\n' },
+      { path: 'src/paths.ts', language: 'TypeScript', content: "import { isAbsolute } from 'node:path';\nexport function abs(p: string) { return isAbsolute(p); }\n" },
       { path: 'src/term.ts', language: 'TypeScript', content: 'export function sanitize(s: string) { return s; }\n' },
       { path: 'src/telemetry.ts', language: 'TypeScript', content: 'function safe(s: string) { return s; }\nexport function report() { return safe("r"); }\n' },
       { path: 'src/a.test.ts', language: 'TypeScript', content: "import { expect, it } from 'vitest';\nit('x', () => { expect(1); });\n" },
@@ -160,6 +162,7 @@ describe('a name the file imports from elsewhere never binds to an in-repo names
     ]);
     const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
     expect(edges.filter(e => e.endsWith('src/graphql.ts::expect'))).toEqual(['src/graphql.ts::parse -> src/graphql.ts::expect']);
+    expect(edges.filter(e => e.endsWith('src/doctor.ts::isAbsolute'))).toEqual(['src/doctor.ts::check -> src/doctor.ts::isAbsolute']);
     expect(edges.filter(e => e.endsWith('src/telemetry.ts::safe'))).toEqual(['src/telemetry.ts::report -> src/telemetry.ts::safe']);
   });
 });
@@ -232,5 +235,35 @@ describe('aliases and globals (review round 3)', () => {
     expect(edges).toContain('src/b.ts::go -> src/misc.ts::sanitizeForTerminal');
     expect(edges.filter(e => e.endsWith('::safe'))).toEqual(['src/telemetry.ts::report -> src/telemetry.ts::safe']);
     expect(edges.filter(e => e.startsWith('src/g.test.ts')).every(e => !e.includes('graphql'))).toBe(true);
+  });
+});
+
+describe('alias order and incremental parity (review round 4)', () => {
+  it('prefers the aliased source over a namesake of the local name, also beside a default import', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/x.ts', language: 'TypeScript', content: 'export function a() { return 1; }\nexport function b() { return 2; }\nexport default function d() { return 3; }\n' },
+      { path: 'src/y.ts', language: 'TypeScript', content: 'export function c() { return 4; }\n' },
+      { path: 'src/one.ts', language: 'TypeScript', content: "import { a as b } from './x.js';\nexport function go() { return b(); }\n" },
+      { path: 'src/two.ts', language: 'TypeScript', content: "import d, { y as c } from './x.js';\nimport { a as c2 } from './x.js';\nexport function go2() { d(); return c2(); }\n" },
+      { path: 'src/three.ts', language: 'TypeScript', content: "import { a as b } from './x.js';\nexport function go3() {\n  function b() { return 5; }\n  return b();\n}\n" },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges).toContain('src/one.ts::go -> src/x.ts::a');
+    expect(edges).not.toContain('src/one.ts::go -> src/x.ts::b');
+    expect(edges).toContain('src/two.ts::go2 -> src/x.ts::a');
+    expect(edges.filter(e => e.startsWith('src/three.ts::go3 ->'))).not.toContain('src/three.ts::go3 -> src/x.ts::a');
+  });
+
+  it('binds a caller the same way whether the candidate file is rebuilt or only seeded', async () => {
+    const files = [
+      { path: 'src/lib.ts', language: 'TypeScript', content: 'function helper() { return 1; }\nexport function other() {\n  function local() { return 2; }\n  return helper() + local();\n}\n' },
+      { path: 'src/app.ts', language: 'TypeScript', content: 'export function go() { return helper() + local(); }\n' },
+    ];
+    const full = await new CallGraphBuilder().build(files);
+    const seeds = [...full.nodes.values()].filter(n => n.filePath === 'src/lib.ts');
+    const sub = await new CallGraphBuilder().build([files[1]], undefined, undefined, seeds);
+    const out = (g: typeof full) => g.edges.filter(e => e.callerId === 'src/app.ts::go').map(e => `${e.calleeId} ${e.confidence}`).sort();
+    expect(out(sub)).toEqual(out(full));
+    expect(out(full)).toEqual(['external::local external', 'src/lib.ts::helper name_only']);
   });
 });

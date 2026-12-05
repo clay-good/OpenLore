@@ -152,7 +152,7 @@ function isRelativeImport(source: string): boolean {
 /**
  * Check if a module is a Node.js builtin
  */
-function isBuiltinModule(source: string): boolean {
+export function isBuiltinModule(source: string): boolean {
   return NODE_BUILTINS.has(source) || NODE_BUILTINS.has(source.split('/')[0]);
 }
 
