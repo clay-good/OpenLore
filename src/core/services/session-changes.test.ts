@@ -1,0 +1,125 @@
+/**
+ * What a session changed, against the record its first hook took (change:
+ * make-stop-quiet-and-fast, task 1.1).
+ */
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { dirtySnapshot, otherSessionsSince, sessionChanges, MAX_DIRTY_FILES } from './session-changes.js';
+
+const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+
+function write(root: string, rel: string, content: string): void {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), content);
+}
+
+function repo(files: Record<string, string> = {}): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'olsesschange-')));
+  dirs.push(root);
+  for (const [rel, c] of Object.entries({ 'README.md': '# x\n', ...files })) write(root, rel, c);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: GIT_ENV });
+  execFileSync('git', ['add', '-A'], { cwd: root, env: GIT_ENV });
+  execFileSync('git', ['commit', '-qm', 'init'], { cwd: root, env: GIT_ENV });
+  return root;
+}
+const head = (root: string): string => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, env: GIT_ENV, encoding: 'utf8' }).trim();
+
+describe('dirtySnapshot', () => {
+  it('is empty on a clean tree, and holds a hash per dirty path', async () => {
+    const root = repo({ 'src/a.ts': 'a\n' });
+    expect(await dirtySnapshot(root)).toEqual({});
+    write(root, 'src/a.ts', 'b\n');
+    write(root, 'src/new.ts', 'c\n');
+    const snap = (await dirtySnapshot(root))!;
+    expect(Object.keys(snap).sort()).toEqual(['src/a.ts', 'src/new.ts']);
+    expect(snap['src/a.ts']).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('reads both halves of a staged rename, so neither path is missed', async () => {
+    const root = repo({ 'src/a.ts': 'a\n' });
+    renameSync(join(root, 'src/a.ts'), join(root, 'src/b.ts'));
+    execFileSync('git', ['add', '-A'], { cwd: root, env: GIT_ENV });
+    const snap = (await dirtySnapshot(root))!;
+    expect(Object.keys(snap).sort()).toEqual(['src/a.ts', 'src/b.ts']);
+    // The old path is gone from the tree, which is itself a recorded state.
+    expect(snap['src/a.ts']).toBe('absent');
+  });
+
+  it('never counts OpenLore own bookkeeping', async () => {
+    const root = repo();
+    write(root, '.openlore/session-ledger/hook-delivered/x.json', '{}');
+    expect(await dirtySnapshot(root)).toEqual({});
+  });
+
+  it('is undefined outside git, so nothing is attributed', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'olnogit-')));
+    dirs.push(dir);
+    expect(await dirtySnapshot(dir)).toBeUndefined();
+  });
+
+  it('is undefined past its path cap: a half snapshot would mis-attribute', async () => {
+    const root = repo();
+    for (let i = 0; i <= MAX_DIRTY_FILES; i++) write(root, `f/${i}.txt`, 'x');
+    expect(await dirtySnapshot(root)).toBeUndefined();
+  }, 60_000);
+});
+
+describe('sessionChanges', () => {
+  it('is undefined with no record: not known is never "nothing changed"', async () => {
+    expect(await sessionChanges(repo(), undefined)).toBeUndefined();
+  });
+
+  it('a file dirty before the session and untouched is not a change', async () => {
+    const root = repo({ 'src/a.ts': 'a\n' });
+    write(root, 'src/a.ts', 'b\n');
+    const atStart = (await dirtySnapshot(root))!;
+    expect(await sessionChanges(root, atStart, head(root))).toEqual({ files: [], commits: 0 });
+  });
+
+  it('an edit of a file that was already dirty is a change', async () => {
+    const root = repo({ 'src/a.ts': 'a\n' });
+    write(root, 'src/a.ts', 'b\n');
+    const atStart = (await dirtySnapshot(root))!;
+    write(root, 'src/a.ts', 'c\n');
+    expect((await sessionChanges(root, atStart, head(root)))!.files).toEqual(['src/a.ts']);
+  });
+
+  it('a new file, a deletion, and a revert are all changes', async () => {
+    const root = repo({ 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' });
+    write(root, 'src/a.ts', 'edited\n');
+    const atStart = (await dirtySnapshot(root))!;
+    write(root, 'src/a.ts', 'a\n'); // reverted to the committed content: no longer dirty
+    unlinkSync(join(root, 'src/b.ts'));
+    write(root, 'src/c.ts', 'c\n');
+    expect((await sessionChanges(root, atStart, head(root)))!.files).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+  });
+
+  it('counts the commits the session made, and the files they touched', async () => {
+    const root = repo({ 'src/a.ts': 'a\n' });
+    const atStart = (await dirtySnapshot(root))!;
+    const start = head(root);
+    write(root, 'src/a.ts', 'b\n');
+    execFileSync('git', ['commit', '-aqm', 'work'], { cwd: root, env: GIT_ENV });
+    const changes = (await sessionChanges(root, atStart, start))!;
+    expect(changes).toEqual({ files: ['src/a.ts'], commits: 1 });
+  });
+
+  it('discloses another session that wrote a hook record in this worktree', async () => {
+    const root = repo();
+    const dir = join(root, '.openlore/session-ledger/hook-delivered');
+    write(root, '.openlore/session-ledger/hook-delivered/' + 'a'.repeat(24) + '.json', '{}');
+    expect(otherSessionsSince(root, 'mine', 0)).toBe(1);
+    // Its own record does not count as another session.
+    const own = createHash('sha256').update('mine').digest('hex').slice(0, 24);
+    writeFileSync(join(dir, `${own}.json`), '{}');
+    expect(otherSessionsSince(root, 'mine', 0)).toBe(1);
+    // Nor does one written before the session started.
+    expect(otherSessionsSince(root, 'mine', Date.now() + 60_000)).toBe(0);
+  });
+});

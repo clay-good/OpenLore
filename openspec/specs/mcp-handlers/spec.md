@@ -5546,3 +5546,21 @@ that. The system SHALL NOT root an unexported or nested function, nor one outsid
 verify_change is an advisory receipt, not a certificate: an unresolvable baseRef falls back to the base blast_radius resolves (main, master, HEAD~1) and a boundary names both the requested and the resolved base, so the agent still gets the breaks of its diff. The certificates it composes (certify_public_surface, certify_service_contract) are fatal on a bad base only because a verdict against an unasked base is not a certificate; inside verify_change they receive the already-resolved base, so the fallback is disclosed once. Considered: fatal, as certify_public_surface; rejected because the hook's session baseline is always resolvable and a fatal error would drop every other check's findings for a typo.
 
 **Consequences:** An unresolvable `baseRef` is a boundary on the receipt, never an error; `certify_public_surface` and `certify_service_contract` keep their fatal default when called directly.
+### Requirement: NotApplicableIsNotIncomplete
+
+A check with no input in the repository SHALL be reported as not applicable and SHALL NOT appear
+in `checksIncomplete`. A check whose input exists but could not be read in full SHALL appear
+there.
+
+#### Scenario: No specifications
+
+- **GIVEN** a repository with no spec source
+- **WHEN** `verify_change` runs
+- **THEN** `checksIncomplete` does not contain `check_spec_drift`
+
+#### Scenario: An unreadable specification
+
+- **GIVEN** a repository whose spec file cannot be read
+- **WHEN** `verify_change` runs
+- **THEN** `checksIncomplete` contains `check_spec_drift`
+

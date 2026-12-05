@@ -524,3 +524,72 @@ describe('projectVerifyReceipt — review round 4', () => {
     expect(r.checksIncomplete).toContain('test_evidence');
   });
 });
+
+/**
+ * Not applicable is not incomplete (change: make-stop-quiet-and-fast, tasks 1.3 and 1.4): a check
+ * with no input in the repository, or nothing in this diff to read, is a true result.
+ */
+describe('NotApplicableIsNotIncomplete', () => {
+  type R = { checksIncomplete: string[]; checksNotApplicable?: string[]; items: Array<{ check: string }> };
+  const sdOk = { removed: [], signatureChanged: [], deprecatedCallsAdded: [], summary: { removedFunctions: 0, signatureChanges: 0, deprecatedCallsAdded: 0 } } as never;
+
+  it('a repository with no spec source does not list check_spec_drift', () => {
+    const b = briefing({ driftAssessment: { complete: false, filesOmitted: 0, detailsTruncated: false, notApplicable: 'no spec source found (looked for: openspec); spec drift is not assessed.' } });
+    const r = projectVerifyReceipt(b, sdOk) as unknown as R;
+    expect(r.checksIncomplete).not.toContain('check_spec_drift');
+    expect(r.checksNotApplicable).toContain('check_spec_drift');
+  });
+
+  it('a spec source that could not be read still lists check_spec_drift', () => {
+    const b = briefing({ driftAssessment: { complete: false, filesOmitted: 0, detailsTruncated: false, unavailable: 'EACCES reading openspec/specs' } });
+    const r = projectVerifyReceipt(b, sdOk) as unknown as R;
+    expect(r.checksIncomplete).toContain('check_spec_drift');
+    expect(r.checksNotApplicable ?? []).not.toContain('check_spec_drift');
+  });
+
+  it('a Markdown-only diff does not name the code checks, and says they were not applicable', () => {
+    const b = briefing({});
+    const r = projectVerifyReceipt(b, { error: 'no index' } as never, undefined, undefined, undefined, undefined, {
+      publicSurface: { error: 'no index' }, architecture: { error: 'no index' },
+    }, new Set(['README.md'])) as unknown as R;
+    expect(r.checksIncomplete).not.toContain('public_surface');
+    expect(r.checksIncomplete).not.toContain('structural_diff');
+    expect(r.checksNotApplicable).toEqual(expect.arrayContaining(['architecture', 'public_surface', 'structural_diff']));
+  });
+
+  it('the same checks ARE named on a code diff', () => {
+    const r = projectVerifyReceipt(briefing({}), { error: 'no index' } as never, undefined, undefined, undefined, undefined, {
+      publicSurface: { error: 'no index' },
+    }, new Set(['src/a.ts'])) as unknown as R;
+    expect(r.checksIncomplete).toEqual(expect.arrayContaining(['public_surface', 'structural_diff']));
+    expect(r.checksNotApplicable).toBeUndefined();
+  });
+
+  it('with no changed paths given, every incomplete check is named as before', () => {
+    const r = projectVerifyReceipt(briefing({}), { error: 'no index' } as never) as unknown as R;
+    expect(r.checksIncomplete).toContain('structural_diff');
+    expect(r.checksNotApplicable).toBeUndefined();
+  });
+});
+
+describe('a breaking export carries the hand-back rule evidence', () => {
+  it('states what the use check found on the receipt line, and passes the verdict through', () => {
+    const b = briefing({});
+    const surface = {
+      findings: [{ code: 'param-required-added', severity: 'error' as const, source: 'public-surface', subject: 'src/math.ts::add', message: 'a required parameter was added' }],
+      changes: [{
+        name: 'add', file: 'src/math.ts', changeKind: 'signature', class: 'breaking',
+        consumers: [{ file: 'src/app.ts' }], consumersTruncated: 0,
+        useCompatibility: { incompatible: [{ file: 'src/app.ts', line: 7, detail: 'supplies 1 argument(s) to add, whose new arity is 2' }], unchecked: [], fits: 0 },
+        published: { published: false, reason: 'package.json marks the package private' },
+      }],
+      boundaries: [],
+    };
+    const r = projectVerifyReceipt(b, { removed: [], signatureChanged: [], deprecatedCallsAdded: [], summary: {} } as never, undefined, undefined, undefined, undefined,
+      { publicSurface: surface as never }) as unknown as { items: Array<{ check: string; nextAction: string; useCompatibility?: unknown; published?: unknown }> };
+    const item = r.items.find(i => i.check === 'public_surface')!;
+    expect(item.nextAction).toContain('1 known use(s) do not fit the new declaration: src/app.ts:7 supplies 1 argument(s)');
+    expect(item.useCompatibility).toBeDefined();
+    expect(item.published).toEqual({ published: false, reason: 'package.json marks the package private' });
+  });
+});

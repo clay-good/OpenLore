@@ -1,0 +1,269 @@
+/**
+ * Does each known use of a changed export still fit its new declaration?
+ * (change: make-stop-quiet-and-fast, task 2.1.)
+ *
+ * The public-surface diff says an export changed and names the files that use it. That alone does
+ * not say anything breaks: a session that added a required parameter and updated every caller has
+ * nothing left to fix, and handing it back costs the agent a turn for no repair. This module
+ * answers the narrower question the hand-back rule needs — is any KNOWN use incompatible with the
+ * NEW declaration — and says so per use, with the line.
+ *
+ * It never reads the persisted index for the answer. Right after the agent's edits the index's
+ * call-site argument counts are the ones from BEFORE them, which is exactly the state that made
+ * the old rule wrong. Instead the defining file and the consumer files are re-extracted from the
+ * working tree in ONE bounded {@link CallGraphBuilder} build, and the fresh edges are judged with
+ * the same conservative rule as `edit-arity-mismatch` (`edit-verdict.ts`): only an exact,
+ * unambiguous arity on both sides, a precisely resolved call site, and an exact argument count can
+ * make a use incompatible. Anything else is `unchecked` — never silently compatible.
+ *
+ * The verdict is advisory evidence for one caller (the before-stop hand-back rule). It computes no
+ * new finding code and changes no severity.
+ */
+
+import { CallGraphBuilder, serializeCallGraph } from '../../analyzer/call-graph.js';
+import type { CallEdge, FunctionNode, SerializedCallGraph } from '../../analyzer/call-graph-types.js';
+import { detectLanguage } from '../../analyzer/signature-extractor.js';
+import { parseSignature, type SurfaceChangeKind } from '../../analyzer/public-surface.js';
+import { readFileConfined } from '../../../utils/path-confinement.js';
+
+/** The confidence tiers a precise verdict may rest on (the `edit-verdict.ts` set). */
+const PRECISE_CALL_CONFIDENCES = new Set<CallEdge['confidence']>(['import', 're_export', 'same_file', 'self_cls']);
+
+/** Files read and parsed for one whole check: a stop must stay inside its own limit. */
+export const MAX_USE_FILES = 60;
+/** Bytes read for one whole check. */
+export const MAX_USE_BYTES = 4 * 1024 * 1024;
+/** Bytes read for one file. */
+const MAX_USE_FILE_BYTES = 1024 * 1024;
+/** Uses listed per side of a verdict; the counts stay exact. */
+const MAX_LISTED = 5;
+
+/** One use of a changed export, as the consumer census found it. */
+export interface KnownUse {
+  /** Root-relative file of the using code. */
+  file: string;
+  /** How the census bound it (`call`, `import`, `module-import`, `unresolved-call`). */
+  via?: string;
+}
+
+/** A changed export whose known uses are to be checked. */
+export interface ChangedExportUses {
+  name: string;
+  /** Root-relative file of the declaration at HEAD. */
+  file: string;
+  changeKind: SurfaceChangeKind;
+  /** The base-ref signature, when the symbol existed before. */
+  before?: string;
+  /** The head signature, when the symbol exists after. */
+  after?: string;
+  uses: readonly KnownUse[];
+}
+
+/** One use named in a verdict. */
+export interface NamedUse {
+  file: string;
+  line?: number;
+  /** Why it is incompatible, or why it could not be checked. */
+  detail: string;
+}
+
+/**
+ * Whether the known uses of one changed export fit its new declaration.
+ *
+ * `incompatible` is a proven break at a named line. `unchecked` is a use this rule cannot settle —
+ * spread arguments, a changed parameter or return type, a binding with no call it can attribute, a
+ * file it could not read. `fits` counts the uses checked and found compatible. All three empty
+ * means the export has no known use at all.
+ */
+export interface UseCompatibility {
+  incompatible: NamedUse[];
+  unchecked: NamedUse[];
+  fits: number;
+  /** Total incompatible uses, when more were found than `incompatible` lists. */
+  incompatibleTotal?: number;
+  /** Total unchecked uses, when more were found than `unchecked` lists. */
+  uncheckedTotal?: number;
+}
+
+/** `required`/`total` call arity, when the declaration states one exactly. */
+interface ExactArity { required: number; total: number }
+
+/**
+ * The exact call arity of a graph node, or undefined when it is not exact: no AST arity, an
+ * overload, a variadic parameter, or an optional/defaulted one. The same refusals as
+ * `edit-arity-mismatch`: an inexact arity can never prove a call wrong.
+ */
+function exactArity(node: FunctionNode | undefined): ExactArity | undefined {
+  const a = node?.callArity;
+  if (!a || a.overloaded || a.variadic || a.hasOptionalOrDefault) return undefined;
+  return { required: a.required, total: a.total };
+}
+
+/**
+ * Whether a parameter or the return type changed between the two signatures. An argument count
+ * says nothing about a type, so such a change leaves every use unchecked. Unparsable on either
+ * side counts as changed: nothing was proven about it.
+ */
+export function typeChanged(before: string | undefined, after: string | undefined, language: string): boolean {
+  if (before === undefined || after === undefined) return true;
+  if (before === after) return false;
+  const b = parseSignature(before, language);
+  const h = parseSignature(after, language);
+  if (b.confidence === 'unparsed' || h.confidence === 'unparsed') return true;
+  if (b.returnType !== h.returnType) return true;
+  for (let i = 0; i < Math.min(b.params.length, h.params.length); i++) {
+    if (b.params[i].type !== h.params[i].type) return true;
+  }
+  return false;
+}
+
+/** The edges of `graph` that call `nodeId`, grouped by the calling file. */
+function callsByFile(graph: SerializedCallGraph, nodeId: string): Map<string, CallEdge[]> {
+  const byFile = new Map<string, CallEdge[]>();
+  const fileOf = new Map(graph.nodes.map(n => [n.id, n.filePath]));
+  for (const e of graph.edges) {
+    if (e.calleeId !== nodeId) continue;
+    const file = fileOf.get(e.callerId);
+    if (file === undefined) continue;
+    (byFile.get(file) ?? byFile.set(file, []).get(file)!).push(e);
+  }
+  return byFile;
+}
+
+/** An empty verdict: nothing was checked and nothing is claimed. */
+function emptyVerdict(): UseCompatibility {
+  return { incompatible: [], unchecked: [], fits: 0 };
+}
+
+/** Cap the listed uses, keeping the exact totals. */
+function capped(v: { incompatible: NamedUse[]; unchecked: NamedUse[]; fits: number }): UseCompatibility {
+  return {
+    incompatible: v.incompatible.slice(0, MAX_LISTED),
+    unchecked: v.unchecked.slice(0, MAX_LISTED),
+    fits: v.fits,
+    ...(v.incompatible.length > MAX_LISTED ? { incompatibleTotal: v.incompatible.length } : {}),
+    ...(v.unchecked.length > MAX_LISTED ? { uncheckedTotal: v.unchecked.length } : {}),
+  };
+}
+
+/**
+ * Judge one changed export's uses against a freshly built graph of the working tree.
+ *
+ * Exported for tests: `graph` is the build over the defining and consumer files, `readFiles` the
+ * files that build actually covers (a use in a file left out is unchecked, never compatible).
+ */
+export function judgeUses(change: ChangedExportUses, graph: SerializedCallGraph | undefined, readFiles: ReadonlySet<string>): UseCompatibility {
+  const incompatible: NamedUse[] = [];
+  const unchecked: NamedUse[] = [];
+  let fits = 0;
+  if (!change.uses.length) return emptyVerdict();
+
+  // A declaration that is gone (removed, renamed away, or no longer exported) cannot accept any
+  // use of the old name: every known use is a break, whatever its shape.
+  if (change.changeKind === 'removed' || change.changeKind === 'renamed' || change.changeKind === 'visibility-reduced') {
+    const gone = change.changeKind === 'renamed'
+      ? `still uses ${change.name}, which this diff renamed`
+      : change.changeKind === 'visibility-reduced'
+        ? `uses ${change.name}, which this diff stopped exporting`
+        : `uses ${change.name}, which this diff removed`;
+    for (const u of change.uses) incompatible.push({ file: u.file, detail: gone });
+    return capped({ incompatible, unchecked, fits });
+  }
+
+  if (!graph) {
+    for (const u of change.uses) unchecked.push({ file: u.file, detail: 'the working tree could not be re-read to check this use' });
+    return capped({ incompatible, unchecked, fits });
+  }
+
+  const node = graph.nodes.find(n => n.filePath === change.file && n.name === change.name && !n.isExternal);
+  const arity = exactArity(node);
+  const language = detectLanguage(change.file);
+  // One reason for the whole export: the new declaration states no exact arity, or a type changed.
+  const blanket = !node
+    ? `the new declaration of ${change.name} could not be read from the working tree`
+    : !arity
+      ? `the new declaration of ${change.name} has no exact argument count (an overload, a variadic, or an optional parameter)`
+      : typeChanged(change.before, change.after, language)
+        ? `a parameter or return type of ${change.name} changed, which an argument count cannot settle`
+        : undefined;
+  if (blanket) {
+    for (const u of change.uses) unchecked.push({ file: u.file, detail: blanket });
+    return capped({ incompatible, unchecked, fits });
+  }
+
+  const byFile = callsByFile(graph, node!.id);
+  for (const u of change.uses) {
+    if (!readFiles.has(u.file)) {
+      unchecked.push({ file: u.file, detail: 'this file was not re-read (past the check\'s read budget)' });
+      continue;
+    }
+    const edges = byFile.get(u.file) ?? [];
+    if (!edges.length) {
+      unchecked.push({ file: u.file, detail: `no call to ${change.name} could be attributed in this file, so its use is not checked` });
+      continue;
+    }
+    for (const e of edges) {
+      const line = e.line;
+      if (e.argCountLowerBound) {
+        unchecked.push({ file: u.file, ...(line ? { line } : {}), detail: `spread arguments make the count at this call a lower bound` });
+        continue;
+      }
+      if (!PRECISE_CALL_CONFIDENCES.has(e.confidence) || (e.kind !== undefined && e.kind !== 'calls') || e.argCount === undefined) {
+        unchecked.push({ file: u.file, ...(line ? { line } : {}), detail: `this call site is not resolved precisely enough to check its arguments` });
+        continue;
+      }
+      if (e.argCount >= arity!.required && e.argCount <= arity!.total) { fits++; continue; }
+      incompatible.push({
+        file: u.file, ...(line ? { line } : {}),
+        detail: `supplies ${e.argCount} argument(s) to ${change.name}, whose new arity is ${arity!.required === arity!.total ? arity!.total : `${arity!.required}-${arity!.total}`}`,
+      });
+    }
+  }
+  return capped({ incompatible, unchecked, fits });
+}
+
+/**
+ * Check the known uses of every changed export against the working tree.
+ *
+ * Reads the defining and consumer files (root-relative, confined to `root`) up to
+ * {@link MAX_USE_FILES} / {@link MAX_USE_BYTES}, builds ONE call graph over them, and judges each
+ * export. A file left out, an unreadable file, or a failed build leaves the uses it covers
+ * unchecked. Never throws.
+ */
+export async function checkKnownUses(root: string, changes: readonly ChangedExportUses[]): Promise<Map<string, UseCompatibility>> {
+  const out = new Map<string, UseCompatibility>();
+  const key = (c: ChangedExportUses): string => `${c.file}::${c.name}`;
+  if (!changes.length) return out;
+
+  // Only a surviving declaration needs the working tree; a removed or renamed one is settled above.
+  const needsGraph = changes.filter(c => c.changeKind === 'signature');
+  if (!needsGraph.length) {
+    for (const c of changes) out.set(key(c), judgeUses(c, undefined, new Set()));
+    return out;
+  }
+
+  // Declaration files first: without one its export cannot be judged at all.
+  const wanted: string[] = [...new Set(needsGraph.map(c => c.file))];
+  for (const c of needsGraph) for (const u of c.uses) if (!wanted.includes(u.file)) wanted.push(u.file);
+
+  const files: Array<{ path: string; content: string; language: string }> = [];
+  const read = new Set<string>();
+  let bytes = 0;
+  for (const path of wanted.slice(0, MAX_USE_FILES)) {
+    const content = await readFileConfined(root, path, MAX_USE_FILE_BYTES).catch(() => undefined);
+    if (content === undefined) continue;
+    bytes += Buffer.byteLength(content);
+    if (bytes > MAX_USE_BYTES) break;
+    files.push({ path, content, language: detectLanguage(path) });
+    read.add(path);
+  }
+
+  let graph: SerializedCallGraph | undefined;
+  try {
+    graph = files.length ? serializeCallGraph(await new CallGraphBuilder().build(files)) : undefined;
+  } catch {
+    graph = undefined;
+  }
+  for (const c of changes) out.set(key(c), judgeUses(c, graph, read));
+  return out;
+}

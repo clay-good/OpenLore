@@ -61,6 +61,8 @@ import {
   type AcceptedBreakage,
   type DecisionCurrency,
 } from './public-surface-baseline.js';
+import { checkKnownUses, type ChangedExportUses, type UseCompatibility } from './use-compatibility.js';
+import { isPublished, type PublishedVerdict } from './published-package.js';
 import { verifyDecisionCurrent } from './claim-verification.js';
 import { loadDecisionStore } from '../../decisions/store.js';
 import type { PendingDecision } from '../../../types/index.js';
@@ -723,6 +725,11 @@ async function diffSurface(
   // Accepted-breakage baseline: honored entries leave `findings`, but stay listed.
   const baseline = await applyBaselineFile(absDir, diff.findings);
 
+  // Whether each breaking change's known uses still fit its new declaration, and whether the
+  // symbol is published outside this repository. Advisory evidence for the before-stop hand-back
+  // rule (change: make-stop-quiet-and-fast); it changes no class, finding, or severity here.
+  const withUses = await describeBreakingUses(absDir, breaking, rootPrefix);
+
   return {
     mode: 'diff',
     base: resolvedBase,
@@ -732,7 +739,7 @@ async function diffSurface(
     ...(base.fellBack ? { baseRefFallback: { requested: base.requested, resolved: resolvedBase } } : {}),
     ...diff,
     summary: { ...diff.summary, ...weightSummary(breaking), accepted: baseline?.accepted.length ?? 0 },
-    breaking,
+    breaking: withUses,
     findings: baseline?.findings ?? diff.findings,
     consumerCensus: {
       ...census.block,
@@ -751,6 +758,65 @@ async function diffSurface(
         : consumerBoundary(breaking.length, consultedAny(census.block) ? 'federation' : 'federation-none-consulted'),
     }),
   };
+}
+
+/** A breaking change with the hand-back rule's evidence attached. */
+export type BreakingWithUses = WeightedBreakingChange & {
+  useCompatibility?: UseCompatibility;
+  published?: PublishedVerdict;
+};
+
+/**
+ * Attach, to each breaking change, whether its known uses still fit the new declaration and
+ * whether the symbol is published (change: make-stop-quiet-and-fast, tasks 2.1 and 2.2).
+ *
+ * The surface names files by repository path and the consumer census by root path; both are
+ * converted to root paths here, because the working tree is read from the analyzed root. The whole
+ * step is best-effort: a failure leaves the fields absent, which the hand-back rule reads as "not
+ * assessed", never as "nothing breaks".
+ */
+async function describeBreakingUses(
+  absDir: string,
+  breaking: readonly WeightedBreakingChange[],
+  rootPrefix: string,
+): Promise<BreakingWithUses[]> {
+  if (!breaking.length) return [...breaking];
+  const underRoot = (f: string): string => (rootPrefix && f.startsWith(rootPrefix) ? f.slice(rootPrefix.length) : f);
+  try {
+    const changes: ChangedExportUses[] = breaking.map((c) => ({
+      name: c.name,
+      file: underRoot(c.file),
+      changeKind: c.changeKind,
+      ...(c.before !== undefined ? { before: c.before } : {}),
+      ...(c.after !== undefined ? { after: c.after } : {}),
+      // A consumer in a sibling repository is outside this working tree, so it is never checked
+      // here; the `published` verdict is what speaks for consumers OpenLore cannot see.
+      uses: [...new Set(c.consumers.map((u) => u.file))].map((file) => ({
+        file,
+        via: c.consumers.find((u) => u.file === file)?.via,
+      })),
+    }));
+    const [uses, cache] = [await checkKnownUses(absDir, changes), new Map<string, PublishedVerdict>()];
+    const out: BreakingWithUses[] = [];
+    for (const c of breaking) {
+      const verdict = uses.get(`${underRoot(c.file)}::${c.name}`);
+      const published = await isPublished(absDir, underRoot(c.file), cache).catch(() => undefined);
+      out.push({
+        ...c,
+        // A capped consumer census means a use OpenLore never listed: the verdict is then a lower
+        // bound, so it is recorded with that use named unchecked.
+        ...(verdict
+          ? { useCompatibility: c.consumersTruncated
+            ? { ...verdict, unchecked: [...verdict.unchecked, { file: c.file, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` }] }
+            : verdict }
+          : {}),
+        ...(published ? { published } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [...breaking];
+  }
 }
 
 function consultedAny(block: Record<string, unknown>): boolean {

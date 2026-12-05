@@ -8,6 +8,17 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/**
+ * Record that this session already had a hook, without a dirty-file record: what it changed is then
+ * NOT KNOWN, so the stop reports every item it computes, which is what these tests are about
+ * (change: make-stop-quiet-and-fast).
+ */
+async function priorHook(root: string, session = 's1'): Promise<void> {
+  const { readSession, writeSession } = await import('../../core/services/hook-session.js');
+  await writeSession(root, session, readSession(root, session));
+}
+
+
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e' };
 const dirs: string[] = [];
 function repo(): string {
@@ -94,6 +105,7 @@ describe('before-stop', () => {
     const root = repo();
     const { runHook } = await import('./hook.js');
     // The export is handed back to the agent; the test-run line is the user's, beside it.
+    await priorHook(root);
     const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string; systemMessage: string };
     expect(out.reason).toContain('exported f (src/f.ts) removed');
     expect(out.reason).not.toContain('Tests that reach them');
@@ -111,6 +123,7 @@ describe('before-stop', () => {
     mockStop('packages/app/', { file: 'packages/app/src/f.ts', consumers: ['src/g.ts'] }, { changed: 'packages/app/openapi.yaml', location: 'openapi.yaml' });
     const root = repo();
     const { runHook } = await import('./hook.js');
+    await priorHook(root);
     const out = JSON.parse((await runHook('before-stop', payload(root))).stdout) as { reason: string };
     expect(out.reason).toContain('operation GET /items removed');
     const lines = await pushed(root);

@@ -47,6 +47,7 @@ import {
 } from '../symbol-changed-set.js';
 import { handleAnalyzeImpact } from './graph.js';
 import { handleCheckSpecDrift } from './analysis.js';
+import { NO_SPEC_SOURCE } from '../../spec-sources/state.js';
 import { assembleBoundary, computeStaleness, crossingsFromBasis, reconcileCompleteness, type EdgeBasis } from './confidence-boundary.js';
 
 /**
@@ -234,6 +235,14 @@ export interface BlastRadiusBriefing {
     filesOmitted: number;
     detailsTruncated: boolean;
     unavailable?: string;
+    /**
+     * The repository has no spec source, so the pass had no input at all. `complete` stays false —
+     * memory and decision freshness were not computed either, and the enforcement ratchet must
+     * never shrink orphan debt on that silence — but a caller that only asks about SPEC drift
+     * reads this as "nothing to assess", not as a gap it should warn about (change:
+     * make-stop-quiet-and-fast, task 1.3).
+     */
+    notApplicable?: string;
   };
   /**
    * Cross-repo (federation) impact. `evaluated: false` carries a truthful note about
@@ -483,6 +492,9 @@ export async function computeBlastRadius(
   const decisionOrphanFindings: Array<{ id: string; filePath: string; message: string }> = [];
   const specProvenance = await specCorpusContentProvenance(absDir);
   let driftUnavailable: string | null = null;
+  /** The repository has no spec source at all: the drift pass has no input, so it is not applicable
+   *  rather than incomplete (change: make-stop-quiet-and-fast, task 1.3). */
+  let driftNotApplicable: string | null = null;
   let driftFilesOmitted = 0;
   let driftRaw: unknown;
   try {
@@ -493,7 +505,10 @@ export async function computeBlastRadius(
     driftRaw = { error: err instanceof Error ? err.message : String(err) };
   }
   if (driftRaw && typeof driftRaw === 'object' && 'error' in driftRaw) {
-    driftUnavailable = (driftRaw as { error: string }).error;
+    // "No spec source" is a state of the repository, not a check that failed: a drift pass with
+    // nothing to read has assessed everything there is, so it is complete and not applicable.
+    if ((driftRaw as { reason?: string }).reason === NO_SPEC_SOURCE) driftNotApplicable = (driftRaw as { error: string }).error;
+    else driftUnavailable = (driftRaw as { error: string }).error;
   } else {
     const drift = driftRaw as DriftResult;
     driftFilesOmitted = drift.filesOmitted;
@@ -604,6 +619,9 @@ export async function computeBlastRadius(
   }
   if (seeds.length - (narrowed.seededUnchanged ?? 0) > 30) {
     caveats.push(`changed.symbolNames lists the first 30 of ${seeds.length - (narrowed.seededUnchanged ?? 0)} changed symbols (count is in changed.symbols).`);
+  }
+  if (driftNotApplicable) {
+    caveats.push(`Spec/memory drift has no input in this repository: ${driftNotApplicable}`);
   }
   if (driftUnavailable) {
     caveats.push(`Spec/memory drift could not be evaluated: ${driftUnavailable}`);
@@ -743,6 +761,7 @@ export async function computeBlastRadius(
       filesOmitted: driftFilesOmitted,
       detailsTruncated: driftDetailsTruncated,
       ...(driftUnavailable ? { unavailable: driftUnavailable } : {}),
+      ...(driftNotApplicable ? { notApplicable: driftNotApplicable } : {}),
     },
     federation,
     ...memoryInjection,

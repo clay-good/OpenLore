@@ -365,12 +365,21 @@ Each finding from `before-edit`, `after-tools` and `before-stop` carries its pro
 `fix`, `decide`, or `raise` (see [install](install.md#agent-loop-hooks)). `hooks.before-stop: false`
 turns off the receipt, its certificate, and the hand-back together.
 
+A changed export or signature gets one action, the first that applies: `fix` when a known use is
+incompatible with the new declaration (its argument count checked against the new arity, from the
+working tree, with the same rule as `edit-arity-mismatch`); `raise` when every known use fits but
+the symbol's nearest manifest marks a published package (npm without `"private": true`, Python with
+a `[project]` table or `setup.py`, Rust without `publish = false`, any Go module; undecidable counts
+as published); `decide` when a use cannot be checked — spread arguments, a changed parameter or
+return type, or a use with no call OpenLore can attribute. When every known use fits and the symbol
+is not published, the finding stays on your line and is not handed back.
+
 | Key | Moment |
 |-----|--------|
 | `prompt-submitted` | when a prompt is submitted (`openlore orient --inject`): the task-scoped briefing. `contextInjection.mode: "off"` also turns it off |
 | `before-edit` | before an edit tool runs: generated, vendored, or lockfile target; unresolved references in the pending text |
 | `after-tools` | after an edit: session-ledger record and facts, check weakening, phantom references, peer changes to declared or served symbols |
-| `before-stop` | before the agent stops: the `verify_change` receipt and the change-impact certificate when surfaces are declared; open findings new since the last stop are handed back to the agent once (a `block` reason, never on a stop it already held); also blocks on policy-blocking findings |
+| `before-stop` | before the agent stops: the `verify_change` receipt and the change-impact certificate when surfaces are declared; open findings new since the last stop are handed back to the agent once (a `block` reason, never on a stop it already held); also blocks on policy-blocking findings. A stop whose session changed nothing, with nothing open, prints nothing and does not open the index. Only files the session changed are reported (see [the session ledger](session-ledger.md#hook-runs-and-finding-outcomes)), and notices with no action go to `openlore status`, not the stop line |
 | `after-compact` | after the conversation is compacted: the handoff briefing of the in-flight change |
 | `before-subagent` | before an `Agent`/`Task` call: queues the sub-agent's task (prints nothing) |
 | `subagent-start` | when a sub-agent starts: its task-scoped briefing and the live peers on the board |

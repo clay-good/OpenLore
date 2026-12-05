@@ -44,6 +44,27 @@ already dirty before the session look like the agent's own changes.
 - All 13 injected breaks are still found. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
 - The rules for exact findings, the user line, the once-per-session rule and the `stop_hook_active` guard stay as they are.
 
+## Measured profile (task 3.1)
+
+Measured 2026-12-05 in-process on this branch. OpenLore itself, 25 changed files (`verify_change`
+end to end: 25.6 s). The fixture stands in for repository B (200 files, 2,000 functions): the
+`hook-latency.test.ts` p95 of the whole `before-stop` moment.
+
+| Part | OpenLore, 25 files | Measured cause |
+|---|---|---|
+| `structural_diff` | 15.7 s | Re-parses every changed file at the base and at HEAD — about 0.6 s per file here, and it is the only part that scales with the diff this steeply. |
+| architecture rules | 4.2 s | `loadArchitectureRules`, of which 3.3 s is `loadDecisionConstraintState` and ~0.9 s the decision invariants: it reads the whole decision corpus and returns **zero** rules, because OpenLore declares none. |
+| `blast_radius` | 3.4 s | Loads the index, spec corpus and test selection. |
+| `public_surface` | 2.0 s | One export census over the index. |
+| `service_contract` | 0.2 s | Under the 0.5 s line. |
+| Fixture, no change | 0.067 s (p95) | The early exit: the graph is never loaded. |
+| Fixture, one edit | 0.74 s (p95) | One file re-parsed at both revisions. |
+
+`architecture` is **not** incomplete on OpenLore on this branch: `loadArchitectureRules` returns
+`assessmentComplete: true` with no rules, so the check is inert and complete. The 3.9.0 line "Not
+fully assessed: `architecture`" is not reproducible here; what is reproducible is its 4.2 s cost for
+no rules. Cutting that cost is not in this change: it is recorded for a follow-up.
+
 ## Limits we disclose
 
 - "Published" follows the table in the requirement. When it cannot be decided, the symbol counts as published.
