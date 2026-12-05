@@ -466,7 +466,7 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
  */
 export function implicitCallReason(node: FunctionNode): string | null {
   if (node.language !== 'Python') return null;
-  if (/^__\w+__$/.test(node.name)) return `Python calls "${node.name}" implicitly, so no call to it appears in source`;
+  if (/^__\w+__$/.test(node.name)) return `a Python method the language calls implicitly ("${node.name}"), so no call to it appears in source`;
   if (node.className && /^__\w*[^_\W]_?$/.test(node.name)) {
     return `Python mangles "${node.name}" to "_${node.className.replace(/^_+/, '')}${node.name}" outside its class, so a call by that spelling is not found by name`;
   }

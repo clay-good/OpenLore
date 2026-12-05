@@ -1244,6 +1244,9 @@ const TS_FN_QUERY = `
   (function_declaration
     name: (identifier) @fn.name) @fn.node
 
+  (generator_function_declaration
+    name: (identifier) @fn.name) @fn.node
+
   (function_signature
     name: (identifier) @fn.name) @fn.node
 
@@ -1263,12 +1266,12 @@ const TS_FN_QUERY = `
   (lexical_declaration
     (variable_declarator
       name: (identifier) @fn.name
-      value: [(arrow_function) (function_expression)] @fn.value)) @fn.node
+      value: [(arrow_function) (function_expression) (generator_function)] @fn.value)) @fn.node
 
   (variable_declaration
     (variable_declarator
       name: (identifier) @fn.name
-      value: [(arrow_function) (function_expression)] @fn.value)) @fn.node
+      value: [(arrow_function) (function_expression) (generator_function)] @fn.value)) @fn.node
 
   (assignment_expression
     left: [(identifier) (member_expression)] @fn.name
@@ -6847,8 +6850,20 @@ export class CallGraphBuilder {
           const sameFile = nested[0] ?? recursive ?? sameFileCands[0];
           if (sameFile) { calleeNode = sameFile; confidence = 'same_file'; }
           else if (candidates.length === 1) {
-            // A UNIQUE cross-file candidate still binds at name_only, exactly as before.
-            calleeNode = candidates[0]; confidence = 'name_only';
+            // A UNIQUE cross-file candidate binds at name_only, unless the caller's file imports
+            // that local name from somewhere else: a package (`import { expect } from 'vitest'`)
+            // or another file under an alias (`import { x as safe }`). Strategy 3 has already
+            // failed to find it there, and the source says it is not the namesake.
+            const fileImports = callImportMap.get(callerNode.filePath);
+            const importedFrom = fileImports?.get(raw.calleeName);
+            if (fileImports?.has(`${EXTERNAL_IMPORT_PREFIX}${raw.calleeName}`)) {
+              calleeNode = getOrCreateExternalNode(raw.calleeName, allNodes);
+              confidence = 'external';
+            } else if (importedFrom && !matchesImportedTarget(candidates[0].filePath, importedFrom)) {
+              continue;
+            } else {
+              calleeNode = candidates[0]; confidence = 'name_only';
+            }
           } else {
             // >1 cross-file candidate and no same-file / import affinity (Strategy 3
             // already ran): binding candidates[0] here was the highest-impact guess —
@@ -7476,9 +7491,12 @@ export class CallGraphBuilder {
     // manifest cost the deployed handler its entry-point status, leaving the YAML stanza as the
     // only entry point of the repository. Same exclusion as the degree loop, and as the store's
     // `recomputeStructuralMetrics`.
-    // A call from module code does not stop a function being an entry point: the module caller is
-    // not one, and the function is where the file's top-level code starts (change: record-every-call-site).
-    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind) && !e.callerId.endsWith(`::${MODULE_CALLER_NAME}`)).map(e => e.calleeId));
+    // A call from its OWN file's module code does not stop a function being an entry point: the
+    // module caller is not one, and the function is where the file's top-level code starts. Module
+    // code of another file is a real caller (change: record-every-call-site).
+    const fileOf = new Map(internalNodes.map(n => [n.id, n.filePath]));
+    const calledIds = new Set(edges.filter(e => !isDeclarationEdgeKind(e.kind)
+      && e.callerId !== `${fileOf.get(e.calleeId)}::${MODULE_CALLER_NAME}`).map(e => e.calleeId));
     const entryPoints = internalNodes
       .filter(n => !calledIds.has(n.id))
       .sort((a, b) => b.fanOut - a.fanOut);

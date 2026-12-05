@@ -124,3 +124,44 @@ describe('calls outside named functions get the module caller (change: record-ev
     expect(b.nodes.get('src/m.test.ts::<module>')?.isTest).toBe(true);
   });
 });
+
+describe('a name the file imports from elsewhere never binds to an in-repo namesake (review round 2)', () => {
+  it('binds a package import to an external leaf and drops an aliased import whose namesake lives in another file', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/graphql.ts', language: 'TypeScript', content: 'function expect(t: string) { return t; }\nexport function parse() { return expect("x"); }\n' },
+      { path: 'src/term.ts', language: 'TypeScript', content: 'export function sanitize(s: string) { return s; }\n' },
+      { path: 'src/telemetry.ts', language: 'TypeScript', content: 'export function safe(s: string) { return s; }\n' },
+      { path: 'src/a.test.ts', language: 'TypeScript', content: "import { expect, it } from 'vitest';\nit('x', () => { expect(1); });\n" },
+      { path: 'src/cli.ts', language: 'TypeScript', content: "import { sanitize as safe } from './term.js';\nsafe('a');\nexport function run() { return safe('b'); }\n" },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges.filter(e => e.endsWith('src/graphql.ts::expect'))).toEqual(['src/graphql.ts::parse -> src/graphql.ts::expect']);
+    expect(edges.filter(e => e.endsWith('src/telemetry.ts::safe'))).toEqual([]);
+  });
+});
+
+describe('a generator is a function, not module code (review round 2)', () => {
+  it('gives calls inside a declared or assigned generator to the generator', async () => {
+    const b = await new CallGraphBuilder().build([{ path: 'src/gen.ts', language: 'TypeScript', content: [
+      'function reindent(s: string) { return s; }',
+      'function* emit(x: string) { yield reindent(x); }',
+      'const walk = function* (x: string) { yield reindent(x); };',
+      'export async function* stream(x: string) { yield reindent(x); }',
+      '',
+    ].join('\n') }]);
+    const callers = b.edges.filter(e => e.calleeId === 'src/gen.ts::reindent').map(e => e.callerId).sort();
+    expect(callers).toEqual(['src/gen.ts::emit', 'src/gen.ts::stream', 'src/gen.ts::walk']);
+  });
+});
+
+describe('module code of another file is a real caller (review round 2)', () => {
+  it('keeps a function called by its own module code an entry point, and not one called by another file', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/lib.ts', language: 'TypeScript', content: 'export function helper() { return 1; }\n' },
+      { path: 'src/main.ts', language: 'TypeScript', content: "import { helper } from './lib.js';\nfunction main() { return 2; }\nhelper();\nmain();\n" },
+    ]);
+    const entries = b.entryPoints.map(n => n.id).sort();
+    expect(entries).toContain('src/main.ts::main');
+    expect(entries).not.toContain('src/lib.ts::helper');
+  });
+});

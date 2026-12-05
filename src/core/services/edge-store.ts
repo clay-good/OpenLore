@@ -1019,7 +1019,7 @@ export class EdgeStore {
       UPDATE nodes SET
         is_hub = CASE WHEN is_external = 0 AND (${notProjected}) AND (${notModule}) AND fan_in >= ${HUB_THRESHOLD} THEN 1 ELSE 0 END,
         is_entry_point = CASE WHEN is_external = 0 AND (${notProjected}) AND (${notModule}) AND NOT EXISTS (
-          SELECT 1 FROM edges WHERE callee_id = nodes.id AND (${notContract}) AND caller_id NOT LIKE '%::${MODULE_CALLER_NAME}'
+          SELECT 1 FROM edges WHERE callee_id = nodes.id AND (${notContract}) AND caller_id <> nodes.file_path || '::${MODULE_CALLER_NAME}'
         ) THEN 1 ELSE 0 END;
       UPDATE classes SET
         fan_in = COALESCE((

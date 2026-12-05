@@ -17,6 +17,8 @@ import { handleGetSubgraph, handleGetCriticalHubs, handleGetGodFunctions, handle
 import { handleReportCoverageGaps } from './coverage-gaps.js';
 import { handleSearchCode } from './semantic.js';
 import { handleGetLandmarks } from './landmarks.js';
+import { EdgeStore } from '../edge-store.js';
+import { OPENLORE_ANALYSIS_REL_PATH } from '../../../constants.js';
 
 const RULE_NAMES = Array.from({ length: 10 }, (_, i) => `rule${i}`);
 const FILES: Record<string, string> = {
@@ -165,5 +167,16 @@ describe('the module caller is not a code unit (task 2.1)', () => {
   it('cannot be named as a symbol', async () => {
     const v = await handleVerifyClaim({ directory: root, kind: 'dead', subject: '<module>' }) as { verdict?: string; error?: string };
     expect(v.verdict === 'confirmed').toBe(false);
+  });
+});
+
+describe('entry points in the store (review round 2)', () => {
+  it('a function only its own module code calls stays an entry point; one module code of another file calls does not', () => {
+    const store = EdgeStore.open(EdgeStore.dbPath(join(root, OPENLORE_ANALYSIS_REL_PATH)));
+    try {
+      const ids = store.getEntryPoints(500).map(n => n.id);
+      expect(ids).toContain('src/orphan.ts::onlyOrphanCalls');
+      expect(ids).not.toContain('src/checks.ts::rule3');
+    } finally { store.close(); }
   });
 });

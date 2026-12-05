@@ -14,7 +14,7 @@
  * → suggest_insertion_points manually.
  */
 
-import { callerLabel } from '../../analyzer/call-graph-types.js';
+import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { toolIsWired } from './active-surface.js';
 import { join, relative } from 'node:path';
@@ -971,6 +971,11 @@ export async function handleOrient(
         // Undirected weighted adjacency: a nearby caller OR callee is "near".
         const { forward, backward } = buildWeightedAdjacency(cg);
         const undirected = mergeUndirected(forward, backward);
+        // Module code is not a function: two functions one file's top-level code calls are not
+        // neighbours of each other, so the walk never passes through a module caller.
+        const moduleIds = new Set(cg.nodes.filter(isModuleCaller).map(n => n.id));
+        for (const id of moduleIds) undirected.delete(id);
+        for (const [k, arr] of undirected) undirected.set(k, arr.filter(e => !moduleIds.has(e.to)));
         // Default: order the task's nearby structural anchors by call-distance proximity.
         // Opt-in pagerank mode: order the SAME candidates by query-conditioned connectivity
         // (personalized PageRank seeded on the matched functions) over the same bounded

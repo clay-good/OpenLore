@@ -345,7 +345,8 @@ function callersFromOtherFiles(store: { getCallersForIds(ids: string[]): CallEdg
 function callerCount(callers: ReadonlyMap<string, string>): string {
   const mod = [...callers.keys()].filter(id => id.endsWith(`::${MODULE_CALLER_NAME}`)).length;
   const fns = callers.size - mod;
-  const modText = `module code of ${plural(mod, 'file')}`;
+  // The file count follows (" in N files"), so module code is named without one.
+  const modText = 'module code';
   if (!mod) return plural(fns, 'calling function');
   return fns ? `${plural(fns, 'calling function')} and ${modText}` : modText;
 }

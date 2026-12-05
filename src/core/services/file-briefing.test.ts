@@ -400,15 +400,15 @@ describe('review round 3: what the index can vouch for, and what each exclusion 
     expect(kinds(await renderFileBriefing(r, 'src/selfish.ts', 'after-read'))).not.toContain('callers');
   }, 120_000);
 
-  it('module code that calls a symbol is counted as module code of its file, not as a calling function (change: record-every-call-site)', async () => {
+  it('module code that calls a symbol is named as module code, not counted as a calling function (change: record-every-call-site)', async () => {
     const r = await fixture();
     writeFileSync(join(r, 'src/rules.ts'), "import { parseConfig } from './config.js';\nexport const RULES = [parseConfig('a'), parseConfig('b')];\n");
     await reindex(r);
-    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 4 calling functions and module code of 1 file in 4 files');
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 4 calling functions and module code in 4 files');
     writeFileSync(join(r, 'src/a.ts'), "import { parseConfig } from './config.js';\nparseConfig('x');\n");
     writeFileSync(join(r, 'src/rules.ts'), "export const RULES = [];\n");
     await reindex(r);
-    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 2 calling functions and module code of 1 file in 3 files');
+    expect(line(await renderFileBriefing(r, 'src/config.ts', 'after-read'), 'callers')).toContain('parseConfig: 2 calling functions and module code in 3 files');
   }, 120_000);
 
   it('a caller in a test file is not counted', async () => {
