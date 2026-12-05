@@ -858,7 +858,7 @@ export class EdgeStore {
    */
   getInternalNodesByName(name: string): FunctionNode[] {
     return (
-      this.db.prepare('SELECT * FROM nodes WHERE is_external = 0 AND name = ?').all(name) as unknown as RawNode[]
+      this.db.prepare(`SELECT * FROM nodes WHERE is_external = 0 AND name = ? AND name <> '${MODULE_CALLER_NAME}'`).all(name) as unknown as RawNode[]
     ).map(rawToFunctionNode);
   }
 

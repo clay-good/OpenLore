@@ -45,7 +45,7 @@ import { readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { traversalIndexFor, messageFreeTraversalIndexFor } from './traversal.js';
 import type { TraversalIndex, Direction } from '../../analyzer/condensation.js';
-import { deadCodeIds, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
+import { deadCodeIds, deadCodeAnalysis, entryPointReason, externalBasesFor, isImplicitlyCalled, loadExternalWiring, objectMembersFor, unexplainedChainUses, unreadEnclosingManifests } from './reachability.js';
 import {
   loadDynamicBoundaryReport,
   loadImportAdjacency,
@@ -384,7 +384,16 @@ async function dynamicHitFor(absDir: string, subject: FunctionNode): Promise<Qua
 async function verifyDead(absDir: string, cg: SerializedCallGraph, subject: FunctionNode): Promise<ClaimResult> {
   const wiring = await loadExternalWiring(absDir);
   const externalWiring = wiring.byFile;
-  const deadFull = await deadCodeIds(absDir, cg, { externalWiring });
+  const full = await deadCodeAnalysis(absDir, cg, { externalWiring });
+  const deadFull = full.dead;
+  if (full.unproven.has(subject.id)) {
+    // Neither live nor dead (change: record-every-call-site).
+    const file = full.unproven.get(subject.id);
+    return {
+      verdict: 'unverifiable',
+      reason: `"${subject.name}" is ${file ? `called by module code in ${file}` : 'reached only through module code'}, and how that file is loaded is not shown — whether that code runs, and so whether "${subject.name}" is dead, cannot be decided.`,
+    };
+  }
   const strictCg: SerializedCallGraph = { ...cg, edges: cg.edges.filter(e => e.confidence !== 'synthesized') };
   const deadStrict = await deadCodeIds(absDir, strictCg, { externalWiring });
 

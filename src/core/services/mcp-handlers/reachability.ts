@@ -33,6 +33,7 @@
  * synthesized edges and get the strict directly-resolved reachability instead.
  */
 
+import { moduleLiveness } from './module-liveness.js';
 import { emittedText, classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { nextConventionRoots, repoStat } from './framework-conventions.js';
 import { loadRouteInventoryRoots, routeHandlerReason, type RouteInventoryRoots } from './route-inventory-roots.js';
@@ -924,6 +925,19 @@ export async function deadCodeIds(
   cg: SerializedCallGraph,
   opts?: { directResolvedOnly?: boolean; externalWiring?: Map<string, WiringReceipt[]> },
 ): Promise<Set<string>> {
+  return (await deadCodeAnalysis(absDir, cg, opts)).dead;
+}
+
+/**
+ * {@link deadCodeIds} and, apart from it, the code reached only through module code whose loading is
+ * not shown (change: record-every-call-site): such code is neither live nor dead, so it is in
+ * neither set.
+ */
+export async function deadCodeAnalysis(
+  absDir: string,
+  cg: SerializedCallGraph,
+  opts?: { directResolvedOnly?: boolean; externalWiring?: Map<string, WiringReceipt[]> },
+): Promise<{ dead: Set<string>; unproven: Map<string, string | null> }> {
   // Strict mode (opt-in): drop synthesized dynamic-dispatch edges from both the
   // reachability walk AND the synthesized route-handler roots, so a caller that
   // computes its own partition with `directResolvedOnly` gets a dead set grounded
@@ -947,10 +961,16 @@ export async function deadCodeIds(
     wiredFiles.has(wiringKey(n.filePath)) ||
     (importedNames !== null && importedNames.has(n.name));
   const seedIds = codeNodes.filter(isRoot).map(r => r.id).sort();
-  const live = traversal.reachAll(seedIds, 'forward', { directResolvedOnly: strict });
-  return new Set(codeNodes
-    .filter(n => !n.isTest && !live.has(n.id) && !isAmbientDeclarationFile(n.filePath))
+  const { live, unproven } = moduleLiveness({
+    nodes: cg.nodes, edges: cg.edges, seedIds,
+    reach: ids => traversal.reachAll(ids, 'forward', { directResolvedOnly: strict }),
+    isWiredFile: f => wiredFiles.has(wiringKey(f)),
+    imports: dep?.imports ?? null,
+  });
+  const dead = new Set(codeNodes
+    .filter(n => !n.isTest && !live.has(n.id) && !unproven.has(n.id) && !isAmbientDeclarationFile(n.filePath))
     .map(n => n.id));
+  return { dead, unproven };
 }
 
 export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unknown> {
@@ -1046,8 +1066,16 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     (importedNames !== null && importedNames.has(n.name));
 
   const roots = codeNodes.filter(isRoot);
-  const seedIds = [...roots].map(r => r.id).sort();
-  const live = traversal.reachAll(seedIds, 'forward', edgeFilter);
+  const rootIds = [...roots].map(r => r.id).sort();
+  // Module code runs when its file is loaded (change: record-every-call-site).
+  const moduleLive = moduleLiveness({
+    nodes: cg.nodes, edges: cg.edges, seedIds: rootIds,
+    reach: ids => traversal.reachAll(ids, 'forward', edgeFilter),
+    isWiredFile: f => wiring.byFile.has(wiringKey(f)),
+    imports: dep?.imports ?? null,
+  });
+  const seedIds = [...rootIds, ...moduleLive.loadedModuleIds].sort();
+  const live = moduleLive.live;
 
   const exportSignal: 'dependency-graph' | 'none' = importedNames !== null ? 'dependency-graph' : 'none';
   const languages = [...new Set(codeNodes.map(n => n.language))].sort();
@@ -1201,6 +1229,14 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       if (synthRule) {
         confidence = 'low';
         reasons.push(`reachable via a synthesized ${synthRule} edge whose dispatcher is not itself reached — likely live through dynamic dispatch`);
+      }
+
+      // Reached only through module code whose file is not shown to be loaded (change:
+      // record-every-call-site): that code may run, so this is not shown to be dead.
+      if (moduleLive.unproven.has(n.id)) {
+        confidence = 'low';
+        const file = moduleLive.unproven.get(n.id);
+        reasons.push(`${file ? `called by module code in ${file}` : 'reached through module code'}, and how that file is loaded is not shown — the module code may run, so it may be live`);
       }
 
       // A node named by an unresolved-ambiguous call site has a potential caller the

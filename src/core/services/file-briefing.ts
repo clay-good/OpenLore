@@ -22,6 +22,7 @@
  *
  * Read-only, local, no LLM.
  */
+import { MODULE_CALLER_NAME } from '../analyzer/call-graph-types.js';
 import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
@@ -75,8 +76,8 @@ const MAX_INCOMING_EDGES = 20_000;
 const EXACT_EDGES: ReadonlySet<EdgeConfidence> = new Set<EdgeConfidence>(['import', 're_export', 'type_inference', 'receiver_inferred', 'self_cls']);
 
 /**
- * The proof of a line built from call edges, and its limit: a call in module scope or in an unnamed
- * callback has no calling function in the index, so it is not counted.
+ * The proof of a line built from call edges. A call in module scope or in an unnamed callback is
+ * counted as module code of its file (change: record-every-call-site).
  */
 const CALL_PROOF = 'Proof: resolved call edges; a lower bound (tests and unresolved calls not counted).';
 
@@ -337,6 +338,18 @@ function callersFromOtherFiles(store: { getCallersForIds(ids: string[]): CallEdg
   return [...by.values()].sort((a, b) => b.callers.size - a.callers.size || cmp(symbolName(a.node), symbolName(b.node)));
 }
 
+/**
+ * The calling functions and, apart from them, the files whose module code calls the symbol
+ * (change: record-every-call-site): module code is not a calling function.
+ */
+function callerCount(callers: ReadonlyMap<string, string>): string {
+  const mod = [...callers.keys()].filter(id => id.endsWith(`::${MODULE_CALLER_NAME}`)).length;
+  const fns = callers.size - mod;
+  const modText = `module code of ${plural(mod, 'file')}`;
+  if (!mod) return plural(fns, 'calling function');
+  return fns ? `${plural(fns, 'calling function')} and ${modText}` : modText;
+}
+
 /** Caller files, the most calling functions first, then by path. */
 function rankedFiles(callers: ReadonlyMap<string, string>): string[] {
   const count = new Map<string, number>();
@@ -357,7 +370,7 @@ function callersLine(file: string, symbols: readonly SymbolCallers[], emittedTex
       const listed = printable(s).slice(0, f);
       const more = files.length - listed.length;
       const list = listed.length ? ` (${listed.join(', ')}${more ? `, ${more} more` : ''})` : '';
-      return `${symbolName(s.node)}: ${plural(s.callers.size, 'calling function')} in ${plural(files.length, 'file')}${list}`;
+      return `${symbolName(s.node)}: ${callerCount(s.callers)} in ${plural(files.length, 'file')}${list}`;
     });
     const rest = symbols.length - shown.length;
     return {

@@ -14,6 +14,7 @@
  * → suggest_insertion_points manually.
  */
 
+import { callerLabel } from '../../analyzer/call-graph-types.js';
 import { classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { toolIsWired } from './active-surface.js';
 import { join, relative } from 'node:path';
@@ -454,7 +455,7 @@ export async function handleOrient(
     const toNeighbour = (n: ReturnType<typeof es.getNode>, via: string | undefined): CallNeighbour | null =>
       n && !n.isExternal
         ? {
-          name: n.name, filePath: n.filePath, provenance: analysisProvenance,
+          name: callerLabel(n), filePath: n.filePath, provenance: analysisProvenance,
           ...(n.className ? { className: n.className } : {}),
           ...(isIacLanguage(n.language) ? { domain: 'infra' as const } : {}),
           // A declared operation is not code the agent can edit; say which domain it is
