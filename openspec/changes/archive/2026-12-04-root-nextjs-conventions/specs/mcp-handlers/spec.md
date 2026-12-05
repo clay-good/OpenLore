@@ -2,10 +2,11 @@
 
 ### Requirement: NextjsConventionFunctionsAreLivenessRoots
 
-The system SHALL treat a function as a liveness root when Next.js calls it by convention: its file
-sits where Next.js reads it, its app root has a `next.config.*` file or a `package.json` that depends
-on `next`, and the file exports it by a name Next.js calls there, or as its default export where
-Next.js calls that. The system SHALL NOT root an unexported function, nor one outside a Next.js app.
+The system SHALL treat a top-level function as a liveness root when Next.js calls it by
+convention: relative to the nearest Next.js app root above it (a `next.config.*` file, or `next` in
+`dependencies` or `devDependencies`), its file is one Next.js reads, and the file exports it under a
+name Next.js calls in that kind of file, or as (or inside) its default export where Next.js calls
+that. The system SHALL NOT root an unexported or nested function, nor one outside a Next.js app.
 
 #### Scenario: A page's data function is not dead
 

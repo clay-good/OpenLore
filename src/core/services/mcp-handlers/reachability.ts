@@ -34,7 +34,7 @@
  */
 
 import { emittedText, classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
-import { nextConventionRoots } from './framework-conventions.js';
+import { nextConventionRoots, repoStat } from './framework-conventions.js';
 import { loadRouteInventoryRoots, routeHandlerReason, type RouteInventoryRoots } from './route-inventory-roots.js';
 import { readFile, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
@@ -902,7 +902,7 @@ export async function entryPointReason(absDir: string, cg: SerializedCallGraph, 
   }
   const routes = await loadRouteInventoryRoots(absDir, [node]);
   if (routes.rootIds.has(node.id)) return 'it is a framework route handler that the route inventory names';
-  const convention = (await nextConventionRoots([node], boundedReader(absDir))).get(node.id);
+  const convention = (await nextConventionRoots([node], boundedReader(absDir), repoStat(absDir))).get(node.id);
   if (convention) return convention;
   if (node.name === 'main' || node.name === 'Main' || node.name === 'default') return `it is an entry point (\`${node.name}\`)`;
   const wiring = await loadExternalWiring(absDir);
@@ -939,7 +939,7 @@ export async function deadCodeIds(
   // Applied in strict mode too: an inventoried route is a decorator literally above the
   // declaration, not a synthesized edge, so `directResolvedOnly` does not exclude it.
   const routeRoots = await loadRouteInventoryRoots(absDir, codeNodes);
-  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir));
+  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir), repoStat(absDir));
   const isMainLike = (n: FunctionNode) => n.name === 'main' || n.name === 'Main' || n.name === 'default';
   const isRoot = (n: FunctionNode): boolean =>
     !!n.isTest || handlerRootIds.has(n.id) || routeRoots.rootIds.has(n.id) || conventionRoots.has(n.id) || isMainLike(n) ||
@@ -1034,7 +1034,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   // counted in `routeRootsNotAssessed` rather than guessed.
   const routeRoots: RouteInventoryRoots = await loadRouteInventoryRoots(absDir, codeNodes);
   // Functions Next.js calls by file and export name (change: root-nextjs-conventions).
-  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir));
+  const conventionRoots = await nextConventionRoots(codeNodes, boundedReader(absDir), repoStat(absDir));
   const isRoot = (n: FunctionNode): boolean =>
     !!n.isTest ||
     httpHandlerIds.has(n.id) ||
