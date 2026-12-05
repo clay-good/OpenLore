@@ -116,9 +116,11 @@ describe('verify_change folds in every diff check (add-verification-feedback-loo
   it('returns a versioned receipt with every check run', () => {
     expect(r.error).toBeUndefined();
     expect(r.schemaVersion).toBe(1);
-    // The fixture has no spec corpus, so spec drift is the one check not assessed, and it says so.
-    expect(r.checksIncomplete).toEqual(['check_spec_drift']);
     if (process.env.VC_DUMP) writeFileSync(process.env.VC_DUMP, JSON.stringify(r, null, 1));
+    // The fixture has no spec corpus, so spec drift had NO INPUT: that is a true result, not a gap
+    // (change: make-stop-quiet-and-fast, task 1.3). Every other check ran to completion.
+    expect(r.checksIncomplete).toEqual([]);
+    expect((r as unknown as { checksNotApplicable?: string[] }).checksNotApplicable).toEqual(['check_spec_drift']);
   });
 
   it('1.1 a narrowed export is an item with its rule code and its consumer', () => {
@@ -126,9 +128,16 @@ describe('verify_change folds in every diff check (add-verification-feedback-loo
     expect(item, JSON.stringify(r.items, null, 1)).toBeDefined();
     expect(item!.severity).toBe('error');
     expect(item!.subject).toMatch(/exported price \(src\/pricing\.ts\) signature: breaks .*param-type-narrowed/);
-    // The calling function and its line, from the index (src/shop.ts is not in the diff).
-    expect(item!.nextAction).toBe('Used in this repository by src/shop.ts (total, which starts at line 3); consumers outside it are not assessed.');
+    // The calling function and its line, from the index (src/shop.ts is not in the diff), then
+    // what the use check made of that use (change: make-stop-quiet-and-fast, task 2.1).
+    expect(item!.nextAction).toBe('Used in this repository by src/shop.ts (total, which starts at line 3); consumers outside it are not assessed.'
+      + ' 1 known use(s) could not be checked: src/shop.ts a parameter or return type of price changed, which an argument count cannot settle.');
     expect(item!.consumers).toEqual(['src/shop.ts']);
+    // A changed parameter type can never be settled by an argument count, so the use is unchecked,
+    // and the package is private: the stop hands this back as a `decide`, never as a `fix`.
+    const evidence = item as unknown as { useCompatibility: { incompatible: unknown[]; unchecked: Array<{ file: string }>; fits: number }; published: { published: boolean; manifest?: string } };
+    expect(evidence.useCompatibility).toEqual({ incompatible: [], unchecked: [{ file: 'src/shop.ts', detail: expect.stringContaining('argument count cannot settle') }], fits: 0 });
+    expect(evidence.published).toMatchObject({ published: false, manifest: 'package.json' });
     // One line for the export: structural_diff's re-signed line for it is not repeated.
     expect(r.items.filter(i => i.subject.includes('price')).map(i => i.check)).toEqual(['public_surface']);
   });
@@ -350,7 +359,12 @@ describe('exact and new, under review round 3', () => {
     try {
       write(root, 'src/a.ts', 'export const keep = 2;\n');
       const r = await handleVerifyChange({ directory: root }) as unknown as Receipt;
-      expect(surfaceLine(r, 'gone')?.nextAction).toBe('Used in this repository by src/user.ts (user, which starts at line 3); consumers outside it are not assessed.');
+      const item = surfaceLine(r, 'gone');
+      expect(item?.nextAction).toBe('Used in this repository by src/user.ts (user, which starts at line 3); consumers outside it are not assessed.'
+        + ' 1 known use(s) do not fit the new declaration: src/user.ts uses gone, which this diff removed.');
+      // A removed export cannot accept any use of the old name, so the hand-back rule has its proof.
+      const evidence = item as unknown as { useCompatibility: { incompatible: Array<{ file: string }>; unchecked: unknown[]; fits: number } };
+      expect(evidence.useCompatibility).toEqual({ incompatible: [{ file: 'src/user.ts', detail: expect.stringContaining('this diff removed') }], unchecked: [], fits: 0 });
     } finally { removeFixture(top); }
   }, 240_000);
 

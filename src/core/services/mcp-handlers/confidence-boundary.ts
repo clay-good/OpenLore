@@ -737,6 +737,11 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   lookedFor: 'Names the spec sources checked, beside `reason: "no-spec-source"`: a state of the repository, not a gap in the answer.',
   skipped: 'Names a step that has nothing to act on in this repository (decision sync with no OpenSpec corpus): a state, not a gap in the answer.',
   specSources: 'A state of the repository (no spec source found, and the sources looked for), not a gap in the computed answer (change: spec-framework-neutrality).',
+  // change: make-stop-quiet-and-fast, task 1.3 — the checks whose input this repository or this
+  // diff does not hold (no spec source, no file the check reads). They are the OPPOSITE of
+  // `checksIncomplete`: their silence is the true, complete result, so firing a disclosure on them
+  // would tell the agent to look further where there is nothing to find.
+  checksNotApplicable: 'Names the checks with no input in this repository or this diff: a state of the change, not a gap in the answer. The firing form, a check that had input and did not finish, is the `checksIncomplete` channel.',
   // Nested sub-receipts whose FIRING form is already a channel on the parent. The sweep
   // reads named paths, never a payload walk, so an inner count is reached through its
   // parent's registered channel or not at all.

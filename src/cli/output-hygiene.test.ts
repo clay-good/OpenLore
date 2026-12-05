@@ -194,6 +194,7 @@ const ALLOWED_RAW_INTERPOLATIONS: Record<string, readonly string[]> = {
     "label('Digest pointer')",
     "label('Loop hooks')",
     "label('Hook health')",
+    "label('Last stop')",
     "label('Evidence yield')",
     "label('Cut candidates')",
     "label('Index build')",

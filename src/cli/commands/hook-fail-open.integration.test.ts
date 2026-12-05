@@ -74,6 +74,13 @@ describe('openlore hook on a corrupt .openlore/', () => {
   const MAY_SPEAK = new Set(['after-compact', 'before-stop']);
 
   it.each([...HOOK_MOMENTS])('%s exits 0 with empty stdout and stderr', (moment) => {
+    // A stop reports only what THIS session changed (change: make-stop-quiet-and-fast), and a
+    // session's changes are measured from the record its first hook takes. So the real sequence is
+    // run here: one earlier hook, which takes that record, and then the session's edit.
+    if (moment === 'before-stop') {
+      expect(run(['hook', 'after-read'], payload('after-read')).status).toBe(0);
+      write('src/f.ts', 'export function f() { return 4; }\n');
+    }
     const r = run(['hook', moment], payload(moment));
     expect(r.status).toBe(0);
     expect(r.stderr).toBe('');

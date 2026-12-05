@@ -72,15 +72,27 @@ most 5 seconds for a one-file edit, before the CI multiplier.
 
 #### Scenario: A tree that was dirty before the session
 
-- **GIVEN** a file changed before the session started and not edited in it
+- **GIVEN** a file changed before the session started and not edited in it, holding a finding about its own content
 - **WHEN** the agent stops
 - **THEN** that file is not reported as the agent's change
 
+#### Scenario: A finding in a file the session did not open
+
+- **GIVEN** the session deletes a module, and the finding names a file that imports it, which the session never edited
+- **WHEN** the agent stops
+- **THEN** the finding is reported: a file dirty before the session and unchanged since is withheld only for the checks whose finding is caused by that file's own content
+
 #### Scenario: A shell edit
 
-- **GIVEN** a session that changed a file only with `sed -i`
+- **GIVEN** a session that changed a file only outside the harness's edit tools, with a shell command
 - **WHEN** the agent stops
 - **THEN** the change is checked as the session's own
+
+#### Scenario: The stop is the session's first hook
+
+- **GIVEN** a session whose first hook is the stop itself, so no record of the tree was taken before its changes
+- **WHEN** the agent stops
+- **THEN** no record is taken, what the session changed stays not known for the whole session, and every stop reports everything it computes
 
 ### Requirement: StopUserLineHasOnlyFacts
 

@@ -18,6 +18,8 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fixtureFile, writeHookFixture } from './hook-fixture.js';
 import { runHook } from './hook.js';
+import { readSession, writeSession } from '../../core/services/hook-session.js';
+import { dirtySnapshot } from '../../core/services/session-changes.js';
 import { buildInjection } from './orient-inject.js';
 import { withLoggerOptions } from '../../utils/logger.js';
 import { openloreInit } from '../../api/init.js';
@@ -38,11 +40,16 @@ const TARGET_MS = {
   'after-tools (edit)': 1_500,
   'after-tools (shell)': 600,
   'before-stop': 5_000,
+  // Change make-stop-quiet-and-fast, task 3.2: a stop whose session changed nothing never loads
+  // the graph, so it is held to a much tighter target than the one-file-edit stop above.
+  'before-stop (no change)': 1_500,
 } as const;
 type Moment = keyof typeof TARGET_MS;
 
 let root = '';
 let file = '';
+/** The working tree as it stands with the session's one added function. */
+let dirtyNow: Record<string, string> | undefined;
 
 beforeAll(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'olhooklatency-')));
@@ -55,9 +62,26 @@ beforeAll(async () => {
   // The session's change: one added function.
   file = join(root, fixtureFile(0));
   appendFileSync(file, '\nexport function benchAdded(n: number): number {\n  return n + 1;\n}\n');
+  dirtyNow = await dirtySnapshot(root);
 }, 180_000);
 
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+
+/**
+ * Seed the session record a moment needs before it is timed.
+ *
+ * `before-stop` is held to its budget while it does REAL work: an empty `dirtyAtStart` means the
+ * appended function counts as the session's own change, so the stop runs every check. The no-change
+ * case seeds the tree as it already stands, so the session changed nothing and the stop may exit
+ * before the graph is loaded (change: make-stop-quiet-and-fast, task 3.2).
+ */
+async function seed(moment: Moment, session: string): Promise<void> {
+  if (moment !== 'before-stop' && moment !== 'before-stop (no change)') return;
+  const rec = readSession(root, session);
+  rec.dirtyAtStart = moment === 'before-stop' ? {} : { ...(dirtyNow ?? {}) };
+  rec.startedAt = new Date().toISOString();
+  await writeSession(root, session, rec);
+}
 
 function run(moment: Moment, session: string): Promise<unknown> {
   const base = { session_id: session, cwd: root };
@@ -73,9 +97,13 @@ function run(moment: Moment, session: string): Promise<unknown> {
     case 'after-tools (shell)':
       return runHook('after-tools', JSON.stringify({ ...base, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } }));
     case 'before-stop':
+    case 'before-stop (no change)':
       return runHook('before-stop', JSON.stringify({ ...base, stop_hook_active: false }));
   }
 }
+
+/** Each moment's measured p95, so a later check can compare two of them. */
+const measured = new Map<Moment, number>();
 
 function p95(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
@@ -95,14 +123,26 @@ describe.skipIf(process.platform === 'win32')('hook latency on the fixed fixture
     it(`${moment} stays within its budget`, async () => {
       const times: number[] = [];
       for (let k = 0; k < WARMUP + RUNS; k++) {
+        await seed(moment, `latency-${moment}-${k}`);
         const t = performance.now();
         await run(moment, `latency-${moment}-${k}`);
         if (k >= WARMUP) times.push(performance.now() - t);
       }
+      measured.set(moment, p95(times));
       const budget = (TARGET_MS[moment] - COLD_START_MS) * MULTIPLIER;
       expect(p95(times), `${moment} p95 ${p95(times).toFixed(0)} ms, budget ${budget.toFixed(0)} ms`).toBeLessThanOrEqual(budget);
     }, 120_000);
   }
+
+  // The budgets above are generous enough that a no-change stop could pass them while still doing
+  // all the work. This compares the two stops instead: the early exit has to be the reason
+  // (change: make-stop-quiet-and-fast, task 3.2).
+  it('a stop that changed nothing is far cheaper than the same stop with one edit', () => {
+    const quiet = measured.get('before-stop (no change)')!;
+    const working = measured.get('before-stop')!;
+    expect([quiet, working].every(Number.isFinite)).toBe(true);
+    expect(quiet, `no-change p95 ${quiet?.toFixed(0)} ms vs one-edit p95 ${working?.toFixed(0)} ms`).toBeLessThanOrEqual(working / 2);
+  });
 });
 
 /**
