@@ -1889,7 +1889,7 @@ export const TOOL_DEFINITIONS = [
     name: 'get_language_support',
     description:
       'USE THIS WHEN: a result for a file looks empty or weak and you need to know whether ' +
-      'that means "nothing found" or "this language is only partly supported". Returns the deterministic ' +
+      'that means "nothing found" or "this language is only partly supported". Returns the ' +
       `capability matrix (${LANGUAGE_CAPABILITIES.join(', ')}) for the repo's DETECTED languages, or, with a ` +
       '`language` name, that one language (an unknown language returns an all-unsupported record, never ' +
       'an error). An unsupported capability yields nothing, never a guess. Repo mode needs analyze_codebase ' +
