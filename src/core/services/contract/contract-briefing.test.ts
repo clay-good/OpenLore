@@ -261,6 +261,22 @@ paths:
     expect(brief!.notAssessed?.join(' ')).toContain('another host');
   });
 
+  it('does not call an operation unbound when its only matched call targets another host and a line mentions it (change: fix-unproven-absence-verdicts)', async () => {
+    const root = repo({
+      'api/openapi.yaml': SPEC_ONE,
+      '.openlore/analysis/route-inventory.json': routes([['POST', '/v1/other', 'src/other.ts']]),
+      'src/other.ts': 'export {};\n',
+      'src/otherhost.ts': "export const r = fetch('https://totally-unrelated.example.net/v1/alpha');\n",
+      'lib/client.rb': 'HTTP.get(BASE + "/v1/alpha")\n',
+    });
+
+    const brief = await changedContractsForSpecFiles(root, ['api/openapi.yaml']);
+
+    const el = brief!.elements.find(e => e.operation === 'GET /v1/alpha');
+    expect(el?.unbound, 'a Ruby client mentions the path').toBeUndefined();
+    expect(brief!.notAssessed?.join(' ')).toContain('lib/client.rb:1');
+  });
+
   it('keeps a relative-URL call site, which targets this service', async () => {
     const root = repo({
       'api/openapi.yaml': SPEC_ONE,

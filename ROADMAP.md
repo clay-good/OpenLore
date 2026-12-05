@@ -35,7 +35,7 @@ A wrong fact found later goes here, ordered by harm to an agent that trusts the 
 
 | # | Change | What it fixes for the agent | Needs |
 |---|--------|-----------------------------|-------|
-| 1 | [`fix-unproven-absence-verdicts`](openspec/changes/fix-unproven-absence-verdicts) | "Dead", "safe to change", "no caller" and "complete" are no longer stated when a use exists | — |
+| 1 | `fix-unproven-absence-verdicts` (shipped; [archived](openspec/changes/archive/2026-12-04-fix-unproven-absence-verdicts)) | "Dead", "safe to change", "no caller" and "complete" are no longer stated when a use exists | — |
 | 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall | Owner decision 1 |
 | 3 | [`record-every-call-site`](openspec/changes/record-every-call-site) | Module-level calls, and Python `_private` and dunder functions, are in the graph | 1 |
 | 4 | [`parse-clients-and-types-from-syntax`](openspec/changes/parse-clients-and-types-from-syntax) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |

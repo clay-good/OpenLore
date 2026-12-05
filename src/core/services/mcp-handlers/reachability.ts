@@ -53,9 +53,10 @@ import { isContractLanguage } from '../../analyzer/contract/types.js';
 import { collectExternalWiring, type ExternalWiringReport, type WiringReceipt } from '../../analyzer/entry-point-adapters.js';
 import { readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
 import { extractsImports } from '../../analyzer/import-parser.js';
-import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-uses.js';
+import { findUnexplainedUses, describeUnexplainedUses, isModuleFile, isModuleLocal } from '../unexplained-uses.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
+import { escapeRegExp } from '../../../utils/misc.js';
 
 export interface FindDeadCodeInput {
   directory: string;
@@ -453,6 +454,326 @@ export function unboundContractSymbols(cg: SerializedCallGraph): UnboundContract
   return { symbols, classes, files, namesOmitted: 0, legacyTruncated };
 }
 
+/** A Python method the language calls without naming it (`__eq__`, `__call__`, `__init__`). */
+export function isImplicitlyCalled(node: FunctionNode): boolean {
+  return node.language === 'Python' && /^__\w+__$/.test(node.name);
+}
+
+/** Words in a class header that are not base names. */
+const HEADER_MODIFIERS = /^(?:public|private|protected|internal|virtual|open|final|sealed|abstract|override|readonly|static|const|mut|unsafe|dyn)$/;
+
+/**
+ * The bases a class header names in source (change: fix-unproven-absence-verdicts). Class
+ * extraction keeps only bare names, so `extends React.Component<P>`, Python `class W(lib.Widget)`,
+ * C# `: System.IDisposable` and Kotlin `: java.lang.Runnable` leave no parent in the index. Every
+ * header of the class is read (C# partial classes, Swift extensions), at nesting depth 0 only, so a
+ * `{` or `:` inside type parameters or a primary constructor does not end or split it. Handles
+ * `extends`, `implements`, `with` (Scala, Dart), `:` (C#, Kotlin, Swift, C++), Ruby `<`, and Python
+ * parentheses. Empty when no header is found.
+ */
+export function classHeaderBases(text: string, language: string, className: string): string[] {
+  const name = escapeRegExp(className);
+  const flat = (s: string): string => { let t = s; for (let prev = ''; prev !== t;) { prev = t; t = t.replace(/<[^<>]*>|\[[^[\]]*\]/g, ''); } return t; };
+  const list = (s: string): string[] => flat(s).split(',').map(b => b.trim()).filter(Boolean);
+  if (language === 'Python') {
+    const m = new RegExp(`^[ \\t]*class[ \\t]+${name}[ \\t]*\\(([^)]{0,2000})\\)[ \\t]*:`, 'm').exec(text);
+    return m ? list(m[1]).filter(b => !b.includes('=')) : [];
+  }
+  if (language === 'Ruby') {
+    const m = new RegExp(`^[ \\t]*class[ \\t]+${name}[ \\t]*<[ \\t]*([\\w:]+)`, 'm').exec(text);
+    return m ? [m[1]] : [];
+  }
+  const out: string[] = [];
+  const header = new RegExp(`\\b(?:class|struct|interface|record|object|trait|enum|extension)[ \\t\\r\\n]+${name}\\b`, 'g');
+  for (let m = header.exec(text); m; m = header.exec(text)) {
+    // The heritage, at depth 0: nested `<…>`, `(…)` and `[…]` are dropped, and it ends at a `{` or
+    // `;` at depth 0. Bounded, so no input makes it slow.
+    let depth = 0;
+    let top = '';
+    const end = Math.min(text.length, header.lastIndex + 2000);
+    let i = header.lastIndex;
+    for (; i < end; i++) {
+      const c = text[i];
+      if (c === '<' || c === '(' || c === '[') depth++;
+      else if ((c === '>' && text[i - 1] !== '=' && text[i - 1] !== '-') || c === ')' || c === ']') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && (c === '{' || c === ';')) break;
+      else if (depth === 0) top += c;
+    }
+    if (i === end && end < text.length) continue; // no end of header in reach: not a declaration
+    const heritage = top.replace(/\bwhere\b[\s\S]*$/, ''); // C#/Rust/Swift generic constraints
+    const start = heritage.search(/\b(?:extends|implements|with)\b|(?<!:):(?!:)/);
+    if (start < 0) continue;
+    for (const part of heritage.slice(start).split(/\b(?:extends|implements|with)\b|(?<!:):(?!:)|,/)) {
+      const word = part.trim().split(/\s+/).find(w => !HEADER_MODIFIERS.test(w));
+      const base = word?.match(/^[A-Za-z_$\\][\w$.\\]*(?:::[\w$]+)*/)?.[0];
+      if (base) out.push(base);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Rust source with comments, string bodies and character literals blanked: same length, same line
+ * breaks. Lifetimes (`'a`) are code. Bounded by the text: one pass, no regex over the content.
+ */
+export function maskRust(text: string): string {
+  const out = text.split('');
+  const blank = (from: number, to: number) => { for (let k = from; k < to && k < out.length; k++) if (out[k] !== '\n') out[k] = ' '; };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '/' && text[i + 1] === '/') { const e = text.indexOf('\n', i); const stop = e === -1 ? text.length : e; blank(i, stop); i = stop; continue; }
+    if (c === '/' && text[i + 1] === '*') {
+      let depth = 1; let j = i + 2;
+      while (j < text.length && depth > 0) { if (text[j] === '/' && text[j + 1] === '*') { depth++; j += 2; } else if (text[j] === '*' && text[j + 1] === '/') { depth--; j += 2; } else j++; }
+      blank(i, j); i = j; continue;
+    }
+    const raw = (c === 'r' || c === 'b') && !/[\w]/.test(text[i - 1] ?? '') ? /^b?r(#*)"/.exec(text.slice(i, i + 260)) : null;
+    if (raw) {
+      const close = `"${raw[1]}`;
+      const e = text.indexOf(close, i + raw[0].length);
+      const stop = e === -1 ? text.length : e + close.length;
+      blank(i + raw[0].length, stop - close.length); i = stop; continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      blank(i + 1, j); i = j + 1; continue;
+    }
+    if (c === "'") {
+      const lit = /^'(?:\\(?:u\{[0-9a-fA-F]{1,6}\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'/.exec(text.slice(i, i + 12));
+      if (lit) { blank(i + 1, i + lit[0].length - 1); i += lit[0].length; continue; }
+    }
+    i++;
+  }
+  return out.join('');
+}
+
+/**
+ * The trait a Rust method implements, from the `impl Trait for Type` block that encloses it, or
+ * null for an inherent `impl Type` block or none (change: fix-unproven-absence-verdicts). A trait's
+ * methods are called through the trait (`Drop`, `Display`, `Iterator`), often by code outside the
+ * index. The enclosing block is found by brace depth over the masked text, so an `impl … {` in a
+ * comment or string, or a `;` inside the header's types (`[u8; 32]`), cannot misplace it.
+ */
+export function rustImplTrait(text: string, startIndex: number, masked = maskRust(text)): string | null {
+  let depth = 0;
+  let brace = -1;
+  for (let i = Math.min(startIndex, masked.length) - 1; i >= 0; i--) {
+    const c = masked[i];
+    if (c === '}') depth++;
+    else if (c === '{') { if (depth === 0) { brace = i; break; } depth--; }
+  }
+  if (brace < 0) return null;
+  const from = Math.max(0, brace - 2000);
+  const before = masked.slice(from, brace);
+  const at = Math.max(before.lastIndexOf('}'), before.lastIndexOf('{'));
+  const head = before.slice(at + 1);
+  const implAt = head.search(/\bimpl\b/);
+  if (implAt < 0) return null;
+  const header = text.slice(from + at + 1 + implAt, brace);
+  const forType = /^impl\s*(?:<[\s\S]*?>)?\s*!?((?:::)?[\w]+(?:::[\w]+)*)\s*(?:<[\s\S]*?>)?\s+for\s/.exec(header);
+  return forType ? forType[1] : null;
+}
+
+/**
+ * Names a file imports from outside the repository's own modules, with where from (change:
+ * fix-unproven-absence-verdicts). A base imported this way is outside the index unless an indexed
+ * class of that name sits at that module path, even when another class has its name.
+ *   - TypeScript/JavaScript: a bare specifier (not `./`, `../`, `/`, `~/`, `@/` or `#`) is a package.
+ *   - Python `from a.b import Y`, Java/Kotlin/Scala/Groovy `import a.b.Y`, PHP `use A\B\Y`: the
+ *     module path, checked against the indexed class's file. Relative Python imports are local.
+ */
+export function packageImports(text: string, language = 'TypeScript'): Map<string, 'package' | string[]> {
+  const out = new Map<string, 'package' | string[]>();
+  if (language === 'TypeScript' || language === 'JavaScript') {
+    const bare = (spec: string) => !/^(?:\.|\/|~\/|@\/|#)/.test(spec);
+    const add = (bindings: string) => {
+      const names = bindings.replace(/\*\s*as\s+/g, '').replace(/\b[\w$]+\s+as\s+/g, '').match(/[A-Za-z_$][\w$]*/g) ?? [];
+      for (const w of names) if (w !== 'type') out.set(w, 'package');
+    };
+    for (const m of text.matchAll(/^[ \t]*import\s+([^;'"]{0,1000}?)\s+from\s+['"]([^'"\n]+)['"]/gm)) if (bare(m[2])) add(m[1]);
+    for (const m of text.matchAll(/\b(?:const|let|var)\s+([^=;]{1,500}?)\s*=\s*require\(\s*['"]([^'"\n]+)['"]\s*\)/g)) if (bare(m[2])) add(m[1]);
+  } else if (language === 'Python') {
+    for (const m of text.matchAll(/^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]{0,2000}\)|[^\n#]{1,1000})/gm)) {
+      if (m[1].startsWith('.')) continue;
+      for (const item of m[2].replace(/[()]/g, '').split(',')) {
+        const [orig, alias] = item.trim().split(/\s+as\s+/);
+        if (orig && /^\w+$/.test(orig)) out.set((alias ?? orig).trim(), m[1].split('.'));
+      }
+    }
+  } else if (['Java', 'Kotlin', 'Scala', 'Groovy'].includes(language)) {
+    for (const m of text.matchAll(/^[ \t]*import[ \t]+(?:static[ \t]+)?([\w.]+)\.(\w+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;?[ \t]*$/gm)) {
+      out.set(m[3] ?? m[2], [...m[1].split('.'), m[2]]);
+    }
+  } else if (language === 'PHP') {
+    for (const m of text.matchAll(/^[ \t]*use[ \t]+\\?([\w\\]+?)(?:[ \t]+as[ \t]+(\w+))?[ \t]*;/gm)) {
+      const segs = m[1].split('\\');
+      out.set(m[2] ?? segs[segs.length - 1], segs);
+    }
+  }
+  return out;
+}
+
+/** Whether an indexed class's file sits at an imported module path (its last two segments). */
+function atModulePath(filePath: string, segs: readonly string[]): boolean {
+  const noExt = `/${filePath.replace(/\.[^./]+$/, '').replace(/\/__init__$/, '')}`;
+  const tail = `/${segs.slice(-2).join('/')}`;
+  return noExt.endsWith(tail) || `${noExt}/`.includes(`${tail}/`);
+}
+
+/**
+ * Bases that define no method a subclass could override and a caller reach through: Python's
+ * `object` (its methods are dunders, handled on their own), and the typing markers.
+ */
+const INERT_BASES = new Map<string, ReadonlySet<string>>([
+  ['Python', new Set(['object', 'ABC', 'Generic', 'Protocol'])],
+]);
+
+/**
+ * The first type outside the index that `node`'s class extends or implements, directly or through
+ * classes in the index, or null (change: fix-unproven-absence-verdicts). A method of such a class
+ * may override or implement a method of that type, and then code outside the index (a library, a
+ * framework) calls it with no edge in the graph. Which methods the outside type declares is not
+ * known, so every method but a constructor counts. A base counts as outside the index when it is
+ * qualified (`React.Component`, `lib.Widget`: the index keeps class names bare, so a match by name
+ * could be a different class), when the class's file imports it from a package, or when no class
+ * of that name is indexed. `read` returns a file's text, for the class headers (see
+ * {@link classHeaderBases}) and imports; without it only the index's bare names are used.
+ */
+export async function externalBaseOf(
+  cg: SerializedCallGraph,
+  node: FunctionNode,
+  read: (filePath: string) => Promise<string | null> | string | null = () => null,
+): Promise<string | { unread: string } | null> {
+  if (!node.className || node.name === 'constructor' || node.name === '__init__') return null;
+  const classes = (cg.classes ?? []).filter(c => !c.isModule);
+  const own = classes.filter(c => c.name === node.className && (c.filePath === node.filePath || c.methodIds.includes(node.id)));
+  if (own.length === 0) return null;
+  const inert = INERT_BASES.get(node.language) ?? new Set<string>();
+  const seen = new Set(own.map(c => c.id));
+  const queue = [...own];
+  while (queue.length > 0) {
+    const cls = queue.shift()!;
+    const text = await read(cls.filePath);
+    // A class file that cannot be read hides its header: its bases are unknown, not absent.
+    if (text === null) return { unread: cls.filePath };
+    const imported = text ? packageImports(text, cls.language) : new Map<string, 'package' | string[]>();
+    for (const raw of new Set([...cls.parentClasses, ...cls.interfaces, ...(text ? classHeaderBases(text, cls.language, cls.name) : [])])) {
+      if (raw.includes('=')) continue; // a Python keyword argument (`metaclass=…`) is not a base
+      const base = raw.replace(/<.*$|\[.*$|\(.*$/s, '').trim();
+      if (!base || inert.has(base)) continue;
+      if (/\.|::|\\/.test(base)) return base;
+      const from = imported.get(base);
+      if (from === 'package') return base;
+      const inIndex = classes.filter(c => c.name === base && (!from || atModulePath(c.filePath, from)));
+      if (inIndex.length === 0) return base;
+      for (const c of inIndex) if (!seen.has(c.id)) { seen.add(c.id); queue.push(c); }
+    }
+  }
+  return null;
+}
+
+/**
+ * Why code outside the index may call each method, as a clause per node id, for the methods where
+ * it may (change: fix-unproven-absence-verdicts): its class extends or implements a type outside
+ * the index ({@link externalBaseOf}); it sits in a Rust `impl Trait for Type` block; or it is an
+ * exported Go method, which may satisfy an interface outside the index, since Go interfaces are
+ * satisfied implicitly. Each file is read once (bounded, no symlinks); one that cannot be read falls
+ * back to the index's bare names.
+ */
+export async function externalBasesFor(absDir: string, cg: SerializedCallGraph, nodes: readonly FunctionNode[], read = boundedReader(absDir)): Promise<Map<string, string>> {
+  const masks = new Map<string, string>();
+  const traits = new Set((cg.classes ?? []).map(c => c.name));
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.isExternal) continue;
+    if (n.language === 'Go' && n.className && /^[A-Z]/.test(n.name)) {
+      out.set(n.id, 'an exported Go method, which may satisfy an interface outside the index (Go interfaces are satisfied implicitly)');
+      continue;
+    }
+    if (n.language === 'Rust') {
+      const text = await read(n.filePath);
+      if (text === null) {
+        out.set(n.id, `a Rust method in ${n.filePath}, which could not be read (${UNREAD_LIMIT}) to check whether it implements a trait`);
+        continue;
+      }
+      if (!masks.has(n.filePath)) masks.set(n.filePath, maskRust(text));
+      const trait = rustImplTrait(text, n.startIndex, masks.get(n.filePath));
+      if (trait && (trait.includes('::') || !traits.has(trait))) {
+        out.set(n.id, `a method of an \`impl ${trait} for …\` block, and ${trait} is a trait outside the index`);
+        continue;
+      }
+    }
+    // A JavaScript `#name` method cannot be reached from outside its class body. A `private` keyword
+    // proves nothing: frameworks call private members by reflection (Unity `Update`, Java
+    // `readObject`), so it keeps the hedge.
+    if (n.className && JS_LIKE_FILE.test(n.filePath) && n.name.startsWith('#')) continue;
+    const base = await externalBaseOf(cg, n, read);
+    if (typeof base === 'string') out.set(n.id, `a method of a class that extends or implements ${base}, a type outside the index`);
+    else if (base) out.set(n.id, `a method of a class in ${base.unread}, which could not be read (${UNREAD_LIMIT}) to check its bases`);
+  }
+  return out;
+}
+
+const JS_LIKE_FILE = /\.(?:[cm]?[jt]sx?)$/;
+/** The file pattern where each name is the constructor, named for the language, not the class. */
+const CONSTRUCTOR_FILES: Record<string, RegExp> = { constructor: JS_LIKE_FILE, __construct: /\.php$/, initialize: /\.rb$/ };
+const isConstructor = (n: FunctionNode): boolean =>
+  Object.hasOwn(CONSTRUCTOR_FILES, n.name) && CONSTRUCTOR_FILES[n.name].test(n.filePath);
+const WORD_NAME = /^[A-Za-z_$][\w$]*$/;
+
+/** Why a file is not read for the implicit-call checks. */
+const UNREAD_LIMIT = `over ${MODULE_SCOPE_SCAN_MAX_BYTES / (1024 * 1024)} MiB, a link, or unreadable`;
+
+/**
+ * A cached, bounded reader of repository files (no symlinks, at most `MODULE_SCOPE_SCAN_MAX_BYTES`),
+ * shared by one query's checks so each file is read once. Null when the file is refused (too large,
+ * a link, unreadable); empty when it no longer exists, since a deleted file can hold no declaration.
+ */
+export function boundedReader(absDir: string): (filePath: string) => Promise<string | null> {
+  const texts = new Map<string, Promise<string | null>>();
+  return (filePath: string) => {
+    let got = texts.get(filePath);
+    if (!got) {
+      got = readArtifactBytesBounded(join(absDir, filePath), MODULE_SCOPE_SCAN_MAX_BYTES)
+        .then(r => (r.state === 'ok' ? r.bytes.toString('utf-8') : r.state === 'absent' ? '' : null), () => null);
+      texts.set(filePath, got);
+    }
+    return got;
+  };
+}
+
+/**
+ * TypeScript and JavaScript functions that are members of an object value, as a phrase per node id
+ * (change: fix-unproven-absence-verdicts): a method of an object literal or object type
+ * (`renderCall(args) { … }`), or a function assigned to a property (`r.onload = () => …`). Whatever
+ * receives the object can call the function by its key, often code outside the index (a plugin host,
+ * the browser), so no search of this repository can show that no caller exists.
+ */
+export async function objectMembersFor(absDir: string, nodes: readonly FunctionNode[], read = boundedReader(absDir)): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.className || n.isExternal || !JS_LIKE_FILE.test(n.filePath)) continue;
+    if (n.name.includes('.')) {
+      out.set(n.id, `a function assigned to the property "${n.name.slice(n.name.lastIndexOf('.') + 1)}"`);
+      continue;
+    }
+    const text = await read(n.filePath);
+    if (text === null) {
+      out.set(n.id, `a function in ${n.filePath}, which could not be read (${UNREAD_LIMIT}) to check whether it is a member of an object`);
+      continue;
+    }
+    const head = text.slice(n.startIndex, n.startIndex + 200);
+    const name = escapeRegExp(n.name);
+    if (!/^(?:async\s+)?function\b/.test(head)
+      && new RegExp(`^(?:async\\s+)?(?:get\\s+|set\\s+)?\\*?\\s*${name}\\s*\\??\\s*[(<]`).test(head)) {
+      out.set(n.id, 'a method of an object literal or object type');
+    }
+  }
+  return out;
+}
+
 /** What {@link unexplainedChainUses} found for one subject: its own uses, or those of a symbol that reaches it. */
 export interface ChainUse { via: FunctionNode; count: number; detail: string }
 
@@ -467,7 +788,7 @@ export async function unexplainedChainUses(
   absDir: string,
   cg: SerializedCallGraph,
   subjects: readonly FunctionNode[],
-  opts: { throughCallers: boolean; maxChain?: number },
+  opts: { throughCallers: boolean; maxChain?: number; onlyFiles?: (file: string) => boolean },
 ): Promise<{ complete: false; reason: string } | { complete: true; bySubject: Map<string, ChainUse> }> {
   const byId = new Map(cg.nodes.map(n => [n.id, n]));
   const callersOf = new Map<string, Array<{ callerId: string; line?: number }>>();
@@ -490,7 +811,7 @@ export async function unexplainedChainUses(
           seen.add(caller.id);
           chain.push(caller);
           if (opts.maxChain !== undefined && chain.length > opts.maxChain) {
-            return { complete: false, reason: `"${subject.name}" is reached by more than ${opts.maxChain} symbols the graph considers dead, too many to check` };
+            return { complete: false, reason: `"${subject.name}" is reached by more than ${opts.maxChain} symbols, too many to check` };
           }
         }
       }
@@ -506,9 +827,39 @@ export async function unexplainedChainUses(
     list.push({ id: n.id, file: n.filePath, line: n.startLine });
     declaredAt.set(n.name, list);
   }
+  // A top-level TypeScript or JavaScript declaration with no `export`, in a module, can only be
+  // named in its own file (design rule 2), so other files are not searched for it. Test files are
+  // still searched (see `ownFileOnly`). The module test runs once per file.
+  const ownFile = new Set<string>();
+  const read = boundedReader(absDir);
+  const moduleFiles = new Map<string, boolean>();
+  for (const n of all.values()) {
+    if (n.className || !JS_LIKE_FILE.test(n.filePath)) continue;
+    const text = await read(n.filePath);
+    if (text === null) continue;
+    if (!moduleFiles.has(n.filePath)) moduleFiles.set(n.filePath, isModuleFile(n.filePath, text));
+    if (isModuleLocal(n.filePath, text, n.name, n.startIndex, moduleFiles.get(n.filePath))) ownFile.add(n.id);
+  }
+  // A constructor is called through its class's name (`new ApiClient()`), never its own, so the class
+  // name is searched; the class's own declaration line is not a use.
+  const searchName = (n: FunctionNode): string =>
+    n.className && isConstructor(n) && WORD_NAME.test(n.className) ? n.className : n.name;
+  const classLines = new Map<string, Array<{ file: string; line: number }>>();
+  for (const n of all.values()) {
+    if (searchName(n) === n.name) continue;
+    const text = await read(n.filePath);
+    const lines: Array<{ file: string; line: number }> = [];
+    if (text) {
+      const header = new RegExp(`\\bclass[ \\t]+${escapeRegExp(n.className!)}\\b`, 'g');
+      for (let m = header.exec(text); m; m = header.exec(text)) lines.push({ file: n.filePath, line: text.slice(0, m.index).split('\n').length });
+    }
+    classLines.set(n.id, lines);
+  }
   const targets = [...all.values()].map(n => ({
-    id: n.id, name: n.name, filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    id: n.id, name: searchName(n), filePath: n.filePath, startIndex: n.startIndex, endIndex: n.endIndex,
+    ...(ownFile.has(n.id) ? { ownFileOnly: true } : {}),
     explainedSites: [
+      ...(classLines.get(n.id) ?? []),
       ...(callersOf.get(n.id) ?? [])
         .filter(c => c.line != null && byId.has(c.callerId))
         .map(c => ({ file: byId.get(c.callerId)!.filePath, line: c.line as number })),
@@ -517,13 +868,13 @@ export async function unexplainedChainUses(
   }));
   const bySubject = new Map<string, ChainUse>();
   if (targets.length === 0) return { complete: true, bySubject };
-  const scan = await findUnexplainedUses(absDir, targets);
+  const scan = await findUnexplainedUses(absDir, targets, opts.onlyFiles ? { onlyFiles: opts.onlyFiles } : {});
   if (!scan.complete) return { complete: false, reason: scan.reason ?? 'the search was incomplete' };
   for (const [id, chain] of chains) {
     for (const n of chain) {
       const found = scan.uses.get(n.id);
       if (!found) continue;
-      const own = describeUnexplainedUses(n.name, found);
+      const own = describeUnexplainedUses(searchName(n), found);
       bySubject.set(id, { via: n, count: found.count, detail: n.id === id ? own : `its caller ${n.name} (${n.filePath}) may be live: ${own}` });
       break;
     }
@@ -801,6 +1152,9 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     codeNodes.filter(n => n.className && live.has(n.id)).map(n => `${n.filePath}::${n.className}`),
   );
 
+  const read = boundedReader(absDir);
+  const externalBases = await externalBasesFor(absDir, cg, candidates, read);
+  const objectMembers = await objectMembersFor(absDir, candidates, read);
   const ffiHedged: FunctionNode[] = [];
   const nodeOfEntry = new Map<object, FunctionNode>();
   const ranked = candidates
@@ -933,6 +1287,23 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       if (manifest) {
         confidence = 'low';
         reasons.push(`inside the package declared by ${manifest}, which was not read for wiring (only the root and declared workspace manifests are) — its main/bin/exports may make this an entry point`);
+      }
+
+      // A method of a class built on a type outside the index may override a method that a library
+      // or framework calls, with no edge in the graph (change: fix-unproven-absence-verdicts).
+      const externalBase = externalBases.get(n.id);
+      if (externalBase) {
+        confidence = 'low';
+        reasons.push(`${externalBase} — code outside the index may call it`);
+      }
+      if (isImplicitlyCalled(n)) {
+        confidence = 'low';
+        reasons.push('a Python method the language calls implicitly, so no call to it appears in source');
+      }
+      const objectMember = objectMembers.get(n.id);
+      if (objectMember) {
+        confidence = 'low';
+        reasons.push(`${objectMember} — whatever receives the object can call it by its key, often code outside the index`);
       }
 
       if (scriptContainerFiles.has(n.filePath)) {

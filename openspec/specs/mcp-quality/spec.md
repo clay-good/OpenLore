@@ -498,12 +498,13 @@ on a single mention. Adjacent tools returning distinct conclusions remain delibe
 
 ### Requirement: NoFalseCompleteness
 
-The system SHALL NOT present a conclusion as complete when the computation is known to have crossed a
-boundary — a synthesized-edge reliance, a reflection / computed-dispatch blind spot, an unindexed
-repository, or a stale index. A boundary-crossing or bounded answer SHALL always be distinguishable
-from a complete one via the `confidenceBoundary.complete` flag. This is the answer-level
-generalization of per-edge provenance and no-silent-truncation: a caller can always tell "this is
-everything" from "this is everything I could see."
+The system SHALL NOT present a conclusion as complete when it crossed a known boundary: a
+synthesized edge, reflection, an unindexed repository, or a stale index. An answer that rests on
+absence SHALL also be incomplete when a second source shows unexplained uses. A boundary-crossing
+or bounded answer SHALL always be distinguishable from a complete one by `complete`.
+
+> Decision recorded: 08e71184
+> Date: 2026-06-18
 
 #### Scenario: Incomplete is never dressed as complete
 
@@ -511,8 +512,11 @@ everything" from "this is everything I could see."
 - **WHEN** the response is produced
 - **THEN** its `confidenceBoundary.complete` is `false` and the crossing (or staleness marker) is named
 
-> Decision recorded: 08e71184
-> Date: 2026-06-18
+#### Scenario: Zero callers with unexplained uses
+
+- **GIVEN** `analyze_impact` finds zero callers, and the name has unexplained uses in source
+- **WHEN** the response is produced
+- **THEN** `complete` is `false`, the uses are named, and no advice says the symbol is free or low risk to change
 
 ### Requirement: NoCompleteBesideADisclosure
 

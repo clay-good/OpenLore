@@ -84,6 +84,30 @@ describe('certify_service_contract', () => {
     expect(renderServiceContract(r)).toContain('operation-removed');
   });
 
+  // change: fix-unproven-absence-verdicts — a client the extractor cannot read is named, never "no caller".
+  it('a breaking change with no matched caller names each line that mentions the path', async () => {
+    const POST_SPEC = `openapi: 3.0.3
+info: {title: Orders, version: '1'}
+servers: [{url: 'https://api.example.com/v1'}]
+paths:
+  /orders:
+    post:
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {item: {type: string}, note: {type: string}}, required: [item]}}}}
+      responses: {'201': {description: ok}}
+`;
+    const root = repo({ 'api/openapi.yaml': POST_SPEC, 'src/wrapped.ts': "export const place = (o: unknown) => request('POST', '/v1/orders', o);\n" });
+    write(root, 'api/openapi.yaml', POST_SPEC.replace('required: [item]', 'required: [item, note]'));
+    const r = await handleCertifyServiceContract({ directory: root, baseRef: 'main' });
+    const msg = (r.findings as Array<{ code: string; message: string }>).find(f => f.code === 'contract-breaking')?.message ?? '';
+    expect(msg).toContain('no matched caller found in this repository');
+    expect(msg).toContain('src/wrapped.ts:1');
+    expect(msg).not.toMatch(/; no caller in this repository/);
+    // Without the unreadable client, the finding still says only what was searched.
+    write(root, 'src/wrapped.ts', 'export const nothing = 1;\n');
+    const quiet = (await handleCertifyServiceContract({ directory: root, baseRef: 'main' })).findings as Array<{ code: string; message: string }>;
+    expect(quiet.find(f => f.code === 'contract-breaking')?.message).toMatch(/; no matched caller found in this repository\.$/);
+  });
+
   it('a specification broken in the working tree is not assessed, never "no changes"', async () => {
     const root = repo({ 'api/openapi.yaml': SPEC });
     write(root, 'api/openapi.yaml', 'openapi: 3.0.3\npaths:\n  /orders: [unclosed\n');

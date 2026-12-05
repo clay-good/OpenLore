@@ -26,6 +26,9 @@
  * incomplete.
  */
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { escapeRegExp } from '../../utils/misc.js';
+import { maskNonCode } from '../analyzer/code-mask.js';
+import { isTestFile } from '../analyzer/test-file.js';
 import { constants } from 'node:fs';
 import { extname, basename, join, relative, isAbsolute } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
@@ -43,6 +46,8 @@ export interface UseTarget {
   endIndex: number;
   /** Resolved call sites into this symbol: each removes one occurrence on that file and line. */
   explainedSites: ReadonlyArray<{ file: string; line: number }>;
+  /** Only `filePath` and test files can use it (see {@link isModuleLocal}): other files are not searched for it. */
+  ownFileOnly?: boolean;
 }
 
 /** One occurrence the graph does not explain. */
@@ -71,6 +76,8 @@ export interface UseScanOptions {
   timeLimitMs?: number;
   /** Most bytes to read in total; more makes the search incomplete. Default 1 GiB. */
   maxBytes?: number;
+  /** Search only the repository-relative files this accepts (for example, test files). */
+  onlyFiles?: (file: string) => boolean;
 }
 
 const DEFAULT_MAX_FILES = 200_000;
@@ -262,26 +269,67 @@ async function readConfined(realRoot: string, root: string, file: string): Promi
 }
 
 /**
+ * Read every searchable file in the working tree once: tracked (with submodules) and untracked but
+ * not ignored, minus prose, media and `.openlore/`, each read confined to the repository and decoded
+ * as UTF-8. `visit` returns a reason to stop early. Never throws: a failure, a limit, or a stop is
+ * an incomplete walk with its reason, and then no answer may rest on what was not found.
+ */
+export async function walkWorkingTree(
+  root: string,
+  opts: UseScanOptions,
+  visit: (file: string, text: string, timeUp: () => string | undefined) => string | void,
+): Promise<{ complete: boolean; reason?: string; filesScanned: number }> {
+  const timeLimitMs = opts.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  const deadline = Date.now() + timeLimitMs;
+  const timeUpReason = `the search reached its time limit of ${timeLimitMs} ms`;
+  const timeUp = () => (Date.now() > deadline ? timeUpReason : undefined);
+  if (timeLimitMs < 0) return { complete: false, reason: timeUpReason, filesScanned: 0 };
+  const listed = await listFiles(root, timeLimitMs);
+  if (!Array.isArray(listed)) return { complete: false, reason: listed.error, filesScanned: 0 };
+  let realRoot: string;
+  try { realRoot = await realpath(root); } catch { return { complete: false, reason: 'the repository path could not be resolved', filesScanned: 0 }; }
+  const files = listed.filter(f => !NOT_CODE.has(extname(f).toLowerCase()) && !f.startsWith('.openlore/') && (opts.onlyFiles?.(f) ?? true));
+  const maxFiles = opts.maxFiles ?? DEFAULT_MAX_FILES;
+  if (files.length > maxFiles) {
+    return { complete: false, reason: `the repository has ${files.length} files to search, over the limit of ${maxFiles}`, filesScanned: 0 };
+  }
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+  let bytes = 0;
+  let filesScanned = 0;
+  let stop: string | undefined;
+  let next = 0;
+  const worker = async () => {
+    while (!stop && next < files.length) {
+      const file = files[next++];
+      const late = timeUp();
+      if (late) { stop = late; return; }
+      try {
+        const buf = await readConfined(realRoot, root, file);
+        if (!buf) continue;
+        bytes += buf.length;
+        if (bytes > maxBytes) { stop = `the search reached its limit of ${maxBytes} bytes`; return; }
+        filesScanned++;
+        const halt = visit(file, buf.toString('utf8'), timeUp);
+        if (halt) { stop = halt; return; }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') continue; // listed by git, deleted in the working tree
+        stop = `${file} could not be searched (${error instanceof Error ? error.message : String(code ?? 'error')})`;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, worker));
+  return stop ? { complete: false, reason: stop, filesScanned } : { complete: true, filesScanned };
+}
+
+/**
  * Find the occurrences of each target's name that the graph does not explain.
  * Never throws: a failure is an incomplete scan with its reason.
  */
 export async function findUnexplainedUses(root: string, targets: readonly UseTarget[], opts: UseScanOptions = {}): Promise<UseScan> {
   const uses: UseScan['uses'] = new Map();
   if (targets.length === 0) return { complete: true, uses, filesScanned: 0 };
-  const timeLimitMs = opts.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
-  const deadline = Date.now() + timeLimitMs;
-  const timeUp = `the search reached its time limit of ${timeLimitMs} ms`;
-  if (timeLimitMs < 0) return { complete: false, reason: timeUp, uses, filesScanned: 0 };
-  const listed = await listFiles(root, timeLimitMs);
-  if (!Array.isArray(listed)) return { complete: false, reason: listed.error, uses, filesScanned: 0 };
-  let realRoot: string;
-  try { realRoot = await realpath(root); } catch { return { complete: false, reason: 'the repository path could not be resolved', uses, filesScanned: 0 }; }
-  const files = listed.filter(f => !NOT_CODE.has(extname(f).toLowerCase()) && !f.startsWith('.openlore/'));
-  const maxFiles = opts.maxFiles ?? DEFAULT_MAX_FILES;
-  if (files.length > maxFiles) {
-    return { complete: false, reason: `the repository has ${files.length} files to search, over the limit of ${maxFiles}`, uses, filesScanned: 0 };
-  }
-  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
 
   // The targets by name: one pass over each file's identifiers serves every target.
   const byName = new Map<string, UseTarget[]>();
@@ -298,9 +346,6 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
     return [t.id, m] as const;
   }));
 
-  let bytes = 0;
-  let filesScanned = 0;
-  let stop: string | undefined;
   // Files are read concurrently, so the examples kept are the first by file and line, not the
   // first found: the same repository gives the same answer.
   const before = (a: UnexplainedUse, b: UnexplainedUse) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
@@ -315,7 +360,7 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
     uses.set(id, cur);
   };
 
-  const scanFile = (file: string, text: string) => {
+  const scanFile = (file: string, text: string, timeUp: () => string | undefined): string | void => {
     const ext = extname(file).toLowerCase();
     const name = basename(file);
     let lineStarts: number[] | undefined;
@@ -342,10 +387,12 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
     for (let m = found.exec(text); m; m = found.exec(text)) {
       if (wordCharBefore(text, m.index) || wordCharAt(text, m.index + m[0].length)) continue;
       const matching = byName.get(m[0])!;
-      if (Date.now() > deadline) { stop = timeUp; return; }
+      const late = timeUp();
+      if (late) return late;
       const at = m.index;
       const len = m[0].length;
       for (const t of matching) {
+        if (t.ownFileOnly && file !== t.filePath && !isTestFile(file)) continue; // no other file but a test can name it
         if (file === t.filePath && at >= t.startIndex && at < t.endIndex) continue; // declaration and own body
         const line = lineOf(at);
         if (isInComment(text, lineStarts!, line, at, ext, name)) continue;
@@ -361,28 +408,46 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
     }
   };
 
-  let next = 0;
-  const worker = async () => {
-    while (!stop && next < files.length) {
-      const file = files[next++];
-      if (Date.now() > deadline) { stop = timeUp; return; }
-      try {
-        const buf = await readConfined(realRoot, root, file);
-        if (!buf) continue;
-        bytes += buf.length;
-        if (bytes > maxBytes) { stop = `the search reached its limit of ${maxBytes} bytes`; return; }
-        filesScanned++;
-        scanFile(file, buf.toString('utf8'));
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT') continue; // listed by git, deleted in the working tree
-        stop = `${file} could not be searched (${error instanceof Error ? error.message : String(code ?? 'error')})`;
-        return;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, worker));
-  return stop ? { complete: false, reason: stop, uses, filesScanned } : { complete: true, uses, filesScanned };
+  const walked = await walkWorkingTree(root, opts, scanFile);
+  return walked.complete ? { complete: true, uses, filesScanned: walked.filesScanned } : { complete: false, reason: walked.reason, uses, filesScanned: walked.filesScanned };
+}
+
+const MODULE_LOCAL_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+
+/**
+ * Whether a TypeScript or JavaScript file is a module: an `import` or `export` statement, or an
+ * `.mts`/`.cts`/`.mjs`/`.cjs` file. CommonJS markers are not enough, since a UMD or browser script
+ * guards `module.exports` and still defines globals. Comments and strings are blanked first, so
+ * "import this file with a script tag" in a comment does not count. A file that is not a module is
+ * a script whose top-level names are global.
+ */
+export function isModuleFile(file: string, text: string): boolean {
+  const ext = extname(file).toLowerCase();
+  if (!MODULE_LOCAL_EXT.has(ext)) return false;
+  return ['.mts', '.cts', '.mjs', '.cjs'].includes(ext)
+    || /^[ \t]*(?:import(?:[ \t]+[\w*{'"]|[ \t]*[{*'"])|export(?:[ \t]+|[ \t]*[{*=]))/m.test(maskNonCode(text, 'js'));
+}
+
+/**
+ * Whether a TypeScript or JavaScript declaration can only be named in its own file: a function or
+ * variable declared at the start of a line (so at module level), with no `export` before it on that
+ * line or the line above, in a module ({@link isModuleFile}; pass `isModule` when it is known for
+ * the file). Re-exporting the name (`export { name }`, `module.exports = { name }`) is an
+ * occurrence in the same file, which the search still counts. Test files are searched anyway (a
+ * test may reach a private function by name, as `rewire` does). No other language qualifies: Go,
+ * Rust and others share names across files in ways a file boundary does not show (change:
+ * fix-unproven-absence-verdicts, design rule 2).
+ */
+export function isModuleLocal(file: string, text: string, name: string, startIndex: number, isModule = isModuleFile(file, text)): boolean {
+  if (!isModule || !MODULE_LOCAL_EXT.has(extname(file).toLowerCase()) || !WORD.test(name)) return false;
+  const lineStart = text.lastIndexOf('\n', Math.max(0, startIndex - 1)) + 1;
+  const lineEnd = text.indexOf('\n', lineStart);
+  const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+  // `export` (or `export default`, or a decorator's line) may stand alone on the line above.
+  const above = text.slice(Math.max(0, lineStart - 200), lineStart).replace(/\s+$/, '');
+  if (/(?:^|[\s;}])export(?:\s+default)?$/.test(above)) return false;
+  const id = escapeRegExp(name);
+  return new RegExp(`^(?:async[ \\t]+)?function[ \\t]*\\*?[ \\t]*${id}[ \\t]*[<(]|^(?:const|let|var)[ \\t]+${id}[ \\t]*[:=]`).test(line);
 }
 
 /** One sentence naming the unexplained uses, for a reason or a crossing's detail. */

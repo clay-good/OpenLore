@@ -38,6 +38,13 @@ vi.mock('../unexplained-uses.js', async (importOriginal) => {
   return { ...actual, findUnexplainedUses: vi.fn(async () => ({ complete: true, uses: new Map(), filesScanned: 0 })) };
 });
 
+// The fixture files are not on disk: the bounded reader reports them absent, as a real deleted file
+// would be, instead of throwing through the `node:fs/promises` mock above.
+vi.mock('../../../utils/bounded-artifact-read.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../utils/bounded-artifact-read.js')>(),
+  readArtifactBytesBounded: vi.fn(async () => ({ state: 'absent' })),
+}));
+
 import { handleFindDeadCode } from './reachability.js';
 import { readCachedContext } from './utils.js';
 import { readFile } from 'node:fs/promises';
@@ -129,6 +136,30 @@ describe('handleFindDeadCode', () => {
     expect(byName.orphan).toBe('high');     // no caller, static lang, not imported
     expect(byName.deadA).toBe('medium');    // reachable only from other dead code
     expect(byName.dead_py).toBe('low');     // dynamic language
+  });
+
+  it('rates low a method on a base outside the index, and a function assigned to a property (change: fix-unproven-absence-verdicts)', async () => {
+    const render = node({ id: 'src/view.ts::View.render', name: 'render', className: 'View' });
+    const onload = node({ id: 'src/load.js::load/r.onload', name: 'r.onload', filePath: 'src/load.js', language: 'JavaScript' });
+    const orphan = node({ id: 'src/dead.ts::orphan' });
+    const classes = [{ id: 'src/view.ts::View', name: 'View', filePath: 'src/view.ts', language: 'TypeScript', parentClasses: ['Component'], interfaces: [], methodIds: [render.id], fanIn: 0, fanOut: 0 }];
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ callGraph: { ...graph([NODES[0], render, onload, orphan], []), classes } } as never);
+    const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; confidence: string; reason: string }> };
+    const by = Object.fromEntries(r.candidateDead.map(d => [d.name, d]));
+    expect(by.render.confidence).toBe('low');
+    expect(by.render.reason).toContain('extends or implements Component');
+    expect(by['r.onload'].confidence).toBe('low');
+    expect(by['r.onload'].reason).toContain('assigned to the property "onload"');
+    expect(by.orphan.confidence).toBe('high');
+  });
+
+  it('names a Python dunder method as implicitly called', async () => {
+    const dunder = node({ id: 'm.py::Money.__eq__', name: '__eq__', className: 'Money', filePath: 'm.py', language: 'Python' });
+    vi.mocked(readCachedContext).mockResolvedValueOnce({ callGraph: graph([NODES[0], dunder], []) } as never);
+    const r = await handleFindDeadCode({ directory: '/p' }) as { candidateDead: Array<{ name: string; confidence: string; reason: string }> };
+    const d = r.candidateDead.find(c => c.name === '__eq__');
+    expect(d?.confidence).toBe('low');
+    expect(d?.reason).toContain('calls implicitly');
   });
 
   it('reason explains why each looks dead', async () => {

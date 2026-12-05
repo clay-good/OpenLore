@@ -605,6 +605,8 @@ describe('verify_claim — tested', () => {
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'claim-tested-'));
+    // A repository, so `refuted` can rest on a search of the test files (fix-unproven-absence-verdicts).
+    gitInit(dir);
     await mkdir(join(dir, 'src'), { recursive: true });
     await writeFile(join(dir, 'src/asserts.test.ts'), `import { price } from './shop';\nit('prices', () => {\n  const p = price(2);\n  expect(p).toBe(4);\n});\n`);
     await writeFile(join(dir, 'src/calls.test.ts'), `import { discount } from './shop';\nit('calls', () => { discount(1); expect(true).toBe(true); });\n`);
@@ -847,5 +849,244 @@ describe('verify_claim — absence needs a second source (change: fix-unproven-a
   it('leaves a refuted verdict alone', async () => {
     const r = await ask('dead', 'helper');
     expect(r.verdict).toBe('refuted');
+  });
+
+  // A class built on a library type: the library calls the override, with no edge in the graph.
+  const withClasses = (nodes: FunctionNode[], classes: SerializedCallGraph['classes']) =>
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: { ...graph(nodes, []), classes } } as never);
+
+  it('never confirms a method that overrides a type outside the index, and names the base', async () => {
+    const text = "import React from 'react';\nexport class View extends React.Component<Props> {\n  render() { return null; }\n}\n";
+    await put('src/view.tsx', text);
+    const render = node({ id: 'src/view.tsx::View.render', name: 'render', className: 'View', startIndex: text.indexOf('render'), endIndex: text.indexOf('null; }') + 7 });
+    withClasses([MAIN, render], [{ id: 'src/view.tsx::View', name: 'View', filePath: 'src/view.tsx', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [render.id], fanIn: 0, fanOut: 0 }]);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'render');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('React.Component');
+      expect(r.confidenceBoundary.knownUnknowable, kind).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call' })]));
+    }
+  });
+
+  it('follows the bases the index holds, and confirms a method whose bases are all in the index', async () => {
+    const text = 'export class Base {}\nexport class Leaf extends Base {\n  paint() { return 1; }\n}\n';
+    await put('src/shapes.ts', text);
+    const paint = node({ id: 'src/shapes.ts::Leaf.paint', name: 'paint', className: 'Leaf', startIndex: text.indexOf('paint'), endIndex: text.indexOf('1; }') + 4 });
+    const classes = [
+      { id: 'src/shapes.ts::Base', name: 'Base', filePath: 'src/shapes.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 },
+      { id: 'src/shapes.ts::Leaf', name: 'Leaf', filePath: 'src/shapes.ts', language: 'TypeScript', parentClasses: ['Base'], interfaces: [], methodIds: [paint.id], fanIn: 0, fanOut: 0 },
+    ];
+    withClasses([MAIN, paint], classes);
+    expect((await ask('dead', 'paint')).verdict).toBe('confirmed');
+    // The same class one level down from a Python library base.
+    const py = 'import lib\n\nclass W(lib.Widget, metaclass=Meta):\n    def paint_py(self):\n        pass\n';
+    await put('w.py', py);
+    const paintPy = node({ id: 'w.py::W.paint_py', name: 'paint_py', className: 'W', language: 'Python', startIndex: py.indexOf('def paint_py'), endIndex: py.length - 1 });
+    withClasses([MAIN, paintPy], [{ id: 'w.py::W', name: 'W', filePath: 'w.py', language: 'Python', parentClasses: [], interfaces: [], methodIds: [paintPy.id], fanIn: 0, fanOut: 0 }]);
+    const r = await ask('safe-to-change', 'paint_py');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('lib.Widget');
+  });
+
+  // Each header below hid an outside base before, and the method was confirmed dead.
+  const outsideBase = async (file: string, text: string, language: string, cls: string, method: string, base: string, extra: SerializedCallGraph['classes'] = []) => {
+    await put(file, text);
+    const at = text.indexOf(method, text.indexOf(cls));
+    const m = node({ id: `${file}::${cls}.${method}`, name: method, className: cls, language, startIndex: at, endIndex: at + method.length + 8 });
+    withClasses([MAIN, m], [{ id: `${file}::${cls}`, name: cls, filePath: file, language, parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }, ...extra]);
+    const r = await ask('dead', `${method}::${file}`);
+    expect(r.verdict, file).toBe('unverifiable');
+    expect(r.reason, file).toContain(base);
+  };
+
+  it('reads the bases of a header with a brace inside its type parameters', async () => {
+    await outsideBase('src/w.tsx', "import React from 'react';\nexport class Widget<P extends { a: string }> extends React.Component<P> { componentDidMount() { return 1; } }\n",
+      'TypeScript', 'Widget', 'componentDidMount', 'React.Component');
+  });
+
+  it('treats a base imported from a package as outside the index, even when a local class has its name', async () => {
+    const local = { id: 'src/local.ts::Component', name: 'Component', filePath: 'src/local.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('src/app.tsx', "import { Component } from 'react';\nexport class App extends Component { componentWillUnmount() { return 1; } }\n",
+      'TypeScript', 'App', 'componentWillUnmount', 'Component', [local]);
+  });
+
+  it('reads C#, Kotlin and C++ bases, and Rust trait impls', async () => {
+    await outsideBase('src/Foo.cs', 'public class Foo<T> : System.IDisposable where T : class {\n  public void Dispose() { }\n}\n', 'C#', 'Foo', 'Dispose', 'System.IDisposable');
+    await outsideBase('src/Svc.kt', 'class Svc(val x: Int) : java.lang.Runnable {\n  override fun run() { }\n}\n', 'Kotlin', 'Svc', 'run', 'java.lang.Runnable');
+    await outsideBase('src/err.cpp', 'class MyError : public std::exception {\n  const char* what() const noexcept { return ""; }\n};\n', 'C++', 'MyError', 'what', 'std::exception');
+    await outsideBase('src/guard.rs', 'struct Guard;\nimpl Drop for Guard {\n    fn drop(&mut self) {}\n}\n', 'Rust', 'Guard', 'drop', 'Drop');
+  });
+
+  it('finds the Rust impl block around a method by brace depth', async () => {
+    // A `;` inside the header's types, and an `impl … {` in a comment, hid the trait before.
+    await outsideBase('src/w.rs', 'struct W;\nimpl W { fn a() {} }\nimpl Default for W<[u8; 32]> {\n    fn zzdefault() -> Self { W }\n}\n', 'Rust', 'W', 'zzdefault', 'Default');
+    await outsideBase('src/x.rs', 'struct X;\nimpl Drop for X {\n    // unlike impl X { .. }, this runs on scope exit\n    fn drop(&mut self) {}\n}\n', 'Rust', 'X', 'drop', 'Drop');
+    // An inherent impl is not a trait: unused, its method is still confirmed.
+    const text = 'struct Y;\nimpl Y {\n    fn zzown(&self) {}\n}\n';
+    await put('src/y.rs', text);
+    useGraph([MAIN, node({ id: 'src/y.rs::Y.zzown', name: 'zzown', className: 'Y', language: 'Rust', startIndex: text.indexOf('fn zzown'), endIndex: text.indexOf('{}') + 2 })], []);
+    expect((await ask('dead', 'zzown')).verdict).toBe('confirmed');
+  });
+
+  it('treats a Python or Java base imported from another module as outside the index, despite a same-name class', async () => {
+    const view = { id: 'app/ui/view.py::View', name: 'View', filePath: 'app/ui/view.py', language: 'Python', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('app/home.py', 'from django.views import View\n\nclass Home(View):\n    def zzget(self):\n        pass\n', 'Python', 'Home', 'zzget', 'View', [view]);
+    const hi = { id: 'src/main/java/app/HandlerInterceptor.java::HandlerInterceptor', name: 'HandlerInterceptor', filePath: 'src/main/java/app/HandlerInterceptor.java', language: 'Java', parentClasses: [], interfaces: [], methodIds: [], fanIn: 0, fanOut: 0 };
+    await outsideBase('src/main/java/app/Auth.java', 'import org.springframework.web.servlet.HandlerInterceptor;\nclass Auth implements HandlerInterceptor {\n  boolean zzpreHandle() { return true; }\n}\n', 'Java', 'Auth', 'zzpreHandle', 'HandlerInterceptor', [hi]);
+  });
+
+  it('searches a constructor by its class name, not the word "constructor"', async () => {
+    const text = 'export class ApiClient {\n  constructor(private base: string) {}\n}\n';
+    await put('src/api.ts', text);
+    await put('src/use.ts', "import { ApiClient } from './api';\nexport const c = new ApiClient('/v1');\n");
+    const ctor = node({ id: 'src/api.ts::ApiClient.constructor', name: 'constructor', className: 'ApiClient', startIndex: text.indexOf('constructor'), endIndex: text.indexOf('{}') + 2 });
+    withClasses([MAIN, ctor], [{ id: 'src/api.ts::ApiClient', name: 'ApiClient', filePath: 'src/api.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [ctor.id], fanIn: 0, fanOut: 0 }]);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'constructor::src/api.ts');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('src/use.ts:2');
+    }
+  });
+
+  it('keeps the outside-base hedge for a private method, which a framework may call by reflection', async () => {
+    await outsideBase('Assets/Player.cs', 'public class Player : MonoBehaviour {\n  private void Update() { }\n}\n', 'C#', 'Player', 'Update', 'MonoBehaviour');
+    await outsideBase('src/Order.java', 'class Order implements java.io.Serializable {\n  private void readObject(java.io.ObjectInputStream in) { }\n}\n', 'Java', 'Order', 'readObject', 'java.io.Serializable');
+    await outsideBase('src/w2.tsx', "import React from 'react';\nclass Widget extends React.Component {\n  componentDidMount() { // private setup\n  }\n}\n", 'TypeScript', 'Widget', 'componentDidMount', 'React.Component');
+  });
+
+  it('searches a method named initialize by its own name outside Ruby', async () => {
+    const text = 'export class Loader {\n  initialize() { return 1; }\n}\n';
+    await put('src/loader.ts', text);
+    await put('src/boot.ts', "const HOOK = 'initialize';\nexport const run = (l: any) => l[HOOK]();\n");
+    const m = node({ id: 'src/loader.ts::Loader.initialize', name: 'initialize', className: 'Loader', startIndex: text.indexOf('initialize'), endIndex: text.indexOf('}') + 1 });
+    withClasses([MAIN, m], [{ id: 'src/loader.ts::Loader', name: 'Loader', filePath: 'src/loader.ts', language: 'TypeScript', parentClasses: [], interfaces: [], methodIds: [m.id], fanIn: 0, fanOut: 0 }]);
+    const r = await ask('dead', 'initialize::src/loader.ts');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/boot.ts:1');
+  });
+
+  it('never confirms an exported Go method, which may satisfy an interface implicitly', async () => {
+    useGraph([MAIN, node({ id: 'srv.go::Server.ServeHTTP', name: 'ServeHTTP', className: 'Server', language: 'Go' })], []);
+    const r = await ask('dead', 'ServeHTTP');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('Go interfaces are satisfied implicitly');
+  });
+
+  it('searches every file for a top-level function in a script that only guards CommonJS', async () => {
+    const decl = 'function umdHelper() { return 1; }';
+    await put('web/umd.js', `${decl}\nif (typeof module !== 'undefined' && module.exports) { module.exports = { other: 1 }; }\n`);
+    await put('web/index.html', '<html>\n<button onclick="umdHelper()">go</button>\n');
+    useGraph([MAIN, node({ id: 'web/umd.js::umdHelper', language: 'JavaScript', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('dead', 'umdHelper');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('web/index.html:2');
+    // A comment line that starts with "import" does not make the script a module either.
+    const lead = '/*\n import this file with a script tag before app.js\n*/\n';
+    await put('web/umd.js', `${lead}${decl}\n`);
+    useGraph([MAIN, node({ id: 'web/umd.js::umdHelper', language: 'JavaScript', startIndex: lead.length, endIndex: lead.length + decl.length })], []);
+    expect((await ask('dead', 'umdHelper')).reason).toContain('web/index.html:2');
+  });
+
+  it('never confirms a function whose file is too large to check how it is declared', async () => {
+    // The member check reads at most 2 MiB; the search reads more and finds no other use.
+    const text = `export function register(api) {\n  api.registerTool({\n    renderBig(args) { return args; },\n  });\n}\n/*${' '.repeat(3 * 1024 * 1024)}*/\n`;
+    await put('src/big.ts', text);
+    useGraph([MAIN, node({ id: 'src/big.ts::renderBig', name: 'renderBig', startIndex: text.indexOf('renderBig'), endIndex: text.indexOf('args; }') + 7 })], []);
+    const r = await ask('dead', 'renderBig');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('could not be read');
+  });
+
+  it('searches every file for a function exported on the line above, and test files for a private one', async () => {
+    const decl = 'function helper() { return 1; }';
+    await put('src/lib.ts', `import { x } from './x';\nexport\n${decl}\nexport const y = x;\n`);
+    await put('src/use.ts', "import { helper } from './lib';\nhelper();\n");
+    const start = "import { x } from './x';\nexport\n".length;
+    useGraph([MAIN, node({ id: 'src/lib.ts::helper', startIndex: start, endIndex: start + decl.length })], []);
+    expect((await ask('dead', 'helper::src/lib.ts')).reason).toContain('src/use.ts');
+
+    const priv = 'function secretTwo() { return 1; }';
+    await put('src/two.ts', `import { x } from './x';\n${priv}\nexport const y = x;\n`);
+    await put('test/two.test.js', "const m = rewire('../src/two');\nit('works', () => { expect(m.__get__('secretTwo')()).toBe(1); });\n");
+    const at = "import { x } from './x';\n".length;
+    useGraph([MAIN, node({ id: 'src/two.ts::secretTwo', startIndex: at, endIndex: at + priv.length })], []);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'secretTwo');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('test/two.test.js:2');
+    }
+  });
+
+  it('is unverifiable for tested when a test reaches a private function by name', async () => {
+    const decl = 'function secretHelper() { return 1; }';
+    await put('src/secret.ts', `import { x } from './x';\n${decl}\nexport const y = x;\n`);
+    await put('test/secret.test.js', "const m = rewire('../src/secret');\nit('works', () => { expect(m.__get__('secretHelper')()).toBe(1); });\n");
+    const start = "import { x } from './x';\n".length;
+    useGraph([MAIN, node({ id: 'src/secret.ts::secretHelper', startIndex: start, endIndex: start + decl.length }), node({ id: 'test/x.test.ts::t', isTest: true })], []);
+    const r = await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'secretHelper' }) as Answer;
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('test/secret.test.js:2');
+  });
+
+  it('is unverifiable for a helper that only a standalone script calls at module level', async () => {
+    const decl = 'def tidy(path):\n    return path.strip()';
+    await put('scripts/cleanup.py', `${decl}\n\nfor p in ARGS:\n    tidy(p)\n`);
+    useGraph([MAIN, node({ id: 'scripts/cleanup.py::tidy', language: 'Python', startIndex: 0, endIndex: decl.length })], []);
+    const r = await ask('dead', 'tidy');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('scripts/cleanup.py:5');
+  });
+
+  it('searches only its own file for a top-level TypeScript function that a module does not export', async () => {
+    const decl = 'function localOnly() { return 1; }';
+    await put('src/mod.ts', `import { x } from './x';\n${decl}\nexport const y = x;\n`);
+    // Another file's own, unrelated `localOnly` cannot name this one.
+    await put('src/other.ts', 'export function localOnly() { return 2; }\nlocalOnly();\n');
+    const start = 'import { x } from \'./x\';\n'.length;
+    useGraph([MAIN, node({ id: 'src/mod.ts::localOnly', startIndex: start, endIndex: start + decl.length })], []);
+    expect((await ask('dead', 'localOnly::src/mod.ts')).verdict).toBe('confirmed');
+    // Exported, the same name elsewhere is a use.
+    await put('src/mod.ts', `import { x } from './x';\nexport ${decl}\nexport const y = x;\n`);
+    useGraph([MAIN, node({ id: 'src/mod.ts::localOnly', startIndex: start, endIndex: start + 'export '.length + decl.length })], []);
+    expect((await ask('dead', 'localOnly::src/mod.ts')).verdict).toBe('unverifiable');
+  });
+
+  it('never confirms a method of an object literal, or a function assigned to a property', async () => {
+    // A plugin host calls `renderCall` through its own interface; nothing in the repository does.
+    const text = 'export function register(api) {\n  api.registerTool({\n    renderCall(args) { return args; },\n  });\n}\n';
+    await put('src/plugin.ts', text);
+    const renderCall = node({ id: 'src/plugin.ts::renderCall', name: 'renderCall', startIndex: text.indexOf('renderCall'), endIndex: text.indexOf('args; }') + 7 });
+    useGraph([MAIN, renderCall], []);
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const r = await ask(kind, 'renderCall');
+      expect(r.verdict, kind).toBe('unverifiable');
+      expect(r.reason, kind).toContain('object literal');
+      expect(r.confidenceBoundary.knownUnknowable, kind).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call' })]));
+    }
+    // The browser calls `r.onload`.
+    const js = 'function load(r) {\n  r.onload = () => 1;\n}\n';
+    await put('src/load.js', js);
+    useGraph([MAIN, node({ id: 'src/load.js::load/r.onload', name: 'r.onload', language: 'JavaScript', startIndex: js.indexOf('r.onload'), endIndex: js.indexOf('1;') + 1 })], []);
+    const r = await ask('dead', 'r.onload');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('"onload"');
+    // A plain function declaration is not a member: unused, it is still confirmed.
+    const plain = 'function tidy() { return 1; }';
+    await put('src/tidy.ts', `${plain}\n`);
+    useGraph([MAIN, node({ id: 'src/tidy.ts::tidy', startIndex: 0, endIndex: plain.length })], []);
+    expect((await ask('dead', 'tidy')).verdict).toBe('confirmed');
+  });
+
+  it('is unverifiable for tested when a test file names the symbol where the graph has no edge', async () => {
+    const decl = 'export function rate(x: number) { return x * 2; }';
+    await put('src/rate.ts', `${decl}\n`);
+    await put('src/rate.test.ts', "import * as m from './rate';\nit('rates', () => { expect(m.rate(2)).toBe(4); });\n");
+    useGraph([MAIN, node({ id: 'src/rate.ts::rate', startIndex: 0, endIndex: decl.length }), node({ id: 'src/x.test.ts::t', isTest: true })], []);
+    const r = await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'rate' }) as Answer;
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/rate.test.ts:2');
+    // Not named in any test file: refuted, as before.
+    await put('src/rate.test.ts', "it('other', () => { expect(1).toBe(1); });\n");
+    expect((await handleVerifyClaim({ directory: repo, kind: 'tested', subject: 'rate' }) as Answer).verdict).toBe('refuted');
   });
 });

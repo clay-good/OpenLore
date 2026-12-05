@@ -117,6 +117,36 @@ describe('endpoint-consumed', () => {
     expect(r.receipt?.consumers).toEqual([expect.objectContaining({ file: 'src/client.ts', line: 1 })]);
   });
 
+  // change: fix-unproven-absence-verdicts — a client the extractor cannot read still mentions the path.
+  it('unverifiable, naming the line, when a line mentions a parameter path no call site matched', async () => {
+    const root = repo({ 'src/wrapped.ts': "export const one = (id: string) => request('GET', `/v1/orders/${id}`);\n" });
+    const r = await claim(root, 'endpoint-consumed', 'GET /v1/orders/{id}');
+    expect(r.verdict).toBe('unverifiable');
+    expect(r.reason).toContain('src/wrapped.ts:1');
+    expect(r.reason).not.toMatch(/no consumer|nothing calls/i);
+    expect(r.receipt).toMatchObject({ unmatchedMentions: [{ file: 'src/wrapped.ts', line: 1 }], unmatchedMentionCount: 1 });
+  });
+
+  it('does not count the specification, the server route file, or a longer path as a mention', async () => {
+    const root = repo({
+      'src/server.ts': "app.get('/orders/:id', h);\napp.post('/orders', h);\n",
+      'src/items.ts': "request('POST', '/v1/orders/42/items');\n",
+    });
+    write(root, join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_ROUTE_INVENTORY), JSON.stringify({ routes: [
+      { method: 'GET', path: '/orders/:id', framework: 'express', file: 'src/server.ts', handler: 'h' },
+      { method: 'POST', path: '/orders', framework: 'express', file: 'src/server.ts', handler: 'h' },
+    ] }));
+    expect((await claim(root, 'endpoint-consumed', 'POST /v1/orders')).verdict).toBe('refuted');
+  });
+
+  it('does not count a router mount, a module import, or a browser route as a mention', async () => {
+    const root = repo({
+      'src/app.ts': "import { ordersRouter } from './orders';\nimport page from '@/pages/orders';\nimport api from 'v1/orders';\napp.use('/v1/orders', ordersRouter);\n",
+      'web/App.tsx': 'export const r = <Route path="/v1/orders" element={page} />;\n',
+    });
+    expect((await claim(root, 'endpoint-consumed', 'POST /v1/orders')).verdict).toBe('refuted');
+  });
+
   it('refuted is scoped to this repository and names the external boundary', async () => {
     const r = await claim(repo(), 'endpoint-consumed', 'POST /v1/orders');
     expect(r.verdict).toBe('refuted');

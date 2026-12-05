@@ -161,14 +161,17 @@ describe('find_dead_code rootKinds by contract protocol', () => {
 describe('find_dead_code never rates an unbound contract handler high-confidence dead', () => {
   const impl = node('srv/main.go::orderServer.GetOrder', 'GetOrder', { className: 'orderServer' });
 
-  it('stops at medium for a Go handler no registration names (the baseline)', async () => {
+  it('never rates high a Go handler no registration names (the baseline)', async () => {
     // The dependency graph extracts no Go imports, so "not imported by name" is not evidence for a
-    // Go file and cannot carry it to high. It was rated high here before.
+    // Go file and cannot carry it to high. It was rated high here before. An exported Go method may
+    // also satisfy an interface outside the index, which makes it low
+    // (change: fix-unproven-absence-verdicts).
     await write([impl, RPC], [], disclosure({}));
     await writeDepGraph();
     const [c] = (await run()).candidateDead;
     expect(c.name).toBe('GetOrder');
-    expect(c.confidence).toBe('medium');
+    expect(c.confidence).toBe('low');
+    expect(c.reason).toContain('Go interfaces are satisfied implicitly');
     expect(c.reason).toContain('imports are not extracted for Go');
     expect(c.reason).not.toContain('not imported by name');
   });
