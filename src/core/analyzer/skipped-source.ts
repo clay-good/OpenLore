@@ -280,10 +280,15 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
  * and `protectedExcludePatterns` are enforced ahead of it, and nothing includes a file the parser
  * reads as binary. Offering a setting that would not work is worse than offering none.
  */
-export function describeSkipReason(reason: string): { why: string; setting?: string } {
+export function describeSkipReason(reason: string): { why: string; setting?: string; action?: string } {
   switch (reason) {
     case 'binary':
-      return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
+      // No rule to change: a NUL byte is not a setting. The action is the agent's own decision,
+      // which is one of the three a finding may lead to.
+      return {
+        why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source',
+        action: 'Read that file directly to decide whether it holds the declaration.',
+      };
     case 'generated':
       // "or of a folder above it" is the half that was missing, and the only half a walk can
       // actually write: the DIRECTORY lane records tracked source under a folder called
@@ -300,10 +305,16 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       return { why: 'a configured exclusion (`excludePatterns`) excludes it', setting: INCLUDE_SETTING };
     case 'protected-pattern':
       // Tested before `includePatterns`, so no setting lifts it: the exclusion is the answer.
-      return { why: 'a protected exclusion (`protectedExcludePatterns`) excludes it' };
+      return {
+        why: 'a protected exclusion (`protectedExcludePatterns`) excludes it',
+        action: 'Change `protectedExcludePatterns` to index it.',
+      };
     case 'file-policy':
       // Enforced after `includePatterns` in the walk, so an include does not rescue it.
-      return { why: 'a `filePolicies` rule excludes it' };
+      return {
+        why: 'a `filePolicies` rule excludes it',
+        action: 'Change that `filePolicies` rule to index it.',
+      };
     default:
       break;
   }
@@ -321,17 +332,26 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
   if (reason.startsWith('symlink:')) {
     // No setting includes it: the link target is either outside the repository or already walked
     // under its real name, and `includePatterns` does not change either.
-    return { why: 'it was reached through a symbolic link the walk does not follow' };
+    return {
+      why: 'it was reached through a symbolic link the walk does not follow',
+      action: 'Read that file directly, or index its real path instead of the link.',
+    };
   }
   if (reason === 'error:permission') {
-    return { why: 'its directory could not be listed: permission denied' };
+    return {
+      why: 'its directory could not be listed: permission denied',
+      action: 'Grant read access to that directory and re-run `openlore analyze`.',
+    };
   }
   if (reason.startsWith('error:')) {
-    return { why: 'its directory could not be listed' };
+    return {
+      why: 'its directory could not be listed',
+      action: 'Re-run `openlore analyze` once that directory can be listed.',
+    };
   }
   // Unreachable through `loadSkippedSourceReport`, which drops a record whose reason is not one of
   // the above. Kept so a direct caller gets a true sentence rather than an invented cause.
-  return { why: 'the walk skipped it' };
+  return { why: 'the walk skipped it', action: 'Read that file directly.' };
 }
 
 // ── the sentence a not-found answer says ────────────────────────────────────────
@@ -515,7 +535,10 @@ async function buildNote(
     if (read === 0) return refusedRecordsNote(notLookedAt);
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
-      + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`;
+      + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`
+      // The one shape that carried no action at all, and a reachable one: over 300 records, or
+      // any one of them unreadable, on a repository whose git list was whole.
+      + (notLookedAt > 0 ? ` Add those files to the index with \`${INCLUDE_SETTING}\` so this answer does not depend on a bounded lookup.` : '');
   }
 
   // Said BESIDE a hit as well. One named file does not make the record whole: with an incomplete
@@ -531,9 +554,11 @@ async function buildNote(
     : '';
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
   const settings = new Set<string>();
+  const actions = new Set<string>();
   const parts = shown.map(({ file, line }) => {
-    const { why, setting } = describeSkipReason(file.reason);
+    const { why, setting, action } = describeSkipReason(file.reason);
     if (setting) settings.add(setting);
+    else if (action) actions.add(action);
     // Screened HERE, not only at the dispatch boundary: the path is a repository-authored value,
     // POSIX filenames allow a newline or an ESC in them, and the outer screen deliberately keeps
     // newlines in an assembled message. The sibling disclosure readers sanitize in-module for the
@@ -548,11 +573,14 @@ async function buildNote(
   // could end in two ("add the folder, or re-run analyze with every submodule initialized" — a
   // no-op for the undecodable-filename cause that sets the same flag) or in none at all (a hit
   // whose reason no setting lifts, beside an incomplete list).
+  // The reason's OWN action, never a generic one. "Change the rule named above to index it" was
+  // appended to a file skipped for holding a NUL byte, to one behind a symlink and to one whose
+  // directory could not be listed — no rule was named above in any of them.
   const tail = settings.size > 0
     ? ` Add ${settings.size === 1 ? 'it' : 'them'} to the index with \`${[...settings].join('`, `')}\`.`
-    : report.trackedListingUnavailable
-    ? ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`
-    : ' Change the rule named above to index it.';
+    : actions.size === 1
+    ? ` ${[...actions][0]}`
+    : ' Read those files directly to decide whether one holds the declaration.';
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`

@@ -30,20 +30,27 @@ parser knows its language.
 - **WHEN** the repository is analyzed
 - **THEN** `build/real.ts` is indexed and `build/app.min.js` is not
 
-### Requirement: ACompiledCopyDoesNotOpenAFolder
+### Requirement: OnlyAGeneratorsOwnSignalKeepsAFileOut
 
-A tracked file SHALL NOT open a build-named folder, nor be indexed from inside one, when it is a
-compiled copy of source tracked elsewhere. Such a file SHALL still be nameable as skipped tracked
-source. The test SHALL be per file, never read from a folder-level declaration, which would
-override the finer evidence that git tracks one specific file as source.
+A tracked file SHALL be kept out of a build-named folder's admitted set only on a signal the
+generator itself wrote: a source map committed beside it, or a minified name.
 
-#### Scenario: A compiled copy of tracked source
-- **GIVEN** git tracks `src/httpGet.ts`, `build/httpGet.js` and `build/httpGet.d.ts`
+A folder-level declaration SHALL NOT be read, and a file SHALL NOT be judged by whether its name
+resembles another file's. Committed output carrying no generator signal SHALL be indexed, and the
+receipt SHALL name the folder it came from, so the cost is visible and one exclusion reverses it.
+
+#### Scenario: A generator's own signal
+- **GIVEN** git tracks `out/shim.js`, `out/bundle.js`, `out/bundle.js.map` and `out/vendor.min.js`
 - **WHEN** the repository is analyzed
-- **THEN** only `src/httpGet.ts` is indexed
+- **THEN** `out/shim.js` is indexed, and `out/bundle.js` and `out/vendor.min.js` are not
+
+#### Scenario: A bare basename collision
+- **GIVEN** git tracks a hand-written `bin/cli.js` and an unrelated `src/cli.ts`
+- **WHEN** the repository is analyzed
+- **THEN** `bin/cli.js` is indexed
 
 #### Scenario: Hand-written source beside a compiled copy
-- **GIVEN** the same repository also tracks a hand-written `build/deploy.ts`
+- **GIVEN** git tracks `src/httpGet.ts`, `build/httpGet.js` and a hand-written `build/deploy.ts`
 - **WHEN** the repository is analyzed
 - **THEN** `build/deploy.ts` is indexed, whatever the project declares as its output folder
 
@@ -51,11 +58,6 @@ override the finer evidence that git tracks one specific file as source.
 - **GIVEN** git tracks `out/ambient.d.ts` and no `out/ambient.ts` or `src/ambient.ts`
 - **WHEN** a tool reports a symbol declared only there as absent
 - **THEN** the answer names `out/ambient.d.ts`
-
-#### Scenario: A committed bundle with a committed source map
-- **GIVEN** git tracks `out/bundle.js`, `out/bundle.js.map` and a hand-written `out/shim.js`
-- **WHEN** the repository is analyzed
-- **THEN** `out/shim.js` is indexed and `out/bundle.js` is not
 
 ### Requirement: AnOpenedFolderHasAReceipt
 

@@ -916,50 +916,50 @@ describe('FileWalker', () => {
       expect(result.summary.trackedSourceAdmitted).toBeUndefined();
     });
 
-    it('admits hand-written source beside a compiled copy, whatever the project declares', async () => {
-      // The rule that replaced this one read the project's `tsconfig` `outDir` and closed the
-      // whole folder. That is a FOLDER-wide declaration overriding PER-FILE evidence: a
-      // repository with `outDir: "build"` and a hand-written `build/deploy.ts` had the folder
-      // pruned by name again with nothing disclosed, which reverted the entire change for the
-      // repositories it exists for. git tracking one specific file as source is the finer
-      // evidence and has to win.
+    it('indexes a committed file no generator claims, rather than guessing it is output', async () => {
+      // The rule that stood here guessed from the filename: `build/httpGet.js` was excluded
+      // because a tracked `src/httpGet.ts` existed. That hid hand-written source on a bare
+      // basename collision — `bin/cli.js` killed by an unrelated `src/cli.ts` — and the file was
+      // then in NEITHER lane: absent from the index and unnameable in the disclosure, because the
+      // folder was open and only a CLOSED folder records what is under it. It also missed every
+      // content-hashed bundle and every plain-JavaScript project, so it still produced the
+      // insertion-point false lead it was written to stop.
+      //
+      // A filename cannot tell compiled output from hand-written source. What is committed and
+      // carries no generator signal is indexed, and the receipt names the folder so one flag
+      // excludes it: a visible, reversible cost instead of a hidden file.
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
-      await mkdir(join(testDir, 'build'), { recursive: true });
-      await writeFile(join(testDir, 'tsconfig.json'), JSON.stringify({
-        compilerOptions: { outDir: './build', declaration: true },
-      }));
-      await writeFile(join(testDir, 'src', 'httpGet.ts'), 'export function httpGet() { return 1; }');
-      await writeFile(join(testDir, 'build', 'httpGet.js'), 'export function httpGet() { return 1; }');
-      await writeFile(join(testDir, 'build', 'deploy.ts'), 'export function deployStack() { return 2; }');
+      await mkdir(join(testDir, 'bin'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'cli.ts'), 'export function unrelated() { return 1; }');
+      await writeFile(join(testDir, 'bin', 'cli.js'), 'export function handCraftedEntry() { return 2; }');
       await git(testDir, 'add', '-A');
-      await git(testDir, 'commit', '-m', 'declared output beside hand-written source');
-
-      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
-
-      expect(paths).toContain('build/deploy.ts');
-      expect(paths).toContain('src/httpGet.ts');
-      expect(paths).not.toContain('build/httpGet.js');
-    });
-
-    it('names a compiled copy it refused, so the rule cannot hide a file silently', async () => {
-      // The twin rule is a filename convention, not a fact about content, so its false positives
-      // have to be visible. Keeping the file in the disclosure lane is what makes them visible:
-      // the folder closes, and the answer names what is inside it.
-      await initRepo(testDir);
-      await mkdir(join(testDir, 'src'), { recursive: true });
-      await mkdir(join(testDir, 'build'), { recursive: true });
-      await writeFile(join(testDir, 'src', 'httpGet.ts'), 'export function httpGet() { return 1; }');
-      await writeFile(join(testDir, 'build', 'httpGet.js'), 'export function httpGet() { return 1; }');
-      await git(testDir, 'add', '-A');
-      await git(testDir, 'commit', '-m', 'only a compiled copy');
+      await git(testDir, 'commit', '-m', 'a basename collision');
 
       const result = await walkDirectory(testDir);
 
-      expect(result.files.map(f => f.path)).not.toContain('build/httpGet.js');
-      expect(result.summary.skippedTrackedSource?.files).toEqual(
-        expect.arrayContaining([expect.objectContaining({ path: 'build/httpGet.js' })]),
-      );
+      expect(result.files.map(f => f.path)).toContain('bin/cli.js');
+      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: ['bin/'], files: 1 });
+    });
+
+    it('does not index a file a generator wrote, even inside an open folder', async () => {
+      // The two signals left are the generator's own statement, per file, and neither can
+      // collide with another file: a source map committed beside it, and a minified name. The
+      // hand-written file in the same folder is still indexed, which is the point of the change.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'shim.js'), 'export function handWrittenShim() { return 1; }');
+      await writeFile(join(testDir, 'out', 'bundle.js'), 'export function bundled() { return 2; }');
+      await writeFile(join(testDir, 'out', 'bundle.js.map'), '{"version":3}');
+      await writeFile(join(testDir, 'out', 'vendor.min.js'), 'export function v() { return 3; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'generator output beside source');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('out/shim.js');
+      expect(paths).not.toContain('out/bundle.js');
+      expect(paths).not.toContain('out/vendor.min.js');
     });
 
     it('admits a hand-written declaration file that is the only one of its name', async () => {
@@ -993,25 +993,6 @@ describe('FileWalker', () => {
 
       expect(result.files.map(f => f.path)).toContain('build/forced.ts');
       expect(result.summary.trackedSourceAdmitted).toBeUndefined();
-    });
-
-    it('does not admit a committed file whose source map is committed beside it', async () => {
-      // A project with no `outDir` to read — plain JS, or a framework that sets `noEmit` — still
-      // states that a file is generated by committing `x.js.map` next to it: only a generator
-      // writes one. The hand-written file in the same folder is still admitted, which is the
-      // whole point of the change.
-      await initRepo(testDir);
-      await mkdir(join(testDir, 'out'), { recursive: true });
-      await writeFile(join(testDir, 'out', 'bundle.js'), 'export function bundled() { return 1; }');
-      await writeFile(join(testDir, 'out', 'bundle.js.map'), '{"version":3}');
-      await writeFile(join(testDir, 'out', 'shim.js'), 'export function shim() { return 2; }');
-      await git(testDir, 'add', '-A');
-      await git(testDir, 'commit', '-m', 'committed bundle');
-
-      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
-
-      expect(paths).toContain('out/shim.js');
-      expect(paths).not.toContain('out/bundle.js');
     });
 
     it('does not index a linked worktree\'s `.git` pointer file as source', async () => {

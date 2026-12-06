@@ -433,45 +433,28 @@ export interface SkippedTrackedSourceFile {
 export type TrackedListingFailure = 'unavailable' | 'partial' | 'not-a-repository';
 
 /**
- * Is this tracked file a compiled copy of source tracked elsewhere?
+ * Is this tracked file something a GENERATOR wrote, by its own statement?
  *
- * PER FILE, and only ever consulted for a folder named like build output. The harm this answers
- * is narrow and real: `build/httpGet.js` beside `src/httpGet.ts` put a second `httpGet` in the
- * graph, ranked it ABOVE the source, and offered it as the insertion point with "no internal
- * callers, add your feature here" — sending the agent to edit a file the next build overwrites.
+ * Two signals, and only two: a source map committed beside the file, which nothing but a
+ * generator writes, and a minified name. Both are per file and neither can collide with another
+ * file in the repository.
  *
- * It was once decided from the project's `tsconfig` `outDir` instead. That was a FOLDER-wide
- * declaration overriding PER-FILE evidence, and it reverted the whole feature for that folder: a
- * repository with `outDir: "build"` and a hand-written `build/deploy.ts` had the folder pruned by
- * name again, with nothing disclosed — worse than the bug it fixed, because git tracking one
- * specific file as source is the finer evidence and has to win.
+ * It was twice more than this, and both attempts were worse than the problem. A `tsconfig`
+ * `outDir` is a FOLDER-wide declaration, and it reverted the whole feature for the repositories
+ * this change exists for: `outDir: "build"` beside a hand-written `build/deploy.ts` closed the
+ * folder by name again. A basename twin rule — `build/utils.js` excluded wherever a tracked
+ * `utils.ts` existed anywhere — then hid hand-written source on a bare filename collision — `bin/cli.js` killed by an unrelated
+ * `src/cli.ts` — while still missing every content-hashed bundle and every plain-JavaScript
+ * project, so it produced the insertion-point false lead it was written to stop.
  *
- * A file this rejects is still kept in the disclosure lane, so it can be NAMED where the folder
- * ends up closed. A rule that silently removes a file is a rule whose false positives cannot be
- * seen, and this one is a filename convention, not a fact about content.
+ * The lesson is the north star's: a filename cannot tell compiled output from hand-written
+ * source, and a guess that hides a committed file is the silent wrong answer this change exists
+ * to remove. Committed output that carries no generator signal is therefore INDEXED, and the
+ * walk's receipt names the folder it came from so an operator can exclude it in one flag. That is
+ * a visible, reversible cost; a hidden file is not.
  */
-function isCompiledTwin(key: string, sourceStems: ReadonlySet<string>, tracked: ReadonlySet<string>): boolean {
-  // A source map beside it: only a generator writes one.
-  if (tracked.has(`${key}.map`)) return true;
-  if (/\.min\.[^./]+$/.test(key)) return true;
-  const compiled = /\.(?:js|jsx|mjs|cjs)$/.exec(key) ?? /\.d\.([cm]?ts)$/.exec(key);
-  if (!compiled) return false;
-  const stem = key.slice(key.lastIndexOf('/') + 1).replace(/\.d\.[cm]?ts$/, '').replace(/\.[^.]+$/, '');
-  return sourceStems.has(stem);
-}
-
-/**
- * The basenames, without extension, of tracked TypeScript source OUTSIDE every build-named
- * folder. A compiled file inside one is read as a copy of one of these.
- */
-function typeScriptSourceStems(files: ReadonlySet<string>): ReadonlySet<string> {
-  const stems = new Set<string>();
-  for (const key of files) {
-    if (!/\.[cm]?tsx?$/.test(key) || /\.d\.[cm]?ts$/.test(key)) continue;
-    if (hasAmbiguousSourceSegment(posixParent(key))) continue;
-    stems.add(key.slice(key.lastIndexOf('/') + 1).replace(/\.[^.]+$/, ''));
-  }
-  return stems;
+function isGeneratorWritten(key: string, tracked: ReadonlySet<string>): boolean {
+  return tracked.has(`${key}.map`) || /\.min\.[^./]+$/.test(key);
 }
 
 /**
@@ -1026,19 +1009,13 @@ export class FileWalker {
     // with "no internal callers, add your feature here". A compiled twin is not a second
     // implementation to choose between: it is the same code, and naming it sends the agent to
     // edit a file the next build overwrites.
-    // Two different questions, deliberately answered by two different predicates.
-    //
     // What may OPEN a folder named like build output, and be indexed from inside it: tracked
-    // source that is not a compiled copy of source tracked elsewhere.
-    //
-    // What may be NAMED when a tracked source file was skipped: everything the walk would index,
-    // compiled copies included. A file the twin rule rejects is therefore never silently gone —
-    // it is named with the reason the folder was closed — and a false positive of that rule can
-    // be seen instead of costing an agent the answer.
-    const stems = typeScriptSourceStems(files);
+    // source a generator did not write. The disclosure lane below stays wider on purpose — it
+    // names everything the walk would index — because a file missing from BOTH lanes is a
+    // committed file an agent cannot find and cannot be told about.
     const derived = deriveAmbiguousTrackedSource(
       files,
-      (key: string) => isIndexableSourcePath(key) && !isCompiledTwin(key, stems, files),
+      (key: string) => isIndexableSourcePath(key) && !isGeneratorWritten(key, files),
     );
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;

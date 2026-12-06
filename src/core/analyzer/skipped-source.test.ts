@@ -276,6 +276,30 @@ describe('skippedSourceNote', () => {
     expect(note).toContain(`${longName}/tool.ts`);
   });
 
+  it('names the action the reason really allows, not a rule that was never named', async () => {
+    // "Change the rule named above to index it" was appended to a file skipped for holding a NUL
+    // byte, to one behind a symlink, and to one whose directory could not be listed. No rule was
+    // named above in any of them, and for a permission error the true action is the permission.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'a.ts'), 'export function httpGetThing() { return 1; }');
+
+    const cases: [string, string][] = [
+      ['binary', 'Read that file directly'],
+      ['symlink:outside', 'its real path'],
+      ['error:permission', 'Grant read access'],
+      ['file-policy', 'Change that `filePolicies` rule'],
+      ['gitignore', 'Add it to the index with `includePatterns`'],
+    ];
+    for (const [reason, expected] of cases) {
+      await writeReport(buildSkippedSourceReport({
+        skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: reason as never }] },
+      }));
+      const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+      expect(note, reason).toContain(expected);
+      expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Re-run) /g) ?? [], reason).toHaveLength(1);
+    }
+  });
+
   it('carries exactly one action, whatever the reason and the state of the list', async () => {
     // Two actions, or none, were both live. Every sentence used to carry its own, so a note could
     // end in "add the folder, or re-run analyze with every submodule initialized" — a no-op for

@@ -21,7 +21,6 @@ import { join, relative } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
-import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { validateDirectory, loadMappingIndex, specsForFile, functionsForDomain, readCachedContext, safeJoin, safeOpenspecDir, queryTooLongError, notReadyResult, getCachedNodeStartLine, refuseUnattestedIndex } from './utils.js';
 import { readJsonArtifactCached, readDependencyGraphOrPartial } from './artifact-cache.js';
 import { expandHandle, omissionNote } from './progressive.js';
@@ -226,40 +225,20 @@ interface InlineSpec {
  * is "no disclosure" rather than a broken orient (change: fix-governance-face-dark).
  */
 /**
- * The skipped-source note for a TASK rather than a symbol: the task's identifier-shaped words,
- * bounded, so one phrase cannot turn into a long scan.
- */
-async function skippedSourceForTask(
-  absDir: string,
-  task: string,
-): Promise<{ notFoundMessage?: string }> {
-  const words = [...new Set(task.split(/[^\p{L}\p{N}_$]+/u))]
-    .filter(looksLikeAnIdentifier)
-    .slice(0, ORIENT_TASK_NAME_LIMIT);
-  if (words.length === 0) return {};
-  const note = await notFoundMessage(absDir, words, '');
-  return note.length > 0 ? { notFoundMessage: note } : {};
-}
-
-/**
- * Is this word of the task a SYMBOL the agent named, rather than English prose?
+ * Why `orient` does NOT carry the skipped-source note.
  *
- * An interior capital or an underscore: `httpGet`, `deployStack`, `deploy_stack`. Prose does not
- * carry them, and prose is what made this dangerous — every word of the phrase was looked for in
- * the text of skipped files, so `orient "fix the login flow"` matched `the` in a comment and
- * named two arbitrary files at line 1 as holding "this name", on every empty orient in any
- * repository with one skipped file. The sentence never says WHICH name matched, so the agent
- * could not even audit the claim.
+ * It was wired, twice. A task is a PHRASE, and every way of mining names out of prose produced
+ * standing false leads at the highest-traffic surface in the product: passing every word matched
+ * `the` in a comment and named two arbitrary files as holding "this name" — never saying which
+ * name — and narrowing to identifier-shaped words still passed every acronym, so
+ * `orient "fix the iOS build"` named a file, with `ios` being one of the very folder names this
+ * change is about. Requiring an interior capital also lost 45 of this repository's own
+ * all-lowercase exported functions, so it was inexact in both directions at once.
  *
- * A single all-lowercase symbol name in the task is lost with it. That is one missed disclosure
- * against a standing false lead at the highest-traffic surface in the product.
+ * The note belongs where a NAMED symbol is reported absent, which is what the requirement says
+ * and what the other ten callers do — `explain_retrieval_miss` among them, which is where
+ * `search_code`'s own `nextStep` sends an agent that came through here.
  */
-export function looksLikeAnIdentifier(word: string): boolean {
-  if (word.length < 3) return false;
-  return /_/.test(word) || /^.[a-z\p{Ll}\p{N}]*[A-Z\p{Lu}]/u.test(word);
-}
-
-const ORIENT_TASK_NAME_LIMIT = 12;
 
 async function countSpecDomains(absDir: string, openspecPath?: string): Promise<number> {
   try {
@@ -409,16 +388,6 @@ export async function handleOrient(
       }
     : undefined;
 
-  // The record of what the walk skipped, at the agent's PRIMARY entry point: `orient` saying "no
-  // indexed repository function matched" is the first thing an agent is told about a symbol that
-  // sits in a committed file OpenLore chose not to open, and it was the one absent-symbol answer
-  // left blind while nine others were wired (spec `mcp-handlers`
-  // NotFoundNamesSkippedTrackedSource).
-  //
-  // Top level, not inside `emptyResult`: the completeness registry names this field at the top
-  // level, and nested it could ship beside `complete: true` the day this handler adopts
-  // `assembleBoundary`.
-  const skippedSource = emptyResult ? await skippedSourceForTask(absDir, task) : {};
 
   // What the symbol selection is worth, folded from the evidence each result carries.
   // An uncovered selection returns no symbols at all; the rest of the briefing (specs,
@@ -1288,7 +1257,6 @@ export async function handleOrient(
     relevantFunctions,
     coverage,
     ...(emptyResult ? { emptyResult } : {}),
-    ...skippedSource,
     specDomains,
     callPaths,
     suggestedTools,
