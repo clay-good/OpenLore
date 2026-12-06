@@ -73,6 +73,23 @@ import {
 } from '../analyzer/sfc-script-extractor.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
+import { isIndexableSourcePath } from '../analyzer/file-walker.js';
+import {
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  VCS_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  composeSkipDirectories,
+  deriveAmbiguousTrackedSource,
+  isAmbiguousSourceDirectory,
+  type AmbiguousTrackedSource,
+} from '../analyzer/skip-directories.js';
+import { execFileGit } from '../../utils/git-exec.js';
+import { gitPathArgs } from '../../utils/git-args.js';
 
 const ignore = (ignoreModule as typeof ignoreModule & { default?: typeof ignoreModule }).default ?? ignoreModule;
 type GitignoreScope = { baseDir: string; matcher: ReturnType<typeof ignore> };
@@ -415,26 +432,19 @@ function isIndexedOpenSpecFile(openspecRoot: string, filePath: string): boolean 
 //     so chokidar still descends into target/ and readdir-storms before pruning.
 //   • Only segments BELOW the watch root are considered, so a repo that happens
 //     to live under e.g. /home/user/dist/myapp is not wrongly ignored.
-const IGNORED_DIR_NAMES = new Set([
-  // VCS / openlore
-  '.git', '.hg', '.svn', '.openlore',
-  // JS / TS
-  'node_modules', 'dist', 'build', '.next', '.nuxt', '.svelte-kit',
-  '.turbo', '.parcel-cache', '.cache', 'coverage', '.vite',
-  // Rust
-  'target',
-  // Python
-  '.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache',
-  '.tox', '.ruff_cache',
-  // Go / vendored deps
-  'vendor',
-  // JVM
-  '.gradle',
-  // .NET
-  'obj',
-  // Editor metadata
-  '.idea',
-]);
+// Composed from the one shared rule (`analyzer/skip-directories.ts`), so the watcher and the
+// analyzer's walk cannot disagree about a tree. The spec corpus is deliberately NOT in the set:
+// the watcher indexes spec files and must keep watching them.
+const IGNORED_DIR_NAMES = composeSkipDirectories(
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+);
 const IGNORED_SUFFIXES = ['.test.ts', '.test.js', '.spec.ts', '.spec.js'];
 
 /** The files whose edit changes what the watcher indexes. */
@@ -446,18 +456,62 @@ const IGNORE_RULE_FILES = new Set(['.gitignore', '.openlore-ignore']);
  * ignored if ANY of its segments is a known build/dependency/VCS directory
  * name, or it has a test-file suffix. Exported for testing.
  *
+ * `tracked` lifts the name rule for the folders git vouched for, and for them only: when every
+ * blocking segment is an {@link AMBIGUOUS_SOURCE_DIRECTORIES} name and git tracks source on this
+ * path, it is watched (change: index-committed-build-sources). A dependency tree or a cache is
+ * still never watched, and an untracked file inside such a folder is still build output.
+ *
  * @param relPath path relative to the watch root (forward- or back-slashed)
+ * @param tracked what git said about the ambiguous folder names, when the watcher could ask
  */
-export function isIgnoredRelPath(relPath: string): boolean {
+export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
   if (!relPath || relPath === '.') return false;
-  const segments = relPath.split(/[/\\]/);
+  const posix = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const segments = posix.split('/');
+  let blocked = false;
+  let onlyAmbiguous = true;
   for (const seg of segments) {
-    if (IGNORED_DIR_NAMES.has(seg)) return true;
+    if (!IGNORED_DIR_NAMES.has(seg)) continue;
+    blocked = true;
+    if (!isAmbiguousSourceDirectory(seg)) { onlyAmbiguous = false; break; }
+  }
+  if (blocked && !(onlyAmbiguous && tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))) {
+    return true;
   }
   for (const suf of IGNORED_SUFFIXES) {
-    if (relPath.endsWith(suf)) return true;
+    if (posix.endsWith(suf)) return true;
   }
   return false;
+}
+
+/**
+ * Did git vouch for this path inside an ambiguous folder? Then the repository's ignore files are
+ * not evidence about it either: `build/` in `.gitignore` beside a force-added `build/shim.ts` is
+ * the normal shape of a committed build folder.
+ */
+function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
+  if (!tracked) return false;
+  const posix = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  return tracked.files.has(posix) || tracked.openDirs.has(posix);
+}
+
+/**
+ * What git tracks under the ambiguous folder names, or empty sets when it could not be asked.
+ * One `git ls-files` per watcher start. A file added to git later is picked up by the next
+ * `analyze`, not by this list.
+ */
+async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTrackedSource | undefined> {
+  try {
+    const { stdout } = await execFileGit('git', gitPathArgs('ls-files', '-z', '--cached'), {
+      cwd: root, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: 20_000,
+    });
+    const files = stdout.toString('utf8').split('\0').filter(Boolean);
+    if (files.some(f => f.includes('\uFFFD'))) return undefined;
+    const derived = deriveAmbiguousTrackedSource(files, isIndexableSourcePath);
+    return derived.files.size > 0 ? derived : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -581,6 +635,11 @@ export class McpWatcher {
 
   private filePolicy = new FilePolicyResolver();
   private watchPolicy: ConfigurationWatchPolicy | undefined;
+  /**
+   * What git tracks under the folder names the watcher skips by name, loaded once at start.
+   * Undefined means git could not be asked, or there is nothing there: the names decide alone.
+   */
+  private trackedAmbiguous: AmbiguousTrackedSource | undefined;
   /** Set by `start`: drop cached ignore rules after `.gitignore` / `.openlore-ignore` changes. */
   private onIgnoreRulesChanged: (() => void) | undefined;
   get configurationWatchedDirectories(): string[] { return Object.keys(this.fsWatcher?.getWatched() ?? {}).map(p => repositoryPath(relative(this.watchRoot,p))).slice(0,1000); }
@@ -607,6 +666,10 @@ export class McpWatcher {
     this.watchPolicy = new ConfigurationWatchPolicy(this.rootPath, this.filePolicy, excludePatterns);
 
     let gitignoreScopes = await loadGitignoreScopes(this.rootPath);
+    // The folders whose NAME would prune them but that git says hold committed source. Loaded
+    // before anything is watched, so the first event on such a file is already honoured.
+    const trackedAmbiguous = await loadTrackedAmbiguousSource(this.rootPath);
+    this.trackedAmbiguous = trackedAmbiguous;
     // An edited ignore file applies to the next event, not the next start: the cached rules are
     // dropped and the gitignore scopes reloaded. A path it newly excludes stops being indexed
     // at once; a directory it newly includes is picked up when the watcher next starts.
@@ -639,7 +702,11 @@ export class McpWatcher {
         // parent path components above the watch root.
         ignored: (filePath: string, stats?: Stats) => {
           const rel = relative(rootPath, filePath);
-          return isIgnoredRelPath(rel) || isGitignoredPath(rel, gitignoreScopes, stats?.isDirectory()) || extraIgnore.some((p) => rel.includes(p)) || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory()) : false);
+          const vouched = vouchedByGit(rel, trackedAmbiguous);
+          return isIgnoredRelPath(rel, trackedAmbiguous)
+            || (!vouched && isGitignoredPath(rel, gitignoreScopes, stats?.isDirectory()))
+            || extraIgnore.some((p) => rel.includes(p))
+            || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory()) : false);
         },
         persistent: true,
         ignoreInitial: true,
@@ -3328,8 +3395,8 @@ export class McpWatcher {
         const abs = join(dir, entry.name);
         const rel = relative(this.rootPath, abs);
         if (entry.isDirectory()) {
-          if (!isIgnoredRelPath(rel) && !isGitignoredPath(rel, gitignoreScopes, true) && (this.watchPolicy?.admitted(repositoryPath(rel),true) ?? true)) await walk(abs);
-        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel) && !isGitignoredPath(rel, gitignoreScopes) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
+          if (!isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes, true)) && (this.watchPolicy?.admitted(repositoryPath(rel),true) ?? true)) await walk(abs);
+        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes)) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
           count++;
         }
       }

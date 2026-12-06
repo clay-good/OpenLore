@@ -17,8 +17,6 @@ import { open, opendir, readFile, realpath, stat, type FileHandle } from 'node:f
 import { join, relative, basename, extname, dirname, sep } from 'node:path';
 import ignoreModule from 'ignore';
 import { isConfinedPath } from '../../utils/path-confinement.js';
-import { execFileGit } from '../../utils/git-exec.js';
-import { gitPathArgs } from '../../utils/git-args.js';
 import { DEFAULT_MAX_FILES } from '../../constants.js';
 import { detectLanguage } from './language-detection.js';
 import {
@@ -29,6 +27,7 @@ import {
   SPEC_DIRECTORIES,
   TOOL_DIRECTORIES,
   composeSkipDirectories,
+  deriveAmbiguousTrackedSource,
   isAmbiguousSourceDirectory,
 } from './skip-directories.js';
 // `ignore` ships as CJS with `module.exports = ignore` plus a self-referencing
@@ -71,6 +70,15 @@ export function includePatternPrefix(pattern: string): string {
     literal.push(seg);
   }
   return literal.join('/');
+}
+
+/**
+ * Is this a file the analyzer would index as source? The test behind "git tracks source in this
+ * folder": a tracked `build/report.pdf` is not a reason to walk `build/`, a tracked `build/http.ts`
+ * is. Exported so the watcher asks the same question the walk did.
+ */
+export function isIndexableSourcePath(path: string): boolean {
+  return detectLanguage(path) !== 'unknown';
 }
 
 /** The POSIX parent directory of a repository path: `pkg/build/a.ts` -> `pkg/build`, `a.ts` -> ``. */
@@ -378,6 +386,13 @@ export interface SkippedTrackedSourceFile {
  */
 async function listTrackedFiles(root: string): Promise<{ files: Set<string> } | { reason: string }> {
   try {
+    // Imported here, not at the top: this module is a leaf that nearly every other one pulls in,
+    // and a static `node:child_process` edge from it would reach far beyond the one walk that
+    // needs git.
+    const [{ execFileGit }, { gitPathArgs }] = await Promise.all([
+      import('../../utils/git-exec.js'),
+      import('../../utils/git-args.js'),
+    ]);
     const { stdout } = await execFileGit('git', gitPathArgs('ls-files', '-z', '--cached'), {
       cwd: root,
       encoding: 'buffer',
@@ -642,11 +657,11 @@ export class FileWalker {
    * exact set the walk admits there, and the only files whose `.gitignore` match it overrides
    * (someone force-added them on purpose).
    */
-  private trackedAmbiguousSource = new Set<string>();
+  private trackedAmbiguousSource: ReadonlySet<string> = new Set();
   /** Every directory on the lineage of a {@link trackedAmbiguousSource} file: the walk must descend it. */
-  private ambiguousOpenDirs = new Set<string>();
+  private ambiguousOpenDirs: ReadonlySet<string> = new Set();
   /** Directories at or below an ambiguous-named segment: there, only a tracked source file is admitted. */
-  private ambiguousTrackedOnlyDirs = new Set<string>();
+  private ambiguousTrackedOnlyDirs: ReadonlySet<string> = new Set();
   private skippedTrackedSource: SkippedTrackedSourceFile[] = [];
   private skippedTrackedSourceOmitted = 0;
   private skippedCount = 0;
@@ -708,30 +723,13 @@ export class FileWalker {
    */
   private indexTrackedSource(files: ReadonlySet<string>): void {
     this.trackedFiles = files;
-    const sourceFiles: string[] = [];
-    for (const file of files) {
-      const isSource = detectLanguage(file) !== 'unknown';
-      if (isSource) sourceFiles.push(file);
-      const segments = file.split('/');
-      if (segments.length < 2) continue;
-      let firstAmbiguous = -1;
-      for (let i = 0; i < segments.length - 1; i++) {
-        if (isAmbiguousSourceDirectory(segments[i])) { firstAmbiguous = i; break; }
-      }
-      if (firstAmbiguous < 0) continue;
-      for (let i = 0; i < segments.length - 1; i++) {
-        const dir = segments.slice(0, i + 1).join('/');
-        // Every ancestor must be descendable, including the ones ABOVE the ambiguous folder: a
-        // `.gitignore` or a skip name higher up would otherwise prune the path before the walk
-        // ever reached the folder git told us about.
-        if (isSource) this.ambiguousOpenDirs.add(dir);
-        // At and below the ambiguous segment the folder is build output until git says otherwise,
-        // so only the tracked source inside it is admitted.
-        this.ambiguousTrackedOnlyDirs.add(dir);
-      }
-      if (isSource) this.trackedAmbiguousSource.add(file);
-    }
-    this.trackedSourceSorted = sourceFiles.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const derived = deriveAmbiguousTrackedSource(files, isIndexableSourcePath);
+    this.trackedAmbiguousSource = derived.files;
+    this.ambiguousOpenDirs = derived.openDirs;
+    this.ambiguousTrackedOnlyDirs = derived.trackedOnlyDirs;
+    this.trackedSourceSorted = [...files]
+      .filter(isIndexableSourcePath)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }
 
   /**

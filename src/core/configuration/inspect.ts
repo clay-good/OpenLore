@@ -2,8 +2,8 @@ import {
   CONFIGURATION_SURVEY_BUDGET,
   CONFIGURATION_HARD_BUDGET,
   CONFIGURATION_SOURCE,
-  CONFIGURATION_PRUNED,
 } from '../../constants.js';
+import { CONFIGURATION_PRUNED_DIRECTORIES } from '../analyzer/skip-directories.js';
 import { opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnGit } from '../../utils/git-exec.js';
@@ -285,7 +285,7 @@ export async function inspectConfiguration(
   const requestedScope = safeJoin(config.root, scope);
   if ((await realpath(requestedScope)) !== requestedScope)
     throw new Error('Inspection scope must be a real confined directory');
-  if (scope && scope.split('/').some((p) => CONFIGURATION_PRUNED.has(p)))
+  if (scope && scope.split('/').some((p) => CONFIGURATION_PRUNED_DIRECTORIES.has(p)))
     throw new Error('Inspection scope is an excluded directory');
   type Scope = { base: string; matcher: ReturnType<typeof ignore> };
   const ignores: Scope[] = [];
@@ -407,7 +407,7 @@ export async function inspectConfiguration(
         continue;
       }
       if (entry.isDirectory()) {
-        if (CONFIGURATION_PRUNED.has(entry.name) || ignored(path, true, active)) {
+        if (CONFIGURATION_PRUNED_DIRECTORIES.has(entry.name) || ignored(path, true, active)) {
           if (excludedDirectories.length < 100) excludedDirectories.push(path);
           continue;
         }

@@ -20,6 +20,15 @@ import { join, relative, resolve, sep } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
+import {
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  VCS_DIRECTORIES,
+  composeSkipDirectories,
+} from '../../core/analyzer/skip-directories.js';
 
 
 export interface DiffResult {
@@ -95,15 +104,18 @@ async function diffViaMtime(repoRoot: string, graphBuiltAtMs: number): Promise<s
   return out.sort();
 }
 
-const SKIP_DIRECTORIES = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'out',
-  'coverage',
-  OPENLORE_DIR,
-  '.git',
-]);
+/**
+ * Directory names the mtime scan does not descend, from the one shared rule. This fallback walks
+ * the filesystem with no git file list, so the ambiguous names decide alone here.
+ */
+const SKIP_DIRECTORIES = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+);
 
 async function walk(repoRoot: string, dir: string, cutoffMs: number, out: string[]): Promise<void> {
   let entries;

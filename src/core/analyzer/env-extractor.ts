@@ -12,6 +12,7 @@
  */
 
 import { extname, relative, basename } from 'node:path';
+import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from './skip-directories.js';
 
 import {
   scanEnvHelperBindings,
@@ -168,7 +169,13 @@ function extractFromSource(source: string, relPath: string, ext: string): Array<
  */
 export const ENV_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.pyw', '.go', '.rb']);
 const SOURCE_EXTENSIONS = ENV_SOURCE_EXTENSIONS;
-const SKIP_DIRS = ['/node_modules/', '/.openlore/', '/dist/', '/build/', '/coverage/'];
+/**
+ * Directories whose files hold no environment variable this repository owns, from the one shared
+ * rule (`skip-directories.ts`). The ambiguous names (`build`, `out`, `android`, …) are absent on
+ * purpose: the walk now indexes the source git tracks there, and a committed
+ * `build/http.ts` reads this repository's environment (change: index-committed-build-sources).
+ */
+const SKIP_DIRS = skipDirectorySegmentPattern(NEVER_SOURCE_DIRECTORIES);
 
 /**
  * Extract all environment variables referenced or declared in the project.
@@ -207,7 +214,7 @@ export async function extractEnvVars(
   const perFileOps = await mapFilesBounded(
     filePaths,
     async (fp): Promise<UpsertOp[]> => {
-      if (SKIP_DIRS.some(d => fp.replace(/\\/g, '/').includes(d))) return [];
+      if (SKIP_DIRS.test(fp.replace(/\\/g, '/'))) return [];
 
       const name = basename(fp);
       const ext = extname(fp).toLowerCase();

@@ -931,6 +931,44 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
     expect(isIgnoredRelPath('target\\debug\\x.rs')).toBe(true);
     expect(isIgnoredRelPath('src\\main.rs')).toBe(false);
   });
+
+  // change: index-committed-build-sources
+  describe('a folder git tracks source in', () => {
+    const tracked = {
+      files: new Set(['pkg/build/http.ts']),
+      openDirs: new Set(['pkg', 'pkg/build']),
+      trackedOnlyDirs: new Set(['pkg', 'pkg/build']),
+    };
+
+    it('watches the tracked file and the folders above it', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/http.ts', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg\\build\\http.ts', tracked)).toBe(false);
+    });
+
+    it('does not watch the untracked files beside it', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build/out.js', tracked)).toBe(true);
+      expect(isIgnoredRelPath('pkg/build/nested', tracked)).toBe(true);
+    });
+
+    it('still never watches a dependency tree, whatever git tracks', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const vendored = {
+        files: new Set(['node_modules/build/x.ts']),
+        openDirs: new Set(['node_modules', 'node_modules/build']),
+        trackedOnlyDirs: new Set(['node_modules', 'node_modules/build']),
+      };
+      expect(isIgnoredRelPath('node_modules/build/x.ts', vendored)).toBe(true);
+    });
+
+    it('keeps the name rule when git could not be asked', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build/http.ts')).toBe(true);
+    });
+  });
 });
 
 describe('McpWatcher — real chokidar prunes build dirs (does not FD-storm target/)', () => {

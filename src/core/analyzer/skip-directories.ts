@@ -75,7 +75,7 @@ export const INCLUDE_SETTING = 'includePatterns';
  * few names only it knows about (a sizing scan's own output folder, say) without reaching for a
  * literal list of its own.
  */
-export function composeSkipDirectories(...groups: readonly (readonly string[])[]): Set<string> {
+export function composeSkipDirectories(...groups: readonly Iterable<string>[]): Set<string> {
   const out = new Set<string>();
   for (const group of groups) for (const name of group) out.add(name);
   return out;
@@ -93,6 +93,110 @@ export function skipDirectorySegmentPattern(names: Iterable<string>): RegExp {
     .join('|');
   return new RegExp(`(?:^|/)(?:${alternation})/`);
 }
+
+/**
+ * What one git file list says about the ambiguous folder names: which files inside them a scan may
+ * admit, and which directories it must descend to reach them.
+ */
+export interface AmbiguousTrackedSource {
+  /** Tracked source files that lie inside an {@link AMBIGUOUS_SOURCE_DIRECTORIES} folder. */
+  files: ReadonlySet<string>;
+  /**
+   * Every directory on the lineage of those files, the ancestors ABOVE the ambiguous folder
+   * included: a `.gitignore` or a skip name higher up would otherwise prune the path before the
+   * scan ever reached the folder git told us about.
+   */
+  openDirs: ReadonlySet<string>;
+  /**
+   * Directories at or below the ambiguous segment. There the folder is build output until git says
+   * otherwise, so a scan admits only the files in {@link files}.
+   */
+  trackedOnlyDirs: ReadonlySet<string>;
+}
+
+/**
+ * Read a git file list into the three sets above. One derivation, shared by the walker and the
+ * watcher, so the index and the live updates cannot disagree about which files a `build/` folder
+ * contributes.
+ *
+ * `isSource` decides what counts as source — a tracked `build/report.pdf` is not a reason to walk
+ * `build/`, a tracked `build/http.ts` is. Passed in so this module stays a leaf. Paths must be
+ * repository-relative and POSIX-separated. Only directory segments count: a FILE named `build`
+ * cannot open anything.
+ */
+export function deriveAmbiguousTrackedSource(
+  tracked: Iterable<string>,
+  isSource: (path: string) => boolean,
+): AmbiguousTrackedSource {
+  const files = new Set<string>();
+  const openDirs = new Set<string>();
+  const trackedOnlyDirs = new Set<string>();
+  for (const file of tracked) {
+    const segments = file.split('/');
+    if (segments.length < 2) continue;
+    let firstAmbiguous = -1;
+    for (let i = 0; i < segments.length - 1; i++) {
+      if (isAmbiguousSourceDirectory(segments[i])) { firstAmbiguous = i; break; }
+    }
+    if (firstAmbiguous < 0) continue;
+    const source = isSource(file);
+    for (let i = 0; i < segments.length - 1; i++) {
+      const dir = segments.slice(0, i + 1).join('/');
+      if (source) openDirs.add(dir);
+      trackedOnlyDirs.add(dir);
+    }
+    if (source) files.add(file);
+  }
+  return { files, openDirs, trackedOnlyDirs };
+}
+
+/**
+ * The names that skip a path even when git TRACKS it: a dependency tree, a version-control
+ * directory, a cache, a generated output. A tracked file under one of these is not this
+ * repository's source whoever committed it, so no file list overrules the name.
+ *
+ * The complement of {@link AMBIGUOUS_SOURCE_DIRECTORIES} over every group here: a scan with a git
+ * file list uses this set for a tracked path and the wider set for an untracked one.
+ */
+export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+);
+
+/**
+ * Directory names configuration inspection does not descend (it recommends OpenLore settings for a
+ * repository). The ambiguous names are kept IN: a mobile repository keeps real configuration under
+ * `android/` and `ios/`, and a committed `build/` can hold a tool config, so pruning them would
+ * hide the settings this scan exists to find.
+ */
+export const CONFIGURATION_PRUNED_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+);
+
+/**
+ * Directory names a test-file discovery walk does not descend. Its own name because two scans
+ * share it (`coverage-analyzer.ts`, `test-suggester.ts`) and neither has a git file list, so the
+ * ambiguous names decide alone there.
+ */
+export const TEST_SCAN_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+);
 
 /**
  * Every name the file walker skips. The canonical set: a scan that indexes source starts here.

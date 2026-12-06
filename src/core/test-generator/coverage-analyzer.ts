@@ -17,6 +17,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
 import { isTestFile } from '../analyzer/test-file.js';
+import { TEST_SCAN_SKIP_DIRECTORIES } from '../analyzer/skip-directories.js';
 import { hasSpecFiles, parseScenarios } from './scenario-parser.js';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../spec-sources/state.js';
 import type {
@@ -46,8 +47,8 @@ async function walkTestFiles(dir: string, rootPath: string): Promise<string[]> {
       return;
     }
     for (const entry of entries) {
-      // Skip common non-test directories
-      if (['node_modules', '.git', 'dist', 'build', '.openlore'].includes(entry)) continue;
+      // Skip common non-test directories (the one shared rule; no git file list here)
+      if (TEST_SCAN_SKIP_DIRECTORIES.has(entry)) continue;
 
       const fullPath = join(current, entry);
       // Check if it looks like a test file (canonical cross-language predicate)
