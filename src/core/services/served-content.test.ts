@@ -848,6 +848,55 @@ describe('batched provenance (bound-orient-git-work)', () => {
     }
   });
 
+  // Past MAX_PATHSPEC_ENTRIES the pathspec rolls up to enclosing folders, so the read is wider
+  // than the paths that asked for it. That is a width change and must never be a label change.
+  it.skipIf(process.platform === 'win32')('keeps every label when the pathspec rolls up', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-rollup-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      // 70 files: more than the 64-entry cap, so naming each one is not an option.
+      const paths: string[] = [];
+      for (let i = 0; i < 70; i++) {
+        const rel = `openspec/decisions/adr-${String(i).padStart(3, '0')}.md`;
+        paths.push(rel);
+        await writeFile(join(root, rel), `# ${i}\n`, 'utf8');
+      }
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      // A mixture, so the parity check is not all one label.
+      await writeFile(join(root, paths[3]), '# edited\n', 'utf8');
+      await rm(join(root, paths[7]));
+      await writeFile(join(root, 'openspec/decisions/untracked.md'), 'new\n', 'utf8');
+      paths.push('openspec/decisions/untracked.md');
+
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      let batched: Map<string, string>;
+      try {
+        batched = await withProvenanceRequestScope(() =>
+          reviewedContentProvenanceBatch(root, paths)) as Map<string, string>;
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      // It rolled up to the one folder rather than naming 71 paths or falling back to `.`.
+      const argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
+      for (const line of argv.filter((l) => l.includes(' -- '))) {
+        expect(line).toMatch(/ -- openspec\/decisions$/);
+      }
+      expect(gitWork(await readFile(shim.log, 'utf8')).status).toBe(1);
+      // Every label still equals the per-path answer.
+      for (const path of paths) {
+        expect(batched.get(path), `label for ${path}`).toBe(await perPathProvenance(root, path));
+      }
+      expect(batched.get(paths[3])).toBe('local-unreviewed');
+      expect(batched.get(paths[0])).toBe('reviewed-corpus');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
   // macOS `git init` sets core.precomposeunicode, so git's output is NFC while `readdir` returns
   // the raw NFD directory entry. `rules.ts` and `corpus-integrity.ts` both build decision paths
   // from `readdir`, so an in-memory compare missed a locally edited file whose name arrived
