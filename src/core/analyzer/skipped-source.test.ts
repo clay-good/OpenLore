@@ -572,7 +572,7 @@ describe('skippedSourceNote', () => {
     // their own clause, because dropping them entirely traded a false advisory for a silent
     // bound: a symbol really declared in record 351 was answered with nothing at all.
     const quiet = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
-    expect(quiet).toContain('that a generator wrote (a committed bundle, or a file under a generated-output folder)');
+    expect(quiet).toContain('whose name, or a folder above it, matches a built-in generated-output rule');
     expect(quiet).not.toContain('source files git tracks');
     expect(quiet).not.toContain('`includePatterns`');
 
@@ -609,7 +609,7 @@ describe('skippedSourceNote', () => {
 
     const quiet = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
     expect(quiet).not.toContain('source files git tracks');
-    expect(quiet).toContain('that a generator wrote');
+    expect(quiet).toContain('whose name, or a folder above it, matches a built-in generated-output rule');
 
     // Still named on a text hit, which is why it is recorded at all.
     const hit = await skippedSourceNote(root, ['minifiedThing7'], nextNow());
@@ -625,7 +625,7 @@ describe('skippedSourceNote', () => {
       },
     }));
     const split = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
-    expect(split).toContain('1000 further files git tracks that a generator wrote');
+    expect(split).toContain('1000 further files git tracks whose name, or a folder above it, matches a built-in generated-output rule');
     expect(split).not.toContain('1000 further such files');
   });
 
@@ -644,7 +644,7 @@ describe('skippedSourceNote', () => {
       skippedTrackedSource: { files: chunks.map(path => ({ path, reason: 'directory:dist' as const })) },
     }));
     const alone = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
-    expect(alone).toContain('that a generator wrote (a committed bundle, or a file under a generated-output folder)');
+    expect(alone).toContain('whose name, or a folder above it, matches a built-in generated-output rule');
     expect(alone).not.toContain('No file in the index');
 
     // (b) beside an incomplete git list, which the walk can set while records exist.
@@ -653,7 +653,7 @@ describe('skippedSourceNote', () => {
       trackedListingUnavailable: 'partial',
     }));
     expect(await skippedSourceNote(root, ['totallyAbsentThing'], nextNow()))
-      .toContain('that a generator wrote (a committed bundle, or a file under a generated-output folder)');
+      .toContain('whose name, or a folder above it, matches a built-in generated-output rule');
 
     // (c) beside a real-source record the lookup could not read at all.
     await writeFile(join(root, 'dist', 'unreadable.ts'), 'x');
@@ -666,7 +666,7 @@ describe('skippedSourceNote', () => {
       omitted: 4,
     } as never);
     const refused = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
-    expect(refused).toContain('that a generator wrote (a committed bundle, or a file under a generated-output folder)');
+    expect(refused).toContain('whose name, or a folder above it, matches a built-in generated-output rule');
   });
 
   it('names a path it can never read, instead of asking for a re-run that changes nothing', async () => {

@@ -447,10 +447,10 @@ export type SkipReason =
    */
   | 'ancestor-not-a-directory'
   /**
-   * git spells a folder above this file with different case than the disk does, which only a
-   * case-insensitive filesystem allows (`git status` is clean, because git sees the file as
-   * present). The disk spelling is what pruned the folder, so the path git tracks is in no
-   * indexed folder — and its own reason, because the include remedy every other reason offers is
+   * git spells this file, or a folder above it, with different case than the disk does, which
+   * only a case-insensitive filesystem allows (`git status` is clean, because git sees the file
+   * as present). The disk spelling is the one the walk built its paths from, so the path git
+   * tracks matched nothing — and its own reason, because the include remedy every other reason offers is
    * matched against the disk spelling and so is a no-op for the path this record names.
    */
   | 'case-differs-on-disk'
@@ -537,7 +537,8 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
  * Does this filesystem fold case? Asked with a file the repository really has: its basename is
  * written in the other case and `stat`ed, which succeeds only where the filesystem folds. A path
  * git tracks under the flipped name is excluded, so a genuine sibling pair is not mistaken for one
- * file. With nothing to probe with, the answer is no — the retry it gates is for a shape that
+ * file. A candidate whose `stat` fails for any other reason is passed over, not answered with:
+ * it says nothing about the filesystem. With nothing to probe with, the answer is no — the retry it gates is for a shape that
  * needs a tracked file to exist at all.
  */
 async function foldsCase(root: string, trackedSource: readonly string[]): Promise<boolean> {
@@ -553,7 +554,13 @@ async function foldsCase(root: string, trackedSource: readonly string[]): Promis
       await stat(join(root, other));
       return true;
     } catch {
-      return false;
+      // The NEXT candidate, not an answer. A `stat` can fail for reasons that say nothing about
+      // case folding: a tracked file deleted from the work tree, a dangling tracked symlink,
+      // EACCES. Answering `false` on the first such error turned the retry this gates off for
+      // the whole repository — one stale tracked path at the head of the sorted list put a
+      // committed source file back in NEITHER lane. On a genuinely case-sensitive filesystem
+      // this costs at most `PROBE_CANDIDATES` failed stats, once per walk.
+      continue;
     }
   }
   return false;
@@ -1154,7 +1161,10 @@ export class FileWalker {
   private recordSkippedTrackedSource(posixPath: string, reason: SkipReason): void {
     if (this.trackedFiles === null) return;
     const key = normalizeRepositoryKey(posixPath);
-    if (!this.trackedFiles.has(key)) return;
+    if (!this.trackedFiles.has(key)) {
+      this.recordCaseFoldedTrackedSource(key);
+      return;
+    }
     // The SHARED predicate, not a copy of its body: the pruned-subtree lane filters its own array
     // with the same function, and the two disagreeing about one file is this change's oldest bug.
     if (!isNameableTrackedSource(key)) return;
@@ -1193,6 +1203,10 @@ export class FileWalker {
     // from the pruned folder while its own rules record it again — and the artifact then counted
     // one file twice in every aggregate built from it.
     if (this.skippedTrackedSourceSeen.has(key)) return;
+    // Marked seen BEFORE the budget check, so a path that reaches the recorder twice while over
+    // budget raises the omitted count once. Counting it twice made the sentence about what was
+    // not looked at larger than the number of files it stood for.
+    this.skippedTrackedSourceSeen.add(key);
     // Two budgets, not one. A repository that commits a built `dist/` has thousands of bundles and
     // one hand-written file, and with a single cap the bundles filled all 10,000 records while the
     // file the whole change exists to name got none: measured at 10,050 committed bundles, the
@@ -1212,7 +1226,6 @@ export class FileWalker {
       return;
     }
     if (generatorWritten) this.skippedGeneratorWritten++; else this.skippedOwnSource++;
-    this.skippedTrackedSourceSeen.add(key);
     // One normal form in the artifact, git's: a path recorded from the file loop came from the
     // disk and a path recorded from a pruned subtree came from git's index, and the two spellings
     // of one accented name would otherwise both appear.
@@ -1292,6 +1305,40 @@ export class FileWalker {
       if (this.files.some(f => normalizeRepositoryKey(f.path) === file)) continue;
       this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
     }
+  }
+
+  /**
+   * The same spelling difference as the pruned-folder retry, one level down: the case differs in
+   * the FILE's own basename, inside a folder the walk OPENED. There is no lane for it at all —
+   * the walk builds `build/hand.ts` from the disk, git tracks `build/Hand.ts`, so the tracked
+   * lookup misses: the `.gitignore` line is not lifted (the file is not indexed) and the record
+   * is refused at the same check. The pruned-folder retry cannot see it either, because the
+   * folder was opened and so never scanned. That is the bare "no such symbol" this change exists
+   * to remove, on this change's own headline shape, and it is how a case-only rename on a
+   * case-folding checkout ordinarily ends up.
+   *
+   * Disclosure only, as at the folder level: what gets indexed is unchanged. The path named is
+   * git's spelling, so the text lookup and the remedy both act on a path that opens.
+   */
+  private recordCaseFoldedTrackedSource(key: string): void {
+    if (!this.caseInsensitiveFs) return;
+    const lower = key.toLowerCase();
+    let lo = 0;
+    let hi = this.trackedSourceLowerSorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.trackedSourceLowerSorted[mid][0] < lower) lo = mid + 1; else hi = mid;
+    }
+    if (this.trackedSourceLowerSorted[lo]?.[0] !== lower) return;
+    // Exactly one tracked path, or none is named. Two paths folding to one key is a sibling pair
+    // that only a case-SENSITIVE filesystem can hold, and there either could be the file on disk:
+    // naming one would be a statement about a file the walk never looked at.
+    if (this.trackedSourceLowerSorted[lo + 1]?.[0] === lower) return;
+    const file = this.trackedSourceLowerSorted[lo][1];
+    if (file === key) return;
+    // Not a file already in the graph: the same second lock the folder-level retry carries.
+    if (this.files.some(f => normalizeRepositoryKey(f.path) === file)) return;
+    this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
   }
 
   /**
@@ -1915,6 +1962,12 @@ export class FileWalker {
               posixPath,
               isIndexableSourcePath(normalizeRepositoryKey(posixPath)) ? 'generator-signal' : 'generated',
             );
+          } else {
+            // `tracked` was asked with the key the walk built from the DISK, and git may spell
+            // this same file with different case. Then this branch calls a committed source file
+            // untracked, declines it, and writes no record: NEITHER lane, inside a folder the
+            // walk opened, which is this change's own headline shape.
+            this.recordCaseFoldedTrackedSource(normalizeRepositoryKey(posixPath));
           }
           continue;
         }

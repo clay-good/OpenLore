@@ -428,7 +428,11 @@ export interface FileWalkerResult {
      * function". `omitted` is how many more there were past the walk's cap. Absent means the walk
      * skipped no tracked source file.
      */
-    skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
+    skippedTrackedSource?: {
+      files: SkippedTrackedSourceFile[];
+      omitted?: number;
+      omittedGeneratorWritten?: number;
+    };
     /**
      * Present when the walk could not read git's file list (no repository, a timeout) AND pruned a
      * folder the list could have overruled, so it could not tell committed source under `build/`,

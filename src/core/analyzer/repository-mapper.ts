@@ -117,7 +117,7 @@ export interface RepositoryMapSummary {
    */
   truncated?: { limit: number; atPath: string };
   /** Tracked source files the walk did not index, with the reason (see FileWalkerResult). */
-  skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
+  skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number; omittedGeneratorWritten?: number };
   /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
   trackedListingUnavailable?: 'unavailable' | 'partial';
   trackedSourceAdmitted?: { directories: { path: string; files: number }[] };

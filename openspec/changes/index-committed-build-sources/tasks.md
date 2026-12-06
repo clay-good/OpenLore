@@ -438,3 +438,37 @@ measured walk time above, and the dedupe is defence for a shape the gate now blo
 passes with its rule removed pins nothing, so two such tests were written, proven vacuous, and
 deleted rather than left to look like cover.
 
+
+## Round 19: the case difference one level down, and a probe that answered too early
+
+- **The case difference in the FILE's own basename, inside a folder the walk OPENED, had no lane at
+  all.** Round 17 and 18 handled it for a FOLDER, in the pruned-subtree lane. With the folder
+  opened and the difference in the basename — a case-only rename on a case-folding checkout, the
+  ordinary way it happens — the walk builds `build/hand.ts` from the disk while git tracks
+  `build/Hand.ts`: the tracked lookup misses, so the `.gitignore` line is not lifted (the file is
+  not indexed) and the record is refused at the same check. The pruned-subtree retry never sees it,
+  because the folder was opened and so is never scanned. That is the bare "no such symbol" this
+  change exists to remove, on this change's own headline shape — force-added source in a gitignored
+  build folder. The key is now looked up case-folded, and the file is named under git's spelling.
+  Nothing about what is INDEXED changed, as at the folder level.
+- Named only on EXACTLY ONE fold match. git's index can hold `build/Hand.ts` and `build/HAND.ts`
+  while a case-folding checkout has one file; either could be the file the walk met, so naming one
+  would be a sentence about a file nothing looked at, with a rename remedy pointing at the wrong
+  path. Both are reachable (`git update-index --cacheinfo`), so this guard carries a test that
+  fails with the rule removed.
+- **One `stat` error turned round 17's fix off for the whole repository.** The case-fold probe
+  answered `false` on the first failure of any kind, and a `stat` fails for reasons that say
+  nothing about case folding: a tracked file deleted from the work tree, a dangling tracked
+  symlink, EACCES. One stale tracked path sorting first put the committed source file back in
+  NEITHER lane — proven on two fixtures differing only by `rm` of one tracked file. A failing
+  candidate is passed over now, which on a genuinely case-sensitive filesystem costs at most 32
+  failed stats once per walk.
+- **The generated clause claimed provenance it never checked.** Round 18 wrote "N further files git
+  tracks that a generator wrote". The lane is keyed on a folder name or a filename suffix and the
+  files were never opened — a hand-written file in a committed `dist/` is in that count, and it is
+  the case these records were added for. It now claims only what is known: their name, or a folder
+  above them, matches a built-in generated-output rule.
+- Two smaller repairs found in the same pass: `RepositoryMapSummary` and the mapper's own summary
+  type did not declare `omittedGeneratorWritten`, which survived only because the object is passed
+  by reference; and a path reaching the recorder twice while over budget raised the omitted count
+  twice, making the sentence about unexamined files larger than the number of files it stood for.

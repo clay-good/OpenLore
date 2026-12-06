@@ -770,6 +770,82 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'Build/hand.ts', reason: 'case-differs-on-disk' }]);
     });
 
+    it('names a tracked file whose own name git and the disk spell with different case', async () => {
+      // The same difference one level down, and with no lane of its own: the folder is OPENED, so
+      // the pruned-subtree retry never scans it, and the walk's key comes from the disk
+      // (`build/hand.ts`) while git tracks `build/Hand.ts`. The tracked lookup misses, so the
+      // `.gitignore` line is not lifted (not indexed) and the record is refused at the same
+      // check: a bare "no such symbol" on this change's own headline shape.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, 'build', 'Hand.ts'), 'export function caseOnlyBasename() { return 1; }');
+      await writeFile(join(testDir, 'build', 'keep.ts'), 'export const k = 1;');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-f', 'build/Hand.ts', 'build/keep.ts');
+      await git(testDir, 'add', '.gitignore', 'index.ts');
+      await git(testDir, 'commit', '-m', 'a file git spells with a capital');
+      await rename(join(testDir, 'build', 'Hand.ts'), join(testDir, 'build', '_t'));
+      await rename(join(testDir, 'build', '_t'), join(testDir, 'build', 'hand.ts'));
+      const caseInsensitive = await stat(join(testDir, 'build', 'Hand.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+
+      const result = await walkDirectory(testDir);
+
+      // The folder is opened — its other tracked file is indexed — and this one still is not.
+      expect(result.files.map(f => f.path)).toContain('build/keep.ts');
+      expect(result.files.map(f => f.path)).not.toContain('build/Hand.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'build/Hand.ts', reason: 'case-differs-on-disk' }]);
+    });
+
+    it('names neither tracked path when two of them fold to the file on disk', async () => {
+      // git's index can hold `build/Hand.ts` AND `build/HAND.ts` while a case-folding checkout has
+      // one file. Either could be the file the walk met, so naming one would be a sentence about
+      // a file nothing looked at — and the rename remedy would point at the wrong path. Nothing
+      // is named instead.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, 'build', 'hand.ts'), 'export function twoFolds() { return 1; }');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '.gitignore', 'index.ts');
+      const { stdout } = await execFileAsync('git', ['hash-object', '-w', 'build/hand.ts'], { cwd: testDir });
+      const blob = stdout.trim();
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${blob},build/Hand.ts`);
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${blob},build/HAND.ts`);
+      await git(testDir, 'commit', '-m', 'two spellings of one file');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('build/hand.ts');
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('passes over a probe candidate whose stat fails for another reason', async () => {
+      // The probe answers for the WHOLE repository, and a `stat` can fail for reasons that say
+      // nothing about case folding. A tracked path deleted from the work tree sorts first here;
+      // answering `false` on it turned the case retry off and put the committed source file in
+      // neither lane again.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'Build'), { recursive: true });
+      await writeFile(join(testDir, 'Aaa.ts'), 'export const a = 1;');
+      await writeFile(join(testDir, 'Build', 'hand.ts'), 'export function probeHidden() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'baseline');
+      await rename(join(testDir, 'Build'), join(testDir, '_t'));
+      await rename(join(testDir, '_t'), join(testDir, 'build'));
+      const caseInsensitive = await stat(join(testDir, 'Build')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      // Still tracked, gone from disk: every spelling of it fails to `stat`.
+      await rm(join(testDir, 'Aaa.ts'));
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'Build/hand.ts', reason: 'case-differs-on-disk' }]);
+    });
+
     it('keeps the built-in generated-file rules over a tracked, force-added file', async () => {
       // The spec lifts the repository's `.gitignore` for a tracked file and nothing else. Testing
       // such a file against `excludePatterns` alone indexed a committed browser build and fed a

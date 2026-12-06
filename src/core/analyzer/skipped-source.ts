@@ -496,8 +496,8 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
     // record names the path git tracks — the two differ by case, which is the whole reason the
     // file is here, so the one remedy every other folder reason offers is a no-op for it.
     return {
-      why: 'git spells a folder above it with different case than the disk does, so the walk pruned that folder under the name on disk',
-      action: 'Rename the folder so git and the disk agree, then re-run `openlore analyze`.',
+      why: 'git spells it, or a folder above it, with different case than the disk does, so the walk never matched the path git tracks',
+      action: 'Make git\'s spelling and the disk\'s agree (`git mv`), then re-run `openlore analyze`.',
     };
   }
   if (reason === 'ancestor-not-a-directory') {
@@ -771,12 +771,14 @@ async function buildNote(
     }
   }
 
-  // Its own clause, in the words that are true of it: these are files under a folder whose
-  // contents are generated output, so they are not called this repository's source and no setting
-  // is advised for all of them — but the answer says it did not look.
+  // Its own clause, in the words that are true of it: a NAME matched, which is all that is
+  // known. The files were never opened, so "a generator wrote them" is a claim about provenance
+  // the lane cannot make — a hand-written file in a committed `dist/` is in this count, and it is
+  // the very case these records were added for. No setting is advised for all of them, and the
+  // answer says it did not look.
   const unlookedGenerated = generatedNotLookedAt > 0
     ? ` ${generatedNotLookedAt} further file${generatedNotLookedAt === 1 ? '' : 's'} git tracks`
-      + ' that a generator wrote (a committed bundle, or a file under a generated-output folder)'
+      + ' whose name, or a folder above it, matches a built-in generated-output rule'
       + ` ${generatedNotLookedAt === 1 ? 'was' : 'were'} not looked at, so this answer says nothing`
       + ' about them.'
     : '';
