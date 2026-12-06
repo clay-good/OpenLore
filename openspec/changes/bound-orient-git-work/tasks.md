@@ -7,5 +7,5 @@
 
 ## 2. Prove it
 
-- [x] 2.1 Add a test that counts the git processes of one `orient` call on a fixture with 20 and with 200 decision files. Done when, after the git frame is resolved, provenance uses at most two batched reads in both, and the frame is resolved once.
-- [x] 2.2 Record OpenLore's `orient` time before and after, 5 runs each, on the same machine. Done when the answers are identical, and the result is in the PR.
+- [x] 2.1 Add a test that counts the git processes of the provenance work `orient` does, on a fixture with 20 and with 200 decision files. Done when, after the git frame is resolved, provenance uses at most two batched reads in both, and the frame is resolved once. The tests count the loaders `orient` calls — `loadDecisionConstraintState`, `loadArchitectureRules`, `specCorpusContentProvenance` and `reviewedContentProvenanceBatch` — not `handleOrient` itself, which would need a full index in the fixture.
+- [x] 2.2 Record OpenLore's `orient` time before and after on the same machine. Done when the answers are identical, and the result is in the PR. Recorded as a back-to-back pair per surface against a built `origin/main` binary on one index — three `orient` queries, `enforce` and `status` — rather than 5 runs of one query: `orient`'s wall time drifts with index staleness, so only a back-to-back pair on one index compares the code.

@@ -515,14 +515,18 @@ describe('batched provenance (bound-orient-git-work)', () => {
         ':(exclude)openspec',    // pathspec magic
         '',                      // empty
       ];
+      // An absolute path, asked about separately: git accepts one inside the work tree, so the
+      // per-path oracle answers `reviewed-corpus` for it while the batch must not.
+      const absolute = join(root, 'openspec/decisions/clean.md');
 
       const batched = await reviewedContentProvenanceBatch(root, paths);
       const oracle = new Map<string, string>();
       for (const path of paths) oracle.set(path, await perPathProvenance(root, path));
 
       expect([...batched.keys()].sort()).toEqual([...new Set(paths)].sort());
-      // Two shapes are DELIBERATELY narrowed, in the fail-closed direction, and are asserted
-      // on their own below; every other shape must carry the per-path label unchanged.
+      // Two shapes are DELIBERATELY narrowed, in the fail-closed direction, and are asserted on
+      // their own below — the absolute one just above this loop, since its spelling depends on the
+      // fixture's own location; every other shape must carry the per-path label unchanged.
       const narrowed = new Set([':(exclude)openspec']);
       for (const path of paths) {
         if (narrowed.has(path)) continue;
@@ -533,6 +537,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(batched.get('openspec/decisions/modified.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/staged.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/renamed-from.md')).toBe('local-unreviewed');
+      // The absolute shape: refused by the batch, answered by the per-path command. This is the
+      // first of the two disclosed narrowings, and it had no test until now.
+      expect(await perPathProvenance(root, absolute)).toBe('reviewed-corpus');
+      expect(await reviewedFileContentProvenance(root, absolute)).toBe('local-unreviewed');
       // Non-vacuity for the leading-dash shape: it is classified on BOTH sides, not fail-closed.
       expect(batched.get('-dash-leading.md')).toBe('reviewed-corpus');
       expect(batched.get('openspec/decisions/-dash-dirty.md')).toBe('local-unreviewed');
@@ -835,6 +843,81 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(argv.filter((l) => l.includes('--name-only')).length).toBe(2);
       expect(argv.filter((l) => l.includes('--show-prefix')).length).toBe(1);
       expect(argv.filter((l) => l.includes('--verify')).length).toBe(1);
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // macOS `git init` sets core.precomposeunicode, so git's output is NFC while `readdir` returns
+  // the raw NFD directory entry. `rules.ts` and `corpus-integrity.ts` both build decision paths
+  // from `readdir`, so an in-memory compare missed a locally edited file whose name arrived
+  // decomposed and answered `reviewed-corpus` for it.
+  it.skipIf(process.platform === 'win32')('matches a decomposed file name against git\'s precomposed output', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-nfd-'));
+    try {
+      await initRepo(root);
+      await execFileAsync('git', ['config', 'core.precomposeunicode', 'true'], { cwd: root });
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      // Written, and asked about, in NFD; git stores and reports NFC.
+      const decomposed = 'openspec/decisions/café-adr.md';
+      await writeFile(join(root, decomposed), '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      expect(decomposed.normalize('NFC')).not.toBe(decomposed); // the fixture really is decomposed
+      expect(await reviewedFileContentProvenance(root, decomposed)).toBe('reviewed-corpus');
+
+      await writeFile(join(root, decomposed), '# edited locally\n', 'utf8');
+      expect(await reviewedFileContentProvenance(root, decomposed)).toBe('local-unreviewed');
+      expect(await perPathProvenance(root, decomposed)).toBe('local-unreviewed');
+      // The precomposed spelling of the same file, and the enclosing folder, agree.
+      expect(await reviewedFileContentProvenance(root, decomposed.normalize('NFC')))
+        .toBe('local-unreviewed');
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions'))
+        .toBe('local-unreviewed');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // The serve daemon runs requests concurrently. Dropping only the WRITER's reads left another
+  // in-flight request holding a snapshot taken before the write, and answering `reviewed-corpus`
+  // for bytes that had just been written — the cross-request mis-attribution request scope was
+  // chosen to prevent.
+  it.skipIf(process.platform === 'win32')('does not answer one request from a read another request wrote across', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-crossreq-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/committed.md'), '# committed\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+
+      const fresh = join(root, 'openspec/decisions/written-by-b.md');
+      // Two SIBLING scopes, not nested ones: a nested scope reuses its parent's store, so it would
+      // share A's read and drop it directly. These are the two independent requests a daemon
+      // serves, handed off so A's read is already installed when B writes.
+      let aHasRead!: () => void;
+      let bHasWritten!: () => void;
+      const aRead = new Promise<void>((resolve) => { aHasRead = resolve; });
+      const bWrote = new Promise<void>((resolve) => { bHasWritten = resolve; });
+
+      const requestA = withProvenanceRequestScope(async () => {
+        expect(await reviewedFileContentProvenance(root, 'openspec/decisions'))
+          .toBe('reviewed-corpus');
+        aHasRead();
+        await bWrote;
+        return reviewedFileContentProvenance(root, 'openspec/decisions/written-by-b.md');
+      });
+      const requestB = (async () => {
+        await aRead;
+        await withProvenanceRequestScope(() => atomicWriteFile(fresh, '# fresh\n'));
+        bHasWritten();
+      })();
+
+      const [seenByA] = await Promise.all([requestA, requestB]);
+      expect(seenByA).toBe('local-unreviewed');
+      expect(await perPathProvenance(root, 'openspec/decisions/written-by-b.md'))
+        .toBe('local-unreviewed');
     } finally {
       await removeTree(root);
     }

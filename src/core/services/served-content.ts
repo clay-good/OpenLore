@@ -3,7 +3,12 @@ import { join, posix, resolve } from 'node:path';
 import { ARTIFACT_ANALYSIS_ORIGIN, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import type { PendingDecision } from '../../types/index.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
-import { provenanceRootState, type GitFrame, type RepoChangeSnapshot } from './provenance-request.js';
+import {
+  provenanceRootState,
+  repoWriteEpoch,
+  type GitFrame,
+  type RepoChangeSnapshot,
+} from './provenance-request.js';
 
 /** Factual origin labels for content OpenLore serves to an agent or reviewer. */
 export const SERVED_CONTENT_PROVENANCES = [
@@ -65,13 +70,14 @@ export type ReviewedContentProvenance = Extract<
  *
  * `openlore orient` on OpenLore's own source ran this check 198 times — 160 from the decision
  * corpus loader, 35 from the architecture-invariant loader, the rest from the spec corpus and the
- * spec handlers — each spawning up to three git processes, for 610 in all and about 6 s of mostly
+ * spec handlers — each spawning up to three git processes, for 611 in all and about 6 s of mostly
  * process start-up. The same question for every path is answered by two commands: one
  * `git status`, one `git diff --name-only` against the base.
  *
- * `git status` and `git diff` accept no `--pathspec-from-file` (git 2.54 exits 129), so the
- * pathspec is the smallest set of ENCLOSING FOLDERS rather than the paths themselves: one short
- * argv whatever the number of paths, which also keeps the command line inside Windows' limit.
+ * `git status` and `git diff` accept no `--pathspec-from-file` (git 2.54 exits 129), so the paths
+ * go on the command line. Each path NAMES ITSELF, and only past {@link MAX_PATHSPEC_ENTRIES} is the
+ * set rolled up to enclosing folders — which keeps one argv short whatever the number of paths, and
+ * inside Windows' command-line limit.
  * `-z` is what makes in-memory matching sound — git neither quotes nor escapes a path under it,
  * so a path holding a space, a quote, a newline or a non-ASCII byte comes back verbatim.
  *
@@ -109,6 +115,14 @@ const GIT_READ_TIMEOUT_MS = 10_000;
  * embedded NUL, and a leading `:` or `-`. Pathspec MAGIC (`:(exclude)`, `:/`) is still honored
  * after `--`, so a leading `:` is not inert just because the argv is terminated.
  *
+ * An absolute path is refused in EVERY spelling the running platform makes absolute. `posix`
+ * sees `/abs` and `//server/share` (which normalizes to `/server/share`), but not `C:\\x` or
+ * `\\\\server\\share`, and git exits 0 with no output for a pathspec that matches nothing — so
+ * without the win32 arm a drive-letter path to a LOCALLY EDITED file came back `reviewed-corpus`,
+ * which is the one direction this label must never move. Those two shapes are refused only on
+ * Windows, where they really are absolute: on POSIX they are ordinary (if odd) file names that the
+ * per-path command answers for, and refusing them there would break parity for no gain.
+ *
  * TWO DISCLOSED NARROWINGS against the per-path commands this replaces, both away from
  * `reviewed-corpus`. A LEADING `-` is deliberately NOT one of them: every pathspec is passed after
  * a `--` terminator, where git reads it as a path and not as an option, so a file really named
@@ -132,6 +146,9 @@ function gitRelativePath(relativePath: string): string | null {
     || normalized === '..'
     || normalized.startsWith('../')
     || normalized.startsWith(':')
+    // Absolute only on Windows, and invisible to `posix.isAbsolute`: a drive letter, and a UNC
+    // root in its backslash spelling.
+    || (process.platform === 'win32' && (/^[A-Za-z]:/.test(normalized) || normalized.startsWith('\\\\')))
   ) return null;
   return normalized === '.' ? '' : normalized;
 }
@@ -148,16 +165,38 @@ function gitRelativePath(relativePath: string): string | null {
  *
  * Both spellings are checked rather than one replacing the other, so a Windows repository whose
  * file name contains a literal backslash keeps its own answer as well.
+ *
+ * UNICODE NORMALIZATION is the same problem on macOS. `git init` sets `core.precomposeunicode`
+ * there, so git precomposes the names it reads AND the pathspecs it is given: its output is NFC.
+ * `readdir` returns the raw directory entry, which is NFD for a file whose name arrived decomposed
+ * — pasted from an NFD source, unzipped by Archive Utility, copied from an HFS+ or SMB volume —
+ * and `rules.ts` and `corpus-integrity.ts` both build decision paths straight from `readdir`. The
+ * per-path command matched because git normalized the pathspec for it; an in-memory compare does
+ * not, so a LOCALLY EDITED file with a decomposed name came back `reviewed-corpus`.
+ *
+ * Both normalizations are added as extra candidates rather than replacing the given spelling.
+ * Extra candidates can only turn `reviewed-corpus` into `local-unreviewed`, never the reverse, so
+ * this cannot itself open a hole: the worst it can do is report a clean file as unreviewed because
+ * a differently-normalized twin of its name is dirty, which is the fail-closed direction.
  */
 function pathSpellings(relativePath: string): string[] {
   const direct = gitRelativePath(relativePath);
   if (direct === null) return [];
-  if (process.platform !== 'win32' || !relativePath.includes('\\')) return [direct];
-  const slashed = gitRelativePath(relativePath.replace(/\\/g, '/'));
-  return slashed === null || slashed === direct ? [direct] : [direct, slashed];
+  const spellings = [direct];
+  const add = (candidate: string | null): void => {
+    if (candidate !== null && !spellings.includes(candidate)) spellings.push(candidate);
+  };
+  if (process.platform === 'win32' && relativePath.includes('\\')) {
+    add(gitRelativePath(relativePath.replace(/\\/g, '/')));
+  }
+  for (const spelling of [...spellings]) {
+    add(spelling.normalize('NFC'));
+    add(spelling.normalize('NFD'));
+  }
+  return spellings;
 }
 
-/** The most folders worth naming before one `.` is the shorter, and the safer, argv. */
+/** Past this many pathspec entries the set is rolled up a level, to keep the argv short. */
 const MAX_PATHSPEC_ENTRIES = 64;
 
 /**
@@ -316,6 +355,11 @@ async function readRepoChanges(
  * corpus and individual spec files in turn, so widening ends the walking rather than continuing
  * it. Two reads per request, and the second only when it is needed.
  *
+ * A WRITE ANYWHERE IN THE PROCESS ENDS THE REUSE. Each read records the write epoch it started
+ * at, and is reused only while that has not moved, so a file another in-flight request writes is
+ * never answered for from a snapshot taken before it. Request scope bounds WHOSE questions share a
+ * read; the epoch bounds WHEN a read may still be shared.
+ *
  * A FAILED READ IS NOT KEPT. A read that git could not answer — a timeout on a very large
  * repository, a transient lock — is dropped instead of cached, so the next question reads again
  * rather than inheriting `local-unreviewed` for the whole request. The cost of a repository that
@@ -340,10 +384,12 @@ function snapshotFor(rootPath: string, askable: readonly string[]): Promise<Repo
     void pending.then((frame) => { if (frame === null && state.frame === pending) delete state.frame; });
     return pending;
   };
-  const already = state.read;
+  // A read is reusable only while no repository write has landed since it started — including a
+  // write made by a DIFFERENT request the daemon is serving concurrently.
+  const already = state.read?.epoch === repoWriteEpoch() ? state.read : undefined;
   if (already && coveredBy(wanted, already.pathspec)) return already.snapshot;
   const pathspec = already ? ['.'] : wanted;
-  const entry = { pathspec, snapshot: readRepoChanges(rootPath, frameOf, pathspec) };
+  const entry = { pathspec, epoch: repoWriteEpoch(), snapshot: readRepoChanges(rootPath, frameOf, pathspec) };
   state.read = entry;
   void entry.snapshot.then((snapshot) => { if (snapshot === null && state.read === entry) delete state.read; });
   return entry.snapshot;

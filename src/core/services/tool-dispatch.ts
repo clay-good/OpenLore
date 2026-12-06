@@ -167,7 +167,8 @@ export async function dispatchTool(
   // partial-index receipt scope and for the same reason: this is the one point the stdio MCP
   // server, the serve daemon and every CLI wrapper funnel through, so `orient` asking about the
   // decision corpus, the architecture invariants, the spec corpus and each served spec file in
-  // turn resolves its git frame once and spawns two git processes in all, not three per path.
+  // turn resolves its git frame once and spawns two reads — four if a later question widens the
+  // pathspec — rather than up to three git processes per path.
   return withProvenanceRequestScope(() => withPartialReceiptScope(async () => {
     const result = await dispatchToolImpl(canonical, args, directory, signal);
     const checked = enforceConclusionContract(canonical, result, (msg) => logger.warning(msg));
