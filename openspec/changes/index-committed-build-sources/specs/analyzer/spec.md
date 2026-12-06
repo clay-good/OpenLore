@@ -191,6 +191,19 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **WHEN** the repository is analyzed
 - **THEN** two files are indexed and the walk reports the corpus as truncated
 
+#### Scenario: A committed bundle, wherever it sits
+- **GIVEN** git tracks a minified bundle inside a folder git opened, under a folder the walk never
+  opens, and one level deeper inside a pruned subtree
+- **WHEN** a tool reports a symbol whose text is in one of them as absent
+- **THEN** every one of them is nameable, by one rule shared by both recording lanes
+
+#### Scenario: git and the disk spell a folder differently
+- **GIVEN** a case-insensitive filesystem where git tracks `Build/hand.ts` and the folder on disk
+  is `build`
+- **WHEN** a tool reports a symbol declared only there as absent
+- **THEN** the answer names `Build/hand.ts`, says the two spellings differ, and asks for them to
+  be made to agree rather than offering an include that is matched against the other spelling
+
 #### Scenario: A committed binary with no extension
 - **GIVEN** git tracks `bin/tool`, a compiled binary, beside a hand-written `bin/keep.ts`
 - **WHEN** the repository is analyzed

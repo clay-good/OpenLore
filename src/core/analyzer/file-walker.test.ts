@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, writeFile, rm, chmod, readFile, symlink } from 'node:fs/promises';
+import { mkdir, writeFile, rm, chmod, readFile, symlink, rename, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -707,8 +707,67 @@ describe('FileWalker', () => {
 
       expect(result.files.map(f => f.path)).toEqual(['index.ts']);
       expect(result.summary.skippedReasons['directory:out']).toBe(1);
-      // Nothing to disclose: there is no tracked SOURCE under it to name.
-      expect(result.summary.skippedTrackedSource).toBeUndefined();
+      // Naming is NOT opening. The folder stays shut, because nothing in it is source the walk
+      // would index. The bundle is still named, because a declaration can be read out of one and
+      // a committed minified file an agent asks about must be nameable somewhere — the lock file
+      // is not, because no declaration lives in it.
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'out/app.min.js', reason: 'directory:out' }]);
+    });
+
+    it('names a committed bundle under a folder it does NOT open, too', async () => {
+      // One predicate, two lanes. The per-file call inside an opened folder got the bundle rule
+      // and the pruned-subtree scan kept filtering its array with the index rule, so
+      // `out/vendor.min.js` in an opened folder was named while the same file under a pruned
+      // `dist/` or one level deeper was named by nothing: the same generator signal with two
+      // outcomes, which is the hole the rule was added to close. `dist/` committing minified
+      // bundles is the most common shape there is.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'dist'), { recursive: true });
+      await mkdir(join(testDir, 'build', 'sub'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'keep.ts'), 'export const k = 1;');
+      await writeFile(join(testDir, 'build', 'sub', 'vendor.min.js'), 'function minifiedThing(){return 1}');
+      await writeFile(join(testDir, 'dist', 'vendor.min.js'), 'function distThing(){return 1}');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'committed bundles outside an opened folder');
+
+      const result = await walkDirectory(testDir);
+      const named = (result.summary.skippedTrackedSource?.files ?? []).map(f => f.path);
+
+      expect(result.files.map(f => f.path)).toContain('build/keep.ts');
+      expect(named).toContain('dist/vendor.min.js');
+      expect(named).toContain('build/sub/vendor.min.js');
+    });
+
+    it('names a tracked file whose folder git and the disk spell with different case', async () => {
+      // `normalizeRepositoryKey` normalizes Unicode form, never case. On a case-insensitive
+      // filesystem the index may hold `Build/hand.ts` while the disk spells the folder `build`,
+      // with `git status` clean — git sees the file as present. The disk name is what prunes the
+      // folder and what the subtree prefix is built from, so the exact scan named nothing and a
+      // committed source file was in NEITHER lane: not indexed, not recorded, no count.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'Build'), { recursive: true });
+      await writeFile(join(testDir, 'Build', 'hand.ts'), 'export function caseOnlyHidden() { return 1; }');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a folder git spells with a capital');
+      // The case-only rename git does not see. On a case-SENSITIVE filesystem this makes a second
+      // directory instead, and the shape cannot arise there at all.
+      await rename(join(testDir, 'Build'), join(testDir, '_t'));
+      await rename(join(testDir, '_t'), join(testDir, 'build'));
+      const caseInsensitive = await stat(join(testDir, 'Build')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('Build/hand.ts');
+      // Its own reason. `directory:build` offers an include, and `--include Build/hand.ts` — the
+      // path this record names — matches no files, because the pattern is tested against the path
+      // the walk built from the DISK. Proven: that run printed `Include pattern(s) matched no
+      // files` while `--include build/hand.ts` indexed it.
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'Build/hand.ts', reason: 'case-differs-on-disk' }]);
     });
 
     it('keeps the built-in generated-file rules over a tracked, force-added file', async () => {

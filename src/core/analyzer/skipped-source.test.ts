@@ -204,7 +204,7 @@ describe('describeSkipReason', () => {
     const reasons = [
       'binary', 'generated', 'generator-signal', 'gitignore', 'openlore-ignore', 'pattern',
       'protected-pattern', 'file-policy', 'untracked', 'not-a-regular-file',
-      'ancestor-not-a-directory',
+      'ancestor-not-a-directory', 'case-differs-on-disk',
       'directory:build', 'directory:dist', 'symlink:unresolvable', 'symlink:outside-root',
       'symlink:already-visited', 'error:permission', 'error:eio', 'unknown-reason',
     ];
@@ -222,7 +222,8 @@ describe('describeSkipReason', () => {
     // Not liftable at all, or decided after the include: a remedy that cannot work sends the
     // operator to edit something and watch nothing change.
     for (const reason of ['file-policy', 'protected-pattern', 'binary', 'not-a-regular-file',
-      'ancestor-not-a-directory', 'symlink:unresolvable', 'symlink:outside-root']) {
+      'ancestor-not-a-directory', 'case-differs-on-disk', 'symlink:unresolvable',
+      'symlink:outside-root']) {
       expect(describeSkipReason(reason).action).not.toContain('--include');
     }
   });
@@ -707,6 +708,10 @@ describe('skippedSourceNote', () => {
     // the file it could not examine.
     expect(note).toContain('did not examine');
     expect(note).toContain('1 source file');
+    // And an action. Narrowing this sentence (its old tail offered to rewrite the record, a no-op
+    // for a file that is merely too big) left the one shape that reads a record and opens nothing
+    // carrying none of the three actions a finding may lead to.
+    expect(note).toContain('openlore analyze --include');
   });
 
   it('explains a `generated` record instead of refusing its own writing', async () => {

@@ -189,6 +189,21 @@ const SKIP_DIRECTORIES_NOT_ROOT = new Set([
  * committed one the walk refused is nameable, unlike a lock file or an image.
  */
 const MINIFIED_EXTENSIONS: readonly string[] = ['.min.js', '.min.css', '.bundle.js', '.chunk.js'];
+
+/**
+ * May this tracked path be NAMED as skipped source? Wider than `isIndexableSourcePath`, which
+ * answers "would the walk index it": a committed bundle is not indexed and is still code a
+ * declaration can be read out of.
+ *
+ * ONE function for both recorder lanes — the per-file call and the pruned-subtree scan. The first
+ * had the bundle rule and the second did not, so `out/vendor.min.js` inside an OPENED folder was
+ * named while the same file under a pruned `dist/` or `build/sub/` was named by nothing: the same
+ * generator signal with two outcomes, which is the hole that rule was added to close. Two lanes
+ * disagreeing about one file is how this change's bugs have arrived four times now.
+ */
+function isNameableTrackedSource(key: string): boolean {
+  return isIndexableSourcePath(key) || MINIFIED_EXTENSIONS.some(e => key.endsWith(e));
+}
 const SKIP_EXTENSIONS = new Set([
   // Lock files
   '.lock',
@@ -431,6 +446,14 @@ export type SkipReason =
    */
   | 'ancestor-not-a-directory'
   /**
+   * git spells a folder above this file with different case than the disk does, which only a
+   * case-insensitive filesystem allows (`git status` is clean, because git sees the file as
+   * present). The disk spelling is what pruned the folder, so the path git tracks is in no
+   * indexed folder — and its own reason, because the include remedy every other reason offers is
+   * matched against the disk spelling and so is a no-op for the path this record names.
+   */
+  | 'case-differs-on-disk'
+  /**
    * Kept out on a signal the GENERATOR wrote: a source map committed beside the file, or a
    * minified name. Its own code, because `generated` says a built-in rule matched the file's own
    * name or a folder above it, and for these files no such rule matched — the cause is a
@@ -503,7 +526,8 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
 /**
  * The DEEPEST build-named folder a repository path sits under and that git opened, or null.
  *
- * Deepest, because the receipt's advice is to exclude it. The ordinary Android layout has two:
+ * Deepest, because that is the folder an operator would act on, and the one whose count is about
+ * this file. The ordinary Android layout has two:
  * `android/app/src/main/java/Main.java` is hand-written and `android/build/generated/R.java` is
  * output. Naming only the outermost told the operator to `--exclude android`, which deletes the
  * hand-written Android source this feature exists to add.
@@ -1071,7 +1095,7 @@ export class FileWalker {
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;
     const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-    this.trackedSourceSorted = [...files].filter(isIndexableSourcePath).sort(byPath);
+    this.trackedSourceSorted = [...files].filter(isNameableTrackedSource).sort(byPath);
     this.trackedAllSorted = [...files].sort(byPath);
   }
 
@@ -1084,16 +1108,9 @@ export class FileWalker {
     if (this.trackedFiles === null) return;
     const key = normalizeRepositoryKey(posixPath);
     if (!this.trackedFiles.has(key)) return;
-    // A MINIFIED name is allowed past this screen. `.min.js` and its siblings are in
-    // `SKIP_EXTENSIONS`, so a committed `out/vendor.min.js` kept out of an opened folder could be
-    // named by nothing, while `out/bundle.js` beside a committed map was named: one generator
-    // signal, two outcomes, and a hole in "a committed file the walk refused is nameable".
-    //
-    // Only these four. A lock file, an archive, an image or a source map is also kept out by name,
-    // and naming one would answer an agent with a file no declaration lives in — the map in
-    // particular is the SIGNAL, not a file anyone asked about. The lookup still only names a file
-    // whose text holds the symbol, so a bundle that does not mention it is never cited.
-    if (!isIndexableSourcePath(key) && !MINIFIED_EXTENSIONS.some(e => key.endsWith(e))) return;
+    // The SHARED predicate, not a copy of its body: the pruned-subtree lane filters its own array
+    // with the same function, and the two disagreeing about one file is this change's oldest bug.
+    if (!isNameableTrackedSource(key)) return;
     // A file with no extension that turned out to hold NUL bytes is a committed executable, not a
     // source file the operator would want indexed — `bin/tool`, a shipped `gradlew` wrapper
     // binary. Only a file whose name carries an extension can be named as source skipped for
@@ -1161,10 +1178,33 @@ export class FileWalker {
       const mid = (low + high) >>> 1;
       if (this.trackedSourceSorted[mid] < prefix) low = mid + 1; else high = mid;
     }
+    let named = 0;
     for (let i = low; i < this.trackedSourceSorted.length; i++) {
       const file = this.trackedSourceSorted[i];
       if (!file.startsWith(prefix)) break;
       this.recordSkippedTrackedSource(file, reason);
+      named++;
+    }
+    if (named > 0 || prefix === '') return;
+    // Case, which `normalizeRepositoryKey` does not touch — it normalizes Unicode form only. On a
+    // case-insensitive filesystem the index may spell a directory `Build/` while the disk spells
+    // it `build/`, with `git status` clean, because git sees the file as present. The disk name is
+    // what pruned the folder and what this prefix is built from, so the exact scan above names
+    // nothing and a committed source file is in NEITHER lane.
+    //
+    // Disclosure only: what gets indexed is unchanged. The path named is git's spelling, which
+    // opens on such a filesystem, so the text hit and the `--include` remedy both work. On a
+    // case-sensitive filesystem the shape cannot arise and this scan finds nothing.
+    // Its OWN reason, not the caller's. The remedy for the caller's reason does not work here:
+    // the include pattern is matched against the path the walk built from the DISK, so
+    // `--include Build/hand.ts` — the path this record names, and the only one git tracks —
+    // matches no files, while `--include build/hand.ts` indexes it. A record whose one action is
+    // a no-op is the defect rounds 9, 10 and 14 each closed somewhere else.
+    const lowerPrefix = prefix.toLowerCase();
+    for (const file of this.trackedSourceSorted) {
+      if (file.toLowerCase().startsWith(lowerPrefix)) {
+        this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
+      }
     }
   }
 

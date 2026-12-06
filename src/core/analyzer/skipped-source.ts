@@ -70,6 +70,8 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   // pipe — its parent is — so naming it "not a regular file on disk now" would be false of it,
   // and the remedy is to restore the directory above it.
   'ancestor-not-a-directory',
+  // Only reachable on a case-insensitive filesystem, and its own code because no include lifts it.
+  'case-differs-on-disk',
   // A real record again: a file the walk could not reach under the path it indexed this directory
   // by. Explained, because the generic `symlink:` sentence is false of it.
   'symlink:already-visited',
@@ -477,6 +479,15 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
       action: 'Repoint the link, or commit the file itself.',
     };
   }
+  if (reason === 'case-differs-on-disk') {
+    // No include. The pattern is matched against the path the walk built from the DISK, and this
+    // record names the path git tracks — the two differ by case, which is the whole reason the
+    // file is here, so the one remedy every other folder reason offers is a no-op for it.
+    return {
+      why: 'git spells a folder above it with different case than the disk does, so the walk pruned that folder under the name on disk',
+      action: 'Rename the folder so git and the disk agree, then re-run `openlore analyze`.',
+    };
+  }
   if (reason === 'ancestor-not-a-directory') {
     return {
       why: 'a folder above it is not a directory OpenLore can enter: a pipe, a device, a regular file, or a link that leads nowhere',
@@ -653,10 +664,11 @@ async function buildNote(
       + ' could not be read, so this answer cannot say whether the name is in a file the index does'
       + ' not hold. Re-run `openlore analyze` to rewrite it.';
   }
-  if (!report) {
-    if (refusedRecords > 0) return refusedRecordsNote(refusedRecords);
-    return undefined;
-  }
+  // No `refusedRecords` branch here: every path that returns a null report returns 0 with it, and
+  // the reader's own "nothing to say" return is gated on there being none. The branch that stood
+  // here was unreachable, and had it ever fired it would have called a record the READER refused
+  // one the lookup ran out of budget for — the conflation split apart one branch below.
+  if (!report) return undefined;
 
   const hits: { file: SkippedSourceFile; line: number }[] = [];
   // A record under a generated-output name is named on a TEXT HIT — that is the case naming them
@@ -822,7 +834,14 @@ async function buildNote(
     // "The ones it read" only when it read some. With none read there is no negative result at
     // all, just files it could not look at — plus any generated-output records it never opened,
     // which is the same silent bound one branch over.
-    if (read === 0) return refusedRecordsNote(notLookedAt) + unreadableRecords + unlookedGenerated + onDiskClause;
+    // With the action, which round 16 took away with the no-op it removed: the old sentence ended
+    // in "re-run `openlore analyze` to rewrite the record", wrong for a file that is merely too
+    // big, and narrowing it left the one shape that reads a record and opens nothing carrying no
+    // action at all — the defect rounds 11 and 13 each named.
+    if (read === 0) {
+      return refusedRecordsNote(notLookedAt) + unreadableRecords + unlookedGenerated + onDiskClause
+        + BOUNDED_LOOKUP_ACTION;
+    }
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
       + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`
@@ -831,7 +850,7 @@ async function buildNote(
       + unreadableRecords
       + unlookedGenerated
       + onDiskClause
-      + (notLookedAt > 0 ? ' Index those files with `openlore analyze --include <path>` so this answer does not depend on a bounded lookup.' : '');
+      + (notLookedAt > 0 ? BOUNDED_LOOKUP_ACTION : '');
   }
 
   // Said BESIDE a hit as well. One named file does not make the record whole: with an incomplete
@@ -880,6 +899,10 @@ async function buildNote(
  * its bounds. It names no file, because none is known; it exists so the answer does not imply the
  * index is whole.
  */
+/** Said wherever the answer rests on a bounded lookup: one action, in one place, for both shapes. */
+const BOUNDED_LOOKUP_ACTION = ' Index those files with `openlore analyze --include <path>` so this'
+  + ' answer does not depend on a bounded lookup.';
+
 function refusedRecordsNote(count: number): string {
   // "Past the lookup's bounds" only. A record the reader REFUSED has its own clause now, with its
   // own remedy; naming both causes here said one of them of files for which it was false, and

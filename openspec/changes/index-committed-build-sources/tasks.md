@@ -360,3 +360,41 @@ Considered and deliberately NOT changed:
   change wires the record into the not-found answers the spec delta names, and `search` has no
   not-found answer of that shape.
 
+## What round 17 changed (final adversarial pass)
+
+- **A seventeenth neither-lane path, and the one the last round could not prove.**
+  `normalizeRepositoryKey` normalizes Unicode form, never case. On a case-insensitive filesystem
+  the index may hold `Build/hand.ts` while the disk spells the folder `build`, and `git status` is
+  clean because git sees the file as present. The disk name is what pruned the folder and what the
+  subtree prefix is built from, so the exact prefix scan named nothing: not indexed, not recorded,
+  no count, and `orient` answered with generic next steps. The scan now retries case-insensitively
+  when the exact one names nothing — disclosure only, nothing about what gets indexed changes.
+- That record needed its own reason, because the remedy every folder reason offers is a no-op for
+  it: an include pattern is matched against the path the walk built from the DISK, so
+  `--include Build/hand.ts` — the path the record names, and the only one git tracks — printed
+  `Include pattern(s) matched no files` while `--include build/hand.ts` indexed the file. Its
+  action is to make the two spellings agree.
+- **Round 16's own fix reached one of the two recorder lanes.** The per-file call got the bundle
+  rule; `trackedSourceSorted` — the only input to the pruned-subtree scan, which every pruned
+  directory uses — kept filtering with the index rule. So `out/vendor.min.js` inside an OPENED
+  folder was named while the same file under a pruned `dist/` or one level deeper was named by
+  nothing: the same generator signal with two outcomes, which is the sentence round 16 wrote the
+  fix for, and `dist/` committing minified bundles is the most common shape there is. One shared
+  `isNameableTrackedSource` now, because two lanes disagreeing about one file is how this change's
+  bugs have arrived four times.
+- **A regression round 16 introduced.** Narrowing `refusedRecordsNote` (its old tail offered to
+  rewrite the record, a no-op for a file that is merely too big) left the one shape that reads a
+  record and opens nothing carrying NO action at all — the defect rounds 11 and 13 each named. The
+  bounded-lookup action is one constant now, said by both shapes that rest on that bound.
+- Round 16's own record was false of the repository: it said the advice rode on "every `analyze`
+  and every `orient` answer" and is now gone, but only the `orient` surface changed. The CLI line
+  keeps its advice deliberately — it is read by an operator, in a run they started, where
+  `--exclude <folder>` is a visible and reversible choice, not a standing instruction to an agent
+  — and the commit message's claim should have said so.
+- The `orient` line also lost a FACT with the advice: that a committed build artifact in one of
+  those folders is indexed too. That is the part an agent can use, since a compiled twin may
+  outrank the `src/` file it was built from. Restored, without the recommendation.
+- A dead branch in `skippedSourceNote` would, if it ever fired, have called a record the READER
+  refused one the lookup ran out of budget for — the conflation this round's sibling split apart.
+  Deleted. And `deepestOpenedFolder`'s docstring justified itself by advice this change deleted.
+
