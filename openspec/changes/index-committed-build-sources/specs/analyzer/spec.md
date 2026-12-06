@@ -41,7 +41,8 @@ because a signal with no safety net hides a committed file. Committed output car
 signal SHALL be indexed.
 
 #### Scenario: The reason names the real cause
-- **GIVEN** a tracked `out/bundle.js` beside a committed `out/bundle.js.map`
+- **GIVEN** a tracked `out/bundle.js` beside a committed `out/bundle.js.map`, and a hand-written
+  `out/tool.ts` that opens the folder
 - **WHEN** a tool names it as skipped tracked source
 - **THEN** the reason says a generator signed it, not that a rule matched its name
 

@@ -1734,11 +1734,17 @@ export class FileWalker {
           try {
             realFilePath = await realpath(filePath);
           } catch {
+            // Named, as all three directory-loop symlink branches already are. Without this a
+            // tracked `src/linked.ts` was in neither lane, and `describeSkipReason`'s `symlink:`
+            // sentence — "read that file directly, or index its real path instead of the link" —
+            // was unreachable for a FILE, which is the only shape that has a real path to index.
             this.recordSkip('symlink:unresolvable');
+            this.recordSkippedTrackedSource(posixPath, 'symlink:unresolvable');
             continue;
           }
           if (!isConfinedPath(this.realRootPath, realFilePath)) {
             this.recordSkip('symlink:outside-root');
+            this.recordSkippedTrackedSource(posixPath, 'symlink:outside-root');
             continue;
           }
         }

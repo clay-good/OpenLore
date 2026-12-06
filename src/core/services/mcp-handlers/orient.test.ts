@@ -236,6 +236,21 @@ describe('handleOrient', () => {
     expect(bounded.trackedSourceAdmitted).toContain('6 more');
     await rm(capped, { recursive: true, force: true });
 
+    // And the sentence itself is bounded, like the analyze line: 64 folders was a
+    // 1,500-character line before the answer, charged against the token budget and not in the
+    // trim order, so no function could give those tokens back.
+    const wide = await mkdtemp(join(tmpdir(), 'ol-orient-wide-'));
+    await mkdir(join(wide, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(wide, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: Array.from({ length: 64 }, (_, i) => ({ path: `pkg${i}/bin/`, files: 1 })),
+    }));
+    const long = await handleOrient(wide, 'auth handler', 2) as Record<string, unknown>;
+    expect(String(long.trackedSourceAdmitted).length).toBeLessThan(400);
+    expect(long.trackedSourceAdmitted).toContain('pkg0/bin/');
+    expect(long.trackedSourceAdmitted).not.toContain('pkg63/bin/');
+    await rm(wide, { recursive: true, force: true });
+
     // Nothing new means nothing said: a walk that opened no such folder leaves no field behind.
     const plain = await mkdtemp(join(tmpdir(), 'ol-orient-plain-'));
     await mkdir(join(plain, '.openlore', 'analysis'), { recursive: true });

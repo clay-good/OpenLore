@@ -73,6 +73,7 @@ import { withIndexStaleness } from './index-staleness.js';
 import { buildPairEdgeIndex, hopVia } from './confidence-boundary.js';
 import { confinedOpenspecRel } from '../../../utils/openspec-dir.js';
 import { loadSkippedSourceReport } from '../../analyzer/skipped-source.js';
+import { joinCapped, INVENTORY_ITEMS_SHOWN } from '../../../utils/capped-list.js';
 import { sanitizeForTerminal } from '../../../utils/misc.js';
 
 // ============================================================================
@@ -260,7 +261,14 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
   const report = await loadSkippedSourceReport(absDir);
   const directories = report?.admittedDirectories ?? [];
   if (directories.length === 0) return {};
-  const named = directories.map(d => `\`${sanitizeForTerminal(d.path).replaceAll('`', '')}\` (${d.files})`).join(', ');
+  // Bounded, like the analyze line this commit's sibling bounds for the same reason: 64 folders
+  // was a 1,500-character line before the answer, and this field is counted by `servedTokens`
+  // while not being in the budget trim order, so it spent ~400 tokens that no function could
+  // give back.
+  const named = joinCapped(
+    directories.map(d => `\`${sanitizeForTerminal(d.path).replaceAll('`', '')}\` (${d.files})`),
+    INVENTORY_ITEMS_SHOWN, ', ', 'folder',
+  );
   // The cap SAID. A monorepo of 70 packages each committing a `bin/` read as a complete list of
   // 64 folders with nothing anywhere saying six more exist — a bounded answer asserted as whole,
   // which is the one thing this project's disclosure rule does not allow.

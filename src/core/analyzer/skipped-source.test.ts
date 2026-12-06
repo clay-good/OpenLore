@@ -406,12 +406,13 @@ describe('skippedSourceNote', () => {
     expect(note).not.toContain('submodule initialized');
   });
 
-  it('never asserts one file\'s remedy of a file it does not lift', async () => {
-    // The one action was chosen by preferring a SETTING whenever any named hit contributed one,
-    // and the gitignore hit's action was discarded. So the moment a second file was named the
-    // answer read "Add it to the index with `includePatterns`" beside a `.gitignore` hit —
-    // advice that does not work, which is what this module exists to stop. One file per report
-    // was all the earlier test ever built, which is how this survived nine rounds.
+  it('lists the remedy of every file it names, and asserts none of a file it does not lift', async () => {
+    // Two bugs lived here in turn. First the tail preferred a SETTING whenever any named file
+    // contributed one, so a `.gitignore` hit beside an `excludePatterns` hit ended in "Add it to
+    // the index with `includePatterns`" — which does not lift a `.gitignore` match. Then it
+    // pointed at the reasons instead ("the reason beside each file names what would include
+    // that one"), which is false twice over: the reason names the CAUSE, and `binary` has no
+    // includer at all — so the answer carried none of the three actions a finding may lead to.
     await mkdir(join(root, 'build'), { recursive: true });
     await writeFile(join(root, 'build', 'a.ts'), 'export function httpGetThing() { return 1; }');
     await writeFile(join(root, 'build', 'b.ts'), 'export function httpGetThing() { return 2; }');
@@ -428,12 +429,60 @@ describe('skippedSourceNote', () => {
 
     expect(note).toContain('build/a.ts');
     expect(note).toContain('build/b.ts');
-    // Still exactly one action…
-    expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g)).toHaveLength(1);
-    // …and it is not a setting asserted of a file that setting cannot lift.
-    expect(note).not.toContain('Add them to `includePatterns`');
-    expect(note).not.toContain('Add it to `includePatterns`');
-    expect(note).toContain('the reason beside each file');
+    // The remedy of EACH, and no setting asserted of the file that setting cannot lift.
+    expect(note).toContain('`includePatterns`');
+    expect(note).toContain('--include');
+    expect(note).not.toContain('the reason beside each file');
+
+    // The hard pair: one cause a setting lifts, one no setting can. The answer must still name a
+    // real action for the first and must not invent one for the second.
+    await writeFile(join(root, 'build', 'nul.ts'), 'export function httpGetThing() { return 3; }\0');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          { path: 'build/b.ts', reason: 'gitignore' },
+          { path: 'build/nul.ts', reason: 'binary' },
+        ],
+      },
+    }));
+
+    const hard = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(hard).toContain('--include');
+    expect(hard).toContain('Read that file directly');
+    expect(hard).not.toContain('the reason beside each file');
+  });
+
+  it('counts no committed build output in the aggregate, but still names it on a hit', async () => {
+    // A repository that commits 500 `dist/chunk-*.js` got "OpenLore skipped 500 source files git
+    // tracks … Add those files to the index with `includePatterns`" on EVERY not-found answer,
+    // identical each time: compiled output called source, the compiled-twin inversion as advice,
+    // and a standing finding where the rule is to say nothing unless something is new.
+    await mkdir(join(root, 'dist'), { recursive: true });
+    await mkdir(join(root, 'build'), { recursive: true });
+    // MORE than the lookup opens (300), because that is the shape that produced the standing
+    // sentence: the records it could not open are what the aggregate counts.
+    const chunks = Array.from({ length: 310 }, (_, i) => `dist/chunk-${i}.js`);
+    await Promise.all(chunks.map((p, i) =>
+      writeFile(join(root, p), `export function builtThing${i}() { return ${i}; }`)));
+    await writeFile(join(root, 'build', 'real.ts'), 'export function handWritten() { return 2; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          ...chunks.map(path => ({ path, reason: 'directory:dist' as const })),
+          { path: 'build/real.ts', reason: 'pattern' as const },
+        ],
+      },
+    }));
+
+    // A name in neither file: the aggregate sentence counts the one record that is this
+    // repository's source, not the committed chunk beside it.
+    const quiet = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
+    expect(quiet).toBeUndefined();
+
+    // And the chunk is still named when its text holds the name, which is why it is recorded.
+    const hit = await skippedSourceNote(root, ['builtThing7'], nextNow());
+    expect(hit).toContain('dist/chunk-7.js');
   });
 
   it('describes a folder-level generated rule as one, not as a lock file', async () => {

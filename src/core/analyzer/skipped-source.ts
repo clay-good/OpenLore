@@ -29,7 +29,7 @@ import {
 } from '../../constants.js';
 import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
-import { INCLUDE_SETTING } from '../../utils/skip-directories.js';
+import { INCLUDE_SETTING, GENERATED_OUTPUT_DIRECTORIES } from '../../utils/skip-directories.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { EXTENSION_TO_LANGUAGE } from './language-detection.js';
 import type { SkipReason } from './file-walker.js';
@@ -462,6 +462,19 @@ const LOOKUP_TIME_LIMIT_MS = 1_500;
 /** Files named in the sentence; the rest are a count. */
 const LOOKUP_FILES_SHOWN = 3;
 
+/**
+ * Is this path under a folder whose contents are generated output (`dist/`, `storybook-static/`,
+ * `cdk.out/`)? Such a file IS named when its text holds the symbol — a hand-written file in a
+ * committed `dist/` is the case that naming them was added for — but it is never counted in the
+ * aggregate sentence, which would otherwise call 500 compiled chunks "source files git tracks".
+ */
+function isUnderGeneratedOutput(path: string): boolean {
+  return path.split('/').slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
+}
+
+/** The generated-output folder names, as a set. */
+const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIRECTORIES);
+
 /** Identifier characters, so a name is only matched whole. */
 const IDENTIFIER = /[\w$]/;
 
@@ -546,8 +559,23 @@ async function buildNote(
   }
 
   const hits: { file: SkippedSourceFile; line: number }[] = [];
+  // A record under a generated-output name is named on a TEXT HIT — that is the case naming them
+  // was added for — and is left out of the aggregate "OpenLore skipped N source files" sentence.
+  // A repository that commits 500 `dist/chunk-*.js` got that sentence on every not-found answer,
+  // identical each time, calling compiled output "source files git tracks" and advising the
+  // operator to index all 500 — the compiled-twin inversion this change exists to prevent, and a
+  // standing finding where the rule is to say nothing unless something is new.
+  const aggregated = report.files.filter(f => !isUnderGeneratedOutput(f.path));
+  // The scan still READS generated-output records, so a hand-written file in a committed `dist/`
+  // is still named on a hit — but this repository's OWN source is read FIRST. In the other order
+  // 310 committed `dist/chunk-*.js` filled the 300-file lookup and crowded out the one record
+  // that was real source, so the answer could not say whether the name was in it.
+  const scanned = new Set([
+    ...aggregated,
+    ...report.files.filter(f => isUnderGeneratedOutput(f.path)),
+  ].slice(0, LOOKUP_MAX_FILES));
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
-  let notLookedAt = Math.max(0, report.files.length - LOOKUP_MAX_FILES)
+  let notLookedAt = aggregated.filter(f => !scanned.has(f)).length
     + (report.omitted ?? 0)
     + refusedRecords;
   /** Did the scan actually open and read a file? "The ones it read" is false when it did not. */
@@ -560,10 +588,10 @@ async function buildNote(
     // a caller that passes a fixed one would otherwise set a deadline already in the past and read
     // no file at all.
     const deadline = Date.now() + LOOKUP_TIME_LIMIT_MS;
-    const candidates = report.files.slice(0, LOOKUP_MAX_FILES);
+    const candidates = [...scanned];
     for (let i = 0; i < candidates.length; i++) {
       if (Date.now() > deadline) {
-        notLookedAt += candidates.length - i;
+        notLookedAt += candidates.slice(i).filter(f => !isUnderGeneratedOutput(f.path)).length;
         break;
       }
       const file = candidates[i];
@@ -588,10 +616,10 @@ async function buildNote(
         // confinement and byte-bound checks throw a plain `Error`, and an un-coded failure is
         // exactly a case to count, so the list to DROP is the closed one.
         const code = (e as { code?: string } | null)?.code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR') notLookedAt++;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && !isUnderGeneratedOutput(file.path)) notLookedAt++;
         continue;
       }
-      read++;
+      if (!isUnderGeneratedOutput(file.path)) read++;
       const line = lineOfName(text, pattern);
       if (line > 0) hits.push({ file, line });
     }
@@ -691,11 +719,15 @@ async function buildNote(
       : []),
     ...actions,
   ]);
-  const tail = remedies.size === 1
-    ? ` ${[...remedies][0]}`
-    : remedies.size === 0
+  // Several different remedies are LISTED, not pointed at. "Read the reason beside each file: it
+  // names what would include that one" was false twice over: the `why` names the CAUSE, and the
+  // remedy sits in the field this pool just collected, while `binary` has no includer at all. In
+  // that shape the answer carried none of the three actions a finding may lead to.
+  const tail = remedies.size === 0
+    // Unreachable through the reader, which drops a record whose reason has neither a setting nor
+    // an action. Kept so a direct caller still gets an action rather than a dead end.
     ? ' Read those files directly to decide whether one holds the declaration.'
-    : ' Read the reason beside each file: it names what would include that one.';
+    : ` ${[...remedies].join(' ')}`;
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`

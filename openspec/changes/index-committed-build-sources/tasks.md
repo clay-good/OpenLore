@@ -130,3 +130,36 @@ A read of the round-9 commit and a run of the real CLI on fixture repositories, 
   one FIFO anywhere in the tree hangs `openlore search` indefinitely — reproduced in `src/` on a
   repository with no build folders, so it predates this change.
 
+## What round 11 changed (adversarial review)
+
+Round 10's two headline fixes each left a false statement behind.
+
+- Round 10 replaced a wrong remedy with a false locator. "Read the reason beside each file: it
+  names what would include that one" is false twice: the reason names the CAUSE, and `binary` has
+  no includer at all — so in that shape the answer carried none of the three actions a finding may
+  lead to. Several different remedies are now LISTED, each true of the file it came from.
+- Naming `dist/` made every not-found answer in a repository that commits one a standing
+  advisory: "OpenLore skipped 500 source files git tracks … Add those files to the index with
+  `includePatterns`" — compiled output called source, the compiled-twin inversion as advice, and
+  identical on every call where the rule is to say nothing unless something is new. Such a record
+  is now named on a TEXT HIT, which is what naming it was for, and left out of the aggregate. This
+  repository's own source is also read FIRST, because 310 committed chunks filled the 300-file
+  lookup and crowded out the one record that was real source.
+- The `orient` sentence is bounded like the analyze line the same round bounded: 64 folders was a
+  1,500-character line charged against the token budget and absent from the trim order, so no
+  function could give those tokens back.
+- A tracked file that is a symbolic link out of the repository was in neither lane. All three
+  directory-loop symlink branches record; the two FILE branches did not, so the sentence written
+  for them was unreachable for the only shape with a real path to index.
+- The new spec scenario was false of the implementation: with nothing else tracked under `out/`
+  the folder is never opened and the reason is `directory:out`, which is the phrasing the
+  scenario forbids. Its GIVEN now opens the folder.
+- Two tests were the only guard for a claim and could not fail it: the `dist/` test asserted the
+  opened-folder receipt under a comment about dependency trees, in a fixture with no dependency
+  tree; the remedy test built only the benign pair, where the sentence was already false for both
+  files. Both now assert the claim they describe.
+
+Left as it stands, with reasons: the `maxFiles` truncation names no file on the agent path (the
+operator is told at analyze time, the default cap is 100,000, and it predates this change), and
+`processFile`'s read-error catch records no name (reachable only through a race or `EIO`).
+

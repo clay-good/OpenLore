@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, writeFile, rm, chmod, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, rm, chmod, readFile, symlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -983,6 +983,29 @@ describe('FileWalker', () => {
         .toEqual(expect.arrayContaining([{ path: 'target/levels.ts', reason: 'generator-signal' }]));
     });
 
+    it('names a tracked file that is a symbolic link out of the repository', async () => {
+      // All three directory-loop symlink branches record; the two FILE branches did not, so a
+      // tracked `src/linked.ts` pointing outside was in neither lane — and the sentence written
+      // for it ("read that file directly, or index its real path instead of the link") was
+      // unreachable for a file, the only shape with a real path to index.
+      await initRepo(testDir);
+      const outside = join(testDir, '..', `outside-${process.pid}`);
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'real.ts'), 'export function outsideSymbol() { return 1; }');
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await symlink(join(outside, 'real.ts'), join(testDir, 'src', 'linked.ts'));
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a link out of the repository');
+
+      const result = await walkDirectory(testDir);
+      await rm(outside, { recursive: true, force: true });
+
+      expect(result.files.map(f => f.path)).not.toContain('src/linked.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/linked.ts', reason: 'symlink:outside-root' }]);
+    });
+
     it('names a tracked file under `dist/`, a folder it does not open', async () => {
       // `dist/` is the most common layout for committed build output in a JavaScript repository,
       // and `dist` is not a name git may overrule, so the walk is right not to open it. But it
@@ -991,17 +1014,22 @@ describe('FileWalker', () => {
       // change exists to remove, one folder name over from the ones it fixed.
       await initRepo(testDir);
       await mkdir(join(testDir, 'dist'), { recursive: true });
+      await mkdir(join(testDir, 'vendor'), { recursive: true });
+      await mkdir(join(testDir, 'openspec', 'specs', 'x'), { recursive: true });
       await writeFile(join(testDir, 'dist', 'handy.ts'), 'export function distOnlyThing() { return 1; }');
+      await writeFile(join(testDir, 'vendor', 'other.ts'), 'export function someoneElsesThing() { return 2; }');
+      await writeFile(join(testDir, 'openspec', 'specs', 'x', 'spec.md'), '# x\n\nNames distOnlyThing.\n');
       await git(testDir, 'add', '-A');
       await git(testDir, 'commit', '-m', 'a hand-written file in dist');
 
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).not.toContain('dist/handy.ts');
+      // The committed dependency tree and the spec corpus stay silent, which is the half of this
+      // rule that keeps it honest: naming `vendor/` advises indexing another project's code, and
+      // the spec corpus is prose that mentions every symbol name in the system.
       expect(result.summary.skippedTrackedSource?.files)
         .toEqual([{ path: 'dist/handy.ts', reason: 'directory:dist' }]);
-      // Still silent about a dependency tree: naming one advises indexing another project's code.
-      expect(result.summary.trackedSourceAdmitted).toBeUndefined();
     });
 
     it('names a file a generator signal kept out one directory deeper, too', async () => {
