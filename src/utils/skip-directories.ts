@@ -179,12 +179,21 @@ export function posixParent(posixPath: string): string {
  * repository's source whoever committed it, so no file list overrules the name — and naming one
  * in a disclosure would advise the operator to index another project's code.
  *
- * The complement of {@link AMBIGUOUS_SOURCE_DIRECTORIES} over every group above.
+ * The complement of {@link AMBIGUOUS_SOURCE_DIRECTORIES} over every group above, and it is
+ * composed that way rather than listed, so the two cannot drift apart: a name added to a group is
+ * either ambiguous or never source, and the compiler cannot tell which, but a reader adding it to
+ * a group above will see both sets here.
+ *
+ * {@link SPEC_DIRECTORIES} belongs here. A spec corpus is prose ABOUT the code and mentions every
+ * symbol name in the system, so naming `openspec/specs/x/spec.md` to an agent that could not find
+ * a function is a false lead for almost any name — and `includePatterns`, the setting a disclosure
+ * would offer for it, would index the prose as source.
  */
 export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
   DEPENDENCY_DIRECTORIES,
   VCS_DIRECTORIES,
   TOOL_DIRECTORIES,
+  SPEC_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
   CACHE_DIRECTORIES,
   FRAMEWORK_CACHE_DIRECTORIES,

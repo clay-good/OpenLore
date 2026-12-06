@@ -966,6 +966,75 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       const { isIgnoredRelPath } = await import('./mcp-watcher.js');
       expect(isIgnoredRelPath('pkg/build/http.ts')).toBe(true);
     });
+
+    // The walk normalizes git's keys to NFC and so must this lane, or the index and the live
+    // lane disagree about one file: on macOS git holds `café` composed while the disk hands
+    // chokidar the decomposed spelling, so the tracked file was indexed and never watched.
+    // Asserted on the spellings themselves rather than on a file on disk, so it is a real test
+    // on Linux CI too, where the filesystem preserves whatever bytes were written.
+    it('matches git\'s composed key against a decomposed path', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const composed = 'pkg/build/caf\u00e9.ts';
+      const decomposed = 'pkg/build/cafe\u0301.ts';
+      expect(composed).not.toBe(decomposed);
+      const accented = {
+        files: new Set([composed]),
+        openDirs: new Set(['pkg', 'pkg/build']),
+      };
+      expect(isIgnoredRelPath(composed, accented)).toBe(false);
+      expect(isIgnoredRelPath(decomposed, accented)).toBe(false);
+    });
+  });
+
+  // The load-bearing half: the gitignore bypass and the git listing itself. The cases above all
+  // hand `isIgnoredRelPath` a literal, so deleting either of these from the watcher left them
+  // green. change: index-committed-build-sources
+  describe('the git listing the watcher loads', () => {
+    const git = async (cwd: string, ...args: string[]): Promise<void> => {
+      await new Promise<void>((done, fail) => {
+        const child = spawn('git', args, { cwd, stdio: 'ignore' });
+        child.on('error', fail);
+        child.on('exit', code => code === 0 ? done() : fail(new Error(`git ${args[0]} exited ${code}`)));
+      });
+    };
+
+    it('reads what git tracks, with the walk\'s own rule', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ol-watch-git-'));
+      await git(root, 'init', '-b', 'main');
+      await git(root, 'config', 'user.email', 't@example.com');
+      await git(root, 'config', 'user.name', 'T');
+      await mkdir(join(root, 'pkg', 'build'), { recursive: true });
+      await writeFile(join(root, '.gitignore'), 'pkg/build/\n');
+      await writeFile(join(root, 'pkg', 'build', 'http.ts'), 'export const a = 1;\n');
+      await writeFile(join(root, 'pkg', 'build', 'bundle.min.js'), 'var a=1\n');
+      await writeFile(join(root, 'pkg', 'main.ts'), 'export const b = 2;\n');
+      await git(root, 'add', '-f', 'pkg/build/http.ts', 'pkg/build/bundle.min.js', 'pkg/main.ts', '.gitignore');
+
+      const { loadTrackedAmbiguousSourceForTesting, isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const tracked = await loadTrackedAmbiguousSourceForTesting(root);
+      expect(tracked).toBeDefined();
+      // The force-added source is watched even though `.gitignore` names its folder…
+      expect(isIgnoredRelPath('pkg/build/http.ts', tracked)).toBe(false);
+      // …the minified bundle beside it is not source by the walk's own rule, so it neither
+      // opens the folder on its own nor is watched…
+      expect(tracked!.files.has('pkg/build/bundle.min.js')).toBe(false);
+      // …and an untracked file in the opened folder is still build output.
+      expect(isIgnoredRelPath('pkg/build/later.js', tracked)).toBe(true);
+    });
+
+    it('gives nothing when the directory is not a git work tree', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ol-watch-nogit-'));
+      const { loadTrackedAmbiguousSourceForTesting } = await import('./mcp-watcher.js');
+      // Guarded, not assumed: if TMPDIR itself sits inside a work tree, `git ls-files` succeeds
+      // and this case is about something else entirely.
+      const inWorkTree = await new Promise<boolean>(done => {
+        const child = spawn('git', ['rev-parse', '--git-dir'], { cwd: root, stdio: 'ignore' });
+        child.on('error', () => done(false));
+        child.on('exit', code => done(code === 0));
+      });
+      if (inWorkTree) return;
+      expect(await loadTrackedAmbiguousSourceForTesting(root)).toBeUndefined();
+    });
   });
 });
 

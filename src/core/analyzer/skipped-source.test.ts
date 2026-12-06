@@ -43,20 +43,32 @@ describe('buildSkippedSourceReport', () => {
     expect(buildSkippedSourceReport({})).toBeUndefined();
   });
 
-  it('carries the files, the dropped count and the missing-list reason', () => {
+  it('carries the files, the dropped count and the missing-list code', () => {
     expect(buildSkippedSourceReport({
       skippedTrackedSource: { files: [{ path: 'pkg/build/http.ts', reason: 'binary' }], omitted: 4 },
-      trackedListingUnavailable: 'not a git work tree',
+      trackedListingUnavailable: 'unavailable',
     })).toEqual({
       version: SKIPPED_SOURCE_SCHEMA_VERSION,
       files: [{ path: 'pkg/build/http.ts', reason: 'binary' }],
       omitted: 4,
-      trackedListingUnavailable: 'not a git work tree',
+      trackedListingUnavailable: 'unavailable',
     });
   });
 
   it('is present on a missing git list alone, so no answer can imply a whole index', () => {
-    expect(buildSkippedSourceReport({ trackedListingUnavailable: 'git exited 128' })?.files).toEqual([]);
+    expect(buildSkippedSourceReport({ trackedListingUnavailable: 'partial' })?.files).toEqual([]);
+  });
+
+  it('writes neither a sentence nor an unknown code for the listing state', () => {
+    // Validated on the WRITE side as well as the read side. A caller that passed git's stderr
+    // here would put repository-authored text into an artifact that agent-facing answers read,
+    // and the reader would then drop it silently — turning a disclosed gap into no disclosure.
+    expect(buildSkippedSourceReport({ trackedListingUnavailable: 'fatal: not a git repository' }))
+      .toBeUndefined();
+    expect(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'gitignore' }] },
+      trackedListingUnavailable: 'git exited 128',
+    })?.trackedListingUnavailable).toBeUndefined();
   });
 });
 
@@ -118,7 +130,7 @@ describe('describeSkipReason', () => {
 
   it('offers includePatterns only where includePatterns would work', () => {
     // Tested BEFORE the ignore files and the built-in rules in the walk, so it lifts those.
-    for (const reason of ['gitignore', 'openlore-ignore', 'pattern', 'generated', 'untracked']) {
+    for (const reason of ['gitignore', 'openlore-ignore', 'pattern', 'generated']) {
       expect(describeSkipReason(reason).setting).toBe('includePatterns');
     }
     // Enforced AHEAD of it, or not liftable at all: offering a setting that would not work sends
@@ -126,6 +138,10 @@ describe('describeSkipReason', () => {
     for (const reason of ['file-policy', 'protected-pattern', 'binary']) {
       expect(describeSkipReason(reason).setting).toBeUndefined();
     }
+    // `untracked` is not a reason the walk can RECORD — the record needs a path git tracks, which
+    // is what the reason denies — so it gets no sentence and no setting, and the reader drops a
+    // record carrying it rather than restating it.
+    expect(describeSkipReason('untracked').setting).toBeUndefined();
   });
 
   it('names the layer that actually rejected the file, not a setting it says nothing about', () => {
@@ -194,7 +210,19 @@ describe('skippedSourceNote', () => {
     expect(note).toContain('build/');
   });
 
-  it('refuses a listing reason that is not the one code the walk writes', async () => {
+  it('says the list was incomplete when git gave a partial one', async () => {
+    // A different state from "could not read it": the names in the list are real, the folders
+    // they open hold real source, and it is only not evidence that a folder is EMPTY. An old git
+    // that rejects `--recurse-submodules` leaves every submodule's contents out of it.
+    await writeReport(buildSkippedSourceReport({ trackedListingUnavailable: 'partial' }));
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).toContain('incomplete list');
+    expect(note).not.toContain("could not read git's list");
+  });
+
+  it('refuses a listing reason that is not a code the walk writes', async () => {
     // The artifact lives in the repository. Anything but the code is repository-authored text,
     // and interpolating it would put a newline — or a forged line — in an agent-facing answer.
     await writeReport({

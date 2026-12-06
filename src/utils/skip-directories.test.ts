@@ -14,6 +14,9 @@ import {
   FRAMEWORK_CACHE_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
+  NEVER_SOURCE_DIRECTORIES,
+  SPEC_DIRECTORIES,
+  TOOL_DIRECTORIES,
   TEST_SCAN_SKIP_DIRECTORIES,
   VCS_DIRECTORIES,
   VIRTUALENV_DIRECTORIES,
@@ -47,17 +50,27 @@ const CANONICAL = new Set([
  * {@link composeSkipDirectories} or says in one line why its list decides something else — the
  * same discipline `confidence-boundary.ts` applies to disclosure fields.
  */
-const NOT_A_SKIP_RULE: Record<string, string> = {
-  'src/core/services/generated-file-guard.ts: node_modules, vendor':
-    'provenance markers: which edited file is vendored code, not which directory a scan enters',
-  'src/core/analyzer/contract/types.ts: node_modules, vendor':
-    'provenance markers for a vendored schema; the contract scan has its own tracked-file rule',
-  'src/core/analyzer/domain-naming.ts: coverage, dist, node_modules, vendor':
-    'path segments that may not become a DOMAIN name; the files are still indexed',
-  'src/core/analyzer/domain-naming.ts: bin, build, dist, node_modules, obj, out, target, vendor':
-    'path segments that may not become a DOMAIN name; the files are still indexed',
-  'src/core/analyzer/iac/deploy-binding.ts: build, dist, out':
-    'wording of an unresolved-handler reason, after the lookup already failed; it skips nothing',
+const NOT_A_SKIP_RULE: Record<string, { why: string; times: number }> = {
+  'src/core/services/generated-file-guard.ts: node_modules, vendor': {
+    why: 'provenance markers: which edited file is vendored code, not which directory a scan enters',
+    times: 1,
+  },
+  'src/core/analyzer/contract/types.ts: node_modules, vendor': {
+    why: 'provenance markers for a vendored schema; the contract scan has its own tracked-file rule',
+    times: 1,
+  },
+  'src/core/analyzer/domain-naming.ts: coverage, dist, node_modules, vendor': {
+    why: 'path segments that may not become a DOMAIN name; the files are still indexed',
+    times: 1,
+  },
+  'src/core/analyzer/domain-naming.ts: bin, build, dist, node_modules, obj, out, target, vendor': {
+    why: 'path segments that may not become a DOMAIN name; the files are still indexed',
+    times: 1,
+  },
+  'src/core/analyzer/iac/deploy-binding.ts: build, dist, out': {
+    why: 'wording of an unresolved-handler reason, after the lookup already failed; it skips nothing',
+    times: 1,
+  },
 };
 
 describe('the shared skip rule', () => {
@@ -154,6 +167,23 @@ describe('the shared skip rule', () => {
     });
   });
 
+  // The claim `NEVER_SOURCE_DIRECTORIES` makes in its own docstring. Checked, because it was
+  // false: the spec corpus was in neither set, so every tracked `openspec/specs/*.md` was named
+  // to agents as source the index was missing, with `includePatterns` offered as the fix.
+  it('is every named group split into the ambiguous names and the rest', () => {
+    const groups = [...DEPENDENCY_DIRECTORIES, ...VCS_DIRECTORIES, ...TOOL_DIRECTORIES,
+      ...SPEC_DIRECTORIES, ...GENERATED_OUTPUT_DIRECTORIES, ...CACHE_DIRECTORIES,
+      ...FRAMEWORK_CACHE_DIRECTORIES, ...VIRTUALENV_DIRECTORIES,
+      ...AMBIGUOUS_SOURCE_DIRECTORIES];
+    const union = new Set([...NEVER_SOURCE_DIRECTORIES, ...AMBIGUOUS_SOURCE_DIRECTORIES]);
+    expect([...union].sort()).toEqual([...new Set(groups)].sort());
+    for (const name of AMBIGUOUS_SOURCE_DIRECTORIES) {
+      expect(NEVER_SOURCE_DIRECTORIES.has(name)).toBe(false);
+    }
+    // The one the omission hid: a spec corpus is prose about the code, never the code.
+    expect(NEVER_SOURCE_DIRECTORIES.has('openspec')).toBe(true);
+  });
+
   // ── the guard: no scan may spell a skip list of its own ───────────────────
   //
   // What it sees: an ARRAY LITERAL or a REGULAR-EXPRESSION ALTERNATION, under `src/`, naming two
@@ -165,6 +195,7 @@ describe('the shared skip rule', () => {
   it('is the only array or pattern under src/ that names two of these directories', async () => {
     const root = resolve(import.meta.dirname, '../..');
     const offenders: string[] = [];
+    const seen = new Map<string, number>();
     for await (const absolute of glob('src/**/*.ts', { cwd: root })) {
       // Resolved against the glob's own root, never the process working directory: vitest can be
       // run from anywhere, and a claim key built from the wrong base matches nothing.
@@ -175,8 +206,24 @@ describe('the shared skip rule', () => {
         const named = new Set(group.filter(token => CANONICAL.has(token)));
         if (named.size < 2) continue;
         const claim = `${file}: ${[...named].sort().join(', ')}`;
-        if (!(claim in NOT_A_SKIP_RULE)) offenders.push(claim);
+        seen.set(claim, (seen.get(claim) ?? 0) + 1);
       }
+    }
+    // COUNTED, not merely looked up. The key is `file: names`, so a second, genuine skip list
+    // added to an already-registered file — the same names, a different purpose — would have been
+    // admitted for free by a bare `claim in NOT_A_SKIP_RULE`. A registered claim covers exactly
+    // the number of occurrences it says it does.
+    for (const [claim, times] of seen) {
+      const registered = NOT_A_SKIP_RULE[claim];
+      if (registered === undefined) offenders.push(claim);
+      else if (registered.times !== times) {
+        offenders.push(`${claim} (registered ${registered.times}x, found ${times}x)`);
+      }
+    }
+    // And a registration that no longer matches anything is removed, so the file cannot
+    // accumulate permissions for lists that are gone.
+    for (const claim of Object.keys(NOT_A_SKIP_RULE)) {
+      if (!seen.has(claim)) offenders.push(`${claim} (registered, no longer present)`);
     }
     expect(offenders).toEqual([]);
   });

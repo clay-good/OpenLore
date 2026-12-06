@@ -710,7 +710,12 @@ export class AnalysisArtifactGenerator {
         );
       } else {
         saves.push(
-          rm(join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE), { force: true }).catch(() => {})
+          // `recursive` as well as `force`: anything at that path must go. A DIRECTORY there —
+          // left by a crashed run, or by a user who made one — is EISDIR for a plain `rm`, so the
+          // stale disclosure would never be cleared and the reader would keep refusing to read
+          // it, permanently answering "the record could not be read" for this repository.
+          rm(join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE), { force: true, recursive: true })
+            .catch(() => {})
         );
       }
 

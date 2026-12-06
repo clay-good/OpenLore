@@ -168,6 +168,17 @@ describe('doc-claim sync: package metadata matches the recorded north star', () 
       if (name === '.git') continue; // the CLI sentence says "not ignored" instead
       expect(cli, `docs/cli-reference.md must name ${name}`).toContain(`\`${name}\``);
     }
+    // BOTH directions. The loops above catch a widened set (a name the code skips and the page
+    // does not), and this catches a NARROWED one (a name the page still promises is excluded and
+    // the code no longer skips) — the page would then over-claim, with every test green. The
+    // sentence is read back and compared as a set, rather than scanned for substrings, so an
+    // unrelated mention of `dist` elsewhere on the page cannot satisfy it.
+    const sentence = docs.slice(docs.indexOf('Discovery excludes'));
+    const published = new Set(
+      [...sentence.slice(0, sentence.indexOf('\n')).matchAll(/`([^`/]+)\/`/g)].map(m => m[1]),
+    );
+    expect([...published].sort()).toEqual([...CONTRACT_SKIP_DIRECTORIES].sort());
+
     // And the one exception applied to tracked files too.
     expect([...CONTRACT_TRACKED_SKIP_DIRECTORIES]).toEqual(['node_modules']);
     expect(docs).toContain('`node_modules/` is the one named exception');

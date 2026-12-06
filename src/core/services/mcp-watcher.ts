@@ -73,15 +73,13 @@ import {
 } from '../analyzer/sfc-script-extractor.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
-import { isIndexableSourcePath } from '../analyzer/file-walker.js';
+import { isIndexableSourcePath, listTrackedFiles, normalizeRepositoryKey } from '../analyzer/file-walker.js';
 import {
   WATCHER_IGNORED_DIRECTORIES,
   deriveAmbiguousTrackedSource,
   isAmbiguousSourceDirectory,
   type AmbiguousTrackedSource,
 } from '../../utils/skip-directories.js';
-import { execFileGit } from '../../utils/git-exec.js';
-import { gitPathArgs } from '../../utils/git-args.js';
 
 const ignore = (ignoreModule as typeof ignoreModule & { default?: typeof ignoreModule }).default ?? ignoreModule;
 type GitignoreScope = { baseDir: string; matcher: ReturnType<typeof ignore> };
@@ -448,7 +446,9 @@ const IGNORE_RULE_FILES = new Set(['.gitignore', '.openlore-ignore']);
  */
 export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
   if (!relPath || relPath === '.') return false;
-  const posix = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  // Normalized, because the keys in `tracked` came from git's index (NFC) and this path came from
+  // the filesystem, which on macOS may spell the same name decomposed.
+  const posix = normalizeRepositoryKey(relPath.replace(/\\/g, '/').replace(/\/+$/, ''));
   const segments = posix.split('/');
   let blocked = false;
   let onlyAmbiguous = true;
@@ -473,7 +473,7 @@ export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSour
  */
 function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
   if (!tracked) return false;
-  const posix = relPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const posix = normalizeRepositoryKey(relPath.replace(/\\/g, '/').replace(/\/+$/, ''));
   return tracked.files.has(posix) || tracked.openDirs.has(posix);
 }
 
@@ -483,17 +483,27 @@ function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolea
  * `analyze`, not by this list.
  */
 async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTrackedSource | undefined> {
-  try {
-    const { stdout } = await execFileGit('git', gitPathArgs('ls-files', '-z', '--cached'), {
-      cwd: root, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: 20_000,
-    });
-    const files = stdout.toString('utf8').split('\0').filter(Boolean);
-    if (files.some(f => f.includes('\uFFFD'))) return undefined;
-    const derived = deriveAmbiguousTrackedSource(files, isIndexableSourcePath);
-    return derived.files.size > 0 ? derived : undefined;
-  } catch {
-    return undefined;
-  }
+  // The WALK's own listing, not a second `git ls-files` here. Three times this lane asked a
+  // different question from the walk's and the two then disagreed about the same file: the walk
+  // normalizes git's NFC keys against the disk's (so a tracked `build/café.ts` was indexed and
+  // never watched), drops one undecodable name instead of refusing the whole list (so a single
+  // such file turned the feature off for the repository), and passes `--recurse-submodules` (so a
+  // committed `mod/build/s.ts` was indexed and never watched). One function, one answer.
+  const listed = await listTrackedFiles(root, new AbortController().signal);
+  if ('reason' in listed) return undefined;
+  const derived = deriveAmbiguousTrackedSource(listed.files, isIndexableSourcePath);
+  return derived.files.size > 0 ? derived : undefined;
+}
+
+/**
+ * The git listing, exposed for the tests. The chokidar `ignored` predicate and `countSourceFiles`
+ * both read what this returns, and neither is reachable from a unit test without starting a real
+ * watcher — so without this the half of the change that reads git had no test at all.
+ */
+export async function loadTrackedAmbiguousSourceForTesting(
+  root: string,
+): Promise<AmbiguousTrackedSource | undefined> {
+  return await loadTrackedAmbiguousSource(root);
 }
 
 /**

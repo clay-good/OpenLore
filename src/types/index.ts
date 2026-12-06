@@ -439,7 +439,7 @@ export interface FileWalkerResult {
      * A fixed CODE, never a message from git or a path from the repository: the sentence is
      * written where the disclosure is written. See `TrackedListingFailure`.
      */
-    trackedListingUnavailable?: 'unavailable';
+    trackedListingUnavailable?: 'unavailable' | 'partial';
   };
   rootPath: string;
   timestamp: string;

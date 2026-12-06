@@ -29,6 +29,7 @@ import {
   dynamicBoundaryCrossing,
 } from './dynamic-boundary-disclosure.js';
 import { readFileConfined } from '../../../utils/path-confinement.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import {
   ERROR_PROPAGATION_LANGUAGES,
   getExceptionParser,
@@ -143,7 +144,7 @@ export async function handleAnalyzeErrorPropagation(
       .filter(nm => nm.toLowerCase().includes(nameLower))
       .slice(0, 10);
     return {
-      error: `No indexed function matching "${sym}".`,
+      error: await notFoundMessage(absDir, [namePart], `No indexed function matching "${sym}".`),
       candidates: near,
       hint: near.length ? 'Did you mean one of these? Pass name::path to disambiguate.' : 'Run analyze_codebase first.',
     };

@@ -51,11 +51,25 @@ export interface SkippedSourceFile {
  * one of the things below, whoever wrote the file.
  */
 const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
-  'pattern', 'protected-pattern', 'openlore-ignore', 'gitignore', 'generated', 'file-policy',
-  'binary', 'untracked',
+  'pattern', 'protected-pattern', 'openlore-ignore', 'gitignore', 'file-policy', 'binary',
 ]);
-/** `directory:<name>`, with the name held to one ordinary path segment. */
-const DIRECTORY_REASON = /^directory:[\w.@+-]{1,64}$/;
+/**
+ * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
+ *
+ * The tail is bounded and must hold no separator, no control character and no `..`; it is NOT
+ * held to an ASCII charset, because a real directory is called `.idea (old)` or `café` and
+ * dropping its record would answer the symbol inside it with silence. It is screened again where
+ * it is interpolated.
+ *
+ * `untracked` and `generated` are deliberately absent: `recordSkippedTrackedSource` requires a
+ * path git tracks AND one the walk would index, which is exactly what those two reasons deny, so
+ * the walk cannot write either. Accepting them would let a repository-authored artifact say
+ * "untracked output" about a file the lookup only names because it is tracked.
+ */
+// The control characters are what it must reject: this tail is interpolated into an agent-facing
+// sentence, and a NUL or an ESC in it is the injection the screen exists to stop.
+// eslint-disable-next-line no-control-regex
+const PREFIXED_REASON = /^(?:directory|symlink|error):[^/\\\u0000-\u001f\u007f]{1,64}$/;
 
 export interface SkippedSourceReport {
   version: number;
@@ -63,12 +77,18 @@ export interface SkippedSourceReport {
   /** How many more the walk dropped at its cap. Absent means none. */
   omitted?: number;
   /**
-   * Present when the walk could not read git's file list, so it could not tell committed source
-   * under `build/`, `android/` and the other ambiguous folder names from build output. The list is
-   * then not evidence of anything, and an answer must say so rather than imply the index is whole.
+   * Present when git's file list was not whole. `unavailable`: the walk could not read it at all,
+   * so it could not tell committed source under `build/`, `android/` and the other ambiguous
+   * folder names from build output. `partial`: it read a list that is missing names — an old git
+   * that rejected `--recurse-submodules`, so no submodule's contents are in it, or a filename that
+   * did not survive the UTF-8 decode. Either way the list is not evidence that a folder is empty,
+   * and an answer must say so rather than imply the index is whole.
    */
-  trackedListingUnavailable?: string;
+  trackedListingUnavailable?: TrackedListingState;
 }
+
+/** The two codes the walk may write, and the only two an answer will explain. */
+export type TrackedListingState = 'unavailable' | 'partial';
 
 /** The walk summary fields this module reads. */
 interface WalkSkipSummary {
@@ -84,14 +104,20 @@ interface WalkSkipSummary {
 export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourceReport | undefined {
   const files = summary.skippedTrackedSource?.files ?? [];
   const omitted = summary.skippedTrackedSource?.omitted ?? 0;
-  if (files.length === 0 && summary.trackedListingUnavailable === undefined) return undefined;
+  // Validated on the WRITE side too, not only on the read side: this field is interpolated into
+  // nothing, but a caller that passed git's stderr here would put repository-authored text into
+  // an artifact that agent-facing answers read, and the reader would then drop it silently —
+  // turning a disclosed gap into no disclosure at all.
+  const state: TrackedListingState | undefined =
+    summary.trackedListingUnavailable === 'unavailable' ? 'unavailable'
+      : summary.trackedListingUnavailable === 'partial' ? 'partial'
+        : undefined;
+  if (files.length === 0 && state === undefined) return undefined;
   return {
     version: SKIPPED_SOURCE_SCHEMA_VERSION,
     files,
     ...(omitted > 0 ? { omitted } : {}),
-    ...(summary.trackedListingUnavailable !== undefined
-      ? { trackedListingUnavailable: summary.trackedListingUnavailable }
-      : {}),
+    ...(state !== undefined ? { trackedListingUnavailable: state } : {}),
   };
 }
 
@@ -179,8 +205,11 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     const omitted = typeof parsed.omitted === 'number' && Number.isInteger(parsed.omitted) && parsed.omitted > 0
       ? parsed.omitted
       : undefined;
-    // A code, never a sentence: the only value this field may hold is the one the walk writes.
-    const unavailable = parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable' as const : undefined;
+    // A code, never a sentence: the only values this field may hold are the ones the walk writes.
+    const unavailable: TrackedListingState | undefined =
+      parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable'
+        : parsed.trackedListingUnavailable === 'partial' ? 'partial'
+          : undefined;
     if (files.length === 0 && unavailable === undefined) {
       return { report: null, artifactUnreadable: false };
     }
@@ -210,7 +239,8 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (record.path.length === 0 || record.path.length > 1024) return false;
   if (record.path.startsWith('/') || /^[A-Za-z]:/.test(record.path)) return false;
   if (record.path.split(/[/\\]/).some(segment => segment === '..')) return false;
-  return EXPLAINED_REASONS.has(record.reason) || DIRECTORY_REASON.test(record.reason);
+  if (record.reason.includes('..')) return false;
+  return EXPLAINED_REASONS.has(record.reason) || PREFIXED_REASON.test(record.reason);
 }
 
 /**
@@ -229,6 +259,7 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     case 'binary':
       return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
     case 'generated':
+      // Not reachable from a walk's own record (see PREFIXED_REASON); kept for a direct caller.
       return { why: 'its name matches a built-in generated-file rule (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
     case 'gitignore':
       return { why: 'an ignore file (`.gitignore` or a nested one) excludes it', setting: INCLUDE_SETTING };
@@ -242,8 +273,6 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     case 'file-policy':
       // Enforced after `includePatterns` in the walk, so an include does not rescue it.
       return { why: 'a `filePolicies` rule excludes it' };
-    case 'untracked':
-      return { why: 'it is untracked output inside a folder the walk opened only for the files git tracks', setting: INCLUDE_SETTING };
     default:
       break;
   }
@@ -254,7 +283,12 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     };
   }
   if (reason.startsWith('symlink:')) {
+    // No setting includes it: the link target is either outside the repository or already walked
+    // under its real name, and `includePatterns` does not change either.
     return { why: 'it was reached through a symbolic link the walk does not follow' };
+  }
+  if (reason === 'error:permission') {
+    return { why: 'its directory could not be listed: permission denied' };
   }
   if (reason.startsWith('error:')) {
     return { why: 'its directory could not be listed' };
@@ -300,34 +334,79 @@ function lineOfName(text: string, pattern: RegExp): number {
  * The sentence to append to a "not found" answer for `names`, or undefined when there is nothing
  * true to say.
  *
- * It names a file only when that file's text holds one of the names as a whole identifier, so the
- * note is evidence, not a reminder that exclusions exist. When git's file list was unavailable the
- * note says that instead: the walk could not tell committed source under the ambiguous folder
- * names from build output, and an answer that stays silent about it implies an index that is whole.
+ * What it claims, exactly: the TEXT of a file git tracks and the index does not hold contains that
+ * name as a whole identifier, at that line. It does not claim the symbol is DECLARED there —
+ * OpenLore never parsed the file, which is the whole reason it is being named — so the sentence
+ * says "the text of", and an agent is told to go and look.
+ *
+ * What it does when it cannot look at everything: it says so. The scan is bounded (a record cap, a
+ * byte cap and a deadline, because this runs inside a request), and a bounded scan that finds
+ * nothing is NOT the same as a repository with nothing to find. Returning `undefined` there would
+ * hand back the bare "no such function" the change exists to remove, with nothing said about the
+ * files it never opened.
  */
 export async function skippedSourceNote(
   absDir: string,
   names: readonly string[],
   now: number = Date.now(),
 ): Promise<string | undefined> {
+  const wanted = [...new Set(names.map(n => n.trim()).filter(n => n.length > 0 && /^[\w$]+$/.test(n)))];
+  // Nothing was asked that could be looked up — a selector, an address, an empty name. Said
+  // before the artifact is read, because a note about a lookup that never happened is noise.
+  if (wanted.length === 0) return undefined;
+
+  const memoKey = `${absDir}\u0000${[...wanted].sort().join(',')}`;
+  const cached = noteMemo.get(memoKey);
+  if (cached && now - cached.at < REPORT_TTL_MS) return cached.value;
+  const value = await buildNote(absDir, wanted, now);
+  if (noteMemo.size >= REPORT_MEMO_MAX && !noteMemo.has(memoKey)) {
+    const oldest = noteMemo.keys().next();
+    if (!oldest.done) noteMemo.delete(oldest.value);
+  }
+  noteMemo.set(memoKey, { at: now, value });
+  return value;
+}
+
+/**
+ * The answers for one lookup are memoized, the NEGATIVE one included: a composite that asks
+ * several handlers in one request would otherwise pay the whole scan budget once per inner answer,
+ * and recompute the same "nothing found" each time.
+ */
+const noteMemo = new Map<string, { at: number; value: string | undefined }>();
+
+async function buildNote(
+  absDir: string,
+  wanted: readonly string[],
+  now: number,
+): Promise<string | undefined> {
   const { report, artifactUnreadable } = await loadSkippedSource(absDir, now);
   if (artifactUnreadable) {
     // The record of what was hidden is itself unreadable, so "nothing was hidden" is a claim
-    // OpenLore cannot make. Said once, with no file named, because no file is known.
+    // OpenLore cannot make. No file is named, because none is known.
     return 'OpenLore\'s record of the source files it skipped (`.openlore/analysis/skipped-source.json`)'
-      + ' could not be read, so this answer cannot say whether the name is in a file the index does not hold.';
+      + ' could not be read, so this answer cannot say whether the name is in a file the index does'
+      + ' not hold. Re-run `openlore analyze` to rewrite it.';
   }
   if (!report) return undefined;
-  const wanted = [...new Set(names.map(n => n.trim()).filter(n => n.length > 0 && /^[\w$]+$/.test(n)))];
+
   const hits: { file: SkippedSourceFile; line: number }[] = [];
-  if (wanted.length > 0 && report.files.length > 0) {
-    const pattern = new RegExp(wanted.map(escapeIdentifier).sort((a, b) => b.length - a.length).join('|'), 'g');
+  /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
+  let notLookedAt = Math.max(0, report.files.length - LOOKUP_MAX_FILES) + (report.omitted ?? 0);
+  if (report.files.length > 0) {
+    const pattern = new RegExp(
+      wanted.map(escapeIdentifier).sort((a, b) => b.length - a.length).join('|'), 'g',
+    );
     // From the real clock, not `now`: `now` is the cache key the caller may inject, and a test or
     // a caller that passes a fixed one would otherwise set a deadline already in the past and read
     // no file at all.
     const deadline = Date.now() + LOOKUP_TIME_LIMIT_MS;
-    for (const file of report.files.slice(0, LOOKUP_MAX_FILES)) {
-      if (Date.now() > deadline) break;
+    const candidates = report.files.slice(0, LOOKUP_MAX_FILES);
+    for (let i = 0; i < candidates.length; i++) {
+      if (Date.now() > deadline) {
+        notLookedAt += candidates.length - i;
+        break;
+      }
+      const file = candidates[i];
       let text: string;
       try {
         // `rejectSymlinkPath` is deliberately left off: it rejects a symlink ANYWHERE above the
@@ -336,23 +415,44 @@ export async function skippedSourceNote(
         // re-check inside `readFileConfined`, which a symlinked ancestor does not weaken.
         text = await readFileConfined(absDir, file.path, LOOKUP_MAX_FILE_BYTES);
       } catch {
-        continue; // deleted, unreadable, or outside the repository: it proves nothing
+        // Deleted, unreadable, or outside the repository: it proves nothing either way, so it
+        // counts as a file not looked at rather than as a file that does not hold the name.
+        notLookedAt++;
+        continue;
       }
       const line = lineOfName(text, pattern);
       if (line > 0) hits.push({ file, line });
     }
   }
+
+  const unlooked = notLookedAt > 0
+    ? ` ${notLookedAt} further ${notLookedAt === 1 ? 'such file was' : 'such files were'} not`
+      + ' looked at (the lookup is bounded), so this is not a complete answer about them.'
+    : '';
+
   if (hits.length === 0) {
-    // A fixed sentence with nothing interpolated into it. The code is the only thing the artifact
-    // may carry for this: git's stderr, or a filename from the repository, would put
+    // Fixed sentences with nothing interpolated into them. The code is the only thing the
+    // artifact may carry for this: git's stderr, or a filename from the repository, would put
     // repository-authored text — newlines included — inside an agent-facing answer.
-    return report.trackedListingUnavailable !== undefined
-      ? 'OpenLore could not read git\'s list of tracked files for this repository, and skipped at'
-        + ' least one folder whose name it could have overruled, so source committed under'
+    if (report.trackedListingUnavailable === 'unavailable') {
+      return 'OpenLore could not read git\'s list of tracked files for this repository, and skipped'
+        + ' at least one folder whose name it could have overruled, so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
-        + ' named here.'
-      : undefined;
+        + ` named here.${unlooked}`;
+    }
+    if (report.trackedListingUnavailable === 'partial') {
+      return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
+        + ' submodule\'s contents, or a name it could not decode), so source committed under'
+        + ' `build/`, `out/`, `android/` or another such folder may have been skipped without being'
+        + ` named here.${unlooked}`;
+    }
+    // The scan read every record it holds and none contains the name: there is nothing to say.
+    if (notLookedAt === 0) return undefined;
+    return `OpenLore skipped ${report.files.length + (report.omitted ?? 0)} source`
+      + ` ${report.files.length + (report.omitted ?? 0) === 1 ? 'file' : 'files'} git tracks, and`
+      + ` did not find this name in the ones it read.${unlooked}`;
   }
+
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
   const settings = new Set<string>();
   const parts = shown.map(({ file, line }) => {
@@ -368,8 +468,11 @@ export async function skippedSourceNote(
   const tail = settings.size > 0
     ? ` Add ${settings.size === 1 ? 'it' : 'them'} to the index with \`${[...settings].join('`, `')}\`.`
     : '';
-  return `The name is in ${hits.length === 1 ? 'a source file' : `${hits.length} source files`} git tracks that the index does not hold: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}`;
+  // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
+  // textual match at a line worth reading, not a declaration it can vouch for.
+  return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
+    + ` git tracks that the index does not hold contains this name: `
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}${unlooked}`;
 }
 
 /** Escape a name for the identifier pattern. Names are already `[\w$]+`, so this is belt and braces. */

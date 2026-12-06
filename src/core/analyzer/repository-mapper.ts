@@ -119,7 +119,7 @@ export interface RepositoryMapSummary {
   /** Tracked source files the walk did not index, with the reason (see FileWalkerResult). */
   skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
   /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
-  trackedListingUnavailable?: 'unavailable';
+  trackedListingUnavailable?: 'unavailable' | 'partial';
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];

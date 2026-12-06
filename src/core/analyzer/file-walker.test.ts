@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { walkDirectory } from './file-walker.js';
+import { walkDirectory, normalizeRepositoryKey } from './file-walker.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -729,6 +729,115 @@ describe('FileWalker', () => {
       expect(result.summary.skippedReasons.untracked ?? 0).toBe(0);
     });
 
+    it('still prunes an opened folder the operator excluded with a glob', async () => {
+      // Only `.gitignore` is lifted for a folder git vouched for. An operator who wrote
+      // `**/build` is not matched by the literal-prefix loop in `shouldSkipDirectory`, so before
+      // this the whole opened subtree was walked — on a repository that does not gitignore its
+      // output folder, far enough to throw the entry budget at the operator who had just said
+      // "do not look here".
+      await layout(testDir);
+      await mkdir(join(testDir, 'pkg', 'build', 'nested'), { recursive: true });
+      await writeFile(join(testDir, 'pkg', 'build', 'extra.js'), 'module.exports = 1;');
+      await writeFile(join(testDir, 'pkg', 'build', 'nested', 'deep.js'), 'module.exports = 2;');
+
+      const result = await walkDirectory(testDir, { excludePatterns: ['**/build'] });
+
+      expect(result.files.map(f => f.path)).not.toContain('pkg/build/http.ts');
+      // The DIRECTORY count, because that is the only thing that differs: the file-level rule
+      // rejects these files either way, so the corpus is identical whether or not the subtree is
+      // pruned. What the prune buys is not walking the folder at all — which is what the operator
+      // asked for, and what keeps an opened output folder's million entries off the entry budget.
+      // Root, `pkg` and `src` are visited; `pkg/build` and `pkg/build/nested` are not.
+      expect(result.summary.totalDirectories).toBe(3);
+      expect(result.summary.skippedReasons.pattern).toBe(1);
+      // And the operator is told which tracked file their own rule hides, with the setting that
+      // would bring it back.
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'pkg/build/http.ts', reason: 'pattern' }]);
+    });
+
+    it('keeps a `!` entry in excludePatterns winning over .gitignore', async () => {
+      // The layers are independent matchers now, where one ordered `ignore` instance let a later
+      // negation re-include what an earlier pattern rejected. The operator's own negation is the
+      // one that must keep winning.
+      await initRepo(testDir);
+      await writeFile(join(testDir, '.gitignore'), '*.log\n');
+      await writeFile(join(testDir, 'keep.log'), 'line\n');
+      await writeFile(join(testDir, 'main.ts'), 'export const a = 1;');
+
+      const result = await walkDirectory(testDir, { excludePatterns: ['!keep.log'] });
+
+      expect(result.files.map(f => f.path)).toContain('keep.log');
+    });
+
+    it('says a pruned subtree is generated when git tracks only unindexable files in it', async () => {
+      // `untracked` reads as "output nobody committed", which is false about a directory whose
+      // contents git tracks. A committed lock file is `generated`.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out', 'sub'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'kept.ts'), 'export const kept = 1;');
+      await writeFile(join(testDir, 'out', 'sub', 'package-lock.json'), '{}');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'lockfile in a build folder');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('out/kept.ts');
+      expect(result.summary.skippedReasons.generated).toBeGreaterThanOrEqual(1);
+      expect(result.summary.skippedReasons.untracked ?? 0).toBe(0);
+    });
+
+    it('does not open a folder for a committed build artifact, nor name it as source', async () => {
+      // A `.jar` or an `Assets.car` is what these folders hold. Before this each one qualified
+      // its folder, was read to the 10 MB ceiling to find the NUL byte, and was then named to an
+      // agent as "a source file git tracks that the index does not hold".
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'android', 'gradle'), { recursive: true });
+      await writeFile(
+        join(testDir, 'android', 'gradle', 'wrapper.jar'),
+        Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]),
+      );
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'wrapper');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toEqual(['index.ts']);
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('does not name the spec corpus or a tooling dot-directory as missing source', async () => {
+      // Both are tracked, both are pruned, and neither is this repository's source: a spec file
+      // mentions every symbol name in the system, so citing one would answer almost any name
+      // with a false lead, and `includePatterns` — the setting the disclosure offers — would
+      // index the prose.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'openspec', 'specs', 'alpha'), { recursive: true });
+      await mkdir(join(testDir, '.vscode'), { recursive: true });
+      await writeFile(join(testDir, 'openspec', 'specs', 'alpha', 'spec.md'), '# httpGet\n');
+      await writeFile(join(testDir, '.vscode', 'settings.json'), '{}');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'specs and editor config');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('maps the two spellings of one accented name to a single key', () => {
+      // The platform-independent half of the decomposed-filename case above, which only bites on
+      // a filesystem that hands back the bytes it was given (macOS). On Linux CI git and the disk
+      // agree, so that test passes with the normalization removed; this one does not.
+      const composed = 'build/caf\u00e9.ts';
+      const decomposed = 'build/cafe\u0301.ts';
+      expect(composed).not.toBe(decomposed);
+      expect(normalizeRepositoryKey(decomposed)).toBe(composed);
+      expect(normalizeRepositoryKey(composed)).toBe(composed);
+    });
+
     it('sees the source a submodule commits in such a folder', async () => {
       // A superproject lists a submodule as ONE gitlink path, never its contents, so the walk
       // reported a complete corpus while the committed source under `mod/build` was missed.
@@ -746,10 +855,15 @@ describe('FileWalker', () => {
       await git(testDir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'mod');
       await git(testDir, 'commit', '-m', 'with submodule');
 
-      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
-
-      expect(paths).toContain('mod/build/inner.ts');
-      await rm(sub, { recursive: true, force: true });
+      try {
+        const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+        expect(paths).toContain('mod/build/inner.ts');
+      } finally {
+        // In a `finally`, because this fixture is a SIBLING of `testDir` and the suite's own
+        // teardown does not know about it: a failed assertion would leak a git repository into
+        // the temp directory on every run.
+        await rm(sub, { recursive: true, force: true });
+      }
     });
 
     it('does not walk a subtree of an opened folder that leads to no tracked file', async () => {
@@ -776,6 +890,11 @@ describe('FileWalker', () => {
     });
 
     it('says so when git has no file list to give', async () => {
+      // This case rests on `testDir` NOT being inside a work tree. If the temp directory is
+      // itself in one — a developer whose TMPDIR points into a checkout — `git ls-files` returns
+      // an empty list instead of failing, which is a different state with a different answer.
+      const inWorkTree = await git(testDir, 'rev-parse', '--git-dir').then(() => true, () => false);
+      if (inWorkTree) return;
       await mkdir(join(testDir, 'build'), { recursive: true });
       await writeFile(join(testDir, 'build', 'shim.ts'), 'export const shim = 1;');
       await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
