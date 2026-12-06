@@ -172,19 +172,30 @@ export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
  * neither verb set, and injects nothing — the exact silent gap this module just closed, and
  * `--shallow-file` showed that git's own manual does not list them all.
  *
- * On an unclassified leading option {@link subcommandIndex} hardens NOTHING and says so in a
- * build error, rather than guessing which token is the subcommand. The enforcement is at build
- * time, in `git-exec.test.ts`, not at run time.
+ * On an unclassified leading option {@link subcommandIndex} hardens NOTHING, rather than guessing
+ * which token is the subcommand. That is the same outcome as before this module located the
+ * subcommand at all, so an unknown option can cost the per-subcommand flags but can never produce
+ * a wrong answer or a broken command.
  *
  * A runtime throw was tried first and reverted, which is worth recording: 35 of the 65 funnel
  * calls that sit under a `try` have a bare `catch` returning `null`/`[]`/`false`/`undefined`, so
  * the throw would not have surfaced at the call site — it would have been swallowed into a
- * silently EMPTY answer (`dirtySourcePaths` went from one dirty path to zero, no disclosure).
- * That turns a missing protection into a wrong answer, which is worse than the gap it closes.
- * Returning -1 keeps the answer exactly what it is today and leaves the gap to CI.
+ * silently EMPTY answer (`dirtySourcePaths` went from one dirty path to zero, no disclosure), and
+ * three sites would have misreported it as "not a git work tree". A missing protection became a
+ * wrong answer, which is worse than the gap it closed.
  *
- * Only the options the tree may pass need an entry; this is not a mirror of git's manual. An
- * oracle test asks the installed git to confirm each member consumes no separate value.
+ * RESIDUAL, stated plainly: nothing makes an unclassified option impossible. `git-exec.test.ts`
+ * scans `src/` and `scripts/` for leading option literals and fails CI on one it cannot classify,
+ * but a source scan sees only literal tokens — an argv assembled from variables or spreads, or
+ * reached through a helper it does not recognise, is invisible to it. Two attempts at making that
+ * scan a BOUND both failed review, so it is documented here as what it is: a best-effort aid, not
+ * a guarantee. The guarantee is narrower and worth stating on its own: for every argv this tree
+ * builds today, every leading option is classified, verified by that scan plus a run of the whole
+ * suite with the unclassified branch instrumented.
+ *
+ * Only the options the tree may pass need an entry; this is not a mirror of git's manual. Two
+ * oracle tests ask the installed git to confirm each member of the first two registries really
+ * does, and really does not, consume a separate value.
  */
 export const GIT_GLOBAL_OPTIONS_WITHOUT_VALUE: ReadonlySet<string> = new Set([
   '--literal-pathspecs', '--no-literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs',
@@ -248,9 +259,10 @@ function subcommandIndex(args: readonly string[]): number {
     // splices flags after a verb git never runs, and nothing here passes it.
     if (token.includes('=') || GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.has(token)) continue;
     // Unclassified. Which token is the subcommand is now unknown, and guessing either way is how
-    // the hardening was lost in the first place, so nothing is injected — the answer stays what it
-    // would have been without this module's per-subcommand flags. `git-exec.test.ts` fails CI on
-    // an unclassified leading option in `src/`, which is where this is meant to be caught.
+    // the hardening was lost in the first place: guess "no value" and the flags land after the
+    // option's VALUE, where git rejects them; guess "takes a value" and the real subcommand is
+    // skipped. So nothing is injected — the answer stays what it would have been without this
+    // module's per-subcommand flags. See the residual in GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.
     return -1;
   }
   // Nothing but options: `git --version`, and nothing to harden.

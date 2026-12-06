@@ -491,19 +491,22 @@ describe('the subcommand is found, not assumed to lead', () => {
             '-c', 'core.hooksPath=', 'commit', '-qm', line);
         }
         writeFileSync(join(dir, 'a.txt'), 'three\n');
-        let status = 0;
-        try {
-          execFileGitSync('git', gitPathArgs(verb, ...args!), {
-            cwd: dir, stdio: ['ignore', 'pipe', 'pipe'],
-          });
-        } catch (error) {
-          status = (error as { status?: number }).status ?? -1;
-          throw new Error(
-            `${verb} exited ${status}: ${String((error as { stderr?: unknown }).stderr)}`,
-            { cause: error },
-          );
-        }
-        expect(status).toBe(0);
+        // The assertion is that this does not throw; `execFileGitSync` throws on any non-zero
+        // exit. The rethrow only puts the verb and git's stderr in the failure message — an
+        // earlier `expect(status).toBe(0)` after it could never see anything but 0.
+        expect(() => {
+          try {
+            execFileGitSync('git', gitPathArgs(verb, ...args!), {
+              cwd: dir, stdio: ['ignore', 'pipe', 'pipe'],
+            });
+          } catch (error) {
+            const status = (error as { status?: number }).status ?? -1;
+            throw new Error(
+              `${verb} exited ${status}: ${String((error as { stderr?: unknown }).stderr)}`,
+              { cause: error },
+            );
+          }
+        }).not.toThrow();
       } finally {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
@@ -539,14 +542,19 @@ describe('the subcommand is found, not assumed to lead', () => {
   /**
    * Every leading option literal in one source text that is in none of the three registries.
    *
-   * Walks EVERY leading token of each git argv in every quote style, not just the first — the
-   * first version of this scan read only the first token of a single-quoted argv, and the tree
-   * already has a three-token prefix (`served-content.ts`: `-c diff.relative=false
-   * --literal-pathspecs diff …`).
+   * BEST EFFORT, not a bound — two attempts at making it one failed review, so what it misses is
+   * stated rather than implied. Source text shows only literal tokens, so an argv built from a
+   * spread is invisible; an opener it does not recognise is invisible; and nested parentheses or
+   * commas inside a token stop the walk. Its job is to catch the ordinary case — someone adds a
+   * leading option at a call site — not to prove no such option can exist.
    *
-   * DISCLOSED LIMIT: source text shows only literal tokens, so an argv built from a variable or a
-   * spread is invisible, as is a wrapper helper not named here. The registries' own oracles, not
-   * this scan, are what pin the classifications themselves.
+   * What it does do, after three rounds of review: it walks EVERY leading token, in all three
+   * quote styles, steps over a separate value exactly as `subcommandIndex` does, and skips past a
+   * token it cannot read (`-C dir`, a `${…}` template) instead of giving up on the argv. The
+   * opener is any array literal whose first element is an option, in a file that imports this
+   * module or `git-args`, which is what reaches the 34 argvs that go through a local wrapper such
+   * as `git(root, [...])` or `runGit([...])` — the three hand-named wrappers it had before covered
+   * a minority of them.
    */
   function unclassifiedLeadingOptions(text: string): string[] {
     const known = new Set([
@@ -554,20 +562,42 @@ describe('the subcommand is found, not assumed to lead', () => {
       ...GIT_GLOBAL_OPTIONS_WITHOUT_VALUE,
       ...GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV,
     ]);
-    /** `gitPathArgs(` (git by construction), a funnel call on `'git'`, or a wrapper that forwards. */
+    /**
+     * Where a git argv starts. Three openers, narrow on purpose: a wide "any array whose first
+     * element is an option" rule also matches plain data arrays of flag NAMES (one file lists 24
+     * of them), which would need a bigger exemption list than the guard is worth.
+     *
+     *  - `gitPathArgs(` — git by construction.
+     *  - a funnel call on the literal `'git'` — so `execFileGitSync(process.execPath, ['-e', …])`
+     *    and the `df`/`gh` calls are not treated as git argvs.
+     *  - a local wrapper that forwards an argv, with the argv first or second. These are the 34
+     *    sites the earlier three-name allowlist could not see; `git(` and `run(` are generic
+     *    identifiers, but they only match here when followed by an array that opens with an option.
+     */
     const funnel = '(?:execFileGit|execFileGitSync|execFileAsync|spawnGit|spawnGitSync)';
-    const wrapper = '(?:readGit|runGit|gitPaths)';
+    const wrapper = '(?:readGit|runGit|gitPaths|git|run)';
     const argvStart = new RegExp(
-      `(?:gitPathArgs\\(|${funnel}\\(\\s*'git'\\s*,\\s*\\[|${wrapper}\\([^,()]+,\\s*\\[)`, 'g');
+      `(?:gitPathArgs\\(|${funnel}\\(\\s*'git'\\s*,\\s*\\[|${wrapper}\\((?:[^,()]+,\\s*)?\\[)`
+      + `(?=\\s*(?:'-|"-|\`-))`, 'g');
     /** One string literal followed by a comma, in any of the three quote styles. */
     const literal = /^\s*(?:'([^'\\]*)'|"([^"\\]*)"|`([^`\\$]*)`)\s*,/;
+    /** Any token followed by a comma, readable or not, as long as it does not nest. */
+    const opaque = /^\s*[^,[\]()]+,/;
 
     const found: string[] = [];
     for (const opener of text.matchAll(argvStart)) {
       let rest = text.slice(opener.index! + opener[0].length);
       for (;;) {
         const token = literal.exec(rest);
-        if (!token) break;
+        if (!token) {
+          // Unreadable: a variable or a `${…}` template. Skip it and keep classifying — aborting
+          // here is what hid an unclassified option behind `-C dir` and behind
+          // `gitPathArgs(`--git-dir=${scratch}`, …)`, the one such call site in the tree.
+          const skipped = opaque.exec(rest);
+          if (!skipped) break;
+          rest = rest.slice(skipped[0].length);
+          continue;
+        }
         const value = token[1] ?? token[2] ?? token[3];
         if (!value.startsWith('-')) break;                   // the subcommand: done
         // An `--opt=value` token carries its value, so it needs no classification.
@@ -577,7 +607,7 @@ describe('the subcommand is found, not assumed to lead', () => {
         // stopped at `-c`'s value, mistaking it for the subcommand — so for all 88 `gitPathArgs`
         // sites it only ever looked at `-c` itself.
         if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(value)) {
-          const valueToken = literal.exec(rest);
+          const valueToken = literal.exec(rest) ?? opaque.exec(rest);
           if (!valueToken) break;
           rest = rest.slice(valueToken[0].length);
         }
@@ -588,47 +618,61 @@ describe('the subcommand is found, not assumed to lead', () => {
 
   it('finds an unclassified leading option wherever it sits, in any quote style', () => {
     // Non-vacuity for the tree scan below, which has nothing to find and so cannot show that the
-    // walk works. Narrowing the walk to the first token leaves the tree scan green.
-    expect(unclassifiedLeadingOptions(
-      `execFileGit('git', ['-c', 'k=v', '--at-index-two', p, 'diff'], o);`,
-    )).toEqual(['--at-index-two']);
-    expect(unclassifiedLeadingOptions(
-      'execFileGit(\'git\', ["--double-quoted", p, \'diff\'], o);',
-    )).toEqual(['--double-quoted']);
-    expect(unclassifiedLeadingOptions(
-      'execFileGit(\'git\', [`--backticked`, p, \'diff\'], o);',
-    )).toEqual(['--backticked']);
-    expect(unclassifiedLeadingOptions(
-      "readGit(repoPath, ['--via-a-wrapper', 'v', 'ls-tree'], deadline);",
-    )).toEqual(['--via-a-wrapper']);
-    expect(unclassifiedLeadingOptions(
-      "gitPathArgs('-c', 'core.quotepath=false', '--literal-pathspecs', 'diff', '--name-only')",
-    )).toEqual([]);
-    // `--opt=value` carries its value; a non-git binary is not a git argv.
-    expect(unclassifiedLeadingOptions("gitPathArgs(`--git-dir=${d}`, 'diff')")).toEqual([]);
-    expect(unclassifiedLeadingOptions("execFileGitSync(process.execPath, ['-e', 'x'])")).toEqual([]);
+    // walk works: narrowing the walk to the first token, or dropping the skip-past-an-unreadable
+    // -token rule, leaves the tree scan green.
+    const cases: Array<[string, string[]]> = [
+      [`execFileGit('git', ['-c', 'k=v', '--at-index-two', p, 'diff'], o);`, ['--at-index-two']],
+      ['execFileGit(\'git\', ["--double-quoted", p, \'diff\'], o);', ['--double-quoted']],
+      ['execFileGit(\'git\', [`--backticked`, p, \'diff\'], o);', ['--backticked']],
+      // The shapes the previous walk gave up on. Each is a real argv shape in the tree.
+      ["readGit(repoPath, ['--via-a-wrapper', 'v', 'ls-tree'], deadline);", ['--via-a-wrapper']],
+      ["git(root, ['--via-a-local-helper', 'merge-base', r, tip])", ['--via-a-local-helper']],
+      ["runGit(['--argv-first', 'diff', '--unified=0'], absDir)", ['--argv-first']],
+      ["execFileGit('git', ['-C', dir, '--behind-a-variable', 'diff'], o)", ['--behind-a-variable']],
+      ['gitPathArgs(`--git-dir=${scratch}`, \'--behind-a-template\', \'diff-tree\')', ['--behind-a-template']],
+      // Classified shapes, and the ones that are not git argvs at all.
+      ["gitPathArgs('-c', 'core.quotepath=false', '--literal-pathspecs', 'diff', '--name-only')", []],
+      ['gitPathArgs(`--git-dir=${d}`, \'diff\')', []],
+      ["execFileGitSync(process.execPath, ['-e', 'x'])", []],
+    ];
+    for (const [source, expected] of cases) {
+      expect({ source, found: unclassifiedLeadingOptions(source) }).toEqual({ source, found: expected });
+    }
   });
 
   it('classifies every leading git option the tree passes', async () => {
-    // Where an unclassified option is meant to be caught, since the scan itself hardens nothing
-    // when it meets one. git's global options cannot be enumerated at runtime and git's own
-    // manual does not list them all — `--shallow-file` is in neither the SYNOPSIS nor the OPTIONS
-    // list — so a new leading option at a call site must be classified in `git-exec.ts` or this
-    // fails. It reads the WORKING TREE rather than `git ls-files`, so an unstaged new call site
-    // counts too.
+    // Where an unclassified option is meant to be caught in the ordinary case, since the scan
+    // itself hardens nothing when it meets one. git's global options cannot be enumerated at
+    // runtime and git's own manual does not list them all — `--shallow-file` is in neither the
+    // SYNOPSIS nor the OPTIONS list.
+    //
+    // Reads the WORKING TREE, not `git ls-files`, so an unstaged new call site counts. Resolved
+    // from this file's own location, not `process.cwd()`, so it does not depend on where vitest
+    // was launched. ~600 files, ~11 MB, ~40 ms.
     const { readdir, readFile } = await import('node:fs/promises');
+    const { fileURLToPath } = await import('node:url');
+    const { dirname, resolve } = await import('node:path');
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
     const walk = async (dir: string, out: string[] = []): Promise<string[]> => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
         const path = `${dir}/${entry.name}`;
-        if (entry.isDirectory()) await walk(path, out);
+        // `src/utils/node_modules` exists and is gitignored; nothing installed there is ours.
+        if (entry.isDirectory()) { if (entry.name !== 'node_modules') await walk(path, out); }
         else if (path.endsWith('.ts') && !path.endsWith('.test.ts')) out.push(path);
       }
       return out;
     };
+
     const unclassified: string[] = [];
-    for (const file of await walk('src')) {
-      for (const option of unclassifiedLeadingOptions(await readFile(file, 'utf-8'))) {
-        unclassified.push(`${file}: ${option}`);
+    for (const dir of ['src', 'scripts']) {
+      for (const file of await walk(resolve(repoRoot, dir))) {
+        const text = await readFile(file, 'utf-8');
+        // Only files that reach the funnel: every other array starting with an option is noise.
+        if (!/from '[^']*git-(?:exec|args)\.js'/.test(text)) continue;
+        for (const option of unclassifiedLeadingOptions(text)) {
+          unclassified.push(`${file.slice(repoRoot.length + 1)}: ${option}`);
+        }
       }
     }
     expect(unclassified).toEqual([]);
@@ -643,12 +687,13 @@ describe('the subcommand is found, not assumed to lead', () => {
       const probe = childProcess.spawnSync('git', [option, 'rev-parse', '--git-dir'], {
         cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8',
       });
-      // `--bare` reinterprets the cwd, so git refuses the verb rather than mislocating it. Asserted
-      // on the exit status, not on git's message: git is localized upstream, so a runner with
-      // git-l10n and a non-C locale would fail an English-string assertion.
+      // `--bare` reinterprets the cwd, so git refuses the VERB (exit 128) rather than mislocating
+      // it. Discriminated by exit code, which separates it from a misfiled separate-value option:
+      // `--shallow-file`, `--attr-source` and `--namespace` all exit 129 ("no directory given…")
+      // on this argv, and the earlier assertions here — an English stderr string, then merely
+      // `status !== 0` with empty stdout — passed for all three alike.
       if (option === '--bare') {
-        expect(probe.status).not.toBe(0);
-        expect(probe.stdout.trim()).toBe('');
+        expect({ option, status: probe.status, stderr: probe.stderr }).toMatchObject({ status: 128 });
         return;
       }
       expect({ option, status: probe.status, stderr: probe.stderr }).toMatchObject({ status: 0 });
