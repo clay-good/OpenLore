@@ -152,11 +152,11 @@ export const DIFF_DRIVER_SUBCOMMANDS: ReadonlySet<string> = new Set([
  * subcommand instead and fails. That test is how `--exec-path` (bare: prints the path and exits)
  * and `--super-prefix` (gone in git 2.46+) were kept out.
  *
- * `--shallow-file` is here and is the reason the opposite direction needs a guard too: it is a
+ * `--shallow-file` is here and is the reason the opposite direction needs a registry too: it is a
  * separate-value global that appears in NEITHER git's SYNOPSIS nor its OPTIONS list, so reading the
  * man page misses it, and missing it drops the hardening silently. An omission cannot be caught by
  * an oracle over this set's own members, so {@link GIT_GLOBAL_OPTIONS_WITHOUT_VALUE} carries the
- * complementary registry and a source guard fails CI on an unclassified one.
+ * complementary registry and an option in neither is refused rather than guessed at.
  */
 export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   '-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace', '--attr-source',
@@ -166,21 +166,26 @@ export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
 /**
  * Git globals that take no separate value, so the token after one may be the subcommand.
  *
- * A registry rather than a fallthrough. The scan's unsafe direction is a separate-value option it
- * does not know: it reads the option's VALUE as the subcommand, finds it in neither verb set, and
- * injects nothing — the exact silent gap this module just closed. No test over
- * {@link GIT_GLOBAL_OPTIONS_WITH_VALUE} can see such an omission, and git's global option list is
- * not something we can enumerate at runtime.
+ * A registry rather than a fallthrough, and this is what makes the scan safe in the one direction
+ * no test over {@link GIT_GLOBAL_OPTIONS_WITH_VALUE} can see. The unsafe case is a separate-value
+ * option the scan does not know: it reads that option's VALUE as the subcommand, finds it in
+ * neither verb set, and injects nothing — the exact silent gap this module just closed, and
+ * `--shallow-file` showed that git's own manual does not list them all.
  *
- * So the bound is put where it can be enforced: `git-exec.test.ts` scans `src/` for every git argv
- * that leads with an option literal and fails CI unless it appears in one of the three sets here.
- * Adding `--shallow-file` to a call site is then a build error that asks the author to classify it,
- * instead of a protection that stops applying. Only the options the tree actually passes need an
- * entry; this is not a mirror of git's manual.
+ * So an unclassified leading option is not guessed at: {@link subcommandIndex} THROWS. Every argv
+ * reaching this funnel is written by OpenLore itself (the only repo-derived tokens are `-c
+ * <key>=<value>` pairs, which carry their value), so the throw cannot be provoked by an analyzed
+ * repository — it is a programming error, raised at the call site that added the option, instead
+ * of a protection that quietly stops applying. That is also why a source-scanning guard was not
+ * the answer: it saw only literal first tokens in tracked files, and missed wrapper helpers,
+ * other quote styles, spreads and untracked work in progress.
+ *
+ * Only the options the tree may pass need an entry; this is not a mirror of git's manual. An
+ * oracle test asks the installed git to confirm each member consumes no separate value.
  */
 export const GIT_GLOBAL_OPTIONS_WITHOUT_VALUE: ReadonlySet<string> = new Set([
-  '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
-  '--no-optional-locks', '--no-pager', '-P', '--paginate', '-p', '--bare',
+  '--literal-pathspecs', '--no-literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs',
+  '--icase-pathspecs', '--no-optional-locks', '--no-pager', '-P', '--paginate', '-p', '--bare',
   '--no-replace-objects', '--no-lazy-fetch', '--no-advice',
 ]);
 
@@ -195,7 +200,7 @@ export const GIT_GLOBAL_OPTIONS_WITHOUT_VALUE: ReadonlySet<string> = new Set([
  * Exact tokens only: `--exec-path=<path>` SETS the path and the subcommand still follows, so it
  * must not match.
  */
-const GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV: ReadonlySet<string> = new Set([
+export const GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV: ReadonlySet<string> = new Set([
   '-h', '--help', '-v', '--version', '--exec-path', '--html-path', '--man-path', '--info-path',
 ]);
 
@@ -232,7 +237,16 @@ function subcommandIndex(args: readonly string[]): number {
     // `git --help diff` runs `help`, not `diff`; the path queries exit before any subcommand.
     if (GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV.has(token)) return -1;
     // Its value may itself look like a subcommand (`--namespace diff`), so step over it.
-    if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) i++;
+    if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) { i++; continue; }
+    // `--git-dir=<path>` carries its value in the one token, so nothing follows it to step over.
+    if (token.includes('=') || GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.has(token)) continue;
+    throw new Error(
+      `git-exec: unclassified leading git option ${JSON.stringify(token)}. Add it to `
+      + 'GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_GLOBAL_OPTIONS_WITHOUT_VALUE or '
+      + 'GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV in src/utils/git-exec.ts. Guessing is what dropped '
+      + 'the hardening before: an unknown separate-value option makes its VALUE look like the '
+      + 'subcommand, so --no-ext-diff/--no-textconv and -c core.hooksPath= are silently skipped.',
+    );
   }
   return -1;
 }
