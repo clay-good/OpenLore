@@ -110,7 +110,10 @@ const GIT_READ_TIMEOUT_MS = 10_000;
  * after `--`, so a leading `:` is not inert just because the argv is terminated.
  *
  * TWO DISCLOSED NARROWINGS against the per-path commands this replaces, both away from
- * `reviewed-corpus`:
+ * `reviewed-corpus`. A LEADING `-` is deliberately NOT one of them: every pathspec is passed after
+ * a `--` terminator, where git reads it as a path and not as an option, so a file really named
+ * `-weird.md` keeps the label the per-path command gave it.
+ *
  * - An ABSOLUTE pathspec. Git accepts one inside the work tree, so the old code could answer
  *   `reviewed-corpus` for it. Every caller passes a path relative to the analyzed root — the frame
  *   git's own output comes back in — and an absolute path has no sound reading there. One visible
@@ -129,7 +132,6 @@ function gitRelativePath(relativePath: string): string | null {
     || normalized === '..'
     || normalized.startsWith('../')
     || normalized.startsWith(':')
-    || normalized.startsWith('-')
   ) return null;
   return normalized === '.' ? '' : normalized;
 }
@@ -161,34 +163,41 @@ const MAX_PATHSPEC_ENTRIES = 64;
 /**
  * The smallest pathspec that holds every path, as a `git status`/`git diff` argument.
  *
- * A path contributes its PARENT folder, which is what collapses 200 decision files into one
- * entry. A TOP-LEVEL path contributes ITSELF: its parent is the whole analyzed subtree, and
- * reading that to answer one question about `openspec` is the cost this pathspec exists to avoid.
- * Either way the entry contains the whole subtree the path's own answer depends on, so the
- * pathspec can never be narrower than the set of paths it is then used to answer for.
+ * A path contributes ITSELF. A pathspec naming a path covers that path and everything under it,
+ * which is the whole subtree that path's own answer depends on — so the pathspec is never narrower
+ * than the set of paths it is then used to answer for, and never wider than it has to be. Naming
+ * the parent instead would read a whole sibling tree to answer one question: `openspec/specs`
+ * would be asked as `openspec`, pulling in the 200-file `openspec/decisions` beside it.
  *
- * Past {@link MAX_PATHSPEC_ENTRIES} entries the set is rolled up a level at a time rather than
- * dropped for `.`, so a monorepo with many spec domains loses one level of narrowing and not all
- * of it.
+ * Collapsing many paths into one entry is the ROLL-UP's job, not the parent's: past
+ * {@link MAX_PATHSPEC_ENTRIES} entries the set is rolled up a level at a time — so 200 files in
+ * `openspec/decisions` become that one folder — rather than dropped for `.`, and a monorepo with
+ * many spec domains loses one level of narrowing and not all of it. An entry with no `/` left to
+ * cut stays where it is; only a set that cannot be rolled up any further falls back to `.`.
  */
 function enclosingFolders(paths: readonly string[]): string[] {
   let entries = new Set<string>();
   for (const path of paths) {
     // The analyzed root itself: nothing narrower than the whole subtree answers for it.
     if (path === '') return ['.'];
-    const cut = path.lastIndexOf('/');
-    entries.add(cut < 0 ? path : path.slice(0, cut));
+    entries.add(path);
   }
   if (entries.size === 0) return ['.'];
   for (let guard = 0; entries.size > MAX_PATHSPEC_ENTRIES && guard < 64; guard++) {
     const rolled = new Set<string>();
+    let cutAny = false;
     for (const entry of entries) {
       const cut = entry.lastIndexOf('/');
-      if (cut < 0) return ['.'];
+      if (cut < 0) { rolled.add(entry); continue; } // already top-level: nothing left to cut
       rolled.add(entry.slice(0, cut));
+      cutAny = true;
     }
+    // Every entry is top-level and there are still too many of them: naming each one is the long
+    // argv this cap exists to avoid, so read the subtree once instead.
+    if (!cutAny) return ['.'];
     entries = rolled;
   }
+  if (entries.size > MAX_PATHSPEC_ENTRIES) return ['.'];
   const kept: string[] = [];
   for (const entry of [...entries].sort()) {
     if (kept.some((already) => entry === already || entry.startsWith(`${already}/`))) continue;
@@ -251,20 +260,28 @@ async function readRepoChanges(
   pathspec: readonly string[],
 ): Promise<RepoChangeSnapshot | null> {
   try {
-    const frame = await frameOf();
-    if (frame === null) return null;
     const { execFileGit } = await import('../../utils/git-exec.js');
     const { gitPathArgs } = await import('../../utils/git-args.js');
     // The whole-subtree output can exceed execFile's 1 MB default, and an overflow KILLS the
     // child: without this, a large diff would label every path `local-unreviewed`.
     const options = { cwd: rootPath, maxBuffer: 64 * 1024 * 1024, timeout: GIT_READ_TIMEOUT_MS };
     const terminated = ['--', ...pathspec];
-    const status = await execFileGit(
+    // `git status` needs no base ref, so it starts BEFORE the frame is resolved and runs alongside
+    // `git diff`: the pair costs one git's wall time rather than two, which is what the per-path
+    // code's short-circuit (skip the diff when the working tree is already dirty) used to buy.
+    // A short-circuit is not available to a batched read — the batch must know about every path,
+    // and a dirty one says nothing about the rest — so the saving is taken as concurrency instead.
+    const statusRead = execFileGit(
       'git',
       gitPathArgs('status', '--porcelain=v1', '-z', '--untracked-files=all', ...terminated),
       options,
     );
-    const diff = await execFileGit(
+    // Claim the rejection now: an unobserved one while the frame resolves is an unhandled
+    // rejection, which can take the process down. The `await` below still sees it.
+    statusRead.catch(() => undefined);
+    const frame = await frameOf();
+    if (frame === null) return null;
+    const diffRead = execFileGit(
       'git',
       gitPathArgs(
         '-c', 'diff.relative=false',
@@ -273,6 +290,7 @@ async function readRepoChanges(
       ),
       options,
     );
+    const [status, diff] = await Promise.all([statusRead, diffRead]);
     const changed = porcelainChangedPaths(String(status.stdout));
     for (const path of String(diff.stdout).split('\0')) if (path.length > 0) changed.push(path);
     const changedOrUnder = new Set<string>();
@@ -298,6 +316,12 @@ async function readRepoChanges(
  * corpus and individual spec files in turn, so widening ends the walking rather than continuing
  * it. Two reads per request, and the second only when it is needed.
  *
+ * A FAILED READ IS NOT KEPT. A read that git could not answer — a timeout on a very large
+ * repository, a transient lock — is dropped instead of cached, so the next question reads again
+ * rather than inheriting `local-unreviewed` for the whole request. The cost of a repository that
+ * fails every time is one read per question, which is what the per-path code did; the cost of
+ * caching the failure would be a request that silently stops classifying anything.
+ *
  * HONEST ABOUT THE WINDOW: every label in one request describes one instant, the moment of its
  * read, so an edit another process makes mid-request is not seen. That is why a write OpenLore
  * itself makes drops the snapshot ({@link noteRepoContentWritten}), which is the case that could
@@ -309,13 +333,20 @@ function snapshotFor(rootPath: string, askable: readonly string[]): Promise<Repo
   const wanted = enclosingFolders(askable);
   const state = provenanceRootState(rootPath);
   if (!state) return readRepoChanges(rootPath, () => resolveGitFrame(rootPath), wanted);
-  const frameOf = (): Promise<GitFrame | null> => (state.frame ??= resolveGitFrame(rootPath));
+  const frameOf = (): Promise<GitFrame | null> => {
+    if (state.frame) return state.frame;
+    const pending = resolveGitFrame(rootPath);
+    state.frame = pending;
+    void pending.then((frame) => { if (frame === null && state.frame === pending) delete state.frame; });
+    return pending;
+  };
   const already = state.read;
   if (already && coveredBy(wanted, already.pathspec)) return already.snapshot;
   const pathspec = already ? ['.'] : wanted;
-  const snapshot = readRepoChanges(rootPath, frameOf, pathspec);
-  state.read = { pathspec, snapshot };
-  return snapshot;
+  const entry = { pathspec, snapshot: readRepoChanges(rootPath, frameOf, pathspec) };
+  state.read = entry;
+  void entry.snapshot.then((snapshot) => { if (snapshot === null && state.read === entry) delete state.read; });
+  return entry.snapshot;
 }
 
 /**

@@ -5,9 +5,11 @@
 ### Requirement: ProvenanceChecksAreBatched
 
 One request SHALL resolve its git frame — the repository prefix and the base ref — once, and SHALL
-then classify the provenance of all its files and directories with at most two batched reads, each
-one `git status` and one `git diff`, whatever the number of paths. The first read SHALL be no wider
-than the paths that asked for it.
+then classify the provenance of all its files and directories with at most two batched reads that
+git answered, each one `git status` and one `git diff`, whatever the number of paths. The first read
+SHALL be no wider than the paths that asked for it, which for a question about a single path is
+that path and its own subtree, not its parent's. A read git could not answer SHALL NOT be kept for
+the rest of the request.
 
 Labels SHALL equal the single-path result, except for a path shape that has no sound reading in the
 analyzed root's frame, which SHALL be `local-unreviewed`. A path that cannot be classified SHALL be
@@ -28,7 +30,15 @@ SHALL be taken again, so no request reports its own fresh bytes as `reviewed-cor
 
 - **GIVEN** a request that asks for the provenance of a single path
 - **WHEN** provenance is classified
-- **THEN** the read is limited to that path's own folder, not to the whole analyzed root
+- **THEN** the read is limited to that path and what lies under it — not to its parent, and not to
+  the whole analyzed root — so a sibling folder's content is neither read nor able to change the
+  answer
+
+#### Scenario: A read git could not answer
+
+- **GIVEN** a request whose first read failed
+- **WHEN** it asks about a path again
+- **THEN** the read is taken again rather than inherited, and the first failure labels no later path
 
 #### Scenario: The batch fails
 

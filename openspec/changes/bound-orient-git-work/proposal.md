@@ -25,9 +25,10 @@ waiting.
 - One batched provenance read per request: resolve the request's git frame once — the repository prefix (`git rev-parse --show-prefix`, because git reports paths relative to the repository root whatever the cwd) and the base (`resolveBaseRef` may try up to seven references) — then run one `git status --porcelain=v1 -z` and one `git diff --name-only --no-renames -z <base>` on the smallest set of folders that hold the paths, and classify each path in memory. `git status` and `git diff` do not accept `--pathspec-from-file` (git 2.54 exits 129), and passing folders keeps the command line short on Windows. `--no-renames` is needed because with rename detection on a renamed file is listed only under its new name, while the per-path `git diff --quiet <base> -- <old>` saw the deletion.
 - A file is matched by exact path. A directory (the spec corpus root) is matched by path prefix. With `-z`, git does not quote paths; they are compared as repository paths.
 - Every per-file call site uses it. The single-file function becomes a batch of one.
-- A request's first read is no wider than the batch that asked for it, so a tool with one provenance question pays what it paid before; a later question outside that pathspec widens the read once, and every question after it is answered from that. Two reads per request.
+- A request's first read is no wider than the batch that asked for it — a path is named in the pathspec itself, never by its parent, so a question about `openspec/specs` does not read `openspec/decisions` beside it — and a tool with one provenance question pays what it paid before. A later question outside that pathspec widens the read once, and every question after it is answered from that. Two reads per request.
+- The two reads run concurrently: `git status` needs no base ref, so it starts before the frame is resolved. The per-path code skipped its diff when `git status` already showed the path dirty; a batched read cannot short-circuit on one path's answer, so the saving is taken as concurrency instead.
 - A write the request itself makes drops the read, so no request reports its own fresh bytes as reviewed.
-- A path the batch cannot classify is `local-unreviewed`, as today. The result is kept for one request only.
+- A path the batch cannot classify is `local-unreviewed`, as today. The result is kept for one request only, and a read git could not answer is not kept at all: the next question reads again rather than inheriting the failure, so one transient failure cannot quietly label the rest of the request.
 - A path shape with no sound reading in the analyzed root's frame — absolute, climbing out of the root, or carrying pathspec magic — is `local-unreviewed`. Both shapes could previously answer `reviewed-corpus`, and `:(exclude)<path>` did so for a corpus with local edits by excluding the very path it asked about.
 
 ## What does not change
@@ -39,6 +40,7 @@ waiting.
 
 - Node start-up is not changed (about 0.5 s on a busy machine).
 - Other git work in `orient` is measured as a baseline, not bounded here.
+- Each read carries a 10-second timeout and a 64 MB output buffer. A repository that cannot answer inside either is `local-unreviewed` for the paths that asked, which is the fail-closed direction, and the next question retries rather than inheriting it.
 - A read describes one instant. An edit another process makes mid-request is not seen; only the request's own writes drop the read. Request scope is chosen because it cannot mis-attribute across the concurrent requests a daemon serves, not because it is instantaneous within one.
 
 ## Depends on

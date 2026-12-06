@@ -478,6 +478,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
         'openspec/decisions/café-ünïcode.md': 'non-ascii\n',
         'nested/deep/clean.md': 'nested\n',
         'root-level.md': 'root\n',
+        // A file whose name begins with `-`. Both the batch and the per-path command pass their
+        // pathspec after a `--` terminator, so git reads it as a path, and the labels must match.
+        '-dash-leading.md': 'dash\n',
+        'openspec/decisions/-dash-dirty.md': 'dash dirty\n',
       };
       for (const [rel, body] of Object.entries(committed)) await writeFile(join(root, rel), body, 'utf8');
       await execFileAsync('git', ['add', '-A'], { cwd: root });
@@ -492,6 +496,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       await writeFile(join(root, 'openspec/decisions/untracked.md'), 'untracked\n', 'utf8');
       await writeFile(join(root, 'openspec/decisions/spa ce and "quote".md'), 'quoted locally\n', 'utf8');
       await writeFile(join(root, 'openspec/decisions/café-ünïcode.md'), 'non-ascii locally\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/-dash-dirty.md'), 'dash dirty locally\n', 'utf8');
 
       const paths = [
         ...Object.keys(committed),
@@ -528,6 +533,9 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(batched.get('openspec/decisions/modified.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/staged.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/renamed-from.md')).toBe('local-unreviewed');
+      // Non-vacuity for the leading-dash shape: it is classified on BOTH sides, not fail-closed.
+      expect(batched.get('-dash-leading.md')).toBe('reviewed-corpus');
+      expect(batched.get('openspec/decisions/-dash-dirty.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/renamed-to.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/deleted.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/untracked.md')).toBe('local-unreviewed');
@@ -798,7 +806,9 @@ describe('batched provenance (bound-orient-git-work)', () => {
       }
       let argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
       expect(argv.filter((l) => l.includes(' status ')).length).toBe(1);
-      expect(argv.some((l) => l.includes('-- openspec/decisions'))).toBe(true);
+      // The pathspec is the asked-about path ITSELF, not its parent: naming `openspec/decisions`
+      // for a question about `openspec/specs` would read the whole ADR corpus beside it.
+      expect(argv.every((l) => !l.includes(' -- ') || / -- openspec\/decisions\/adr\.md$/.test(l))).toBe(true);
       expect(argv.some((l) => / -- \.$/.test(l))).toBe(false);
       // The two argv protections the per-path form carried, and the frame pin.
       const diffLine = argv.find((l) => l.includes('--name-only'))!;
@@ -825,6 +835,76 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(argv.filter((l) => l.includes('--name-only')).length).toBe(2);
       expect(argv.filter((l) => l.includes('--show-prefix')).length).toBe(1);
       expect(argv.filter((l) => l.includes('--verify')).length).toBe(1);
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // A question about one path must not read its SIBLINGS. A question about `openspec/specs` that
+  // named the parent `openspec` would pull in `openspec/decisions` beside it — in this repository
+  // the largest directory in the corpus, and measured as a 2x regression against the per-path code
+  // this replaces. The same holds one level down: a question about a single file names the file.
+  it.skipIf(process.platform === 'win32')('asks about a folder without reading its siblings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-sibling-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'specs'), { recursive: true });
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/specs/overview.md'), '# spec\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      try {
+        await withProvenanceRequestScope(() =>
+          reviewedFileContentProvenance(root, 'openspec/specs'));
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      const argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
+      const scoped = argv.filter((l) => l.includes(' -- '));
+      expect(scoped.length).toBe(2);
+      for (const line of scoped) expect(line).toMatch(/ -- openspec\/specs$/);
+      // Non-vacuity: the sibling it did not read is dirty, and that does not change the answer.
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# edited\n', 'utf8');
+      expect(await reviewedFileContentProvenance(root, 'openspec/specs')).toBe('reviewed-corpus');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // A read git could not answer must not be cached: caching it would make one transient failure
+  // label every later path in the request `local-unreviewed`, with no retry and nothing said.
+  it.skipIf(process.platform === 'win32')('does not keep a read git could not answer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-retry-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+
+      const failing = await mkdtemp(join(tmpdir(), 'openlore-provenance-failshim-'));
+      const originalPath = process.env.PATH;
+      try {
+        // A `git` that always fails, for the first question only.
+        await writeFile(join(failing, 'git'), '#!/bin/sh\nexit 1\n', { encoding: 'utf8', mode: 0o755 });
+        await withProvenanceRequestScope(async () => {
+          process.env.PATH = `${failing}:${originalPath ?? ''}`;
+          const failed = await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md');
+          process.env.PATH = originalPath;
+          expect(failed).toBe('local-unreviewed');
+          // Same request, same path, git working again: the failure was not kept, so the real
+          // answer is read rather than inherited.
+          expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
+            .toBe('reviewed-corpus');
+        });
+      } finally {
+        process.env.PATH = originalPath;
+        await removeTree(failing);
+      }
     } finally {
       await removeTree(root);
     }

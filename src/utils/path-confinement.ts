@@ -359,10 +359,12 @@ export async function confinedAtomicWriteFile(
 ): Promise<void> {
   if (options.removeIfUnchanged && (!options.expectedIdentity || options.expectedContent === undefined || !options.recoveryJournalPath)) throw new Error('Checked removal requires an existing snapshot and lock-bound recovery journal');
   // Repository content is about to change, so any provenance snapshot this request already read
-  // describes a state the repository no longer has. Dropping it here — at the funnel every file
-  // OpenLore writes passes through — is what stops a request that writes a spec or an ADR and then
-  // asks about it from being told its own fresh, unreviewed bytes are `reviewed-corpus`
-  // (change: bound-orient-git-work). A no-op outside a request scope.
+  // describes a state the repository no longer has. Dropping it here — at one of the two atomic-write
+  // funnels, which carry the spec, ADR and index writes a request makes — is what stops a request
+  // that writes a spec or an ADR and then asks about it from being told its own fresh, unreviewed
+  // bytes are `reviewed-corpus` (change: bound-orient-git-work). Writes that bypass both funnels
+  // call this themselves; a write that reaches neither is the disclosed limit. A no-op outside a
+  // request scope.
   noteRepoContentWritten();
   try {
     await confinedAtomicWriteFileBody(absRoot, absPath, data, options);
