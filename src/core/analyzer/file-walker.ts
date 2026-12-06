@@ -662,7 +662,12 @@ async function bytesWalkedAt(
         if (fields[0] === '100644' || fields[0] === '100755') regular.add(key);
         settled.add(key);
       }
-      for (const name of (await run(gitPathArgs('diff-files', '-z', '--name-only', '--', ...chunk))).split('\0')) {
+      // `--relative`. `ls-files` prints paths relative to the CWD and `diff-files` relative to
+      // the repository ROOT, so with a walk rooted at a subdirectory every delete below missed:
+      // a modified file stayed settled and its index entry was read as the bytes on disk — the
+      // very substitution this function exists to avoid. A dirty file is still `H` in
+      // `ls-files -v`, so this is the only signal that a path differs from the work tree.
+      for (const name of (await run(gitPathArgs('diff-files', '-z', '--name-only', '--relative', '--', ...chunk))).split('\0')) {
         if (name.length > 0) settled.delete(normalizeRepositoryKey(name));
       }
       // `H` is tracked and compared; every other letter — `h` (assume-unchanged), `S`/`s`
@@ -1482,11 +1487,35 @@ export class FileWalker {
       const key = normalizeRepositoryKey(file.path);
       indexedByFold.set(key.toLowerCase(), key);
     }
+    /**
+     * Skipped paths by fold, so a pair whose ONE work-tree file was itself skipped is not read as
+     * no pair at all. With nothing indexed for the fold key the loop used to `continue`: the
+     * other spelling is tracked source, its content is in no file the walk opened, and the only
+     * sentence the agent got named the other path — with a remedy that, applied, still never
+     * surfaces this one.
+     */
+    const skippedByFold = new Map<string, string>();
+    for (const key of this.skippedTrackedSourceSeen) skippedByFold.set(key.toLowerCase(), key);
     const pairs: [string, string][] = [];
+    const unindexed: string[] = [];
     let beyondCap = 0;
     for (const tracked of this.trackedSourceSorted) {
       const indexed = indexedByFold.get(tracked.toLowerCase());
-      if (indexed === undefined || indexed === tracked) continue;
+      if (indexed === undefined) {
+        const skipped = skippedByFold.get(tracked.toLowerCase());
+        // No bytes to compare against: nothing was indexed for this fold at all, so whatever git
+        // holds under this spelling is in no file the walk read.
+        if (skipped !== undefined && skipped !== tracked) unindexed.push(tracked);
+        continue;
+      }
+      if (indexed === tracked) continue;
+      // The disk spelling must be tracked TOO, or this is not a pair: a case-only rename on a
+      // folding checkout (git tracks `src/Thing.ts`, the dirent is `src/thing.ts`, one index
+      // entry) formed a pair against the file's own indexed self, and once the file was edited
+      // the answer said "git tracks another path that differs from this one only in case" of a
+      // repository that holds no such path — a false finding on every answer until the edit was
+      // committed. That shape has its own reason, `case-differs-on-disk`.
+      if (!this.trackedFiles.has(indexed)) continue;
       // COUNTED past the cap, not dropped. Breaking out of the loop put the collisions past it in
       // neither lane with nothing said, and a repository whose first 64 collisions are harmless
       // (the same blob under both names) spent the whole budget before reaching the one that was
@@ -1497,6 +1526,7 @@ export class FileWalker {
     // Counted first: a walk that examined NO pair still has collisions to account for, and
     // returning before this said nothing about them.
     this.foldCollisionsNotExamined += beyondCap;
+    for (const tracked of unindexed) this.recordSkippedTrackedSource(tracked, 'case-collides-in-index');
     if (pairs.length === 0) return;
     const git = await bytesWalkedAt(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
     for (const [tracked, indexed] of pairs) {

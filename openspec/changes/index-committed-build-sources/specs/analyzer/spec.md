@@ -180,6 +180,25 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **THEN** it reads the bytes on disk rather than git's record of them, and names the path when
   they differ
 
+#### Scenario: The one file on disk is itself skipped
+- **GIVEN** two spellings of one path, where the single file on disk is excluded, ignored, or past
+  the walk's cap
+- **WHEN** a tool reports a symbol declared only in the committed content as absent
+- **THEN** the answer names the spelling whose content is in no file the walk opened, and not only
+  the path it skipped
+
+#### Scenario: A walk rooted below the repository
+- **GIVEN** a walk rooted at a subdirectory of the repository, and a colliding path whose file on
+  disk differs from what git holds
+- **WHEN** the answer decides whether the committed content is in a file it could open
+- **THEN** it reaches the same conclusion it reaches from the repository root
+
+#### Scenario: One index entry, two spellings on disk
+- **GIVEN** a case-only rename on a case-folding checkout: git holds one entry and the file on
+  disk is spelled differently
+- **WHEN** a tool answers a name it cannot find
+- **THEN** the answer does not say git tracks a second path differing only in case
+
 #### Scenario: Collisions past the examination cap
 - **GIVEN** more colliding spellings than the walk examines
 - **WHEN** a tool answers a name it cannot find

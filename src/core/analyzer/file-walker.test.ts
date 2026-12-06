@@ -872,6 +872,76 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'src/Thing.ts', reason: 'case-collides-in-index' }]);
     });
 
+    it('names the other spelling when the one file on disk was itself skipped', async () => {
+      // Nothing indexed for the fold key was read as no pair at all, so the tracked spelling was
+      // in neither lane: its content is in no file the walk opened, and the only sentence the
+      // agent got named the other path with a remedy that never surfaces this one.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'thing.ts'), 'export function onlyInLower() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      await writeFile(join(testDir, 'other.tmp'), 'export function onlyInUpper() { return 2; }');
+      const upper = (await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir })).stdout.trim();
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${upper},src/Thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+
+      const result = await walkDirectory(testDir, { excludePatterns: ['src/thing.ts'] });
+
+      expect(result.files.map(f => f.path)).not.toContain('src/thing.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toContainEqual({ path: 'src/Thing.ts', reason: 'case-collides-in-index' });
+    });
+
+    it('detects a dirty work tree from a walk rooted below the repository', async () => {
+      // `ls-files` prints paths relative to the CWD and `diff-files` relative to the repository
+      // ROOT, so one directory down every dirtiness check missed, the index entry was read as the
+      // bytes on disk, and the disclosure vanished — reachable with `analyze --directory`.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'pkg', 'src'), { recursive: true });
+      await writeFile(join(testDir, 'pkg', 'src', 'Thing.ts'), 'export function sharedThing() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'pkg', 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      const shared = (await execFileAsync('git', ['hash-object', 'pkg/src/Thing.ts'], { cwd: testDir })).stdout.trim();
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${shared},pkg/src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+      // The one dirent now holds neither spelling's committed bytes.
+      await writeFile(join(testDir, 'pkg', 'src', 'Thing.ts'), 'export function editedLocally() { return 2; }');
+
+      const result = await walkDirectory(join(testDir, 'pkg'));
+
+      // The spelling NOT on disk: the dirent is `Thing.ts`, so what git holds under `thing.ts` is
+      // in no file the walk read.
+      expect(result.summary.skippedTrackedSource?.files)
+        .toContainEqual({ path: 'src/thing.ts', reason: 'case-collides-in-index' });
+    });
+
+    it('says nothing of a second path when git holds only one', async () => {
+      // A case-only rename on a folding checkout leaves ONE index entry under git's spelling and
+      // a dirent under the disk's. The pair test asked only whether the two spellings differ, so
+      // the file formed a pair against its own indexed self: once edited, every answer in the
+      // repository said "git tracks another path that differs from this one only in case" of a
+      // repository that holds no such path, and advised renaming two files that are one.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function renamedThing() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'one spelling');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      await rename(join(testDir, 'src', 'Thing.ts'), join(testDir, 'src', 'tmp.ts'));
+      await rename(join(testDir, 'src', 'tmp.ts'), join(testDir, 'src', 'thing.ts'));
+      await writeFile(join(testDir, 'src', 'thing.ts'), 'export function renamedThing() { return 2; }');
+
+      const result = await walkDirectory(testDir);
+
+      expect((result.summary.skippedTrackedSource?.files ?? []).map(f => f.reason))
+        .not.toContain('case-collides-in-index');
+    });
+
     it('names a collision git was told not to look at', async () => {
       // The fast path reads the index entry as the bytes on disk whenever git reports the path
       // unmodified. `--assume-unchanged` makes git report exactly that without looking, so the

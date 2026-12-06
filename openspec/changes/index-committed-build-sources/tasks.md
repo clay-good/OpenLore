@@ -655,3 +655,27 @@ a property of the repository).
   Unicode names, so a name whose neighbour is outside ASCII was reported as a whole-identifier
   hit and the agent was sent to a line where the name is not.
 - A singular count said "nothing about them".
+
+### Round 25 — the collision lane
+
+- **A pair whose one work-tree file was itself skipped put the other spelling in neither lane.**
+  With nothing indexed for the fold key the loop read "no pair at all" and moved on; the tracked
+  spelling's content is in no file the walk opened, and the only sentence the agent got named the
+  other path, with a remedy that applied still never surfaces this one. Those pairs are now
+  recorded with no byte comparison: there are no indexed bytes to compare against.
+- **`git diff-files --name-only` prints repository-root-relative paths while `ls-files` prints
+  cwd-relative ones.** One directory down, every dirtiness check missed, so a modified file stayed
+  "settled" and its index entry was read as the bytes on disk — the substitution the previous round
+  removed, back again through `analyze --directory`. Fixed with `--relative`. A dirty file is
+  still `H` in `ls-files -v`, so `diff-files` is the only signal.
+- **A case-only rename formed a pair against the file's own indexed self.** Git holds one entry,
+  the dirent is spelled differently, and the pair test asked only whether the two spellings differ.
+  Once the file was edited, every answer said "git tracks another path that differs from this one
+  only in case" of a repository holding no such path, and advised renaming two files that are one.
+  The disk spelling must now be tracked too.
+
+Checked and NOT defects: glob metacharacters in a committed filename (git pathspec falls back to a
+literal compare), the `hash-object` filter claim (a CRLF work tree hashes to the LF index blob),
+intent-to-add (`diff-files` reports it), paths with newlines (every parse is `-z`), and an empty
+`paths` list (no pathspec-less `ls-files` is reachable). A tracked file deleted from the work tree
+is in neither lane by design: the reader drops `ENOENT` records as stale rather than standing.
