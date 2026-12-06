@@ -42,6 +42,7 @@ waiting.
 
 - Node start-up is not changed (about 0.5 s on a busy machine).
 - Other git work in `orient` is measured as a baseline, not bounded here.
+- A request with exactly ONE provenance question spends one git process MORE than the per-path code did: four rather than three, because resolving the frame costs a `rev-parse --show-prefix` the per-path form never needed — it compared exit codes, not paths, so it had no frame to be wrong about. Measured on the prompt hook, three runs each: 3 git / 1.15–1.22 s before, 4 git / 1.14–1.20 s after. The wall time does not move, because the two reads now run concurrently, and the extra process is what buys the frame correctness below a repository root.
 - Past 64 pathspec entries the read widens by one directory level at a time, and to the analyzed root if it cannot roll up. Labels do not change; only the read's width does.
 - The read is dropped at the two atomic-write funnels — which carry the spec, ADR and index writes a request makes — and at the two non-atomic `writeFile`s in `change.ts`. A repository-content write that reaches none of those does not drop it.
 - A write and a failed read each cost an extra read, so "at most two" bounds a request that neither writes nor fails, per analyzed root. A request spanning two analyzed roots reads up to twice for each.
