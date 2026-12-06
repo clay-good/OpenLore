@@ -165,6 +165,14 @@ no longer a directory on disk SHALL make its whole tracked subtree nameable, not
 Content already indexed under another path SHALL NOT be named as skipped. The file cap,
 `filePolicies` and the protected exclusions SHALL still apply inside a folder git opened.
 
+#### Scenario: Two spellings in git, one file on disk
+- **GIVEN** git tracks `src/Thing.ts` and `src/thing.ts` with different content, and the filesystem
+  folds case
+- **WHEN** a tool reports a symbol declared only in the spelling not on disk as absent
+- **THEN** the answer names that path and says the content committed there is in no file it could
+  open
+- **AND** nothing is said when both spellings hold the same content
+
 #### Scenario: A spelling only git holds
 - **GIVEN** git tracks `build/Hand.ts` and the disk spells that file `build/hand.ts`
 - **WHEN** a tool reports a symbol declared only there as absent

@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { walkDirectory, normalizeRepositoryKey } from './file-walker.js';
+import { FileWalker, walkDirectory, normalizeRepositoryKey } from './file-walker.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -800,13 +800,10 @@ describe('FileWalker', () => {
     });
 
     it('says nothing about a path git holds twice whose content is indexed', async () => {
-      // A case-only rename committed on a case-sensitive machine leaves BOTH index entries, and a
-      // case-folding checkout then has one file with a clean work tree. Naming the spelling the
-      // walk did not meet looked like closing a gap, but there is none: the content is indexed
-      // and the symbol is in the graph, so "a source file git tracks that the index does not
-      // hold" is false of it — and because the artifact persists, that sentence rode on every
-      // not-found answer in the repository. This change's own rule is that content already
-      // indexed under another path is not named as skipped.
+      // Same blob under both spellings: the bytes are in the index under the other name and the
+      // symbol is in the graph, so "a source file git tracks that the index does not hold" would
+      // be false of it — and because the artifact persists, that sentence would ride on every
+      // not-found answer in the repository.
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
       await writeFile(join(testDir, 'src', 'hand.ts'), 'export function foldTwin() { return 1; }');
@@ -822,6 +819,62 @@ describe('FileWalker', () => {
 
       expect(result.files.map(f => f.path)).toContain('src/hand.ts');
       expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('does not carry one walk\'s unassessed cap into the next', async () => {
+      // The accumulators are reset so one walker can be re-used; this flag was not among them, so
+      // a walk that really DID deny a file inherited "nothing was denied" from the walk before —
+      // and the answer then described a truncated index as a whole one.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'a_dir'), { recursive: true });
+      await mkdir(join(testDir, 'b_dir'), { recursive: true });
+      await writeFile(join(testDir, 'a_dir', 'one.ts'), 'export const k = 1;');
+      for (const n of ['x1.ts', 'x2.ts', 'x3.ts']) {
+        await writeFile(join(testDir, 'b_dir', n), 'export const x = 1;');
+      }
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'baseline');
+      const walker = new FileWalker(testDir, { maxFiles: 1, maxEntries: 5 });
+
+      // First walk: one file fills the cap, then the ENTRY budget runs out while reading the next
+      // directory — nothing was denied, and nothing past that point was looked at.
+      const first = await walker.walk();
+      // A file that sorts first appears, so the second walk fills the cap and then meets a file it
+      // must refuse: a real truncation, which the same walker must not describe as the first one.
+      await writeFile(join(testDir, 'a_dir', 'aa.ts'), 'export const a = 2;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'one more');
+      const second = await walker.walk();
+
+      expect(first.summary.truncated?.assessed).toBe(false);
+      // The second walk denied a real file at the cap, which is a different fact.
+      expect(second.summary.truncated).toBeDefined();
+      expect(second.summary.truncated?.assessed).toBeUndefined();
+    });
+
+    it('names a path git holds twice whose content is NOT what the walk indexed', async () => {
+      // A repository authored where case matters holds `src/Thing.ts` and `src/thing.ts` as two
+      // different files. Checked out where case folds, one is on disk: the walk indexes it, never
+      // meets the other, and no skip fires — so a whole file's committed content is absent from
+      // the index with nothing said about it.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function alphaWidget() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      // The second file, added to the index without ever touching the work tree.
+      await writeFile(join(testDir, 'other.tmp'), 'export function zebraCrossing() { return 2; }');
+      const { stdout } = await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir });
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${stdout.trim()},src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toEqual(['src/Thing.ts']);
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/thing.ts', reason: 'case-collides-in-index' }]);
     });
 
     it('answers the fold question with a path that is on disk, not the first tracked one', async () => {

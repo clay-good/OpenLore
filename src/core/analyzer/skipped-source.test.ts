@@ -1005,3 +1005,59 @@ describe('a cap no file was denied at', () => {
       .toContain('holds only part of this repository');
   });
 });
+
+describe('the facts that do not depend on the name', () => {
+  it('names a tracked file it could not read, for a name the lookup declines', async () => {
+    // Held by OpenLore, and said only when the name happened to be searchable: one artifact gave
+    // two different answers, and the common name — `init`, `index`, `error` — got the silence.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'src/fifo.ts', reason: 'not-a-regular-file' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['init'], nextNow());
+
+    expect(note).toContain('could not read a file git tracks');
+    expect(note).toContain('`src/fifo.ts`');
+  });
+
+  it('counts a record the reader refused, for such a name too', async () => {
+    await writeReport({ version: 1, files: [{ path: 'src/a.ts', reason: 'not-a-reason-code' }] });
+
+    expect(await skippedSourceNote(root, ['index'], nextNow()))
+      .toContain('1 record of a skipped file could not be read');
+  });
+
+  it('says it in the same words the lookup path uses', async () => {
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'src/fifo.ts', reason: 'not-a-regular-file' }] },
+    }));
+
+    const declined = await skippedSourceNote(root, ['init'], nextNow()) ?? '';
+    const searched = await skippedSourceNote(root, ['someRareName'], nextNow()) ?? '';
+
+    const sentence = 'OpenLore could not read a file git tracks:';
+    expect(declined).toContain(sentence);
+    expect(searched).toContain(sentence);
+    expect(declined.slice(declined.indexOf(sentence)))
+      .toBe(searched.slice(searched.indexOf(sentence)));
+  });
+
+  it('does not say what was not looked inside, which is about the question', async () => {
+    // A property of the name asked, not of the index: said here it would be the same sentence on
+    // every reply in any repository with a skipped record.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'src/a.ts', reason: 'binary' }] },
+    }));
+
+    expect(await skippedSourceNote(root, ['init'], nextNow())).toBeUndefined();
+  });
+
+  it('says the record itself is unreadable without claiming a name was asked', async () => {
+    await writeReport('{not json');
+
+    const note = await skippedSourceNote(root, ['src/a.ts:12'], nextNow());
+
+    expect(note).toContain('cannot say which source files the index does not hold');
+    expect(note).not.toContain('whether the name is in');
+  });
+});

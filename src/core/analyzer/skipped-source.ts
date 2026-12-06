@@ -72,6 +72,9 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   'ancestor-not-a-directory',
   // Only reachable on a case-insensitive filesystem, and its own code because no include lifts it.
   'case-differs-on-disk',
+  // git's index holds two spellings of one name and the checkout can hold only one file. Its own
+  // code: no rule of the walk's kept this content out, and the remedy is a rename in git.
+  'case-collides-in-index',
   // A real record again: a file the walk could not reach under the path it indexed this directory
   // by. Explained, because the generic `symlink:` sentence is false of it.
   'symlink:already-visited',
@@ -516,6 +519,15 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
       action: 'Repoint the link, or commit the file itself.',
     };
   }
+  if (reason === 'case-collides-in-index') {
+    return {
+      why: 'git tracks another path that differs from this one only in case, and this filesystem'
+        + ' holds one file for both names, so what is committed under this spelling is in no file'
+        + ' the walk could open',
+      action: 'Read it with `git show HEAD:<path>`, and give the two files names that differ by'
+        + ' more than case (`git mv`), then re-run `openlore analyze`.',
+    };
+  }
   if (reason === 'case-differs-on-disk') {
     // No include. The pattern is matched against the path the walk built from the DISK, and this
     // record names the path git tracks — the two differ by case, which is the whole reason the
@@ -623,6 +635,10 @@ function isUnreadableByDesign(reason: string): boolean {
   // another path that reaches it. Reading its text is how the name is found, so it belongs in the
   // lane that looks, not in the one that says OpenLore could not read it.
   if (reason === 'symlink:already-visited') return false;
+  // The lookup must not open this path: on a case-folding filesystem it resolves to the OTHER
+  // spelling's file, so a text hit there would say this file's text contains the name when the
+  // text read belongs to the file the index already holds. Named with its reason instead.
+  if (reason === 'case-collides-in-index') return true;
   return reason === 'not-a-regular-file' || reason === 'ancestor-not-a-directory'
     || reason.startsWith('symlink:');
 }
@@ -710,17 +726,59 @@ const ARTIFACT_UNREADABLE_NOTE =
  * silence this change exists to remove, reachable with any common name.
  */
 async function wholeIndexNote(absDir: string, now: number): Promise<string | undefined> {
-  const { report, artifactUnreadable } = await loadSkippedSource(absDir, now);
-  if (artifactUnreadable) return ARTIFACT_UNREADABLE_NOTE;
+  const { report, artifactUnreadable, refusedRecords } = await loadSkippedSource(absDir, now);
+  // Its own wording. The sentence the lookup path uses says the answer "cannot say whether the
+  // NAME is in a file the index does not hold", and here no name was asked that could be.
+  if (artifactUnreadable) {
+    return 'OpenLore\'s record of the source files it skipped'
+      + ' (`.openlore/analysis/skipped-source.json`) could not be read, so this answer cannot say'
+      + ' which source files the index does not hold. Re-run `openlore analyze` to rewrite it.';
+  }
   if (!report) return undefined;
-  const truncated = truncatedCorpusClause(report).trim();
+  // Everything the record says that does not depend on the name: a file it could not read, a
+  // record it refused, how many it holds and never looked inside, and the cap. Leaving these to
+  // the lookup path meant one artifact produced two different answers — a query for `init` or
+  // `index` was told nothing while OpenLore was holding an unreadable tracked file.
+  const clauses = unreadableFilesClause(report)
+    + refusedRecordsClause(refusedRecords)
+    + truncatedCorpusClause(report);
+  // Not the count of records held and never opened. That one is a property of the QUESTION — the
+  // name cannot be searched for — not of the index, so it is the same sentence on every reply in
+  // any repository that has skipped records, which is the standing noise the north star forbids;
+  // and for a selector its reason would be false. The facts above are about the index itself.
   if (report.trackedListingUnavailable === 'unavailable') {
-    return NO_TRACKED_LISTING_NOTE + (truncated === '' ? '' : ` ${truncated}`) + TRACKED_LISTING_ACTION;
+    return NO_TRACKED_LISTING_NOTE + clauses + TRACKED_LISTING_ACTION;
   }
   if (report.trackedListingUnavailable === 'partial') {
-    return PARTIAL_TRACKED_LISTING_NOTE + (truncated === '' ? '' : ` ${truncated}`) + TRACKED_LISTING_ACTION;
+    return PARTIAL_TRACKED_LISTING_NOTE + clauses + TRACKED_LISTING_ACTION;
   }
-  return truncated === '' ? undefined : truncated;
+  return clauses.trim() === '' ? undefined : clauses.trim();
+}
+
+/** Named, not counted: what is wrong with the path is the whole answer about it. */
+function unreadableFilesClause(report: SkippedSourceReport): string {
+  const unreadable = report.files.filter(f => isUnreadableByDesign(f.reason));
+  if (unreadable.length === 0) return '';
+  const shown = unreadable.slice(0, LOOKUP_FILES_SHOWN);
+  const more = unreadable.length - shown.length;
+  const named = `${shown.map((f) => {
+    const { why, action } = describeSkipReason(f.reason);
+    return `\`${forCodeSpan(f.path)}\` (${why}; ${
+      (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
+  }).join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
+  return ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks: ${named}.`;
+}
+
+/**
+ * A record the READER refused — a reason code the walk does not write, a path shape it will not
+ * interpolate. Its own clause: folded into the bounded count it was reported as a file the lookup
+ * ran out of budget for, which is a different fact with a different remedy.
+ */
+function refusedRecordsClause(refusedRecords: number): string {
+  if (refusedRecords === 0) return '';
+  return ` ${refusedRecords} record${refusedRecords === 1 ? '' : 's'} of a skipped file could not be`
+    + ' read, so this answer says nothing about'
+    + ` ${refusedRecords === 1 ? 'it' : 'them'}; re-run \`openlore analyze\` to rewrite the record.`;
 }
 
 /** The cap, in the words each of its two causes earns. */
@@ -767,7 +825,6 @@ async function buildNote(
   // Held apart from both counts: folded into "could not examine … Re-run `openlore analyze`"
   // these produced a standing finding on every answer in the repository whose one action rewrote
   // the identical record. The reason IS the finding, so they are named with it instead.
-  const unreadable = report.files.filter(f => isUnreadableByDesign(f.reason));
   const aggregated = report.files
     .filter(f => !isUnderGeneratedOutput(f.path) && !isUnreadableByDesign(f.reason));
   // The scan still READS generated-output records, so a hand-written file in a committed `dist/`
@@ -851,19 +908,9 @@ async function buildNote(
       + ` ${generatedNotLookedAt === 1 ? 'was' : 'were'} not looked at, so this answer says nothing`
       + ' about them.'
     : '';
-  // Named, not counted: what is wrong with the path is the whole answer about it.
-  const shownUnreadable = unreadable.slice(0, LOOKUP_FILES_SHOWN);
-  const moreUnreadable = unreadable.length - shownUnreadable.length;
-  const onDisk = unreadable.length === 0
-    ? ''
-    : `${shownUnreadable.map((f) => {
-      const { why, action } = describeSkipReason(f.reason);
-      return `\`${forCodeSpan(f.path)}\` (${why}; ${
-        (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
-    }).join(', ')}${moreUnreadable > 0 ? `, and ${moreUnreadable} more` : ''}`;
-  const onDiskClause = onDisk === ''
-    ? ''
-    : ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks: ${onDisk}.`;
+  // The same sentence the no-name path gives, from one builder: two copies of it drifted apart
+  // once already, and a disclosure that differs by which question was asked is not one fact.
+  const onDiskClause = unreadableFilesClause(report);
   const unlooked = notLookedAt > 0
     ? ` ${notLookedAt} further ${notLookedAt === 1 ? 'such file was' : 'such files were'} not`
       + ' looked at (the lookup is bounded), so this is not a complete answer about them.'
@@ -873,11 +920,7 @@ async function buildNote(
   // lookup ran out of budget for, which is a different fact with a different remedy. The two were
   // one number, so a hand-edited artifact made the answer say the lookup was bounded when it was
   // not.
-  const unreadableRecords = refusedRecords > 0
-    ? ` ${refusedRecords} record${refusedRecords === 1 ? '' : 's'} of a skipped file could not be`
-      + ' read, so this answer says nothing about'
-      + ` ${refusedRecords === 1 ? 'it' : 'them'}; re-run \`openlore analyze\` to rewrite the record.`
-    : '';
+  const unreadableRecords = refusedRecordsClause(refusedRecords);
 
   // Evidence about the WHOLE index, so it rides beside every shape, hit or no hit: the graph is a
   // prefix of the repository and an answer drawn from it cannot be complete about anything past

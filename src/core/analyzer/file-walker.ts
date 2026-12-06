@@ -455,6 +455,17 @@ export type SkipReason =
    */
   | 'case-differs-on-disk'
   /**
+   * git's INDEX holds two spellings of this path that differ only in case, and this filesystem
+   * holds ONE file for both names. The walk indexed the file it found; whatever was committed
+   * under this spelling is other content, and it is in no file the walk can open.
+   *
+   * Its own code, and not `case-differs-on-disk`: there git and the disk disagree about one
+   * file's name and a rename settles it, while here git has two files and the checkout can hold
+   * only one. A record for the case where both spellings hold the SAME blob would be a standing
+   * falsehood, so the blobs are compared before one is written.
+   */
+  | 'case-collides-in-index'
+  /**
    * Kept out on a signal the GENERATOR wrote: a source map committed beside the file, or a
    * minified name. Its own code, because `generated` says a built-in rule matched the file's own
    * name or a folder above it, and for these files no such rule matched — the cause is a
@@ -592,6 +603,43 @@ async function foldsAt(root: string, repositoryPath: string): Promise<boolean | 
     return null;
   }
 }
+/**
+ * The blob each path has in git's index, or null when git could not answer. Asked only for the
+ * handful of paths that collide by case, so this spawn costs nothing in a repository without one.
+ */
+async function indexBlobs(
+  root: string,
+  paths: readonly string[],
+  signal: AbortSignal,
+): Promise<Map<string, string> | null> {
+  if (signal.aborted) return null;
+  try {
+    const [{ execFileGit }, { gitPathArgs }] = await Promise.all([
+      import('../../utils/git-exec.js'),
+      import('../../utils/git-args.js'),
+    ]);
+    const { stdout } = await execFileGit(
+      'git',
+      gitPathArgs('ls-files', '-s', '-z', '--', ...paths),
+      { cwd: root, encoding: 'buffer', maxBuffer: 1024 * 1024, timeout: TRACKED_LISTING_TIMEOUT_MS },
+    );
+    const blobs = new Map<string, string>();
+    for (const record of stdout.toString('utf8').split('\0')) {
+      // `<mode> <blob> <stage>\t<path>`, one per entry.
+      const tab = record.indexOf('\t');
+      if (tab < 0) continue;
+      const fields = record.slice(0, tab).split(' ');
+      if (fields.length < 2) continue;
+      blobs.set(normalizeRepositoryKey(record.slice(tab + 1)), fields[1]);
+    }
+    return blobs;
+  } catch {
+    return null;
+  }
+}
+/** Case collisions examined in one walk: a repository has none or a few. */
+const MAX_FOLD_COLLISIONS = 64;
+
 /** Paths whose own absence left the question open before the probe gives up. */
 const PROBE_CANDIDATES = 32;
 
@@ -1298,6 +1346,10 @@ export class FileWalker {
     // firing was an O(n) scan with an allocation per tracked path. Measured on a 1,500-package
     // monorepo shape: 42 s with it, 2.7 s without, and it found nothing in any of them.
     if (!this.caseInsensitiveFs) return;
+    // Two tracked paths folding to one key is NOT only a case-sensitive filesystem's sibling
+    // pair — git's index holds both spellings whatever the filesystem — but which of them the walk
+    // met is then unknown, so neither is named from here. The pair where one spelling IS indexed
+    // is `recordFoldCollisionsInIndex`, which can tell them apart.
     // Case, which `normalizeRepositoryKey` does not touch — it normalizes Unicode form only. On a
     // case-insensitive filesystem the index may spell a directory `Build/` while the disk spells
     // it `build/`, with `git status` clean, because git sees the file as present. The disk name is
@@ -1331,6 +1383,41 @@ export class FileWalker {
       // above makes that unreachable; this is the second lock on the same door.
       if (this.files.some(f => normalizeRepositoryKey(f.path) === file)) continue;
       this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
+    }
+  }
+
+  /**
+   * Two spellings in git's index, one file in the work tree. A repository authored where case
+   * matters can hold `src/Thing.ts` and `src/thing.ts` as two different files; checked out where
+   * case folds, only one of them is on disk. The walk indexes that one, never meets the other,
+   * and no skip fires for it — so the content committed under the second spelling is absent from
+   * the index with nothing said about it. That is a whole file's content, not a duplicate name.
+   *
+   * Asked of the finished corpus, and only where it can exist. The two index blobs are compared
+   * first: equal blobs mean the content IS indexed under the other spelling, and a record there
+   * would be a false sentence standing on every answer in the repository. When git cannot answer,
+   * the record is written anyway — an unexamined gap is worse than a redundant sentence.
+   */
+  private async recordFoldCollisionsInIndex(): Promise<void> {
+    if (!this.caseInsensitiveFs || this.trackedFiles === null) return;
+    const indexedByFold = new Map<string, string>();
+    for (const file of this.files) {
+      const key = normalizeRepositoryKey(file.path);
+      indexedByFold.set(key.toLowerCase(), key);
+    }
+    const pairs: [string, string][] = [];
+    for (const tracked of this.trackedSourceSorted) {
+      const indexed = indexedByFold.get(tracked.toLowerCase());
+      if (indexed === undefined || indexed === tracked) continue;
+      pairs.push([tracked, indexed]);
+      if (pairs.length >= MAX_FOLD_COLLISIONS) break;
+    }
+    if (pairs.length === 0) return;
+    const blobs = await indexBlobs(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
+    for (const [tracked, indexed] of pairs) {
+      // Equal blobs: the bytes committed under both names are the bytes the walk indexed.
+      if (blobs !== null && blobs.get(tracked) === blobs.get(indexed)) continue;
+      this.recordSkippedTrackedSource(tracked, 'case-collides-in-index');
     }
   }
 
@@ -2164,6 +2251,10 @@ export class FileWalker {
     this.directoryCounts = new Map();
     this.stopWalk = false;
     this.truncatedAtPath = null;
+    // Reset with it, not left standing: a re-used walker carried the previous walk's "nothing was
+    // denied" into one where a real file was, and the answer then told an agent the index was
+    // whole in the direction that matters.
+    this.truncatedUnassessed = false;
     this.postCapEntriesExamined = 0;
     this.symlinkFollowedCount = 0;
     this.includePrefixes = [];
@@ -2289,6 +2380,7 @@ export class FileWalker {
       if (unmatched.length > 0) includePatternsUnmatched = unmatched;
     }
 
+    await this.recordFoldCollisionsInIndex();
     // Order must not decide what the answer says. The lane-local checks ask whether a file is
     // indexed YET, and directory entries are walked in collation order, so a record could be
     // written before the file it names was admitted — the answer then told an agent a file in the

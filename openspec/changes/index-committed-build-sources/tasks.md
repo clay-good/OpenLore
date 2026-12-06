@@ -543,3 +543,39 @@ the walk, which is its own change with its own blast radius.
   on every not-found answer in the repository, which "nothing new means nothing said" forbids.
   This change's own rule already settles it: content already indexed under another path is not
   named as skipped. The invariant is not breached by a path whose content is in the graph.
+
+## Round 22: the fold twin that is a different file
+
+- **Round 21 removed the fold-twin record for the wrong reason.** Its justification — the content
+  is indexed under the other spelling — holds only when both index entries point at the same blob.
+  A repository authored where case matters holds `src/Thing.ts` and `src/thing.ts` as two DIFFERENT
+  files; checked out where case folds, one of them is on disk. The walk indexes that one, never
+  meets the other, and no skip fires: a whole file's committed content absent from the index with
+  nothing said about it. It has its own reason now (`case-collides-in-index`) whose sentence says
+  what is true — git tracks two names, this filesystem holds one file, so what is committed under
+  this spelling is in no file the walk could open — with a remedy that works (`git show`, then
+  names differing by more than case). The two index blobs are compared first, in one bounded
+  `git ls-files -s` asked only when a collision exists, so the same-blob case stays silent: a
+  record there would be the standing falsehood round 21 removed. When git cannot answer, the record
+  is written — an unexamined gap is worse than a redundant sentence. The record is also kept OUT of
+  the text lookup: on a folding filesystem that path opens the OTHER file, so a hit would say this
+  file's text contains the name when the text belongs to the file already indexed.
+- Round 20's comment claiming two tracked paths folding to one key is a case-sensitive
+  filesystem's sibling pair was false: git's index holds both spellings whatever the filesystem.
+  Corrected where it stood.
+- **The whole-index disclosure said only two of the facts it holds.** Round 21 moved the cap and
+  the git-listing state onto the name-independent path and left the rest behind, so a query for
+  `init` or `index` got a bare "not found" while OpenLore was holding an unreadable tracked file
+  and a record it had refused. Those two clauses are shared with the lookup path now, from one
+  builder each, and a test pins that the two paths produce the same sentence for one artifact.
+  Deliberately NOT moved: the count of records held and never opened. That is a property of the
+  QUESTION — the name cannot be searched for — not of the index, so it would be the same sentence
+  on every reply in any repository with a skipped record, and for a selector its stated reason
+  would be false.
+- The unreadable-record sentence claimed a name was asked when none was. Its own wording on that
+  path: the answer cannot say WHICH source files the index does not hold.
+- **`truncatedUnassessed` was not reset between walks.** The accumulators are reset so one walker
+  can be re-used, and this flag was not among them: a walk that really did deny a file inherited
+  "nothing was denied" from the walk before it, which is the harmful direction — a truncated index
+  described as whole. Every production caller builds a fresh walker, so it was latent; the reset
+  block exists precisely so re-use is safe.
