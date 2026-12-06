@@ -579,3 +579,31 @@ the walk, which is its own change with its own blast radius.
   "nothing was denied" from the walk before it, which is the harmful direction — a truncated index
   described as whole. Every production caller builds a fresh walker, so it was latent; the reset
   block exists precisely so re-use is safe.
+
+## Round 23: comparing the right two things
+
+- **The blob comparison asked the wrong question.** It compared the two index entries to each
+  other, when what matters is whether the bytes git has for a path are the bytes the walk READ —
+  and the walk reads the work tree. Whenever the one file on disk held the other spelling's content
+  (a dirty work tree, a half-resolved collision, an editor save), the answer named the file whose
+  content IS in the graph and sent the agent to `git show` for bytes it already had, while the
+  spelling whose content really was absent got nothing. The comparison is against the bytes on
+  disk now: free when the work tree matches git for that path, and otherwise hashed the way git
+  would hash it there (`--path`, so `core.autocrlf` or a clean filter cannot make a present file
+  look missing).
+- **A conflicted path decided the answer by stage order.** `git ls-files -s` emits stages 1, 2 and
+  3 for a conflict and no stage 0, and the parse kept the last one — an arbitrary side of the
+  merge. Whether a real gap was disclosed depended on which side that was. Stage 0 only now, so a
+  conflicted path has no entry and is recorded rather than compared against a guess.
+- **The collision cap dropped what it could not examine.** It broke out of the loop: the
+  collisions past it were in neither lane with no count either, and a repository whose first 64
+  collisions are harmless — the same content under both names — spent the whole budget before
+  reaching the one that was not. Past the cap they are COUNTED now, so the "further files git
+  tracks" clause fires, and the cap is 1,000 rather than 64. Found while fixing it: the summary
+  emitted the skipped-source block only when a file was NAMED, so a walk that named none and
+  counted some said nothing at all — the counts are disclosure too, and they are emitted on their
+  own.
+- **The unreadable-file sentence repeated its whole explanation once per file.** Eight collisions
+  meant eight copies of the same ~300 characters, on every not-found answer in the repository, for
+  every name — the standing noise this module refuses for other counts. Grouped by reason now:
+  every path still named, the explanation and the remedy once per group.

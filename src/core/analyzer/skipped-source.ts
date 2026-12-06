@@ -189,7 +189,8 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
   const truncated = typeof limit === 'number' && Number.isInteger(limit) && limit > 0
     ? { limit, ...(summary.truncated?.assessed === false ? { assessed: false as const } : {}) }
     : undefined;
-  if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined) {
+  if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined
+    && omitted === 0 && omittedGenerated === 0) {
     return undefined;
   }
   return {
@@ -755,18 +756,34 @@ async function wholeIndexNote(absDir: string, now: number): Promise<string | und
   return clauses.trim() === '' ? undefined : clauses.trim();
 }
 
-/** Named, not counted: what is wrong with the path is the whole answer about it. */
+/**
+ * Named, not counted: what is wrong with the path is the whole answer about it.
+ *
+ * Grouped by REASON, with the explanation and the remedy said once per group. Said once per file
+ * it was ~300 identical characters per name — 64 collisions produced 900 characters of thrice-
+ * repeated prose on every not-found answer in the repository, which is the standing noise this
+ * module refuses elsewhere. One copy per distinct reason keeps every fact and drops the echo.
+ */
 function unreadableFilesClause(report: SkippedSourceReport): string {
   const unreadable = report.files.filter(f => isUnreadableByDesign(f.reason));
   if (unreadable.length === 0) return '';
-  const shown = unreadable.slice(0, LOOKUP_FILES_SHOWN);
-  const more = unreadable.length - shown.length;
-  const named = `${shown.map((f) => {
-    const { why, action } = describeSkipReason(f.reason);
-    return `\`${forCodeSpan(f.path)}\` (${why}; ${
+  const byReason = new Map<string, string[]>();
+  for (const file of unreadable) {
+    const held = byReason.get(file.reason);
+    if (held === undefined) byReason.set(file.reason, [file.path]);
+    else held.push(file.path);
+  }
+  const groups = [...byReason].map(([reason, paths]) => {
+    const shown = paths.slice(0, LOOKUP_FILES_SHOWN);
+    const more = paths.length - shown.length;
+    const { why, action } = describeSkipReason(reason);
+    const named = `${shown.map(path => `\`${forCodeSpan(path)}\``).join(', ')}`
+      + `${more > 0 ? `, and ${more} more` : ''}`;
+    return `${named} (${why}; ${
       (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
-  }).join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
-  return ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks: ${named}.`;
+  });
+  return ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks:`
+    + ` ${groups.join('; ')}.`;
 }
 
 /**

@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdir, writeFile, rm, chmod, readFile, symlink, rename, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { FileWalker, walkDirectory, normalizeRepositoryKey } from './file-walker.js';
 
@@ -819,6 +819,83 @@ describe('FileWalker', () => {
 
       expect(result.files.map(f => f.path)).toContain('src/hand.ts');
       expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('says nothing when the one file on disk holds the other spelling\'s bytes', async () => {
+      // The comparison must be against the bytes the walk READ, not against the sibling's index
+      // entry. Index-to-index named the wrong path whenever the work tree held the other
+      // spelling's content: the answer said a file was missing whose content was in the graph,
+      // and sent the agent to `git show` for bytes it already had.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function alphaUpper() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      await writeFile(join(testDir, 'other.tmp'), 'export function betaLower() { return 2; }');
+      const { stdout } = await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir });
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${stdout.trim()},src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+      // The one dirent now holds the LOWER spelling's bytes, which is what the walk indexes.
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function betaLower() { return 2; }');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('names a collision git cannot answer for', async () => {
+      // A conflicted path has entries at stages 1, 2 and 3 and no stage-0 entry. Reading the last
+      // of them put an arbitrary side of the merge in the comparison, and which side won decided
+      // whether a real gap was disclosed at all. No stage-0 entry means no answer, and an
+      // unexamined gap is named.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function alphaUpper() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      const upper = (await execFileAsync('git', ['hash-object', '-w', 'src/Thing.ts'], { cwd: testDir })).stdout.trim();
+      await writeFile(join(testDir, 'other.tmp'), 'export function betaLower() { return 2; }');
+      const lower = (await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir })).stdout.trim();
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${lower},src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+      // Stage 3 holds the bytes on disk, so an index-to-index comparison called it settled.
+      execFileSync('git', ['update-index', '--index-info'], {
+        cwd: testDir,
+        input: `0 ${'0'.repeat(40)}\tsrc/thing.ts\n100644 ${upper} 1\tsrc/thing.ts\n`
+          + `100644 ${lower} 2\tsrc/thing.ts\n100644 ${upper} 3\tsrc/thing.ts\n`,
+      });
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/thing.ts', reason: 'case-collides-in-index' }]);
+    });
+
+    it('counts the collisions past its cap instead of dropping them', async () => {
+      // Breaking out of the loop put the collisions past the cap in neither lane with nothing
+      // said — and a repository whose first collisions are harmless (the same blob under both
+      // names) spent the whole budget before reaching the one that was not.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function alphaUpper() { return 1; }');
+      await git(testDir, 'add', '-A');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      await writeFile(join(testDir, 'other.tmp'), 'export function betaLower() { return 2; }');
+      const { stdout } = await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir });
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${stdout.trim()},src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+
+      const result = await walkDirectory(testDir, { maxFoldCollisions: 0 });
+
+      // Nothing is named, because nothing was examined — and the count says so.
+      expect(result.summary.skippedTrackedSource?.files ?? []).toEqual([]);
+      expect(result.summary.skippedTrackedSource?.omitted).toBe(1);
     });
 
     it('does not carry one walk\'s unassessed cap into the next', async () => {

@@ -171,7 +171,7 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **WHEN** a tool reports a symbol declared only in the spelling not on disk as absent
 - **THEN** the answer names that path and says the content committed there is in no file it could
   open
-- **AND** nothing is said when both spellings hold the same content
+- **AND** nothing is said about a spelling whose committed content is the content on disk
 
 #### Scenario: A spelling only git holds
 - **GIVEN** git tracks `build/Hand.ts` and the disk spells that file `build/hand.ts`

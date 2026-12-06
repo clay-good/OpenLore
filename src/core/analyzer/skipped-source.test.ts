@@ -1061,3 +1061,40 @@ describe('the facts that do not depend on the name', () => {
     expect(note).not.toContain('whether the name is in');
   });
 });
+
+describe('many files kept out for one reason', () => {
+  it('explains the reason once, not once per file', async () => {
+    // Said per file it was ~300 identical characters per name: 64 collisions produced 900
+    // characters of repeated prose on every not-found answer in the repository.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: Array.from({ length: 8 }, (_, i) => ({
+          path: `src/f${i}.ts`,
+          reason: 'case-collides-in-index' as const,
+        })),
+      },
+    }));
+
+    const note = await skippedSourceNote(root, ['init'], nextNow()) ?? '';
+
+    expect(note.split('this filesystem holds one file for both names')).toHaveLength(2);
+    expect(note).toContain('`src/f0.ts`');
+    expect(note).toContain('and 5 more');
+  });
+
+  it('keeps a separate explanation per distinct reason', async () => {
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          { path: 'src/a.ts', reason: 'case-collides-in-index' },
+          { path: 'src/b.ts', reason: 'not-a-regular-file' },
+        ],
+      },
+    }));
+
+    const note = await skippedSourceNote(root, ['init'], nextNow()) ?? '';
+
+    expect(note).toContain('this filesystem holds one file for both names');
+    expect(note).toContain('not a regular file');
+  });
+});

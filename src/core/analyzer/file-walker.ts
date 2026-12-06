@@ -137,6 +137,8 @@ export interface FileWalkerOptions {
   maxDepth?: number;
   /** Hard entry examination bound, checked before directory entries are retained or sorted. */
   maxEntries?: number;
+  /** Case collisions in git's index examined in one walk; the rest are counted, not dropped. */
+  maxFoldCollisions?: number;
   /** Progress callback for UI updates */
   onProgress?: (progress: FileWalkerProgress) => void;
   /** AbortController signal for cancellation */
@@ -604,41 +606,96 @@ async function foldsAt(root: string, repositoryPath: string): Promise<boolean | 
   }
 }
 /**
- * The blob each path has in git's index, or null when git could not answer. Asked only for the
- * handful of paths that collide by case, so this spawn costs nothing in a repository without one.
+ * What git's index says about these paths: the blob of each, and which of them the work tree no
+ * longer matches. Asked only for the handful of paths that collide by case, in bounded chunks, so
+ * this costs nothing in a repository without a collision.
+ *
+ * STAGE 0 only. A conflicted path has entries at stages 1, 2 and 3 and no stage-0 entry; keeping
+ * the last of them put an arbitrary side of the merge in the map, and which side won decided
+ * whether a real gap was disclosed. A path with no entry here is one git could not answer for,
+ * and the caller records it rather than comparing against a guess.
  */
-async function indexBlobs(
+async function indexFacts(
   root: string,
   paths: readonly string[],
   signal: AbortSignal,
-): Promise<Map<string, string> | null> {
+): Promise<{ blobs: Map<string, string>; modified: Set<string> } | null> {
   if (signal.aborted) return null;
   try {
     const [{ execFileGit }, { gitPathArgs }] = await Promise.all([
       import('../../utils/git-exec.js'),
       import('../../utils/git-args.js'),
     ]);
-    const { stdout } = await execFileGit(
-      'git',
-      gitPathArgs('ls-files', '-s', '-z', '--', ...paths),
-      { cwd: root, encoding: 'buffer', maxBuffer: 1024 * 1024, timeout: TRACKED_LISTING_TIMEOUT_MS },
-    );
+    const run = async (args: string[]): Promise<string> => {
+      const { stdout } = await execFileGit('git', args, {
+        cwd: root,
+        encoding: 'buffer',
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: TRACKED_LISTING_TIMEOUT_MS,
+      });
+      return stdout.toString('utf8');
+    };
     const blobs = new Map<string, string>();
-    for (const record of stdout.toString('utf8').split('\0')) {
-      // `<mode> <blob> <stage>\t<path>`, one per entry.
-      const tab = record.indexOf('\t');
-      if (tab < 0) continue;
-      const fields = record.slice(0, tab).split(' ');
-      if (fields.length < 2) continue;
-      blobs.set(normalizeRepositoryKey(record.slice(tab + 1)), fields[1]);
+    const modified = new Set<string>();
+    // Chunked: one spawn per 256 paths, so a repository with many collisions cannot build an argv
+    // the system refuses.
+    for (let at = 0; at < paths.length; at += GIT_PATHSPEC_CHUNK) {
+      const chunk = paths.slice(at, at + GIT_PATHSPEC_CHUNK);
+      for (const record of (await run(gitPathArgs('ls-files', '-s', '-z', '--', ...chunk))).split('\0')) {
+        // `<mode> <blob> <stage>\t<path>`, one per entry.
+        const tab = record.indexOf('\t');
+        if (tab < 0) continue;
+        const fields = record.slice(0, tab).split(' ');
+        if (fields.length < 3 || fields[2] !== '0') continue;
+        blobs.set(normalizeRepositoryKey(record.slice(tab + 1)), fields[1]);
+      }
+      for (const name of (await run(gitPathArgs('diff-files', '-z', '--name-only', '--', ...chunk))).split('\0')) {
+        if (name.length > 0) modified.add(normalizeRepositoryKey(name));
+      }
     }
-    return blobs;
+    return { blobs, modified };
   } catch {
     return null;
   }
 }
-/** Case collisions examined in one walk: a repository has none or a few. */
-const MAX_FOLD_COLLISIONS = 64;
+
+/**
+ * The blob of the bytes the walk read at `path`, or null when that cannot be established.
+ *
+ * Free when the work tree matches git for that path: the index entry IS those bytes. Otherwise
+ * the file is hashed the way git would hash it at that path, with that path's own filters applied
+ * (`--path`), because a repository with `core.autocrlf` or a clean filter stores a blob the raw
+ * bytes do not hash to, and treating that difference as a missing file would be a false record.
+ */
+async function bytesWalked(
+  root: string,
+  path: string,
+  facts: { blobs: Map<string, string>; modified: Set<string> } | null,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (facts === null || signal.aborted) return null;
+  const indexed = facts.blobs.get(path);
+  if (indexed !== undefined && !facts.modified.has(path)) return indexed;
+  try {
+    const { execFileGit } = await import('../../utils/git-exec.js');
+    const { stdout } = await execFileGit(
+      'git',
+      ['hash-object', `--path=${path}`, '--', path],
+      { cwd: root, encoding: 'utf-8', maxBuffer: 4096, timeout: TRACKED_LISTING_TIMEOUT_MS },
+    );
+    const hash = stdout.trim();
+    return /^[0-9a-f]{40,64}$/.test(hash) ? hash : null;
+  } catch {
+    return null;
+  }
+}
+/** Paths per `git` spawn, so many collisions cannot build an argv the system refuses. */
+const GIT_PATHSPEC_CHUNK = 256;
+/**
+ * Case collisions examined in one walk. A repository has none; one that has them has a handful.
+ * Past this they are COUNTED in the omitted total, so the answer still says they exist.
+ */
+const MAX_FOLD_COLLISIONS = 1_000;
 
 /** Paths whose own absence left the question open before the probe gives up. */
 const PROBE_CANDIDATES = 32;
@@ -1153,6 +1210,7 @@ export class FileWalker {
       protectedExcludePatterns: options.protectedExcludePatterns ?? [],
       maxDepth: options.maxDepth ?? DEFAULT_MAX_WALK_DEPTH,
       maxEntries: options.maxEntries ?? Math.min(1_000_000, Math.max(100_000, (options.maxFiles ?? DEFAULT_MAX_FILES) * 20)),
+      maxFoldCollisions: options.maxFoldCollisions ?? MAX_FOLD_COLLISIONS,
       onProgress: options.onProgress ?? (() => {}),
       signal: options.signal ?? new AbortController().signal,
       concurrency: options.concurrency ?? 10,
@@ -1393,10 +1451,15 @@ export class FileWalker {
    * and no skip fires for it — so the content committed under the second spelling is absent from
    * the index with nothing said about it. That is a whole file's content, not a duplicate name.
    *
-   * Asked of the finished corpus, and only where it can exist. The two index blobs are compared
-   * first: equal blobs mean the content IS indexed under the other spelling, and a record there
-   * would be a false sentence standing on every answer in the repository. When git cannot answer,
-   * the record is written anyway — an unexamined gap is worse than a redundant sentence.
+   * What a record means, exactly: the bytes git has for THIS path are not the bytes the walk
+   * indexed. So the comparison is against the bytes on disk — the only thing the walk ever read —
+   * and not against the sibling spelling's index entry. Comparing index to index named the wrong
+   * path whenever the one work-tree file held the other spelling's content (any dirty work tree,
+   * a half-resolved collision, an editor save): the answer then said a file was missing whose
+   * content was in the graph, and sent the agent to `git show` for bytes it already had.
+   *
+   * Where git cannot answer — a conflicted path, a failed spawn — the record is written: an
+   * unexamined gap is worse than a redundant sentence.
    */
   private async recordFoldCollisionsInIndex(): Promise<void> {
     if (!this.caseInsensitiveFs || this.trackedFiles === null) return;
@@ -1406,17 +1469,27 @@ export class FileWalker {
       indexedByFold.set(key.toLowerCase(), key);
     }
     const pairs: [string, string][] = [];
+    let beyondCap = 0;
     for (const tracked of this.trackedSourceSorted) {
       const indexed = indexedByFold.get(tracked.toLowerCase());
       if (indexed === undefined || indexed === tracked) continue;
+      // COUNTED past the cap, not dropped. Breaking out of the loop put the collisions past it in
+      // neither lane with nothing said, and a repository whose first 64 collisions are harmless
+      // (the same blob under both names) spent the whole budget before reaching the one that was
+      // not — the budget-starvation shape the walk's own probe was fixed for.
+      if (pairs.length >= this.options.maxFoldCollisions) { beyondCap++; continue; }
       pairs.push([tracked, indexed]);
-      if (pairs.length >= MAX_FOLD_COLLISIONS) break;
     }
+    // Counted first: a walk that examined NO pair still has collisions to account for, and
+    // returning before this said nothing about them.
+    this.skippedTrackedSourceOmitted += beyondCap;
     if (pairs.length === 0) return;
-    const blobs = await indexBlobs(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
+    const facts = await indexFacts(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
     for (const [tracked, indexed] of pairs) {
-      // Equal blobs: the bytes committed under both names are the bytes the walk indexed.
-      if (blobs !== null && blobs.get(tracked) === blobs.get(indexed)) continue;
+      const onDisk = await bytesWalked(this.rootPath, indexed, facts, this.options.signal);
+      const committed = facts?.blobs.get(tracked);
+      // The bytes git has for this path ARE the bytes the walk read, so nothing is missing.
+      if (onDisk !== null && committed !== undefined && committed === onDisk) continue;
       this.recordSkippedTrackedSource(tracked, 'case-collides-in-index');
     }
   }
@@ -2405,7 +2478,12 @@ export class FileWalker {
         ...(includePatternsUnmatched ? { includePatternsUnmatched } : {}),
         // Tracked source files the walk did not index, so a "not found" answer can name the file
         // and the reason instead of reading as "no such symbol". Absent means none were skipped.
+        // The COUNTS are disclosure too. Gated on there being a named file, a walk that named
+        // none and counted some said nothing at all: the collisions past the examination cap, and
+        // the records past the budget, were then in neither lane with no number for them either.
         ...(skippedTrackedSourceFiles.length > 0
+          || this.skippedTrackedSourceOmitted > 0
+          || this.skippedGeneratorWrittenOmitted > 0
           ? {
             skippedTrackedSource: {
               files: [...skippedTrackedSourceFiles].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
