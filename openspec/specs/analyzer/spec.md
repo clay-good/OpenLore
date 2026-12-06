@@ -4477,12 +4477,17 @@ count SHALL be disclosed.
 
 ### Requirement: IncludePatternsOverrideDirectoryPruning
 
-Configured `includePatterns` SHALL override every exclusion layer, including directory-level
-pruning: a directory that matches (or is an ancestor of a path matching) an include pattern
-SHALL be descended into even when it is a built-in skip directory, gitignored, or matched by
-`excludePatterns`, so the documented "includePatterns override all exclusions" contract
-holds at file granularity. No include pattern SHALL be a silent no-op because its directory
-was pruned before any file was tested.
+An include SHALL override directory-level pruning: a directory that matches (or is an ancestor of
+a path matching) an include pattern SHALL be descended into even when it is a built-in skip
+directory or matched by `excludePatterns`, so no include pattern is a silent no-op because its
+directory was pruned before any file was tested.
+
+The repository's own ignore files are the one layer the two include lanes differ on. The operator's
+`--include` flag SHALL override them. A repository-authored `analysis.includePatterns` SHALL NOT:
+it is gated on `.gitignore` and `.openlore-ignore`, because a repository that both ignores a path
+and includes it in its own configuration has said two things, and the file the operator holds in
+their hand is the one that decides. The walk SHALL say so whenever that key is configured, and
+SHALL name the flag.
 
 #### Scenario: An include under a built-in skip directory is honored
 
@@ -4491,13 +4496,18 @@ was pruned before any file was tested.
 - **THEN** files under `vendor/mylib/` enter the corpus, while other `vendor/` content
   remains pruned
 
-#### Scenario: An include under a gitignored directory is honored
+#### Scenario: An include under a gitignored directory
 
-- **GIVEN** a directory excluded by `.gitignore` and an include pattern targeting a file
-  inside it
+- **GIVEN** a directory excluded by `.gitignore` and an include targeting a file inside it
+- **WHEN** the walk runs with `--include`
+- **THEN** the included file enters the corpus and the rest of the directory remains excluded
+
+#### Scenario: A configured include under a gitignored directory
+
+- **GIVEN** the same directory, and the include set in `analysis.includePatterns` instead
 - **WHEN** the walk runs
-- **THEN** the included file enters the corpus and the rest of the directory remains
-  excluded
+- **THEN** the file stays out, and the walk says the configured key cannot override an ignore file
+  and names the `--include` flag
 
 ### Requirement: NestedGitignoreSemantics
 
@@ -8888,8 +8898,11 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 
 #### Scenario: Tracked source under a committed dependency tree
 - **GIVEN** source files git tracks under `node_modules/`, `vendor/`, a cache or a virtualenv
-- **WHEN** a tool answers a name it cannot find
-- **THEN** the answer says how many such files were not indexed, and names none of them
+- **WHEN** a tool answers a name it cannot find, and that answer already has something else to
+  disclose
+- **THEN** it says how many such files were not indexed, and names none of them
+- **AND** where the answer has nothing else to disclose it says nothing, because the same sentence
+  on every answer forever is noise, not a finding; the count stays in the record
 
 #### Scenario: A folder the live lane must watch
 - **GIVEN** a folder the repository gitignores with source git tracks inside it

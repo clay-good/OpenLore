@@ -195,8 +195,11 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 
 #### Scenario: Tracked source under a committed dependency tree
 - **GIVEN** source files git tracks under `node_modules/`, `vendor/`, a cache or a virtualenv
-- **WHEN** a tool answers a name it cannot find
-- **THEN** the answer says how many such files were not indexed, and names none of them
+- **WHEN** a tool answers a name it cannot find, and that answer already has something else to
+  disclose
+- **THEN** it says how many such files were not indexed, and names none of them
+- **AND** where the answer has nothing else to disclose it says nothing, because the same sentence
+  on every answer forever is noise, not a finding; the count stays in the record
 
 #### Scenario: A folder the live lane must watch
 - **GIVEN** a folder the repository gitignores with source git tracks inside it

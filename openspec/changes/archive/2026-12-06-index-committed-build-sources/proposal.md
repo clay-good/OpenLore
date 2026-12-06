@@ -29,7 +29,7 @@ matching". The same skip names are repeated in at least eight other lists (task 
 
 ## What does not change
 
-- `includePatterns` still overrides every exclusion. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
+- The `--include` flag still overrides every exclusion. A repository-authored `analysis.includePatterns` is gated on the repository's own ignore files, and the walk says so and names the flag. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
 - Without git, the skip list works as it does today, and not-found answers say so.
 
 ## Limits we disclose
