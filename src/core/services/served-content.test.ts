@@ -419,6 +419,20 @@ async function initRepo(root: string): Promise<void> {
   await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
   await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: root });
   await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], { cwd: root });
+  // A commit can start `git maintenance`/`gc --auto` in the background, which keeps writing into
+  // `.git` after the test body returns and made the recursive cleanup fail with ENOTEMPTY.
+  await execFileAsync('git', ['config', 'gc.auto', '0'], { cwd: root });
+  await execFileAsync('git', ['config', 'maintenance.auto', 'false'], { cwd: root });
+}
+
+/** Remove a fixture, retrying once: a background git process can still hold a `.git` entry. */
+async function removeTree(root: string): Promise<void> {
+  try {
+    await rm(root, { recursive: true, force: true });
+  } catch {
+    await new Promise((done) => setTimeout(done, 100));
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 /**
@@ -535,7 +549,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(batched.get(`openspec${sep}decisions${sep}modified.md`)).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/never-existed.md')).toBe(oracle.get('openspec/decisions/never-existed.md'));
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 
@@ -547,7 +561,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect([...labels.values()]).toEqual(['local-unreviewed', 'local-unreviewed', 'local-unreviewed']);
       expect(await reviewedFileContentProvenance(root, 'a.md')).toBe('local-unreviewed');
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 
@@ -576,7 +590,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
         expect(work.diffNames, `diff processes for ${fileCount} files`).toBe(1);
         expect(work.showPrefix, `prefix lookups for ${fileCount} files`).toBe(1);
       } finally {
-        await rm(root, { recursive: true, force: true });
+        await removeTree(root);
       }
     }
   });
@@ -620,7 +634,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       // Base resolution is one `rev-parse --verify` chain: `main` resolves first, so one call.
       expect(work.revParse, 'base resolutions for the whole request').toBe(1);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 
@@ -660,7 +674,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
         expect(work.showPrefix, `prefix lookups for ${fileCount} decisions`).toBe(1);
         expect(work.revParse, `base resolutions for ${fileCount} decisions`).toBe(1);
       } finally {
-        await rm(root, { recursive: true, force: true });
+        await removeTree(root);
       }
     }
   });
@@ -708,10 +722,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
         const outside = await reviewedContentProvenanceBatch(sub, ['specs/a.md', 'specs', '.']);
         expect([...outside.values()]).toEqual(['reviewed-corpus', 'reviewed-corpus', 'reviewed-corpus']);
       } finally {
-        await rm(clean, { recursive: true, force: true });
+        await removeTree(clean);
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 
@@ -755,7 +769,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       });
       expect(stale).toEqual({ kept: 'reviewed-corpus', afterNote: 'local-unreviewed' });
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 
@@ -812,7 +826,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(argv.filter((l) => l.includes('--show-prefix')).length).toBe(1);
       expect(argv.filter((l) => l.includes('--verify')).length).toBe(1);
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTree(root);
     }
   });
 });
