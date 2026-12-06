@@ -466,7 +466,7 @@ export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSour
   }
   // The WALK's rule for the ambiguous names, which `IGNORED_DIR_NAMES` does not carry in full:
   // of the ambiguous names only `build`, `target` and `obj` are in it, so an untracked
-  // `out/bundle.ts`, `android/gen.js`, `ios/x.m` or `bin/tool.py` was watched and indexed live
+  // `out/bundle.ts`, `android/gen.js`, `ios/App.swift` or `bin/tool.py` was watched and indexed live
   // while the walk pruned it as untracked — the two lanes disagreeing about one file, which this
   // change forbids. With no list at all every such folder is closed, exactly as the walk closes
   // it.
@@ -504,7 +504,8 @@ function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolea
 export const vouchedByGitForTesting = vouchedByGit;
 
 /**
- * What git tracks under the ambiguous folder names, or empty sets when it could not be asked.
+ * What git tracks under the ambiguous folder names, or undefined when it could not be asked or
+ * git tracks nothing there.
  * One `git ls-files` per watcher start. A file added to git later is picked up by the next
  * `analyze`, not by this list.
  */

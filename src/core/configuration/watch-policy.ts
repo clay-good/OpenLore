@@ -77,8 +77,8 @@ export class ConfigurationWatchPolicy {
    * @param gitVouched git tracks source on this path inside a folder whose name the walk would
    * skip. Then the repository's own ignore files are not evidence about it — `build/` in
    * `.gitignore` beside a force-added `build/shim.ts` is the normal shape of a committed build
-   * folder — so the ignore-scope loop below is skipped for it, and ONLY that loop: the operator's
-   * `excludePatterns` and the file policies still decide. Without this the watcher's vouch
+   * folder — so the ignore-scope loop below is skipped for it, and ONLY that loop: the root
+   * `.openlore-ignore`, the operator's `excludePatterns` and the file policies still decide. Without this the watcher's vouch
    * changed nothing: it was applied around `isGitignoredPath` and then undone here, by this
    * method re-reading the same `.gitignore`, so `analyze` indexed the file and every later edit
    * to it was dropped by the live lane.

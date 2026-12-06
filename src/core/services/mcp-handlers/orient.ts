@@ -239,7 +239,7 @@ interface InlineSpec {
  * all-lowercase exported functions, so it was inexact in both directions at once.
  *
  * The note belongs where a NAMED symbol is reported absent, which is what the requirement says
- * and what the other ten callers do — `explain_retrieval_miss` among them, which is where
+ * and what the other callers do — `explain_retrieval_miss` among them, which is where
  * `search_code`'s own `nextStep` sends an agent that came through here.
  */
 

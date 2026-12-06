@@ -131,7 +131,7 @@ export interface AmbiguousTrackedSource {
 }
 
 /**
- * Read a git file list into the three sets above. One derivation, shared by the walker and the
+ * Read a git file list into the two sets above. One derivation, shared by the walker and the
  * watcher, so the index and the live updates cannot disagree about which files a `build/` folder
  * contributes.
  *
@@ -207,8 +207,8 @@ export function posixParent(posixPath: string): string {
  *
  * {@link SPEC_DIRECTORIES} belongs here. A spec corpus is prose ABOUT the code and mentions every
  * symbol name in the system, so naming `openspec/specs/x/spec.md` to an agent that could not find
- * a function is a false lead for almost any name — and `includePatterns`, the setting a disclosure
- * would offer for it, would index the prose as source.
+ * a function is a false lead for almost any name — and the `--include <path>` remedy a disclosure
+ * offers would index the prose as source.
  */
 export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
   DEPENDENCY_DIRECTORIES,

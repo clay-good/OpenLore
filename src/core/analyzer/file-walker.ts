@@ -83,7 +83,8 @@ export function normalizeRepositoryKey(posixPath: string): string {
 /**
  * Is this a file the walk would index? The test behind "git tracks source in this folder": a
  * tracked `build/report.pdf` is not a reason to walk `build/`, a tracked `build/http.ts` is.
- * Exported so the watcher asks the same question the walk did.
+ * Exported as the building block of {@link isAdmissibleTrackedSource}, which is the predicate
+ * the watcher shares with the walk.
  *
  * It is the walk's OWN rule — the built-in deny lists, negated — and not "is this a language the
  * call-graph parser knows". Asking the narrower question dropped exactly the content these
@@ -414,7 +415,7 @@ export const TRACKED_LISTING_MAX_BYTES = 16 * 1024 * 1024;
 
 /**
  * How many skipped tracked source files the walk keeps, with the count it dropped. A path and a
- * reason is about 80 bytes, so the cap is a few hundred kilobytes in the worst case — enough to
+ * reason is about 80 bytes, so the cap is under a megabyte in the worst case — enough to
  * name the folder for any realistic repository, bounded for the one that commits a dependency tree.
  */
 const MAX_SKIPPED_TRACKED_SOURCE = 10_000;
@@ -482,7 +483,7 @@ export type SkipReason =
   | `directory:${string}`
   /** The link could not be resolved, left the repository, or was already visited. */
   | `symlink:${string}`
-  /** The directory could not be listed: `error:permission` or `error:read`. */
+  /** A directory could not be listed, or one file could not be read: `error:permission`, `error:read`. */
   | `error:${string}`;
 
 /** A tracked source file the walk did not index, and why. */
@@ -834,10 +835,7 @@ export async function listTrackedFiles(
     const files = new Set<string>();
     let dropped = 0;
     for (const name of stdout.toString('utf8').split('\0')) {
-      // A name that did not survive the UTF-8 decode cannot be compared with a walked path, so it
-      // vouches for nothing. Dropped on its own rather than refusing the whole list: one such
-      // file would otherwise turn the feature off for the entire repository. Its folder stays
-      // closed, exactly as before this change, and nothing is claimed about it.
+      // The trailing separator of `-z` output yields one empty field; it names no file.
       if (name.length === 0) continue;
       // A name that did not survive the UTF-8 decode cannot be compared with a walked path, so it
       // vouches for nothing. Dropped on its own rather than refusing the whole list: one such
@@ -1104,7 +1102,8 @@ export class FileWalker {
   private igRestrictedInclude: Ignore | null = null;
   /**
    * The exclusion layers, apart, so a skipped file can be reported with the layer that actually
-   * rejected it. `this.ig` is their union and still decides directory pruning; a FILE is tested
+   * rejected it. `this.ig` is their union, kept for the pattern bookkeeping below; nothing queries
+   * it — directory pruning goes through {@link FileWalker.directoryIgnoreLayer}. A FILE is tested
    * against these in order, because "why was this not indexed?" has one true answer and
    * `excludePatterns` is the wrong one to give for a `.gitignore` match or a minified bundle.
    *
@@ -1151,20 +1150,14 @@ export class FileWalker {
   private files: FileMetadata[] = [];
   /**
    * Every file git tracks under the root, or null when there is no git list (no repository, a
-   * timeout, an undecodable name). Null means the ambiguous folder names decide alone.
+   * timeout). An undecodable name does not null it — the list is returned and marked partial.
+   * Null means the ambiguous folder names decide alone.
    */
   private trackedFiles: ReadonlySet<string> | null = null;
   /** Why {@link trackedFiles} is null, when it is. Disclosed in the summary. */
   private trackedListingReason: TrackedListingFailure | null = null;
   /** Build-named folders the walk OPENED on git's word, and how many files came from them. */
   private admittedDirectories = new Map<string, number>();
-  /**
-   * Did the walk meet a folder with one of the overrulable names at all — pruned by the name, or
-   * entered because git vouched for it? The gate for a PARTIAL list: the names missing from it
-   * are the ones that would have opened such a folder, or that live inside one the walk entered
-   * and were then dropped as untracked. Gating that on "was pruned" hid the gap in the one place
-   * it bites: a folder the list opened, whose own missing sibling is then called untracked.
-   */
   /** Tracked SOURCE files, sorted, for the prefix lookup a skipped directory needs. */
   private trackedSourceSorted: string[] = [];
   /**
@@ -1268,7 +1261,7 @@ export class FileWalker {
    * Derive, from one git file list, which ambiguous-named folders hold committed source and which
    * files inside them the walk may admit.
    *
-   * A folder qualifies on a tracked file the walk would index ({@link isIndexableSourcePath}). A
+   * A folder qualifies on a tracked file the walk would admit ({@link isAdmissibleTrackedSource}). A
    * tracked `build/report.pdf` is not a reason to walk `build/`; a tracked `build/http.ts` is.
    * Only directory segments count: a FILE named `build` cannot open anything.
    */
@@ -1329,10 +1322,6 @@ export class FileWalker {
     // being binary, which is the case the disclosure exists for: a `.ts` or `.proto` the walk
     // refused because something wrote a NUL into it.
     if (reason === 'binary' && !/\.[^./]+$/.test(key)) return;
-    // A committed dependency tree, cache or generated output is not this repository's source, so
-    // naming it would advise the operator to index someone else's code: a Go repository that
-    // commits `vendor/` or a repository that commits `node_modules/` would otherwise fill the
-    // whole disclosure, and a name that merely collides would be answered with its path.
     // Folders whose contents are never this repository's own source. Two groups, each a false
     // claim if named: a committed dependency tree or cache (naming it advises the operator to
     // index someone else's code, and a Go repository that commits `vendor/` would fill the whole
@@ -1341,7 +1330,7 @@ export class FileWalker {
     //
     // A pruned DOT-directory is deliberately not a third group. It looks like noise (`.vscode/`,
     // `.changeset/`), and suppressing it was tried — but `.config/`, `.scripts/` and `.ci/` hold
-    // hand-written code in real repositories, `includePatterns` IS the remedy for them, and
+    // hand-written code in real repositories, `--include` IS the remedy for them, and
     // suppressing the class reopened exactly the silent hole this change exists to close. The
     // lookup only names a file whose text contains the symbol, so a `settings.json` that does
     // not mention it is never cited anyway.
@@ -1528,7 +1517,7 @@ export class FileWalker {
       // committed. That shape has its own reason, `case-differs-on-disk`.
       if (!this.trackedFiles.has(indexed)) continue;
       // COUNTED past the cap, not dropped. Breaking out of the loop put the collisions past it in
-      // neither lane with nothing said, and a repository whose first 64 collisions are harmless
+      // neither lane with nothing said, and a repository whose first 1,000 collisions are harmless
       // (the same blob under both names) spent the whole budget before reaching the one that was
       // not — the budget-starvation shape the walk's own probe was fixed for.
       if (pairs.length >= this.options.maxFoldCollisions) { beyondCap++; continue; }
@@ -1770,10 +1759,11 @@ export class FileWalker {
     }
 
     // Always skip these directories — unless the name is one git can overrule and git told us it
-    // holds committed source. The name is the ONLY layer the file list lifts: the dot-directory
-    // rule, the not-at-root names and `excludePatterns` above all still decide.
+    // holds committed source. Inside this function the name is the only layer the file list
+    // lifts: the dot-directory rule, the not-at-root names and `excludePatterns` above all still
+    // decide. The list also lifts `.gitignore` and the generated-file rule, one layer out, in
+    // {@link FileWalker.directoryIgnoreLayer}.
     if (SKIP_DIRECTORIES.has(dirName) && !(trackedOpen && isAmbiguousSourceDirectory(dirName))) {
-      // Noted so the "no git file list" disclosure can only be said where it is true.
       return `directory:${dirName}`;
     }
 
@@ -2077,12 +2067,14 @@ export class FileWalker {
             // "untracked output" is false about a directory whose contents git tracks, and the
             // file-level branch below already draws exactly this distinction.
             this.recordSkip(this.tracksAnythingUnder(posixSubPath) ? 'generated' : 'untracked');
+            // What a generator signal keeps out of such a subtree is still named, here.
             // "Nothing is hidden by this" was true only before the generator-signal rule existed.
             // A subtree whose ONLY tracked source carries a generator signal is never opened, so
             // without this line its files are named nowhere and the answer about one of them is
             // the bare "no such symbol" this change exists to remove — one directory deeper than
-            // the file branch above, which is why nine rounds did not see it. Only files the walk
-            // indexes elsewhere are in `trackedSourceSorted`, so nothing else is named.
+            // the file branch above, which is why nine rounds did not see it. `trackedSourceSorted`
+            // is the nameable set, so a committed bundle under here is named too — as
+            // `generator-signal`, which is what it is.
             this.recordSkippedTrackedSourceUnder(posixSubPath, 'generator-signal');
             continue;
           }

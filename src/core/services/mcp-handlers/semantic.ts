@@ -513,7 +513,7 @@ export async function handleSearchCode(
     // The record of what the walk skipped, as every other absent-answer surface carries it. This
     // is the highest-traffic one and it was unwired: a bare identifier query returned
     // "Nothing in the index matched this query" with `moreMayExist: false` while the artifact
-    // named a tracked source file whose text holds that very name. A phrase query cannot produce
+    // named a tracked source file whose text holds that very name. A MULTI-WORD query cannot produce
     // a false lead here — `lastSegment` drops anything holding whitespace, a slash or a colon, and
     // a short or common word is declined — so a task-shaped query degrades to what is true of the
     // whole index.

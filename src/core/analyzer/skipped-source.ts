@@ -93,10 +93,11 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
  * the record was unreadable and to re-run `analyze`, which rewrote the identical bytes. A reader
  * stricter than its writer is a permanent false disclosure, not a safeguard.
  *
- * `generated` IS one of them, written by the directory lane; `untracked` is deliberately absent: `recordSkippedTrackedSource` requires a
- * path git tracks AND one the walk would index, which is exactly what those two reasons deny, so
- * the walk cannot write either. Accepting them would let a repository-authored artifact say
- * "untracked output" about a file the lookup only names because it is tracked.
+ * `untracked` is deliberately absent: `recordSkippedTrackedSource` requires a path git tracks AND
+ * one the walk would index, which is exactly what that reason denies, so the walk cannot write it.
+ * Accepting it would let a repository-authored artifact say "untracked output" about a file the
+ * lookup only names because it is tracked. (`generated` is not in that bind — the directory lane
+ * writes it — so it is accepted in {@link EXPLAINED_REASONS}, not here.)
  */
 // The control characters are what it must reject: this tail is interpolated into an agent-facing
 // sentence, and a NUL or an ESC in it is the injection the screen exists to stop.
@@ -183,9 +184,10 @@ interface WalkSkipSummary {
 }
 
 /**
- * The report for one walk, or undefined when there is nothing to disclose: no tracked source was
- * skipped AND git's list was readable. Undefined deletes the artifact, so a repository that stops
- * hiding a folder stops telling agents it is hidden.
+ * The report for one walk, or undefined when there is nothing at all to disclose: no tracked
+ * source skipped, no dropped count, no case collision or dependency tree counted, no build-named
+ * folder opened, no `maxFiles` cap hit, and git's list readable. Undefined deletes the artifact,
+ * so a repository that stops hiding a folder stops telling agents it is hidden.
  */
 export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourceReport | undefined {
   const files = summary.skippedTrackedSource?.files ?? [];
@@ -1291,7 +1293,8 @@ function forCodeSpan(value: string): string {
   return sanitizeForTerminal(value).replaceAll('`', '');
 }
 
-/** Escape a name for the identifier pattern. Names are already `[\w$]+`, so this is belt and braces. */
+/** Escape a name for the identifier pattern. `lastSegment` already holds a name to
+ * `[\p{L}\p{N}_$]` plus interior `-`, so this is belt and braces. */
 function escapeIdentifier(name: string): string {
   return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

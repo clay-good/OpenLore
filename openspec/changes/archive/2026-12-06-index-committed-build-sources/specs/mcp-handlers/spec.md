@@ -14,7 +14,7 @@ where it would actually reach the file.
 
 - **GIVEN** a symbol declared only in a tracked file the walk skipped
 - **WHEN** `explain_retrieval_miss` answers `not-indexed` for it
-- **THEN** the answer names the file, the reason and the setting
+- **THEN** the answer names the file, the reason and the action that reaches it
 
 #### Scenario: The search that found nothing
 

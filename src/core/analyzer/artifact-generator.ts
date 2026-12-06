@@ -314,7 +314,8 @@ export interface AnalysisArtifacts {
   /**
    * The source files git tracks that the walk did NOT index, each with its skip reason, plus the
    * reason git's file list was unavailable when it was (change: index-committed-build-sources).
-   * Absent when the walk skipped no tracked source and could read the list. Persisted as its own
+   * Absent only when there is nothing at all to disclose — no skip, no count, no opened folder,
+   * no cap, and a readable list (see `buildSkippedSourceReport`). Persisted as its own
    * `skipped-source.json`.
    */
   skippedSource?: SkippedSourceReport;
