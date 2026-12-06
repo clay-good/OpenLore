@@ -21,6 +21,7 @@ import {
   SOURCE_SCAN_MAX_FILE_BYTES,
 } from '../../constants.js';
 import type { ProjectType, ScoredFile, FileMetadata } from '../../types/index.js';
+import type { SkippedTrackedSourceFile } from './file-walker.js';
 import { FileWalker, type FileWalkerOptions } from './file-walker.js';
 import { SignificanceScorer, type ScoringConfig } from './significance-scorer.js';
 import { classifyDomainFile, deriveDomainOwnershipFromPath, DOMAIN_NOISE_DIRS } from './domain-naming.js';
@@ -116,9 +117,9 @@ export interface RepositoryMapSummary {
    */
   truncated?: { limit: number; atPath: string };
   /** Tracked source files the walk did not index, with the reason (see FileWalkerResult). */
-  skippedTrackedSource?: { files: { path: string; reason: string }[]; omitted?: number };
+  skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
   /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
-  trackedListingUnavailable?: string;
+  trackedListingUnavailable?: 'unavailable';
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];

@@ -11,19 +11,17 @@ import { readFileConfined } from '../../utils/path-confinement.js';
 import { execFileGit } from '../../utils/git-exec.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { detectLanguage } from '../analyzer/language-detection.js';
-import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
+import { IAC_SCAN_SKIP_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
 import { classifyYaml, isDockerfilePath } from '../analyzer/iac/index.js';
 import { extractEnvDeclarations, type EnvDeclaration, type OpaqueEnvSource } from '../analyzer/iac/env-declarations.js';
 
 const MAX_FILES = 3000;
 const MAX_BYTES = 1024 * 1024;
 /**
- * Directory names that never hold infrastructure this repository owns. Taken from the one shared
- * rule, so this scan cannot disagree with the walker about a tree. {@link AMBIGUOUS_SOURCE_DIRECTORIES}
- * is deliberately absent: the paths here come from git, and a committed `build/deploy.yaml` is this
- * repository's infrastructure (change: index-committed-build-sources).
+ * Directory names that never hold infrastructure this repository owns, from the one shared rule,
+ * which states why `build/` is still in the set here.
  */
-const SKIP_DIR = skipDirectorySegmentPattern(NEVER_SOURCE_DIRECTORIES);
+const SKIP_DIR = skipDirectorySegmentPattern(IAC_SCAN_SKIP_DIRECTORIES);
 /** JSON files that are never infrastructure. */
 const NOT_IAC_JSON = /(?:^|\/)(?:package(?:-lock)?|tsconfig[^/]*|composer|\.?eslintrc[^/]*)\.json$/i;
 

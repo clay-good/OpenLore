@@ -37,17 +37,7 @@ import {
   OPENLORE_ANALYSIS_REL_PATH,
 } from '../../constants.js';
 import { readOpenLoreConfigDataSync, resolveOpenLoreConfigPath } from './config-manager.js';
-import {
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  DEPENDENCY_DIRECTORIES,
-  FRAMEWORK_CACHE_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  VCS_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  composeSkipDirectories,
-} from '../../utils/skip-directories.js';
+import { SIZING_SKIP_DIRECTORIES as SHARED_SIZING_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 
 /**
  * Why a background repair was started. `index-absent` is the original cold-start
@@ -318,20 +308,9 @@ function isGitDirEntry(path: string): boolean {
 
 /**
  * Directory names never descended when sizing a tree for the auto-init ceiling, from the one
- * shared rule. Sizing only ever answers "at or above the ceiling?", so the ambiguous names are
- * skipped here even though the walk itself may enter them: a count a little low cannot turn a
- * small repository into an over-ceiling one.
+ * shared rule, which states why this set is not widened.
  */
-const SIZING_SKIP_DIRECTORIES = composeSkipDirectories(
-  DEPENDENCY_DIRECTORIES,
-  VCS_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  FRAMEWORK_CACHE_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-);
+const SIZING_SKIP_DIRECTORIES = SHARED_SIZING_SKIP_DIRECTORIES;
 
 /**
  * Count files under `directory`, stopping as soon as `limit` is exceeded.

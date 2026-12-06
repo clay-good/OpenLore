@@ -19,9 +19,11 @@ import {
   OPENLORE_ANALYSIS_SUBDIR,
   OPENLORE_DIR,
 } from '../../constants.js';
-import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
+import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
 import { INCLUDE_SETTING } from '../../utils/skip-directories.js';
+import { sanitizeForTerminal } from '../../utils/misc.js';
+import type { SkipReason } from './file-walker.js';
 
 /** The artifact's shape. Stamped, so a stale shape is read as "not recorded", never as current. */
 export const SKIPPED_SOURCE_SCHEMA_VERSION = 1;
@@ -30,9 +32,22 @@ export const SKIPPED_SOURCE_SCHEMA_VERSION = 1;
 export interface SkippedSourceFile {
   /** Repository-relative, POSIX-separated. */
   path: string;
-  /** `directory:<name>`, `gitignore`, `pattern`, `file-policy` or `binary`. */
-  reason: string;
+  /** One of the walk's closed reason vocabulary; see {@link SkipReason}. */
+  reason: SkipReason;
 }
+
+/**
+ * The reasons this module can explain, which is the set the walk writes. Validated on READ, not
+ * only on write: the artifact lives in the repository, so its `reason` is repository-controlled
+ * text that ends up in an agent-facing sentence. An allow-list means a record can only ever say
+ * one of the things below, whoever wrote the file.
+ */
+const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
+  'pattern', 'protected-pattern', 'openlore-ignore', 'gitignore', 'generated', 'file-policy',
+  'binary', 'untracked',
+]);
+/** `directory:<name>`, with the name held to one ordinary path segment. */
+const DIRECTORY_REASON = /^directory:[\w.@+-]{1,64}$/;
 
 export interface SkippedSourceReport {
   version: number;
@@ -49,7 +64,7 @@ export interface SkippedSourceReport {
 
 /** The walk summary fields this module reads. */
 interface WalkSkipSummary {
-  skippedTrackedSource?: { files: { path: string; reason: string }[]; omitted?: number };
+  skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number };
   trackedListingUnavailable?: string;
 }
 
@@ -72,63 +87,113 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
   };
 }
 
-/** A path and a reason are about 80 bytes; the walk's cap is 10,000 of them. */
-const SKIPPED_SOURCE_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * The byte ceiling on the artifact. Matched to the walk's own cap (10,000 records) with room for
+ * long paths, so OpenLore cannot write a file it then refuses to read — a refusal that would
+ * silently restore the very answer this change exists to fix.
+ */
+const SKIPPED_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
+/** Records kept from one artifact, the walk's own cap: the reader does not accept more than the writer emits. */
+const SKIPPED_SOURCE_MAX_RECORDS = 10_000;
 const REPORT_TTL_MS = 5_000;
-const reportMemo = new Map<string, { at: number; value: SkippedSourceReport | null }>();
+/** Directories remembered. Bounded: this map lives for the life of a `serve` daemon. */
+const REPORT_MEMO_MAX = 64;
+const reportMemo = new Map<string, { at: number; value: SkippedSourceLoad }>();
 
 /**
- * Read the artifact, or null when there is none.
+ * One read of the artifact, with the distinction a bare `null` cannot carry — the same shape as
+ * `parse-health-boundary.ts`, for the same reason.
  *
- * Fail-soft in every branch, like every other `.openlore` disclosure reader: a missing, truncated,
- * hand-edited or hostile file degrades to "not recorded", never to a thrown handler, because this
- * annotates a conclusion and must never be able to take one down. The read is bounded and refuses
- * to follow a symlink or block on a FIFO.
+ * An ABSENT artifact means the walk skipped no tracked source: "nothing was hidden" is then a
+ * claim OpenLore can make. An artifact that is PRESENT and unreadable — refused (symlink, FIFO,
+ * oversized), truncated or malformed — means the record of what was hidden is itself unreadable,
+ * so that claim is one no one can make. Collapsing the two lets a hostile or corrupt file silence
+ * the disclosure it exists to carry.
  */
-export async function loadSkippedSourceReport(
+export interface SkippedSourceLoad {
+  report: SkippedSourceReport | null;
+  /** The artifact exists and could not be read or parsed. */
+  artifactUnreadable: boolean;
+}
+
+/**
+ * Read the artifact, saying whether a present one was unreadable.
+ *
+ * Fail-soft in every branch, like every other `.openlore` disclosure reader: a missing,
+ * truncated, hand-edited or hostile file never throws, because this annotates a conclusion and
+ * must never be able to take one down. The read is bounded and refuses to follow a symlink or
+ * block on a FIFO.
+ */
+export async function loadSkippedSource(
   absDir: string,
   now: number = Date.now(),
-): Promise<SkippedSourceReport | null> {
+): Promise<SkippedSourceLoad> {
   const hit = reportMemo.get(absDir);
   if (hit && now - hit.at < REPORT_TTL_MS) return hit.value;
   const value = await readSkippedSourceReport(absDir);
+  if (reportMemo.size >= REPORT_MEMO_MAX && !reportMemo.has(absDir)) {
+    const oldest = reportMemo.keys().next();
+    if (!oldest.done) reportMemo.delete(oldest.value);
+  }
   reportMemo.set(absDir, { at: now, value });
   return value;
 }
 
-async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceReport | null> {
+/** The report, or null when there is none or it could not be read. */
+export async function loadSkippedSourceReport(
+  absDir: string,
+  now: number = Date.now(),
+): Promise<SkippedSourceReport | null> {
+  return (await loadSkippedSource(absDir, now)).report;
+}
+
+async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoad> {
   const path = join(absDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_SKIPPED_SOURCE);
+  let raw: Awaited<ReturnType<typeof readArtifactBytesBounded>>;
   try {
-    const read = await readArtifactBounded(path, SKIPPED_SOURCE_MAX_BYTES);
-    if (!read) return null;
-    const parsed = JSON.parse(read.text) as Partial<SkippedSourceReport>;
-    if (!parsed || typeof parsed !== 'object') return null;
+    raw = await readArtifactBytesBounded(path, SKIPPED_SOURCE_MAX_BYTES);
+  } catch {
+    return { report: null, artifactUnreadable: true };
+  }
+  if (raw.state === 'absent') return { report: null, artifactUnreadable: false };
+  if (raw.state !== 'ok') return { report: null, artifactUnreadable: true };
+  try {
+    const parsed = JSON.parse(raw.bytes.toString('utf8')) as Partial<SkippedSourceReport>;
+    if (!parsed || typeof parsed !== 'object') return { report: null, artifactUnreadable: true };
     // The version is stamped on write, so it is CHECKED on read: otherwise the stamp exists in
     // name only and an older shape is served as current.
-    if (parsed.version !== SKIPPED_SOURCE_SCHEMA_VERSION) return null;
-    const files = Array.isArray(parsed.files) ? parsed.files.filter(isSkippedFile) : [];
+    if (parsed.version !== SKIPPED_SOURCE_SCHEMA_VERSION) {
+      return { report: null, artifactUnreadable: true };
+    }
+    const files = Array.isArray(parsed.files)
+      ? parsed.files.filter(isSkippedFile).slice(0, SKIPPED_SOURCE_MAX_RECORDS)
+      : [];
     const omitted = typeof parsed.omitted === 'number' && Number.isInteger(parsed.omitted) && parsed.omitted > 0
       ? parsed.omitted
       : undefined;
-    const unavailable = typeof parsed.trackedListingUnavailable === 'string'
-      ? parsed.trackedListingUnavailable.slice(0, 300)
-      : undefined;
-    if (files.length === 0 && unavailable === undefined) return null;
+    // A code, never a sentence: the only value this field may hold is the one the walk writes.
+    const unavailable = parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable' as const : undefined;
+    if (files.length === 0 && unavailable === undefined) {
+      return { report: null, artifactUnreadable: false };
+    }
     return {
-      version: SKIPPED_SOURCE_SCHEMA_VERSION,
-      files,
-      ...(omitted !== undefined ? { omitted } : {}),
-      ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
+      report: {
+        version: SKIPPED_SOURCE_SCHEMA_VERSION,
+        files,
+        ...(omitted !== undefined ? { omitted } : {}),
+        ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
+      },
+      artifactUnreadable: false,
     };
   } catch {
-    return null;
+    return { report: null, artifactUnreadable: true };
   }
 }
 
 /**
  * A usable record, or dropped. The path must be repository-relative and POSIX-separated and must
  * not climb: it is handed to a confined read, and a `..` or absolute path has no business here
- * whoever wrote the artifact.
+ * whoever wrote the artifact. The reason must be one this module can explain.
  */
 function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (!value || typeof value !== 'object') return false;
@@ -136,32 +201,59 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (typeof record.path !== 'string' || typeof record.reason !== 'string') return false;
   if (record.path.length === 0 || record.path.length > 1024) return false;
   if (record.path.startsWith('/') || /^[A-Za-z]:/.test(record.path)) return false;
-  if (record.path.split('/').some(segment => segment === '..')) return false;
-  return record.reason.length > 0 && record.reason.length <= 64;
+  if (record.path.split(/[/\\]/).some(segment => segment === '..')) return false;
+  return EXPLAINED_REASONS.has(record.reason) || DIRECTORY_REASON.test(record.reason);
 }
 
 /**
- * The phrase for a skip reason, and the setting that lifts it. `undefined` for a reason no setting
- * can lift — a file the parser cannot read is not included by configuring anything, and offering a
- * setting that would not work is worse than offering none.
+ * The phrase for a skip reason, and the setting that would lift it.
+ *
+ * Two rules, and both are the point of the function. The phrase names the layer that ACTUALLY
+ * rejected the file: reporting a `.gitignore` match, a minified bundle and a `filePolicies` denial
+ * all as "a configured exclusion (`excludePatterns`)" told the operator their own setting excluded
+ * a file it says nothing about. And a setting is offered only where it works: `includePatterns` is
+ * tested before the ignore files and the built-in rules, so it lifts those — but `filePolicies`
+ * and `protectedExcludePatterns` are enforced ahead of it, and nothing includes a file the parser
+ * reads as binary. Offering a setting that would not work is worse than offering none.
  */
 export function describeSkipReason(reason: string): { why: string; setting?: string } {
-  if (reason === 'binary') {
-    return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
-  }
-  if (reason === 'gitignore') {
-    return { why: 'an ignore file (`.gitignore` or `.openlore-ignore`) excludes it', setting: INCLUDE_SETTING };
-  }
-  if (reason === 'pattern') {
-    return { why: 'a configured exclusion (`excludePatterns`) excludes it', setting: INCLUDE_SETTING };
-  }
-  if (reason === 'file-policy') {
-    return { why: 'a `filePolicies` rule excludes it', setting: INCLUDE_SETTING };
+  switch (reason) {
+    case 'binary':
+      return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
+    case 'generated':
+      return { why: 'its name matches a built-in generated-file rule (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
+    case 'gitignore':
+      return { why: 'an ignore file (`.gitignore` or a nested one) excludes it', setting: INCLUDE_SETTING };
+    case 'openlore-ignore':
+      return { why: '`.openlore-ignore` excludes it', setting: INCLUDE_SETTING };
+    case 'pattern':
+      return { why: 'a configured exclusion (`excludePatterns`) excludes it', setting: INCLUDE_SETTING };
+    case 'protected-pattern':
+      // Tested before `includePatterns`, so no setting lifts it: the exclusion is the answer.
+      return { why: 'a protected exclusion (`protectedExcludePatterns`) excludes it' };
+    case 'file-policy':
+      // Enforced after `includePatterns` in the walk, so an include does not rescue it.
+      return { why: 'a `filePolicies` rule excludes it' };
+    case 'untracked':
+      return { why: 'it is untracked output inside a folder the walk opened only for the files git tracks', setting: INCLUDE_SETTING };
+    default:
+      break;
   }
   if (reason.startsWith('directory:')) {
-    return { why: `it is under \`${reason.slice('directory:'.length)}/\`, a folder the walk skips by name`, setting: INCLUDE_SETTING };
+    return {
+      why: `it is under \`${reason.slice('directory:'.length)}/\`, a folder the walk skips by name`,
+      setting: INCLUDE_SETTING,
+    };
   }
-  return { why: `the walk skipped it (${reason})`, setting: INCLUDE_SETTING };
+  if (reason.startsWith('symlink:')) {
+    return { why: 'it was reached through a symbolic link the walk does not follow' };
+  }
+  if (reason.startsWith('error:')) {
+    return { why: 'its directory could not be listed' };
+  }
+  // Unreachable through `loadSkippedSourceReport`, which drops a record whose reason is not one of
+  // the above. Kept so a direct caller gets a true sentence rather than an invented cause.
+  return { why: 'the walk skipped it' };
 }
 
 // ── the sentence a not-found answer says ────────────────────────────────────────
@@ -210,7 +302,13 @@ export async function skippedSourceNote(
   names: readonly string[],
   now: number = Date.now(),
 ): Promise<string | undefined> {
-  const report = await loadSkippedSourceReport(absDir, now);
+  const { report, artifactUnreadable } = await loadSkippedSource(absDir, now);
+  if (artifactUnreadable) {
+    // The record of what was hidden is itself unreadable, so "nothing was hidden" is a claim
+    // OpenLore cannot make. Said once, with no file named, because no file is known.
+    return 'OpenLore\'s record of the source files it skipped (`.openlore/analysis/skipped-source.json`)'
+      + ' could not be read, so this answer cannot say whether the name is in a file the index does not hold.';
+  }
   if (!report) return undefined;
   const wanted = [...new Set(names.map(n => n.trim()).filter(n => n.length > 0 && /^[\w$]+$/.test(n)))];
   const hits: { file: SkippedSourceFile; line: number }[] = [];
@@ -237,8 +335,14 @@ export async function skippedSourceNote(
     }
   }
   if (hits.length === 0) {
+    // A fixed sentence with nothing interpolated into it. The code is the only thing the artifact
+    // may carry for this: git's stderr, or a filename from the repository, would put
+    // repository-authored text — newlines included — inside an agent-facing answer.
     return report.trackedListingUnavailable !== undefined
-      ? `OpenLore could not read git's file list (${report.trackedListingUnavailable}), so source committed under \`build/\`, \`out/\`, \`android/\` and the other folders the walk skips by name is not in the index and cannot be named here.`
+      ? 'OpenLore could not read git\'s list of tracked files for this repository, and skipped at'
+        + ' least one folder whose name it could have overruled, so source committed under'
+        + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
+        + ' named here.'
       : undefined;
   }
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
@@ -246,7 +350,11 @@ export async function skippedSourceNote(
   const parts = shown.map(({ file, line }) => {
     const { why, setting } = describeSkipReason(file.reason);
     if (setting) settings.add(setting);
-    return `\`${file.path}:${line}\` (${why})`;
+    // Screened HERE, not only at the dispatch boundary: the path is a repository-authored value,
+    // POSIX filenames allow a newline or an ESC in them, and the outer screen deliberately keeps
+    // newlines in an assembled message. The sibling disclosure readers sanitize in-module for the
+    // same reason; a value that reaches the agent should be screened where it is interpolated.
+    return `\`${sanitizeForTerminal(file.path)}:${line}\` (${why})`;
   });
   const more = hits.length - shown.length;
   const tail = settings.size > 0

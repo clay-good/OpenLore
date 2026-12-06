@@ -156,13 +156,30 @@ export function posixParent(posixPath: string): string {
   return cut < 0 ? '' : posixPath.slice(0, cut);
 }
 
+/*
+ * ---------------------------------------------------------------------------------------------
+ * One set per scan.
+ *
+ * A scan's set is ITS OWN, composed here from the groups above. This module exists so the names
+ * live in one place and a scan cannot spell a list of its own — NOT so every scan skips the same
+ * tree. A scan's set answers a question only that scan asks: test discovery looks for test files,
+ * configuration inspection looks for settings, the sizing scan only has to decide "big or small".
+ * Flattening them into one maximal set widens every scan to the union of all of them, and a
+ * widened scan reports a tree it never looked at as a tree with nothing in it.
+ *
+ * So each set below reproduces what that scan skipped before this module existed, and any
+ * difference from it is stated with the reason. The ambiguous names are overruled by a git file
+ * list ONLY in the two scans that hold one: the walker and the watcher.
+ * ---------------------------------------------------------------------------------------------
+ */
+
 /**
  * The names that skip a path even when git TRACKS it: a dependency tree, a version-control
  * directory, a cache, a generated output. A tracked file under one of these is not this
- * repository's source whoever committed it, so no file list overrules the name.
+ * repository's source whoever committed it, so no file list overrules the name — and naming one
+ * in a disclosure would advise the operator to index another project's code.
  *
- * The complement of {@link AMBIGUOUS_SOURCE_DIRECTORIES} over every group here: a scan with a git
- * file list uses this set for a tracked path and the wider set for an untracked one.
+ * The complement of {@link AMBIGUOUS_SOURCE_DIRECTORIES} over every group above.
  */
 export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
   DEPENDENCY_DIRECTORIES,
@@ -175,37 +192,8 @@ export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirector
 );
 
 /**
- * Directory names configuration inspection does not descend (it recommends OpenLore settings for a
- * repository). The ambiguous names are kept IN: a mobile repository keeps real configuration under
- * `android/` and `ios/`, and a committed `build/` can hold a tool config, so pruning them would
- * hide the settings this scan exists to find.
- */
-export const CONFIGURATION_PRUNED_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
-  DEPENDENCY_DIRECTORIES,
-  VCS_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  FRAMEWORK_CACHE_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-);
-
-/**
- * Directory names a test-file discovery walk does not descend. Its own name because two scans
- * share it (`coverage-analyzer.ts`, `test-suggester.ts`) and neither has a git file list, so the
- * ambiguous names decide alone there.
- */
-export const TEST_SCAN_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
-  DEPENDENCY_DIRECTORIES,
-  VCS_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-);
-
-/**
  * Every name the file walker skips. The canonical set: a scan that indexes source starts here.
+ * The ambiguous names in it are lifted per-folder by the walk's git file list.
  */
 export const SKIP_DIRECTORY_NAMES: ReadonlySet<string> = composeSkipDirectories(
   DEPENDENCY_DIRECTORIES,
@@ -214,4 +202,130 @@ export const SKIP_DIRECTORY_NAMES: ReadonlySet<string> = composeSkipDirectories(
   TOOL_DIRECTORIES,
   SPEC_DIRECTORIES,
   AMBIGUOUS_SOURCE_DIRECTORIES,
+);
+
+/**
+ * What the watcher does not watch. The spec corpus is deliberately absent: the watcher indexes
+ * spec files, which the walker does not.
+ *
+ * `build`, `target` and `obj` are the only ambiguous names here, and the watcher's git file list
+ * lifts them per-folder, so an edit to a tracked `pkg/build/http.ts` reaches the index. The other
+ * four ambiguous names (`out`, `bin`, `android`, `ios`) are NOT in this set, exactly as before:
+ * the file list is read once at startup, so adding them would stop watching a file created under
+ * `android/` during the session — a loss the walker's one-shot read does not have.
+ */
+export const WATCHER_IGNORED_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  ['dist'],
+  ['build', 'target', 'obj'],
+);
+
+/**
+ * Directory names configuration inspection does not descend (it recommends OpenLore settings for
+ * a repository). `build` and `target` stay in: the scan has no file list, and its budget is spent
+ * better on a repository's own tree than on a Rust `target/` or a Gradle `build/`, which are the
+ * largest trees in those repositories and hold no settings.
+ */
+export const CONFIGURATION_PRUNED_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  VCS_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  ['dist', 'build', 'target'],
+  ['__pycache__', 'coverage', '.cache', '.next'],
+);
+
+/**
+ * Directory names a test-file discovery walk does not descend (`coverage-analyzer.ts`,
+ * `test-suggester.ts`).
+ *
+ * `build` stays in and `android`, `ios`, `out`, `bin`, `target` and `obj` stay out, both as
+ * before. This walk has no git file list, so it cannot tell a committed test from a copy of one
+ * in build output — and the two errors are not symmetric. Missing a real test reports a covered
+ * scenario as uncovered; finding a generated copy of a test reports an uncovered scenario as
+ * covered, which is the error an agent acts on. Widening it is its own change, and needs the file
+ * list to be safe.
+ */
+export const TEST_SCAN_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  ['node_modules'],
+  ['.git'],
+  TOOL_DIRECTORIES,
+  ['dist', 'build'],
+);
+
+/** Directory names the mtime staleness fallback does not walk (`cli/preflight/diff.ts`). */
+export const PREFLIGHT_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  ['node_modules'],
+  ['.git'],
+  TOOL_DIRECTORIES,
+  ['dist', 'build', 'out', 'coverage'],
+);
+
+/**
+ * Directory names the auto-init sizing scan does not count. Its answer is only ever "at or above
+ * the ceiling?", and a count that is too LOW is the dangerous direction — it lets background
+ * auto-init fire on a repository too big for it — so this set is not widened without measuring.
+ */
+export const SIZING_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  ['.git'],
+  TOOL_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  ['dist', 'build', 'out', 'target'],
+  ['__pycache__', '.next', '.nuxt', '.cache', 'coverage'],
+);
+
+/**
+ * Depth-1 directory names nested-manifest project detection does not look in. `android` stays
+ * out: a repository whose only manifest is `android/build.gradle` is detected as a JVM project.
+ */
+export const NESTED_MANIFEST_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  ['.git'],
+  TOOL_DIRECTORIES,
+  ['dist', 'build', 'target', 'coverage'],
+  ['.venv'],
+);
+
+/**
+ * Service-contract discovery's two sets: what it skips in an UNTRACKED file, and what it skips
+ * even in a tracked one. Both unchanged, and `docs/contracts.md` enumerates them to the user, so
+ * widening either one makes that published sentence false.
+ */
+export const CONTRACT_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  ['.git'],
+  ['dist', 'build'],
+);
+export const CONTRACT_TRACKED_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  ['node_modules'],
+);
+
+/**
+ * Directory names the IaC and environment declaration scan skips. `build` stays in: that scan's
+ * file list is `--cached --others`, tracked AND untracked-not-ignored, so it cannot tell a
+ * committed `build/deploy.yaml` from one a build just rendered there.
+ */
+export const IAC_SCAN_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  ['.git'],
+  TOOL_DIRECTORIES,
+  ['dist', 'build'],
+);
+
+/**
+ * Directory names environment-variable extraction skips. `build` is the one name this change
+ * removes from a scan: extraction reads the files the WALKER yielded, so leaving it in would hand
+ * back a committed `pkg/build/config.ts` with its environment variables unreported — the same
+ * half-indexed answer this change exists to end.
+ */
+export const ENV_EXTRACTION_SKIP_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  ['node_modules'],
+  TOOL_DIRECTORIES,
+  ['dist', 'coverage'],
 );

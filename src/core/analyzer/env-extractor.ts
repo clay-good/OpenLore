@@ -12,7 +12,7 @@
  */
 
 import { extname, relative, basename } from 'node:path';
-import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
+import { ENV_EXTRACTION_SKIP_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
 
 import {
   scanEnvHelperBindings,
@@ -171,11 +171,13 @@ export const ENV_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx'
 const SOURCE_EXTENSIONS = ENV_SOURCE_EXTENSIONS;
 /**
  * Directories whose files hold no environment variable this repository owns, from the one shared
- * rule (`skip-directories.ts`). The ambiguous names (`build`, `out`, `android`, …) are absent on
- * purpose: the walk now indexes the source git tracks there, and a committed
- * `build/http.ts` reads this repository's environment (change: index-committed-build-sources).
+ * rule, which states why `build/` is no longer in the set.
+ *
+ * Tested against the path RELATIVE to the repository root, never the absolute path: a repository
+ * checked out under `~/vendor/app` or `~/.cache/clones/app` has one of these names as an
+ * ANCESTOR, and matching there reported zero environment variables for the whole repository.
  */
-const SKIP_DIRS = skipDirectorySegmentPattern(NEVER_SOURCE_DIRECTORIES);
+const SKIP_DIRS = skipDirectorySegmentPattern(ENV_EXTRACTION_SKIP_DIRECTORIES);
 
 /**
  * Extract all environment variables referenced or declared in the project.
@@ -214,11 +216,10 @@ export async function extractEnvVars(
   const perFileOps = await mapFilesBounded(
     filePaths,
     async (fp): Promise<UpsertOp[]> => {
-      if (SKIP_DIRS.test(fp.replace(/\\/g, '/'))) return [];
-
       const name = basename(fp);
       const ext = extname(fp).toLowerCase();
       const rel = relative(rootDir, fp);
+      if (SKIP_DIRS.test(rel.replace(/\\/g, '/'))) return [];
 
       const isDeclaration = ENV_DECLARATION_FILES.has(name);
       // Decide whether this file can contribute BEFORE reading it. The read used to come

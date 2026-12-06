@@ -8,30 +8,13 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProjectType } from '../../types/index.js';
 import { fileExists } from '../../utils/command-helpers.js';
-import {
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  DEPENDENCY_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  VCS_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  composeSkipDirectories,
-} from '../../utils/skip-directories.js';
+import { NESTED_MANIFEST_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 
 /**
- * Depth-1 subdirs commonly holding a nested manifest (monorepo / polyglot layout), skipped from
- * the one shared rule. This scan has no git file list, so the ambiguous names decide alone here.
+ * Depth-1 subdirs commonly holding a nested manifest (monorepo / polyglot layout), from the one
+ * shared rule.
  */
-const NESTED_SCAN_IGNORE = composeSkipDirectories(
-  DEPENDENCY_DIRECTORIES,
-  VCS_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-);
+const NESTED_SCAN_IGNORE = NESTED_MANIFEST_SKIP_DIRECTORIES;
 
 /**
  * Project detection result

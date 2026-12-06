@@ -42,10 +42,8 @@ import { classifyFindings, effectivePolicy, type GovernanceFinding } from './enf
 import { emittedText } from '../generated-file-guard.js';
 import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
 import {
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-  DEPENDENCY_DIRECTORIES,
-  NEVER_SOURCE_DIRECTORIES,
-  composeSkipDirectories,
+  CONTRACT_SKIP_DIRECTORIES,
+  CONTRACT_TRACKED_SKIP_DIRECTORIES,
   skipDirectorySegmentPattern,
 } from '../../../utils/skip-directories.js';
 
@@ -106,16 +104,13 @@ const BARE_ROOT_MARKER = /(?:^|\/)\.graphqlconfig$/;
  * `build/` appears somewhere in their path, with no boundary and no `notAssessed`
  * (change: disclose-schema-provenance).
  */
-const SKIP_DIR = skipDirectorySegmentPattern(composeSkipDirectories(
-  NEVER_SOURCE_DIRECTORIES,
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-));
+const SKIP_DIR = skipDirectorySegmentPattern(CONTRACT_SKIP_DIRECTORIES);
 /**
  * The one exception applied to tracked files too: a committed dependency tree is genuinely another
  * project's contract, and grading it as this repository's is wrong whoever committed it. Named
  * apart from the blanket rule, and disclosed like every other exclusion.
  */
-const SKIP_DIR_TRACKED = skipDirectorySegmentPattern(DEPENDENCY_DIRECTORIES);
+const SKIP_DIR_TRACKED = skipDirectorySegmentPattern(CONTRACT_TRACKED_SKIP_DIRECTORIES);
 const MAX_SPEC_FILES = 200;
 const CLIENT_EXT = /\.(?:[cm]?[jt]sx?|py|pyw|go)$/i;
 const MAX_CLIENT_FILES = 3000;

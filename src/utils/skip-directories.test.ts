@@ -8,12 +8,16 @@ import { relative, resolve } from 'node:path';
 import { glob } from 'node:fs/promises';
 import {
   AMBIGUOUS_SOURCE_DIRECTORIES,
+  CACHE_DIRECTORIES,
   CONFIGURATION_PRUNED_DIRECTORIES,
   DEPENDENCY_DIRECTORIES,
-  NEVER_SOURCE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
   TEST_SCAN_SKIP_DIRECTORIES,
   VCS_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+  WATCHER_IGNORED_DIRECTORIES,
   composeSkipDirectories,
   deriveAmbiguousTrackedSource,
   hasAmbiguousSourceSegment,
@@ -22,12 +26,19 @@ import {
   skipDirectorySegmentPattern,
 } from './skip-directories.js';
 
+/** Every name any group or any scan's set holds: what the guard below looks for. */
 const CANONICAL = new Set([
   ...SKIP_DIRECTORY_NAMES,
-  ...NEVER_SOURCE_DIRECTORIES,
+  ...WATCHER_IGNORED_DIRECTORIES,
   ...CONFIGURATION_PRUNED_DIRECTORIES,
   ...TEST_SCAN_SKIP_DIRECTORIES,
+  ...DEPENDENCY_DIRECTORIES,
   ...VCS_DIRECTORIES,
+  ...GENERATED_OUTPUT_DIRECTORIES,
+  ...CACHE_DIRECTORIES,
+  ...FRAMEWORK_CACHE_DIRECTORIES,
+  ...VIRTUALENV_DIRECTORIES,
+  ...AMBIGUOUS_SOURCE_DIRECTORIES,
 ]);
 
 /**
@@ -53,13 +64,38 @@ describe('the shared skip rule', () => {
   it('keeps the ambiguous names apart from the ones no file list overrules', () => {
     for (const name of AMBIGUOUS_SOURCE_DIRECTORIES) {
       expect(isAmbiguousSourceDirectory(name)).toBe(true);
-      expect(NEVER_SOURCE_DIRECTORIES.has(name)).toBe(false);
       expect(SKIP_DIRECTORY_NAMES.has(name)).toBe(true);
     }
-    for (const name of DEPENDENCY_DIRECTORIES) {
-      expect(isAmbiguousSourceDirectory(name)).toBe(false);
-      expect(NEVER_SOURCE_DIRECTORIES.has(name)).toBe(true);
+    for (const group of [DEPENDENCY_DIRECTORIES, VCS_DIRECTORIES, GENERATED_OUTPUT_DIRECTORIES,
+      CACHE_DIRECTORIES, FRAMEWORK_CACHE_DIRECTORIES, VIRTUALENV_DIRECTORIES]) {
+      for (const name of group) expect(isAmbiguousSourceDirectory(name)).toBe(false);
     }
+  });
+
+  it('gives the watcher the three ambiguous names its one-shot file list can vouch for', () => {
+    // The other four are deliberately absent: the list is read once at startup, so ignoring
+    // them would stop watching a file created under `android/` during the session.
+    for (const name of ['build', 'target', 'obj']) {
+      expect(WATCHER_IGNORED_DIRECTORIES.has(name)).toBe(true);
+    }
+    for (const name of ['out', 'bin', 'android', 'ios']) {
+      expect(WATCHER_IGNORED_DIRECTORIES.has(name)).toBe(false);
+    }
+    // The watcher indexes spec files; the walker does not.
+    expect(WATCHER_IGNORED_DIRECTORIES.has('openspec')).toBe(false);
+    expect(SKIP_DIRECTORY_NAMES.has('openspec')).toBe(true);
+  });
+
+  it('keeps every scan that has no git file list skipping exactly what it skipped before', () => {
+    // A scan's set answers a question only that scan asks. Flattening them into one maximal set
+    // widens every scan to the union of all of them, and a widened scan reports a tree it never
+    // looked at as a tree with nothing in it. These are the sets as they stood before the shared
+    // rule existed; a change to one of them is a change to that scan's findings.
+    expect([...TEST_SCAN_SKIP_DIRECTORIES].sort())
+      .toEqual(['.git', '.openlore', 'build', 'dist', 'node_modules']);
+    expect([...CONFIGURATION_PRUNED_DIRECTORIES].sort())
+      .toEqual(['.cache', '.git', '.hg', '.next', '.openlore', '.svn', '.venv', '__pycache__',
+        'build', 'coverage', 'dist', 'node_modules', 'target', 'vendor', 'venv']);
   });
 
   it('matches a skipped folder on a segment boundary, never inside a longer name', () => {
@@ -119,12 +155,21 @@ describe('the shared skip rule', () => {
   });
 
   // ── the guard: no scan may spell a skip list of its own ───────────────────
-  it('is the only place a skip list is spelled out', async () => {
+  //
+  // What it sees: an ARRAY LITERAL or a REGULAR-EXPRESSION ALTERNATION, under `src/`, naming two
+  // or more of the canonical names. That covers every skip list in this codebase today and the
+  // shape a new one is written in. What it does NOT see, and does not claim to: a chain of
+  // `includes()` calls, a `split()` on one string, a list of a single name, or a list outside
+  // `src/`. It is a guard against drift, not a proof of absence — the same bar
+  // `confidence-boundary.ts`'s registry sets.
+  it('is the only array or pattern under src/ that names two of these directories', async () => {
     const root = resolve(import.meta.dirname, '../..');
     const offenders: string[] = [];
     for await (const absolute of glob('src/**/*.ts', { cwd: root })) {
-      const file = relative('', absolute).replace(/\\/g, '/');
-      if (file.endsWith('.test.ts') || file.endsWith('skip-directories.ts')) continue;
+      // Resolved against the glob's own root, never the process working directory: vitest can be
+      // run from anywhere, and a claim key built from the wrong base matches nothing.
+      const file = relative(root, resolve(root, absolute)).replace(/\\/g, '/');
+      if (file.endsWith('.test.ts') || file === 'src/utils/skip-directories.ts') continue;
       const text = await readFile(resolve(root, absolute), 'utf-8');
       for (const group of collections(text)) {
         const named = new Set(group.filter(token => CANONICAL.has(token)));

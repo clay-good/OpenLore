@@ -584,9 +584,11 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).not.toContain('node_modules/dep/index.ts');
-      expect(result.summary.skippedTrackedSource?.files).toEqual([
-        { path: 'node_modules/dep/index.ts', reason: 'directory:node_modules' },
-      ]);
+      // Not named in the disclosure either: a committed dependency tree is another project's
+      // source, so naming it would answer a colliding symbol with `vendor/...:42` and advise the
+      // operator to index their vendored dependencies. A Go repository that commits `vendor/`
+      // would otherwise fill the whole artifact with them.
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
     });
 
     it('honours excludePatterns over the git file list', async () => {
@@ -669,8 +671,10 @@ describe('FileWalker', () => {
       expect(paths).not.toContain('build/deep/b.ts');
       expect(paths).not.toContain('build/stale/old.ts');
       // Named for what it is — untracked output in an opened folder — not as a pattern match,
-      // which is the reason the built-in ignore layer would otherwise have given.
-      expect(result.summary.skippedReasons.untracked).toBe(1);
+      // which is the reason the built-in ignore layer would otherwise have given. Two: the
+      // untracked file beside the tracked one, and the whole `build/stale` subtree, which is
+      // pruned at the directory rather than walked file by file.
+      expect(result.summary.skippedReasons.untracked).toBe(2);
     });
 
     it('lets includePatterns override the tracked-only rule inside an opened folder', async () => {

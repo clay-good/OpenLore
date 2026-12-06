@@ -1,4 +1,5 @@
 import type { FilePolicies, ConfigurationAssistantConfig } from '../core/configuration/types.js';
+import type { SkippedTrackedSourceFile } from '../core/analyzer/file-walker.js';
 /**
  * Core type definitions for openlore
  */
@@ -427,14 +428,18 @@ export interface FileWalkerResult {
      * function". `omitted` is how many more there were past the walk's cap. Absent means the walk
      * skipped no tracked source file.
      */
-    skippedTrackedSource?: { files: { path: string; reason: string }[]; omitted?: number };
+    skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
     /**
-     * Present when the walk could not read git's file list (no repository, a timeout, an
-     * undecodable name) and so could not tell committed source under `build/`, `out/`, `android/`
-     * and the other ambiguous folder names from build output. The names then decided alone, which
-     * is the behaviour before this change — stated, never left to read as "nothing is tracked".
+     * Present when the walk could not read git's file list (no repository, a timeout) AND pruned a
+     * folder the list could have overruled, so it could not tell committed source under `build/`,
+     * `out/`, `android/` or another ambiguous name from build output. The names then decided
+     * alone, which is the behaviour before this change — stated, never left to read as "nothing
+     * is tracked", and never said where no such folder was pruned.
+     *
+     * A fixed CODE, never a message from git or a path from the repository: the sentence is
+     * written where the disclosure is written. See `TrackedListingFailure`.
      */
-    trackedListingUnavailable?: string;
+    trackedListingUnavailable?: 'unavailable';
   };
   rootPath: string;
   timestamp: string;

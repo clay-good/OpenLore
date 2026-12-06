@@ -75,15 +75,7 @@ import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
 import { isIndexableSourcePath } from '../analyzer/file-walker.js';
 import {
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  DEPENDENCY_DIRECTORIES,
-  FRAMEWORK_CACHE_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  VCS_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  composeSkipDirectories,
+  WATCHER_IGNORED_DIRECTORIES,
   deriveAmbiguousTrackedSource,
   isAmbiguousSourceDirectory,
   type AmbiguousTrackedSource,
@@ -432,19 +424,9 @@ function isIndexedOpenSpecFile(openspecRoot: string, filePath: string): boolean 
 //     so chokidar still descends into target/ and readdir-storms before pruning.
 //   • Only segments BELOW the watch root are considered, so a repo that happens
 //     to live under e.g. /home/user/dist/myapp is not wrongly ignored.
-// Composed from the one shared rule (`utils/skip-directories.ts`), so the watcher and the
-// analyzer's walk cannot disagree about a tree. The spec corpus is deliberately NOT in the set:
-// the watcher indexes spec files and must keep watching them.
-const IGNORED_DIR_NAMES = composeSkipDirectories(
-  VCS_DIRECTORIES,
-  TOOL_DIRECTORIES,
-  DEPENDENCY_DIRECTORIES,
-  GENERATED_OUTPUT_DIRECTORIES,
-  CACHE_DIRECTORIES,
-  FRAMEWORK_CACHE_DIRECTORIES,
-  VIRTUALENV_DIRECTORIES,
-  AMBIGUOUS_SOURCE_DIRECTORIES,
-);
+// From the one shared rule (`utils/skip-directories.ts`), which states what is in this set and
+// what is deliberately not.
+const IGNORED_DIR_NAMES = WATCHER_IGNORED_DIRECTORIES;
 const IGNORED_SUFFIXES = ['.test.ts', '.test.js', '.spec.ts', '.spec.js'];
 
 /** The files whose edit changes what the watcher indexes. */
