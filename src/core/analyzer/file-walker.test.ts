@@ -4,7 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -616,18 +616,163 @@ describe('FileWalker', () => {
       ]);
     });
 
-    it('does not open an ambiguous folder that holds only tracked non-source files', async () => {
+    it('does not open an ambiguous folder that holds only generated tracked files', async () => {
       await initRepo(testDir);
       await mkdir(join(testDir, 'out'), { recursive: true });
-      await writeFile(join(testDir, 'out', 'report.pdf'), 'not source');
+      // A lock file and a minified bundle: tracked, but files the walk never indexes anywhere.
+      await writeFile(join(testDir, 'out', 'yarn.lock'), 'lockfile\n');
+      await writeFile(join(testDir, 'out', 'app.min.js'), 'var a=1;\n');
       await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
       await git(testDir, 'add', '-A');
-      await git(testDir, 'commit', '-m', 'docs only');
+      await git(testDir, 'commit', '-m', 'generated only');
 
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toEqual(['index.ts']);
       expect(result.summary.skippedReasons['directory:out']).toBe(1);
+      // Nothing to disclose: there is no tracked SOURCE under it to name.
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('keeps the built-in generated-file rules over a tracked, force-added file', async () => {
+      // The spec lifts the repository's `.gitignore` for a tracked file and nothing else. Testing
+      // such a file against `excludePatterns` alone indexed a committed browser build and fed a
+      // single-line minified bundle to the extractors.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, 'build', 'app.min.js'), 'var a=1;\n');
+      await writeFile(join(testDir, 'build', 'vendor.bundle.js'), 'var b=2;\n');
+      await writeFile(join(testDir, 'build', 'real.ts'), 'export function kept() { return 1; }');
+      await git(testDir, 'add', '-f', 'build/app.min.js', 'build/vendor.bundle.js', 'build/real.ts');
+      await git(testDir, 'add', '.gitignore');
+      await git(testDir, 'commit', '-m', 'committed build');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('build/real.ts');
+      expect(paths).not.toContain('build/app.min.js');
+      expect(paths).not.toContain('build/vendor.bundle.js');
+    });
+
+    it('keeps .openlore-ignore over a tracked, force-added file', async () => {
+      // `.openlore-ignore` is the operator's boundary; `git add -f` is the author's word about
+      // their own `.gitignore`. The author does not get to cross the operator's line.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, '.openlore-ignore'), 'build/real.ts\n');
+      await writeFile(join(testDir, 'build', 'real.ts'), 'export function kept() { return 1; }');
+      await git(testDir, 'add', '-f', 'build/real.ts');
+      await git(testDir, 'add', '.gitignore', '.openlore-ignore');
+      await git(testDir, 'commit', '-m', 'operator says no');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('build/real.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'build/real.ts', reason: 'openlore-ignore' }]);
+    });
+
+    it('indexes the committed content these folders actually hold', async () => {
+      // Asking "is this a language the call-graph parser knows" dropped Objective-C under `ios/`,
+      // Gradle and XML under `android/`, and the schemas this repository ships readers for. The
+      // walk's own question is "is this not generated or binary".
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'ios'), { recursive: true });
+      await mkdir(join(testDir, 'android'), { recursive: true });
+      await writeFile(join(testDir, 'ios', 'AppDelegate.m'), '@implementation AppDelegate\n@end\n');
+      await writeFile(join(testDir, 'android', 'build.gradle'), "apply plugin: 'com.android.application'\n");
+      await writeFile(join(testDir, 'android', 'schema.proto'), 'message Req { string id = 1; }\n');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'mobile');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('ios/AppDelegate.m');
+      expect(paths).toContain('android/build.gradle');
+      expect(paths).toContain('android/schema.proto');
+    });
+
+    it('honours restrictedIncludePatterns inside an ambiguous folder', async () => {
+      // These became a no-op the moment the repository had a `.git`: the file-level guard
+      // consulted the trusted include patterns only, and dropped the path before the include
+      // could be honoured.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'shim.ts'), 'export const shim = 1;');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', 'index.ts');
+      await git(testDir, 'commit', '-m', 'nothing tracked in build');
+
+      const paths = (await walkDirectory(testDir, { restrictedIncludePatterns: ['build/**'] }))
+        .files.map(f => f.path);
+
+      expect(paths).toContain('build/shim.ts');
+    });
+
+    it('matches git\'s key against the filesystem\'s for a decomposed name', async () => {
+      // macOS: git's index holds NFC, the disk may hold NFD. Compared as bytes the file was
+      // unequal to itself, so it was dropped and the reason given was `untracked` — a falsehood
+      // about a file git tracks.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      const decomposed = 'cafe\u0301.ts'; // e + combining acute, not U+00E9
+      await writeFile(join(testDir, 'build', decomposed), 'export function brewed() { return 1; }');
+      await git(testDir, 'add', '-f', `build/${decomposed}`);
+      await git(testDir, 'commit', '-m', 'accented');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path.normalize('NFC')))
+        .toContain(`build/${decomposed}`.normalize('NFC'));
+      expect(result.summary.skippedReasons.untracked ?? 0).toBe(0);
+    });
+
+    it('sees the source a submodule commits in such a folder', async () => {
+      // A superproject lists a submodule as ONE gitlink path, never its contents, so the walk
+      // reported a complete corpus while the committed source under `mod/build` was missed.
+      const sub = join(testDir, '..', `${basename(testDir)}-sub`);
+      await mkdir(join(sub, 'build'), { recursive: true });
+      await initRepo(sub);
+      await writeFile(join(sub, 'build', 'inner.ts'), 'export function inner() { return 1; }');
+      await writeFile(join(sub, 'top.ts'), 'export const top = 1;');
+      await git(sub, 'add', '-A');
+      await git(sub, 'commit', '-m', 'submodule');
+
+      await initRepo(testDir);
+      await writeFile(join(testDir, 'root.ts'), 'export const root = 1;');
+      await git(testDir, 'add', 'root.ts');
+      await git(testDir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'mod');
+      await git(testDir, 'commit', '-m', 'with submodule');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('mod/build/inner.ts');
+      await rm(sub, { recursive: true, force: true });
+    });
+
+    it('does not walk a subtree of an opened folder that leads to no tracked file', async () => {
+      // The budget bound: a repository that does not gitignore its output directory would
+      // otherwise walk every entry in it, and either exceed the entry budget or brand a complete
+      // corpus truncated. One `untracked` skip for the subtree, not one per file in it.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out', 'junk', 'deeper'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'kept.ts'), 'export const kept = 1;');
+      for (const n of ['a', 'b', 'c']) {
+        await writeFile(join(testDir, 'out', 'junk', `${n}.ts`), `export const ${n} = 1;`);
+        await writeFile(join(testDir, 'out', 'junk', 'deeper', `${n}.ts`), `export const d${n} = 1;`);
+      }
+      await git(testDir, 'add', '-f', 'out/kept.ts');
+      await git(testDir, 'commit', '-m', 'one tracked file');
+
+      const result = await walkDirectory(testDir);
+      const paths = result.files.map(f => f.path);
+
+      expect(paths).toContain('out/kept.ts');
+      expect(paths.filter(pth => pth.startsWith('out/junk'))).toEqual([]);
+      // The subtree is pruned at `out/junk`, so its six files are never visited one by one.
+      expect(result.summary.skippedReasons.untracked).toBe(1);
     });
 
     it('says so when git has no file list to give', async () => {

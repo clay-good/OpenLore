@@ -12,6 +12,14 @@
  * setting that would include it. Nothing here is a guess: a path is listed only because the walk
  * skipped it, and a file is only named for a symbol when its text holds that name as a whole
  * identifier.
+ *
+ * Freshness: unlike `parse-health.json`, this artifact is NOT maintained by the watcher's
+ * incremental lane — what a walk pruned is a property of the whole walk, not of one changed file.
+ * It therefore reflects the last full `analyze`. That cannot make the note false: it is appended
+ * only to an answer that already failed to find the symbol in the index, so "the index does not
+ * hold it" is the caller's own finding, not this module's claim. A stale record can at worst name
+ * a file that no longer explains anything, and a path that has since gone is dropped when the
+ * lookup cannot read it.
  */
 import { join } from 'node:path';
 import {

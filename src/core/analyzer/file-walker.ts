@@ -18,9 +18,7 @@ import { join, relative, basename, extname, dirname, sep } from 'node:path';
 import ignoreModule from 'ignore';
 import { isConfinedPath } from '../../utils/path-confinement.js';
 import { DEFAULT_MAX_FILES } from '../../constants.js';
-import { detectLanguage } from './language-detection.js';
 import {
-  AMBIGUOUS_SOURCE_DIRECTORIES,
   NEVER_SOURCE_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
   deriveAmbiguousTrackedSource,
@@ -440,8 +438,10 @@ async function listTrackedFiles(
     import('../../utils/git-exec.js'),
     import('../../utils/git-args.js'),
   ]);
+  // The argv arrives already wrapped in `gitPathArgs`, at the call sites below rather than here:
+  // `git-args.test.ts` reads the spawn's own argv, and a reader should see the same thing it does.
   const run = async (args: string[]): Promise<Set<string>> => {
-    const { stdout } = await execFileGit('git', gitPathArgs(...args), {
+    const { stdout } = await execFileGit('git', args, {
       cwd: root,
       encoding: 'buffer',
       maxBuffer: TRACKED_LISTING_MAX_BYTES,
@@ -459,10 +459,10 @@ async function listTrackedFiles(
     return files;
   };
   try {
-    return { files: await run(['ls-files', '-z', '--cached', '--recurse-submodules']) };
+    return { files: await run(gitPathArgs('ls-files', '-z', '--cached', '--recurse-submodules')) };
   } catch {
     try {
-      return { files: await run(['ls-files', '-z', '--cached']) };
+      return { files: await run(gitPathArgs('ls-files', '-z', '--cached')) };
     } catch {
       return { reason: 'unavailable' };
     }

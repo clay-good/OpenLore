@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { CODE_LANGUAGES } from './core/analyzer/language-support.js';
+import { CONTRACT_SKIP_DIRECTORIES, CONTRACT_TRACKED_SKIP_DIRECTORIES } from './utils/skip-directories.js';
 import { IAC_LANGUAGES, isIacLanguage } from './core/analyzer/iac/types.js';
 import {
   DERIVED_ARTIFACT_EQUIVALENCE_MATRIX,
@@ -150,6 +151,26 @@ describe('doc-claim sync: package metadata matches the recorded north star', () 
     // The description is the fixed anchor the keywords/summary must not contradict.
     expect(pkg.description.toLowerCase()).toContain('architectural memory');
     expect(pkg.description.toLowerCase()).toContain('coding agents');
+  });
+
+  it('the published contract-discovery exclusions are the set the code applies', () => {
+    // `docs/contracts.md` and `docs/cli-reference.md` ENUMERATE these names to the reader, so
+    // widening either set makes a published sentence false. That is the one class of defect the
+    // honesty contract calls a defect even when no test fails — hence this guard
+    // (change: index-committed-build-sources).
+    const docs = read('docs/contracts.md');
+    const cli = read('docs/cli-reference.md');
+    for (const name of CONTRACT_SKIP_DIRECTORIES) {
+      expect(docs, `docs/contracts.md must name ${name}`).toContain(`\`${name}/\``);
+    }
+    // The CLI page lists the same names without trailing slashes.
+    for (const name of CONTRACT_SKIP_DIRECTORIES) {
+      if (name === '.git') continue; // the CLI sentence says "not ignored" instead
+      expect(cli, `docs/cli-reference.md must name ${name}`).toContain(`\`${name}\``);
+    }
+    // And the one exception applied to tracked files too.
+    expect([...CONTRACT_TRACKED_SKIP_DIRECTORIES]).toEqual(['node_modules']);
+    expect(docs).toContain('`node_modules/` is the one named exception');
   });
 
   it('keywords do not restate the retired pre-pivot framing', () => {

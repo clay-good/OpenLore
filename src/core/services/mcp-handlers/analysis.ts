@@ -74,6 +74,7 @@ import { buildArchitectureOverview } from '../../analyzer/architecture-writer.js
 import { buildDomainEvidence } from '../../generator/domain-evidence.js';
 import type { LLMContext, RepoStructure } from '../../analyzer/artifact-generator.js';
 import type { DependencyGraphResult } from '../../analyzer/dependency-graph.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import {
   isGitRepository,
   getChangedFiles,
@@ -1436,7 +1437,9 @@ export async function handleGetMinimalContext(
     candidates = (resolveQualifiedSymbol(functionName, name => cg.nodes.filter(n => n.name === name), id => cg.nodes.find(n => n.id === id)) ?? [])
       .filter(eligible);
   }
-  if (candidates.length === 0) return { error: `Function "${functionName}" not found. Run analyze_codebase first.` };
+  if (candidates.length === 0) {
+    return { error: await notFoundMessage(absDir, [functionName], `Function "${functionName}" not found. Run analyze_codebase first.`) };
+  }
   const target = candidates[0];
   const targetPath = confinedPath(target)!;
 
@@ -1611,7 +1614,9 @@ export async function handleGetCluster(
   // Find the target node
   const target = cg.nodes.find(n => n.name === functionName && !n.isExternal && !n.isTest)
     ?? resolveQualifiedSymbol(functionName, name => cg.nodes.filter(n => n.name === name && !n.isTest), id => cg.nodes.find(n => n.id === id))?.[0];
-  if (!target) return { error: `Function "${functionName}" not found.` };
+  if (!target) {
+    return { error: await notFoundMessage(absDir, [functionName], `Function "${functionName}" not found.`) };
+  }
   if (!target.communityId) return { error: `No community data. Re-run analyze_codebase.` };
 
   return buildClusterView(cg, absDir, target.communityId);
