@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -87,5 +87,54 @@ describe.skipIf(process.platform === 'win32')('audit-gate malformed report handl
     });
     expect(result.code).toBe(1);
     expect(result.output).toContain('metadata reports 1 high/critical vulnerabilities');
+  });
+});
+
+// A lockfile the gate does not audit is a dependency tree nothing gates: that is how a batch of
+// high `tar` advisories accumulated in plugin/runtime while the root-only gate reported OK. These
+// cases pin both halves — that the gate really visits every tree, and that TREES lists them all.
+describe('audit-gate tree coverage', () => {
+  const gateSource = readFileSync('scripts/audit-gate.mjs', 'utf-8');
+
+  it('audits every lockfile tracked in the repo', () => {
+    const lockfiles = execFileSync('git', ['ls-files', '*package-lock.json'], { encoding: 'utf-8' })
+      .split('\n')
+      .filter(Boolean);
+    // Non-vacuity: the repo has the root lockfile and at least one nested one.
+    expect(lockfiles.length).toBeGreaterThan(1);
+    expect(lockfiles).toContain('package-lock.json');
+    for (const lockfile of lockfiles) {
+      const dir = lockfile === 'package-lock.json' ? 'root' : lockfile.replace(/\/package-lock\.json$/, '');
+      expect(gateSource, `${lockfile} is not in the gate's TREES list`).toContain(`label: '${dir}'`);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('names each audited tree when it passes', async () => {
+    const vulnerabilities = Object.fromEntries(
+      allowlistedIds.map(id => [
+        `pkg-${id}`,
+        { severity: 'high', via: [{ severity: 'high', title: id, url: `https://github.com/advisories/${id}` }] },
+      ]),
+    );
+    const result = await runGate({
+      vulnerabilities,
+      metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: allowlistedIds.length, critical: 0 } },
+    });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain('root, plugin/runtime, bench/container');
+  });
+
+  it.skipIf(process.platform === 'win32')('blocks a high advisory and says which tree it came from', async () => {
+    const result = await runGate({
+      vulnerabilities: {
+        tar: {
+          severity: 'high',
+          via: [{ name: 'tar', severity: 'high', title: 'symlink escape', url: 'https://github.com/advisories/GHSA-test-0000-0000' }],
+        },
+      },
+      metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 1, critical: 0 } },
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('GHSA-test-0000-0000  [root, plugin/runtime, bench/container]');
   });
 });
