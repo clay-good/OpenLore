@@ -120,6 +120,7 @@ export interface RepositoryMapSummary {
   skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
   /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
   trackedListingUnavailable?: 'unavailable' | 'partial';
+  trackedSourceAdmitted?: { directories: string[]; files: number };
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];
@@ -893,6 +894,7 @@ export class RepositoryMapper {
         truncated: walkResult.summary.truncated,
         skippedTrackedSource: walkResult.summary.skippedTrackedSource,
         trackedListingUnavailable: walkResult.summary.trackedListingUnavailable,
+        trackedSourceAdmitted: walkResult.summary.trackedSourceAdmitted,
         languages,
         frameworks,
         directories,

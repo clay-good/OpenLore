@@ -464,6 +464,18 @@ export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSour
   if (blocked && !(onlyAmbiguous && tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))) {
     return true;
   }
+  // The WALK's rule for the ambiguous names, which `IGNORED_DIR_NAMES` does not carry in full:
+  // of the ambiguous names only `build`, `target` and `obj` are in it, so an untracked
+  // `out/bundle.ts`, `android/gen.js`, `ios/x.m` or `bin/tool.py` was watched and indexed live
+  // while the walk pruned it as untracked — the two lanes disagreeing about one file, which this
+  // change forbids. With no list at all every such folder is closed, exactly as the walk closes
+  // it.
+  if (
+    segments.slice(0, -1).some(isAmbiguousSourceDirectory)
+    && !(tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))
+  ) {
+    return true;
+  }
   for (const suf of IGNORED_SUFFIXES) {
     if (posix.endsWith(suf)) return true;
   }

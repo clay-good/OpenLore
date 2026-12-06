@@ -10,6 +10,12 @@ when there is one. Every tool that reports a named symbol as absent from the cod
 this. The skip reason SHALL name the layer that rejected the file, and a setting SHALL be offered
 only where that setting would include it.
 
+#### Scenario: The tool whose purpose is this question
+
+- **GIVEN** a symbol declared only in a tracked file the walk skipped
+- **WHEN** `explain_retrieval_miss` answers `not-indexed` for it, or `orient` matches no function
+- **THEN** the answer names the file, the reason and the setting
+
 #### Scenario: A source file skipped as binary
 
 - **GIVEN** a function declared only in a tracked source file that contains a NUL byte
@@ -54,3 +60,27 @@ restated.
 - **GIVEN** more skipped records than the lookup reads, or a record whose file cannot be read
 - **WHEN** a tool reports a symbol as absent from the code graph
 - **THEN** the answer says how many such files it did not look at
+
+### Requirement: SkippedSourceAnswersCarryOneActionAndNoCommonName
+
+The answer SHALL carry one action. A name that source holds as syntax or as a built-in type SHALL
+NOT be looked for at all. An incomplete or unreadable git file list SHALL be stated beside a named
+file as well as in place of one: one named file is not evidence that the record is whole.
+
+#### Scenario: A name every file contains
+
+- **GIVEN** a repository with skipped tracked source
+- **WHEN** a tool reports `string`, `export` or another such name as absent
+- **THEN** the answer names no file
+
+#### Scenario: A file named beside an incomplete list
+
+- **GIVEN** an incomplete git file list and a skipped file whose text holds the name
+- **WHEN** a tool reports that symbol as absent from the code graph
+- **THEN** the answer names the file and says the list was incomplete
+
+#### Scenario: A gap with nothing to do about it
+
+- **GIVEN** a walk that could not read git's file list
+- **WHEN** a tool reports a symbol as absent from the code graph
+- **THEN** the answer names an action the agent or operator can take

@@ -31,6 +31,7 @@ import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
 import { INCLUDE_SETTING } from '../../utils/skip-directories.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { EXTENSION_TO_LANGUAGE } from './language-detection.js';
 import type { SkipReason } from './file-walker.js';
 
 /** The artifact's shape. Stamped, so a stale shape is read as "not recorded", never as current. */
@@ -52,6 +53,12 @@ export interface SkippedSourceFile {
  */
 const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   'pattern', 'protected-pattern', 'openlore-ignore', 'gitignore', 'file-policy', 'binary',
+  // `generated` is written by the DIRECTORY lane: a folder called `assets.map`, `vendor.zip` or
+  // `bundle.min.js` matches a built-in generated-file rule and is pruned under that reason, and
+  // the tracked source inside it is recorded with it. Refusing it here made OpenLore refuse its
+  // own freshly-written record and tell every answer to re-run `analyze`, which rewrote the
+  // identical bytes.
+  'generated',
 ]);
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
@@ -254,7 +261,8 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (!value || typeof value !== 'object') return false;
   const record = value as Partial<SkippedSourceFile>;
   if (typeof record.path !== 'string' || typeof record.reason !== 'string') return false;
-  if (record.path.length === 0 || record.path.length > 1024) return false;
+  // git's own path limit, not a round number: a shorter cap refuses a record the walk writes.
+  if (record.path.length === 0 || record.path.length > 4096) return false;
   if (record.path.startsWith('/') || /^[A-Za-z]:/.test(record.path)) return false;
   if (record.path.split(/[/\\]/).some(segment => segment === '..')) return false;
 
@@ -277,7 +285,6 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     case 'binary':
       return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
     case 'generated':
-      // Not reachable from a walk's own record (see PREFIXED_REASON); kept for a direct caller.
       return { why: 'its name matches a built-in generated-file rule (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
     case 'gitignore':
       return { why: 'an ignore file (`.gitignore` or a nested one) excludes it', setting: INCLUDE_SETTING };
@@ -373,7 +380,7 @@ export async function skippedSourceNote(
   names: readonly string[],
   now: number = Date.now(),
 ): Promise<string | undefined> {
-  const wanted = [...new Set(names.map(lastSegment).filter(n => n.length > 0))];
+  const wanted = [...new Set(names.map(lastSegment).filter(isLookupWorthy))];
   // Nothing was asked that could be looked up — a selector, an address, an empty name. Said
   // before the artifact is read, because a note about a lookup that never happened is noise.
   if (wanted.length === 0) return undefined;
@@ -445,16 +452,20 @@ async function buildNote(
         // re-check inside `readFileConfined`, which a symlinked ancestor does not weaken.
         text = await readFileConfined(absDir, file.path, LOOKUP_MAX_FILE_BYTES);
       } catch (e) {
-        // Counted only when the file IS there and this answer could not read it: a permission
-        // denial. Everything else — deleted, replaced by a directory, an ancestor that is now a
-        // file, a path that no longer resolves — means the record is STALE, and the next
-        // `analyze` rewrites it. Counting those appended "1 further file was not looked at" to
-        // every answer in that repository until then, about a path git no longer tracks: a
-        // standing finding, which is the noise the rule forbids. The error shapes here are not
-        // all codes (the confinement check throws a plain `Error`), so this tests for the one
-        // case to count rather than listing the ones to drop.
+        // Dropped ONLY for the shapes that mean the file is gone — deleted, or an ancestor that
+        // is now a file. There the record is stale and the next `analyze` rewrites it, and
+        // counting it appended "1 further file was not looked at" to every answer in that
+        // repository until then, about a path git no longer tracks: a standing finding, which is
+        // the noise the rule forbids.
+        //
+        // Everything else is COUNTED, because the file is there and this answer did not read it:
+        // a permission denial, a file past the byte bound, a tracked symlink (`O_NOFOLLOW` gives
+        // `ELOOP`), `EIO`, and a loaded daemon out of descriptors (`EMFILE`) — which would
+        // otherwise read nothing at all and say nothing. Not all of these are codes: the
+        // confinement and byte-bound checks throw a plain `Error`, and an un-coded failure is
+        // exactly a case to count, so the list to DROP is the closed one.
         const code = (e as { code?: string } | null)?.code;
-        if (code === 'EACCES' || code === 'EPERM') notLookedAt++;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') notLookedAt++;
         continue;
       }
       read++;
@@ -476,13 +487,19 @@ async function buildNote(
       return 'OpenLore could not read git\'s list of tracked files for this repository, and skipped'
         + ' at least one folder whose name it could have overruled, so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
-        + ` named here.${unlooked}`;
+        + ` named here.${unlooked}`
+        // One action, as every pushed finding must carry: the sentence otherwise states a gap and
+        // leaves the agent with nothing to do about it.
+        + ' Add that folder to the index with `includePatterns`, or re-run `openlore analyze`'
+        + ' where git can read this repository.';
     }
     if (report.trackedListingUnavailable === 'partial') {
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
         + ' submodule\'s contents, or a name it could not decode), so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder may have been skipped without being'
-        + ` named here.${unlooked}`;
+        + ` named here.${unlooked}`
+        + ' Add that folder to the index with `includePatterns`, or re-run `openlore analyze` with'
+        + ' every submodule initialized.';
     }
     // The scan read every record it holds and none contains the name: there is nothing to say.
     if (notLookedAt === 0) return undefined;
@@ -494,6 +511,16 @@ async function buildNote(
       + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`;
   }
 
+  // Said BESIDE a hit as well. One named file does not make the record whole: with an incomplete
+  // list, or none, there are further such files this answer cannot name, and a sentence that
+  // names one and stops reads as the complete set.
+  const shortRecord = report.trackedListingUnavailable === 'partial'
+    ? ' The list of tracked files OpenLore read was incomplete, so other source files committed'
+      + ' under such a folder may not be named here.'
+    : report.trackedListingUnavailable === 'unavailable'
+    ? ' OpenLore could not read the list of files git tracks for this repository, so other source'
+      + ' files committed under a folder named like build output may not be named here.'
+    : '';
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
   const settings = new Set<string>();
   const parts = shown.map(({ file, line }) => {
@@ -516,7 +543,7 @@ async function buildNote(
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}${unlooked}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}${unlooked}${shortRecord}`;
 }
 
 /**
@@ -543,11 +570,77 @@ function refusedRecordsNote(count: number): string {
  */
 function lastSegment(name: string): string {
   const whole = name.trim().split('::')[0].trim();
-  // Every segment an identifier, and no later segment starting with a digit — which is what
-  // separates `Class.method` from `1.2.3`, and both from anything holding a `/` or a `:`.
-  if (!/^[\w$]+(?:\.[A-Za-z_$][\w$]*)*$/.test(whole)) return '';
-  return whole.slice(whole.lastIndexOf('.') + 1);
+  // A path, a `file:<path>` selector, or anything holding whitespace is not a symbol name.
+  if (whole.length === 0 || /[/\\:\s]/.test(whole)) return '';
+  const dot = whole.lastIndexOf('.');
+  const tail = dot === -1 ? whole : whole.slice(dot + 1);
+  // A bare FILENAME is the shape that fabricated findings: `misc.ts` became a search for `ts`
+  // and matched `const ts = 1`, reported as "the text of a source file git tracks contains this
+  // name". Rejected from the one extension table language detection itself uses, so the test is
+  // this repository's own vocabulary rather than a second list to keep in step. A symbol truly
+  // named `ts` or `go` behind a dot is lost with it; saying nothing is the cheaper error.
+  if (dot > 0 && isFileExtensionTail(tail)) return '';
+  // Unicode identifiers, so a non-ASCII name (`café`, a CJK name) is not silently undisclosable
+  // — `\w` is ASCII-only. A hyphen is admitted because the projected node names this repository
+  // ships carry them (`ci.build-and-test`). An all-digit tail never is: that is what turned
+  // `1.2.3` into a search for `3`.
+  if (!/^[\p{L}\p{N}_$][\p{L}\p{N}_$-]*$/u.test(tail)) return '';
+  if (/^\p{Nd}+$/u.test(tail)) return '';
+  return tail;
 }
+
+/**
+ * Is this dotted tail a file extension rather than a symbol name? Read from the language table
+ * and the data/document extensions a repository holds beside its code.
+ */
+function isFileExtensionTail(tail: string): boolean {
+  const lower = `.${tail.toLowerCase()}`;
+  if (Object.hasOwn(EXTENSION_TO_LANGUAGE, lower)) return true;
+  return NON_CODE_EXTENSIONS.has(lower);
+}
+
+const NON_CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.md', '.mdx', '.txt', '.json', '.jsonc', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf',
+  '.xml', '.csv', '.tsv', '.lock', '.log', '.html', '.htm', '.css', '.scss', '.less', '.svg',
+  '.png', '.jpg', '.jpeg', '.gif', '.pdf', '.zip', '.tar', '.gz', '.env', '.sql', '.proto',
+  '.graphql', '.gql', '.sh', '.bash', '.zsh', '.bat', '.ps1',
+]);
+
+/**
+ * Is this name worth looking for in a file's text?
+ *
+ * A textual match is only evidence when the name identifies something. `string`, `export` and
+ * `type` occur in nearly every source file, so asking for them cited three skipped files at once
+ * and appended "Add it to the index with `includePatterns`" — three false leads and wrong advice,
+ * from a name no author declares. Two characters are the same problem (`id`, `ok`, `fs`).
+ *
+ * This is a lookup filter, not a language model: a name on the list that really is declared
+ * somewhere loses its disclosure, which costs one true sentence and removes a class of standing
+ * false ones.
+ */
+function isLookupWorthy(name: string): boolean {
+  if (name.length < 3) return false;
+  return !COMMON_WORDS.has(name.toLowerCase());
+}
+
+/**
+ * Words that appear in source as syntax or as a built-in type, not as something an author
+ * declared and an agent could be sent to.
+ */
+const COMMON_WORDS: ReadonlySet<string> = new Set([
+  'abstract', 'and', 'any', 'array', 'async', 'await', 'bool', 'boolean', 'break', 'byte', 'case',
+  'catch', 'char', 'class', 'const', 'constructor', 'continue', 'declare', 'def', 'default',
+  'delete', 'dict', 'div', 'does', 'double', 'elif', 'else', 'end', 'enum', 'error', 'exception',
+  'export', 'extends', 'false', 'final', 'finally', 'float', 'for', 'from', 'func', 'function',
+  'get', 'global', 'goto', 'has', 'if', 'impl', 'implements', 'import', 'in', 'index', 'init',
+  'instanceof', 'int', 'integer', 'interface', 'is', 'lambda', 'let', 'list', 'long', 'map',
+  'match', 'module', 'mut', 'name', 'new', 'nil', 'none', 'not', 'null', 'number', 'object',
+  'operator', 'option', 'or', 'package', 'pass', 'print', 'private', 'protected', 'public',
+  'raise', 'readonly', 'record', 'ref', 'require', 'result', 'return', 'self', 'set', 'short',
+  'size', 'static', 'str', 'string', 'struct', 'super', 'switch', 'sync', 'template', 'test',
+  'then', 'this', 'throw', 'throws', 'trait', 'true', 'try', 'type', 'typedef', 'typeof', 'union',
+  'unsafe', 'use', 'using', 'val', 'value', 'var', 'void', 'where', 'while', 'with', 'yield',
+]);
 
 /**
  * A repository-authored value on its way into a backtick code span in an agent-facing sentence.

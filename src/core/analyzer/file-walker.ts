@@ -13,8 +13,8 @@ import type { FilePolicies } from '../configuration/types.js';
  * (change: harden-walker-corpus-boundary).
  */
 
-import { open, opendir, readFile, realpath, stat, type FileHandle } from 'node:fs/promises';
-import { join, relative, basename, extname, dirname, sep } from 'node:path';
+import { open, opendir, readdir, readFile, realpath, stat, type FileHandle } from 'node:fs/promises';
+import { join, relative, basename, extname, dirname, resolve, sep } from 'node:path';
 import ignoreModule from 'ignore';
 import { isConfinedPath } from '../../utils/path-confinement.js';
 import { DEFAULT_MAX_FILES } from '../../constants.js';
@@ -279,6 +279,10 @@ const SKIP_EXTENSIONS = new Set([
  * Specific filenames to always skip
  */
 const SKIP_FILENAMES = new Set([
+  // A linked worktree's and a submodule's `.git` is a FILE holding a gitdir pointer, and the
+  // directory rules are directory-only, so it entered the corpus as a source file. It is also
+  // tracked in no repository, so it can neither open a folder nor be disclosed.
+  '.git',
   'package-lock.json',
   'pnpm-lock.yaml',
   'yarn.lock',
@@ -429,6 +433,159 @@ export interface SkippedTrackedSourceFile {
 export type TrackedListingFailure = 'unavailable' | 'partial' | 'not-a-repository';
 
 /**
+ * Build output the project itself declares: `outDir`, `declarationDir` and `outFile`'s folder in
+ * every tracked `tsconfig*.json` / `jsconfig*.json`, as repository-relative POSIX prefixes.
+ *
+ * Read from the project's own configuration rather than guessed, so the rule is the author's own
+ * statement about which folder the compiler writes. Fail-soft on every error, and bounded: a
+ * malformed or enormous config simply declares nothing.
+ */
+async function readDeclaredOutputDirs(
+  root: string,
+  tracked: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> {
+  const prefixes = new Set<string>();
+  const configs = [...tracked]
+    .filter((key) => /(?:^|\/)(?:tsconfig|jsconfig)[^/]*\.json$/.test(key))
+    .slice(0, DECLARED_OUTPUT_CONFIG_LIMIT);
+  for (const key of configs) {
+    let text: string;
+    try {
+      const found = await stat(join(root, ...key.split('/')));
+      if (!found.isFile() || found.size > DECLARED_OUTPUT_CONFIG_MAX_BYTES) continue;
+      text = await readFile(join(root, ...key.split('/')), 'utf8');
+    } catch {
+      continue;
+    }
+    // tsconfig is JSON with comments and trailing commas. Parsed with a bounded regex over the
+    // three keys that matter instead of a JSONC parser: this decides a skip rule, so reading
+    // nothing is a safe answer, and a dependency that can throw on repository-authored bytes is
+    // not worth it here.
+    const base = dirname(key) === '.' ? '' : `${dirname(key)}/`;
+    for (const field of ['outDir', 'declarationDir', 'outFile'] as const) {
+      const match = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){0,512})"`).exec(text);
+      if (!match) continue;
+      let value = toPosixPath(match[1].replace(/\\(.)/g, '$1')).replace(/^\.\//, '').replace(/\/+$/, '');
+      if (field === 'outFile') value = value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
+      if (value.length === 0 || value.startsWith('/') || value.split('/').includes('..')) continue;
+      prefixes.add(normalizeRepositoryKey(`${base}${value}`));
+    }
+  }
+  return prefixes;
+}
+
+/**
+ * Is this tracked file compiled output rather than this repository's source?
+ *
+ * Three signals, each the project's own statement and none a guess about content: the file sits
+ * under a folder the project declares as the compiler's output; it is a declaration file, which
+ * holds no implementation to navigate to; or a source map for it is committed beside it, which
+ * only a generator writes.
+ *
+ * Deliberately NOT a name-twin rule (`build/x.js` beside `src/x.ts`): two files may share a
+ * basename and both be hand-written, and excluding real source would restore the silence this
+ * change exists to remove.
+ */
+function isBuildOutputPath(
+  key: string,
+  tracked: ReadonlySet<string>,
+  declaredOutput: ReadonlySet<string>,
+): boolean {
+  if (/\.d\.[cm]?ts$/.test(key)) return true;
+  if (/\.min\.[^./]+$/.test(key)) return true;
+  if (tracked.has(`${key}.map`)) return true;
+  for (const prefix of declaredOutput) {
+    if (key === prefix || key.startsWith(`${prefix}/`)) return true;
+  }
+  return false;
+}
+
+/** Enough for a monorepo's per-package configs; a repository with more declares nothing extra. */
+const DECLARED_OUTPUT_CONFIG_LIMIT = 200;
+const DECLARED_OUTPUT_CONFIG_MAX_BYTES = 512 * 1024;
+
+/**
+ * The build-named folder a repository path sits under, with its path, or null. `pkg/build/a.ts`
+ * gives `pkg/build`: the receipt names the folder the operator would exclude, not the bare name.
+ */
+function ambiguousSegmentOf(repositoryPath: string): string | null {
+  const segments = repositoryPath.split('/');
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (isAmbiguousSourceDirectory(segments[i])) return segments.slice(0, i + 1).join('/');
+  }
+  return null;
+}
+
+/**
+ * Is there a `.git` entry at `root` or above it? A directory in an ordinary checkout, a FILE in a
+ * linked worktree or a submodule. Walked upward because a walk may be rooted at a subdirectory of
+ * the repository. Bounded by the filesystem root, and any read error reads as "not found": this
+ * only ever decides which of two disclosures to write.
+ */
+async function hasGitEntryAtOrAbove(root: string): Promise<boolean> {
+  let dir = resolve(root);
+  for (;;) {
+    try {
+      await stat(join(dir, '.git'));
+      return true;
+    } catch {
+      // Keep climbing.
+    }
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+/**
+ * Does a submodule's whole subtree sit on disk with no file of it in the list?
+ *
+ * `git ls-files --recurse-submodules` EXITS 0 and silently omits a submodule whose gitdir is
+ * missing or was never initialized, so the retry below never runs and the list looks whole. Every
+ * committed file under such a path would then be pruned as `untracked` — which is false, and
+ * exactly the silent hole this change exists to close. The list is reported as partial instead,
+ * which says it was used and may be short.
+ *
+ * Only `path =` entries of `.gitmodules` are read, bounded, and only to compare against the keys
+ * already in hand; nothing from the file reaches an agent-facing sentence.
+ */
+async function submoduleSubtreeMissing(root: string, files: ReadonlySet<string>): Promise<boolean> {
+  let text: string;
+  try {
+    const found = await stat(join(root, '.gitmodules'));
+    if (!found.isFile() || found.size > 256 * 1024) return false;
+    text = await readFile(join(root, '.gitmodules'), 'utf8');
+  } catch {
+    return false;
+  }
+  const prefixes = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*path\s*=\s*(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const rel = toPosixPath(match[1]).replace(/^\/+/, '').replace(/\/+$/, '');
+    // An absolute or climbing entry names nothing under this root, so it answers nothing here.
+    if (rel.length === 0 || rel.split('/').includes('..')) continue;
+    prefixes.add(normalizeRepositoryKey(rel));
+  }
+  for (const prefix of prefixes) {
+    const withSlash = `${prefix}/`;
+    let listed = false;
+    for (const key of files) {
+      if (key.startsWith(withSlash)) { listed = true; break; }
+    }
+    if (listed) continue;
+    try {
+      const entries = await readdir(join(root, ...prefix.split('/')));
+      // An empty directory is an uninitialized submodule with nothing in it to miss.
+      if (entries.length > 0) return true;
+    } catch {
+      // Not on disk: there is no subtree here to be missing from the list.
+    }
+  }
+  return false;
+}
+
+/**
  * The files git tracks under the walk root, repository-relative and POSIX-separated, or the reason
  * the list could not be read. `git ls-files` run inside a subdirectory already reports paths
  * relative to it, which is the same key `toRepositoryPath(relative(root, …))` builds, and `-z`
@@ -487,7 +644,10 @@ export async function listTrackedFiles(
   };
   try {
     const full = await run(gitPathArgs('ls-files', '-z', '--cached', '--recurse-submodules'));
-    return { files: full.files, partial: full.dropped > 0 };
+    return {
+      files: full.files,
+      partial: full.dropped > 0 || (await submoduleSubtreeMissing(root, full.files)),
+    };
   } catch {
     try {
       // The retry drops `--recurse-submodules`, so every submodule's contents are missing from
@@ -502,11 +662,14 @@ export async function listTrackedFiles(
       // rule is simply the only rule, exactly as it was before this change. An extracted
       // tarball, a vendored copy or an unpacked package would otherwise carry "OpenLore could
       // not read git's list of tracked files" on every answer it ever gives.
-      const stderr = String((e as { stderr?: unknown } | null)?.stderr ?? '');
-      if (/not a git repository|does not have a commit checked out/i.test(stderr)) {
-        return { reason: 'not-a-repository' };
-      }
-      return { reason: 'unavailable' };
+      // Decided on what is ON DISK, never on git's stderr. git's prose is translated, so a
+      // classifier reading it works only where the locale is English; worse, `fatal: not a git
+      // repository: (null)` is also what a linked worktree whose gitdir has been pruned says —
+      // a work tree with committed source physically present, which would then be walked by
+      // name alone with nothing disclosed. A `.git` entry here or above means a repository IS
+      // present and something else went wrong, which is a read failure and is disclosed.
+      void e;
+      return { reason: (await hasGitEntryAtOrAbove(root)) ? 'unavailable' : 'not-a-repository' };
     }
   }
 }
@@ -793,6 +956,9 @@ export class FileWalker {
    * nothing is committed at all and the tree may hold no such folder.
    */
   private prunedAmbiguousDirectory = false;
+  /** Build-named folders the walk OPENED on git's word, and how many files came from them. */
+  private admittedDirectories = new Set<string>();
+  private admittedFiles = 0;
   /**
    * Did the walk meet a folder with one of the overrulable names at all — pruned by the name, or
    * entered because git vouched for it? The gate for a PARTIAL list: the names missing from it
@@ -800,7 +966,6 @@ export class FileWalker {
    * and were then dropped as untracked. Gating that on "was pruned" hid the gap in the one place
    * it bites: a folder the list opened, whose own missing sibling is then called untracked.
    */
-  private sawAmbiguousDirectory = false;
   /** Tracked SOURCE files, sorted, for the prefix lookup a skipped directory needs. */
   private trackedSourceSorted: string[] = [];
   /**
@@ -875,7 +1040,7 @@ export class FileWalker {
    * tracked `build/report.pdf` is not a reason to walk `build/`; a tracked `build/http.ts` is.
    * Only directory segments count: a FILE named `build` cannot open anything.
    */
-  private indexTrackedSource(listed: ReadonlySet<string>): void {
+  private indexTrackedSource(listed: ReadonlySet<string>, declaredOutput: ReadonlySet<string>): void {
     // git reports the bytes in its index; `opendir` reports the bytes on disk. On macOS those
     // differ for any name with an accent — the index holds NFC (`core.precomposeunicode`), the
     // disk may hold NFD — so a tracked `build/café.ts` compared unequal to itself: it was
@@ -884,11 +1049,20 @@ export class FileWalker {
     const files = new Set<string>();
     for (const file of listed) files.add(normalizeRepositoryKey(file));
     this.trackedFiles = files;
-    const derived = deriveAmbiguousTrackedSource(files, isIndexableSourcePath);
+    // The question is not "would the walk index this name" but "is this folder's content this
+    // repository's SOURCE". Committing compiled output is ordinary — `outDir: "build"` for GitHub
+    // Pages, a `bin/` of transpiled JS — and admitting it put a second `httpGet` in the graph
+    // beside `src/httpGet.ts`, ranked it FIRST in `orient`, and offered it as the insertion point
+    // with "no internal callers, add your feature here". A compiled twin is not a second
+    // implementation to choose between: it is the same code, and naming it sends the agent to
+    // edit a file the next build overwrites.
+    const isSource = (key: string): boolean =>
+      isIndexableSourcePath(key) && !isBuildOutputPath(key, files, declaredOutput);
+    const derived = deriveAmbiguousTrackedSource(files, isSource);
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;
     const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-    this.trackedSourceSorted = [...files].filter(isIndexableSourcePath).sort(byPath);
+    this.trackedSourceSorted = [...files].filter(isSource).sort(byPath);
     this.trackedAllSorted = [...files].sort(byPath);
   }
 
@@ -1125,7 +1299,6 @@ export class FileWalker {
     // Always skip these directories — unless the name is one git can overrule and git told us it
     // holds committed source. The name is the ONLY layer the file list lifts: the dot-directory
     // rule, the not-at-root names and `excludePatterns` above all still decide.
-    if (isAmbiguousSourceDirectory(dirName)) this.sawAmbiguousDirectory = true;
     if (SKIP_DIRECTORIES.has(dirName) && !(trackedOpen && isAmbiguousSourceDirectory(dirName))) {
       // Noted so the "no git file list" disclosure can only be said where it is true.
       if (isAmbiguousSourceDirectory(dirName)) this.prunedAmbiguousDirectory = true;
@@ -1617,6 +1790,14 @@ export class FileWalker {
       };
 
       this.files.push(metadata);
+      // Counted for the admit-direction receipt: a file indexed from inside a folder whose NAME
+      // would have pruned it, which is the one thing this feature changes about a walk that
+      // succeeds.
+      const ambiguous = ambiguousSegmentOf(repositoryPath);
+      if (ambiguous !== null && this.trackedFiles !== null) {
+        this.admittedDirectories.add(ambiguous);
+        this.admittedFiles++;
+      }
 
       // Update counts
       const ext = extension || '(no extension)';
@@ -1661,7 +1842,8 @@ export class FileWalker {
     this.trackedFiles = null;
     this.trackedListingReason = null;
     this.prunedAmbiguousDirectory = false;
-    this.sawAmbiguousDirectory = false;
+    this.admittedDirectories = new Set();
+    this.admittedFiles = 0;
     this.trackedSourceSorted = [];
     this.trackedAllSorted = [];
     this.trackedAmbiguousSource = new Set();
@@ -1679,7 +1861,7 @@ export class FileWalker {
       // real source. It is only not evidence that a folder is EMPTY, which is what the disclosure
       // says.
       if (listed.partial) this.trackedListingReason = 'partial';
-      this.indexTrackedSource(listed.files);
+      this.indexTrackedSource(listed.files, await readDeclaredOutputDirs(this.rootPath, listed.files));
     }
 
     // Only when rules exist. Protected patterns are enforced by the checks above, which match
@@ -1798,23 +1980,33 @@ export class FileWalker {
             },
           }
           : {}),
-        // No git file list AND a folder it could have overruled was pruned: committed source
-        // under that folder may be missing and the walk cannot say which file. Never silently
-        // "nothing tracked" — and never said when no such folder was there.
-        // Gated on the list having been able to change a decision at all: on a repository with
-        // no `build/` or `android/` anywhere, a sentence naming those folders is a standing false
-        // lead on every answer until the next analyze. The two codes need different gates. With
-        // NO list every such folder is pruned by name, so "was pruned" is the test. With a
-        // PARTIAL one the gap is in a folder the list OPENED — the name it is missing is then
-        // dropped as untracked inside it — so the test is that such a folder was met at all.
+        // A PARTIAL list is disclosed whatever else the walk met. `partial` is evidence about
+        // the WHOLE record, not only about ambiguous folders: a name missing from the list is a
+        // name `recordSkippedTrackedSourceUnder` cannot write, so a committed source file can be
+        // pruned and never named under ANY folder the walk closed — a `gitignore`d `gen/` with
+        // one undecodable filename in it needs no `build/` anywhere. Gating this on having met
+        // an ambiguous folder put that file back behind a silence.
+        //
+        // No list AT ALL still needs the folder: every ambiguous name is then pruned exactly as
+        // it was before this change, and on a repository holding no such folder the sentence
+        // would name a decision that was never made — a standing false lead until the next
+        // analyze. So the two codes keep different gates.
         ...(this.trackedListingReason === 'partial'
-          ? (this.sawAmbiguousDirectory ? { trackedListingUnavailable: 'partial' as const } : {})
+          ? { trackedListingUnavailable: 'partial' as const }
           : this.trackedListingReason === 'unavailable' && this.prunedAmbiguousDirectory
           ? { trackedListingUnavailable: this.trackedListingReason }
           : {}),
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated
         // prefix of the repository, which every downstream tool would otherwise present as the
         // whole repo. Absent means the walk completed within the cap.
+        ...(this.admittedFiles > 0
+          ? {
+              trackedSourceAdmitted: {
+                directories: [...this.admittedDirectories].sort().map(d => `${d}/`),
+                files: this.admittedFiles,
+              },
+            }
+          : {}),
         ...(this.truncatedAtPath !== null
           ? { truncated: { limit: this.options.maxFiles, atPath: this.truncatedAtPath } }
           : {}),

@@ -276,6 +276,74 @@ describe('skippedSourceNote', () => {
     expect(note).toContain(`${longName}/tool.ts`);
   });
 
+  it('does not look for a name that source holds as syntax or a built-in type', async () => {
+    // `string` and `export` occur in nearly every source file, so asking for them cited three
+    // skipped files at once and appended "Add it to the index with `includePatterns`" — three
+    // false leads and wrong advice, from a name no author declares.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'a.ts'), 'export const s: string = "x";\n');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'gitignore' }] },
+    }));
+
+    for (const name of ['string', 'export', 'type', 'function', 'id', 'ok']) {
+      expect(await skippedSourceNote(root, [name], nextNow()), name).toBeUndefined();
+    }
+  });
+
+  it('says the git list was incomplete beside a named file, not only instead of one', async () => {
+    // One named file is not evidence that the record is whole: with an incomplete list there are
+    // further such files this answer cannot name, and a sentence that names one and stops reads
+    // as the complete set.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'real.ts'), 'export function httpGetThing() { return 1; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/real.ts', reason: 'gitignore' }] },
+      trackedListingUnavailable: 'partial',
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(note).toContain('build/real.ts');
+    expect(note).toContain('incomplete');
+  });
+
+  it('counts a record it could not read, dropping only the shapes that mean the file is gone', async () => {
+    // Round 4 counted every failure, so a deleted path appended "1 further file was not looked
+    // at" to every answer until the next analyze. Narrowing that to two error CODES then dropped
+    // a file past the byte bound, an unreadable symlink and a daemon out of descriptors — none of
+    // which is a code, and each of which is a file that IS there and was not read.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'big.ts'), `// ${'x'.repeat(600 * 1024)}\nhttpGetThing\n`);
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/big.ts', reason: 'gitignore' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    // Counted, so the answer exists at all: with nothing read there is no negative result, only
+    // the file it could not examine.
+    expect(note).toContain('could not examine');
+    expect(note).toContain('1 source file');
+  });
+
+  it('explains a `generated` record instead of refusing its own writing', async () => {
+    // The DIRECTORY lane writes it: a folder called `assets.map` or `vendor.zip` matches a
+    // built-in generated-file rule and is pruned under that reason, and the tracked source
+    // inside it is recorded with it. Refusing it told every answer to re-run `analyze`, which
+    // rewrote the identical bytes.
+    await mkdir(join(root, 'assets.map'), { recursive: true });
+    await writeFile(join(root, 'assets.map', 'real.ts'), 'export function httpGetThing() { return 1; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'assets.map/real.ts', reason: 'generated' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(note).toContain('assets.map/real.ts');
+    expect(note).not.toContain('could not examine');
+  });
+
   it('answers nothing for a path or a selector, so no selector becomes a search', async () => {
     // The qualified-name split takes the last dotted segment, which turned `src/utils/misc.ts`
     // into a search for `ts` and `1.2.3` into a search for `3` — and then reported the textual

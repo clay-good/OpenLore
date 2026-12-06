@@ -21,6 +21,7 @@ import { join, relative } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { validateDirectory, loadMappingIndex, specsForFile, functionsForDomain, readCachedContext, safeJoin, safeOpenspecDir, queryTooLongError, notReadyResult, getCachedNodeStartLine, refuseUnattestedIndex } from './utils.js';
 import { readJsonArtifactCached, readDependencyGraphOrPartial } from './artifact-cache.js';
 import { expandHandle, omissionNote } from './progressive.js';
@@ -224,6 +225,23 @@ interface InlineSpec {
  * scan through the OpenSpec adapter; a folder it cannot read adds nothing, and every other failure
  * is "no disclosure" rather than a broken orient (change: fix-governance-face-dark).
  */
+/**
+ * The skipped-source note for a TASK rather than a symbol: the task's identifier-shaped words,
+ * bounded, so one phrase cannot turn into a long scan.
+ */
+async function skippedSourceForTask(
+  absDir: string,
+  task: string,
+): Promise<{ notFoundMessage?: string }> {
+  const words = [...new Set(task.split(/[^\p{L}\p{N}_$]+/u).filter(w => w.length > 0))]
+    .slice(0, ORIENT_TASK_NAME_LIMIT);
+  if (words.length === 0) return {};
+  const note = await notFoundMessage(absDir, words, '');
+  return note.length > 0 ? { notFoundMessage: note } : {};
+}
+
+const ORIENT_TASK_NAME_LIMIT = 12;
+
 async function countSpecDomains(absDir: string, openspecPath?: string): Promise<number> {
   try {
     const { findNestedSpecFiles } = await import('../../spec-sources/openspec.js');
@@ -369,6 +387,14 @@ export async function handleOrient(
     ? {
         reason: 'No indexed repository function matched the task tokens.',
         ...await VectorIndex.keywordMissDiagnostics(outputDir, task),
+        // The record of what the walk skipped, at the agent's PRIMARY entry point. `orient`
+        // saying "no indexed repository function matched" is the first thing an agent is told
+        // about a symbol that sits in a committed file OpenLore chose not to open, and it was
+        // the one absent-symbol answer left blind while nine others were wired (spec
+        // `mcp-handlers` NotFoundNamesSkippedTrackedSource). The task is a phrase, so its own
+        // identifier-shaped words are the names looked for; the lookup drops the ones no author
+        // declares.
+        ...await skippedSourceForTask(absDir, task),
       }
     : undefined;
 

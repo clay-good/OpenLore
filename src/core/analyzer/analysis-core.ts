@@ -251,6 +251,19 @@ export async function runAnalysisCore(
     status: 'info',
     detail: `Files skipped: ${repoMap.summary.skippedFiles}${skipReasons.length > 0 ? ` (${skipReasons.join(', ')})` : ''}`,
   });
+  // The one effect this feature has on a walk that succeeds, said once: an index that grew
+  // because git tracks source under a build-named folder. Silent otherwise, as a walk that
+  // opened no such folder has nothing new to report.
+  const admitted = repoMap.summary.trackedSourceAdmitted;
+  if (admitted && admitted.files > 0) {
+    emit({
+      stage: 'mapping',
+      status: 'info',
+      detail: `Indexed ${admitted.files} file(s) under ${admitted.directories.join(', ')}`
+        + ' because git tracks source there. Exclude a folder with `--exclude <folder>` if its'
+        + ' contents are build output.',
+    });
+  }
   if (repoMap.summary.includePatternsUnmatched?.length) {
     emit({ stage: 'mapping', status: 'warning', detail: `Include pattern(s) matched no files: ${repoMap.summary.includePatternsUnmatched.join(', ')}` });
   }

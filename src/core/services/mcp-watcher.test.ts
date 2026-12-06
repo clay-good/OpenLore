@@ -920,6 +920,23 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
     expect(isIgnoredRelPath('.')).toBe(false);
   });
 
+  it('does not watch an untracked file under a build-named folder the walk prunes', async () => {
+    // The two lanes must not disagree about one file. Of the ambiguous names only `build`,
+    // `target` and `obj` are on the watcher's own deny list, so an untracked `out/bundle.ts`,
+    // `android/gen.js`, `ios/x.m` or `bin/tool.py` was watched and indexed LIVE while the walk
+    // pruned it as untracked — the index then held a file no analyze would ever produce.
+    const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+    // The AMBIGUOUS names only. `gen/`, which the walk prunes by name whatever git says, is a
+    // different and pre-existing asymmetry: the watcher's deny list is startup-only by design.
+    for (const p of ['out/bundle.ts', 'android/gen.js', 'ios/x.m', 'bin/tool.py']) {
+      expect(isIgnoredRelPath(p), `${p} should not be watched`).toBe(true);
+    }
+    // And still watched when git vouched for it, which is the whole point of the change.
+    const tracked = { files: new Set(['out/bundle.ts']), openDirs: new Set(['out']) };
+    expect(isIgnoredRelPath('out/bundle.ts', tracked)).toBe(false);
+    expect(isIgnoredRelPath('out/other.ts', tracked)).toBe(true);
+  });
+
   it('ignores test-file suffixes', async () => {
     const { isIgnoredRelPath } = await import('./mcp-watcher.js');
     expect(isIgnoredRelPath('src/foo.test.ts')).toBe(true);

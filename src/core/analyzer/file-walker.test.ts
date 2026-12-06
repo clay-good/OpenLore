@@ -848,12 +848,16 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'src/hidden.ts', reason: 'openlore-ignore' }]);
     });
 
-    it('does not say the git list was partial when no such folder was pruned', async () => {
-      // The sentence names `build/`, `out/` and `android/`. On a repository that has none of
-      // them the list changed no decision, and the sentence would be appended to every answer
-      // until the next analyze — a standing false lead pointing at folders that do not exist.
+    it('says the git list was partial even with no ambiguous folder in the repository', async () => {
+      // `partial` is evidence about the WHOLE record, not only about ambiguous folders: a name
+      // missing from the list is a name the walk cannot put in the disclosure, so a committed
+      // source file can be pruned and never named under ANY closed folder. Here `gen/` is
+      // gitignored and holds the undecodable name — no `build/` or `android/` anywhere — and
+      // gating the sentence on having met an ambiguous folder put that file behind a silence.
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
+      await mkdir(join(testDir, 'gen'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'gen/\n');
       await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
       await git(testDir, 'add', '-A');
       await git(testDir, 'commit', '-m', 'no ambiguous folder');
@@ -877,7 +881,116 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toContain('src/ok.ts');
-      expect(result.summary.trackedListingUnavailable).toBeUndefined();
+      if (process.platform !== 'win32') {
+        expect(result.summary.trackedListingUnavailable).toBe('partial');
+      }
+    });
+
+    it('states which build-named folders it opened and how many files came from them', async () => {
+      // The admit direction needs a receipt. A repository that commits source under `build/` had
+      // its index grow with nothing said anywhere — no line, no field — so an operator whose
+      // index tripled had no way to learn why, or that an exclusion is the remedy.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'pkg', 'build'), { recursive: true });
+      await writeFile(join(testDir, 'pkg', 'build', 'shim.ts'), 'export function shim() { return 1; }');
+      await writeFile(join(testDir, 'pkg', 'build', 'other.ts'), 'export function other() { return 2; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'hand-written build folder');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: ['pkg/build/'], files: 2 });
+    });
+
+    it('says nothing about admitted folders when it opened none', async () => {
+      // Nothing new means nothing said: on a repository with no such folder the receipt would be
+      // a standing line about a decision the walk never made.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'plain');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.trackedSourceAdmitted).toBeUndefined();
+    });
+
+    it('does not admit compiled output the project declares, even when git tracks it', async () => {
+      // The ordinary shape of a committed build folder: `outDir: "build"`, the compiled `.js`
+      // and its `.d.ts` checked in for GitHub Pages or for a consumer with no build step.
+      // Admitting them put a second `httpGet` in the graph, ranked it ABOVE `src/httpGet.ts`,
+      // and offered it as the insertion point with "no internal callers, add your feature here"
+      // — sending the agent to edit a file the next build overwrites. A compiled twin is the
+      // same code, not a second implementation to choose between.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, 'tsconfig.json'), JSON.stringify({
+        // With a comment and a trailing comma, which is what tsconfig really looks like.
+        compilerOptions: { outDir: './build', declaration: true },
+      }));
+      await writeFile(join(testDir, 'src', 'httpGet.ts'), 'export function httpGet() { return 1; }');
+      await writeFile(join(testDir, 'build', 'httpGet.js'), 'export function httpGet() { return 1; }');
+      await writeFile(join(testDir, 'build', 'httpGet.d.ts'), 'export declare function httpGet(): number;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'committed build output');
+
+      const result = await walkDirectory(testDir);
+      const paths = result.files.map(f => f.path);
+
+      expect(paths).toContain('src/httpGet.ts');
+      expect(paths).not.toContain('build/httpGet.js');
+      expect(paths).not.toContain('build/httpGet.d.ts');
+      // And not disclosed either: compiled output is not source the operator is missing, so
+      // naming it would be a standing finding about a file that belongs out of the index.
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('does not admit a committed file whose source map is committed beside it', async () => {
+      // A project with no `outDir` to read — plain JS, or a framework that sets `noEmit` — still
+      // states that a file is generated by committing `x.js.map` next to it: only a generator
+      // writes one. The hand-written file in the same folder is still admitted, which is the
+      // whole point of the change.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'bundle.js'), 'export function bundled() { return 1; }');
+      await writeFile(join(testDir, 'out', 'bundle.js.map'), '{"version":3}');
+      await writeFile(join(testDir, 'out', 'shim.js'), 'export function shim() { return 2; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'committed bundle');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('out/shim.js');
+      expect(paths).not.toContain('out/bundle.js');
+    });
+
+    it('does not index a linked worktree\'s `.git` pointer file as source', async () => {
+      // `.git` is a FILE in a linked worktree and in a submodule, and the directory rules are
+      // directory-only, so it entered the corpus as a source file.
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, '.git'), 'gitdir: /somewhere/else/.git/worktrees/wt\n');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('src/ok.ts');
+      expect(paths).not.toContain('.git');
+    });
+
+    it('says the git list is unreadable for a worktree whose gitdir is gone, not that there is no repository', async () => {
+      // git says `fatal: not a git repository: (null)` for a linked worktree whose gitdir has
+      // been pruned — the SAME prose as an unpacked tarball, with a work tree full of committed
+      // source physically present. Classifying on that prose walked it by name alone and said
+      // nothing. The test is what is on disk: a `.git` entry here means a repository is present.
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.git'), 'gitdir: /nonexistent/.git/worktrees/gone\n');
+      await writeFile(join(testDir, 'build', 'real.ts'), 'export function realThing() { return 1; }');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.trackedListingUnavailable).toBe('unavailable');
     });
 
     it('names tracked source under a pruned dot-directory', async () => {

@@ -15,6 +15,7 @@ import {
 } from '../../analyzer/spec-vector-index.js';
 import { detectLanguage, languageSupport } from '../../analyzer/language-support.js';
 import { queryTooLongError, validateDirectory } from './utils.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { requireMatchEvidence, type SearchableFields } from '../../analyzer/retrieval-evidence.js';
 import { expandVocabularyQuery } from '../../analyzer/repo-vocabulary.js';
 
@@ -320,5 +321,21 @@ export async function handleExplainRetrievalMiss(
   directory: string,
   input: ExplainRetrievalMissInput,
 ): Promise<unknown> {
-  return explainRetrievalMiss(directory, input);
+  const answer = await explainRetrievalMiss(directory, input);
+  // `not-indexed` is the one cause this tool cannot explain from the index, because the reason
+  // lies outside it: the walk chose not to open the file. This tool exists to answer "why did an
+  // expected symbol not come back", and `search_code`'s own `nextStep` sends the agent here — so
+  // answering `{cause:"not-indexed"}` and naming no file, no reason and no setting was the
+  // emptiest possible answer at exactly the moment the record had the answer (spec
+  // `mcp-handlers` NotFoundNamesSkippedTrackedSource).
+  if (
+    typeof answer === 'object' && answer !== null
+    && (answer as { cause?: unknown }).cause === 'not-indexed'
+    && input.target.kind === 'symbol'
+  ) {
+    const absDir = await validateDirectory(directory);
+    const skipped = await notFoundMessage(absDir, [input.target.value], '');
+    if (skipped.length > 0) return { ...answer, notFoundMessage: skipped };
+  }
+  return answer;
 }

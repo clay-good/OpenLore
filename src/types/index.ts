@@ -440,6 +440,17 @@ export interface FileWalkerResult {
      * written where the disclosure is written. See `TrackedListingFailure`.
      */
     trackedListingUnavailable?: 'unavailable' | 'partial';
+    /**
+     * Folders named like build output that the walk OPENED because git tracks source in them,
+     * with the number of files admitted from them. Absent when there were none.
+     *
+     * The admit direction needs a receipt of its own. The skip direction gets a JSON artifact and
+     * a sentence in every absent-symbol answer, but a repository that commits compiled output
+     * under `build/` had its index grow with nothing said anywhere — no line, no field — and no
+     * way for the operator to learn that `excludePatterns` is the remedy. This is the one thing
+     * about a walk that changed with this feature, so it is the one thing it states.
+     */
+    trackedSourceAdmitted?: { directories: string[]; files: number };
   };
   rootPath: string;
   timestamp: string;
