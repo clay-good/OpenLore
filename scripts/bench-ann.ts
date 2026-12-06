@@ -17,6 +17,7 @@ import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ANN_EF_MIN, ANN_REFINE_FACTOR, annIndexOptions } from '../src/core/analyzer/vector-index.js';
+import { quietNativeLoggingOnce } from '../src/core/analyzer/lance-logging.js';
 
 const TABLE = 'functions';
 /** Fetch sizes: 50 is the hybrid default (limit 10 × 5), 10 is a dense-only `limit: 10`. */
@@ -54,6 +55,8 @@ async function main(): Promise<void> {
     console.log('Copying the index table to a temporary directory...');
     cpSync(source, join(work, `${TABLE}.lance`), { recursive: true });
 
+    // Without this, LanceDB logs a deprecation WARN line for every query.
+    quietNativeLoggingOnce();
     const { connect } = await import('@lancedb/lancedb');
     const table = await (await connect(work)).openTable(TABLE);
     if (!(await table.schema()).fields.some(f => f.name === 'vector')) {
