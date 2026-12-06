@@ -127,8 +127,14 @@ const META_FILE = 'vector-index-meta.json';
  * `index-compaction.ts` folds them in.
  */
 let ANN_MIN_ROWS = 50_000;
-const ANN_EF_MIN = 200;
-const ANN_REFINE_FACTOR = 5;
+export const ANN_EF_MIN = 200;
+export const ANN_REFINE_FACTOR = 5;
+
+/** The `createIndex` options for the ANN index. Shared with `scripts/bench-ann.ts`. */
+export async function annIndexOptions(): Promise<Record<string, unknown>> {
+  const { Index } = await import('@lancedb/lancedb');
+  return { config: Index.hnswSq({ distanceType: 'cosine' }), replace: true };
+}
 
 /** Test-only: lower the ANN threshold so a small fixture builds the index. Returns the previous value. */
 export function _setAnnMinRowsForTesting(n: number): number {
@@ -147,11 +153,7 @@ async function maybeBuildAnnIndex(
 ): Promise<boolean> {
   if (vectorRows < ANN_MIN_ROWS) return false;
   try {
-    const { Index } = await import('@lancedb/lancedb');
-    await table.createIndex('vector', {
-      config: Index.hnswSq({ distanceType: 'cosine' }),
-      replace: true,
-    });
+    await table.createIndex('vector', await annIndexOptions());
     return true;
   } catch (err) {
     logger.debug(`[vector-index] ANN index build failed, searching with an exact scan: ${(err as Error).message}`);
