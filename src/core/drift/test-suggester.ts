@@ -9,7 +9,7 @@ import type { Dirent } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
 import { isTestFile } from '../analyzer/test-file.js';
-import { TEST_SCAN_SKIP_DIRECTORIES } from '../analyzer/skip-directories.js';
+import { TEST_SCAN_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 import { mapFilesBounded, readSourceCapped } from '../analyzer/bounded-file-scan.js';
 import type { DriftResult } from '../../types/index.js';
 

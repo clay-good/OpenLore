@@ -12,7 +12,7 @@
  */
 
 import { extname, relative, basename } from 'node:path';
-import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from './skip-directories.js';
+import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
 
 import {
   scanEnvHelperBindings,

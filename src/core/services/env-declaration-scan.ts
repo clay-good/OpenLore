@@ -11,7 +11,7 @@ import { readFileConfined } from '../../utils/path-confinement.js';
 import { execFileGit } from '../../utils/git-exec.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { detectLanguage } from '../analyzer/language-detection.js';
-import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from '../analyzer/skip-directories.js';
+import { NEVER_SOURCE_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
 import { classifyYaml, isDockerfilePath } from '../analyzer/iac/index.js';
 import { extractEnvDeclarations, type EnvDeclaration, type OpaqueEnvSource } from '../analyzer/iac/env-declarations.js';
 

@@ -31,7 +31,7 @@ import {
   hasAmbiguousSourceSegment,
   isAmbiguousSourceDirectory,
   posixParent,
-} from './skip-directories.js';
+} from '../../utils/skip-directories.js';
 // `ignore` ships as CJS with `module.exports = ignore` plus a self-referencing
 // `.default`, and which of the two an interop path hands back varies. The runtime
 // unwrap is kept exactly as it was — v7 only dropped `.default` from its published

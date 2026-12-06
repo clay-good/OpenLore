@@ -120,7 +120,7 @@ describe('the shared skip rule', () => {
 
   // ── the guard: no scan may spell a skip list of its own ───────────────────
   it('is the only place a skip list is spelled out', async () => {
-    const root = resolve(import.meta.dirname, '../../..');
+    const root = resolve(import.meta.dirname, '../..');
     const offenders: string[] = [];
     for await (const absolute of glob('src/**/*.ts', { cwd: root })) {
       const file = relative('', absolute).replace(/\\/g, '/');

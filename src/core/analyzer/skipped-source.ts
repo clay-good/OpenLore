@@ -21,7 +21,7 @@ import {
 } from '../../constants.js';
 import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
-import { INCLUDE_SETTING } from './skip-directories.js';
+import { INCLUDE_SETTING } from '../../utils/skip-directories.js';
 
 /** The artifact's shape. Stamped, so a stale shape is read as "not recorded", never as current. */
 export const SKIPPED_SOURCE_SCHEMA_VERSION = 1;

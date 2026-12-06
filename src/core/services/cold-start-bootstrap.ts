@@ -47,7 +47,7 @@ import {
   VCS_DIRECTORIES,
   VIRTUALENV_DIRECTORIES,
   composeSkipDirectories,
-} from '../analyzer/skip-directories.js';
+} from '../../utils/skip-directories.js';
 
 /**
  * Why a background repair was started. `index-absent` is the original cold-start

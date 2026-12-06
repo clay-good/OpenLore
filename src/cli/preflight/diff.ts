@@ -28,7 +28,7 @@ import {
   TOOL_DIRECTORIES,
   VCS_DIRECTORIES,
   composeSkipDirectories,
-} from '../../core/analyzer/skip-directories.js';
+} from '../../utils/skip-directories.js';
 
 
 export interface DiffResult {

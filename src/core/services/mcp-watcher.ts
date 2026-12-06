@@ -87,7 +87,7 @@ import {
   deriveAmbiguousTrackedSource,
   isAmbiguousSourceDirectory,
   type AmbiguousTrackedSource,
-} from '../analyzer/skip-directories.js';
+} from '../../utils/skip-directories.js';
 import { execFileGit } from '../../utils/git-exec.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 
@@ -432,7 +432,7 @@ function isIndexedOpenSpecFile(openspecRoot: string, filePath: string): boolean 
 //     so chokidar still descends into target/ and readdir-storms before pruning.
 //   • Only segments BELOW the watch root are considered, so a repo that happens
 //     to live under e.g. /home/user/dist/myapp is not wrongly ignored.
-// Composed from the one shared rule (`analyzer/skip-directories.ts`), so the watcher and the
+// Composed from the one shared rule (`utils/skip-directories.ts`), so the watcher and the
 // analyzer's walk cannot disagree about a tree. The spec corpus is deliberately NOT in the set:
 // the watcher indexes spec files and must keep watching them.
 const IGNORED_DIR_NAMES = composeSkipDirectories(

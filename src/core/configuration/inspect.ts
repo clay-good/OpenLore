@@ -3,7 +3,7 @@ import {
   CONFIGURATION_HARD_BUDGET,
   CONFIGURATION_SOURCE,
 } from '../../constants.js';
-import { CONFIGURATION_PRUNED_DIRECTORIES } from '../analyzer/skip-directories.js';
+import { CONFIGURATION_PRUNED_DIRECTORIES } from '../../utils/skip-directories.js';
 import { opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnGit } from '../../utils/git-exec.js';

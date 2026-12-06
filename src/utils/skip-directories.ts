@@ -19,7 +19,7 @@
  * other group is a dependency tree, a cache, or a generated output: a tracked file there is not
  * this repository's source, so the name decides on its own.
  */
-import { OPENLORE_DIR, OPENSPEC_DIR } from '../../constants.js';
+import { OPENLORE_DIR, OPENSPEC_DIR } from '../constants.js';
 
 /** Dependency trees. Code here belongs to another project. */
 export const DEPENDENCY_DIRECTORIES: readonly string[] = ['node_modules', 'vendor'];

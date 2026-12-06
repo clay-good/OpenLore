@@ -17,7 +17,7 @@ import {
   VCS_DIRECTORIES,
   VIRTUALENV_DIRECTORIES,
   composeSkipDirectories,
-} from '../analyzer/skip-directories.js';
+} from '../../utils/skip-directories.js';
 
 /**
  * Depth-1 subdirs commonly holding a nested manifest (monorepo / polyglot layout), skipped from

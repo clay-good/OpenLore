@@ -17,7 +17,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
 import { isTestFile } from '../analyzer/test-file.js';
-import { TEST_SCAN_SKIP_DIRECTORIES } from '../analyzer/skip-directories.js';
+import { TEST_SCAN_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 import { hasSpecFiles, parseScenarios } from './scenario-parser.js';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../spec-sources/state.js';
 import type {

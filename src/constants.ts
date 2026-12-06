@@ -1059,7 +1059,7 @@ export const CONFIGURATION_HARD_BUDGET = {
 export const CONFIGURATION_SOURCE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|php|cs|c|cpp|h|swift|vue|svelte|astro|graphql|proto)$/;
 // The directory names configuration inspection does not descend used to live here. They moved to
-// the one shared rule (`core/analyzer/skip-directories.ts`, `CONFIGURATION_PRUNED_DIRECTORIES`) so
+// the one shared rule (`utils/skip-directories.ts`, `CONFIGURATION_PRUNED_DIRECTORIES`) so
 // the ten scans in this codebase cannot disagree about a tree; this file imports nothing, so the
 // set cannot be composed here (change: index-committed-build-sources).
 

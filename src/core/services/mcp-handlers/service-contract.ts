@@ -47,7 +47,7 @@ import {
   NEVER_SOURCE_DIRECTORIES,
   composeSkipDirectories,
   skipDirectorySegmentPattern,
-} from '../../analyzer/skip-directories.js';
+} from '../../../utils/skip-directories.js';
 
 export interface CertifyServiceContractInput {
   directory: string;
