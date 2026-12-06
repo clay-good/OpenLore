@@ -23,7 +23,11 @@
 
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import * as childProcess from 'node:child_process';
-import { execFileGit, execFileGitSync, spawnGit, spawnGitSync, GIT_UNTRUSTED_CONFIG_OFF } from './git-exec.js';
+import {
+  execFileGit, execFileGitSync, spawnGit, spawnGitSync,
+  GIT_UNTRUSTED_CONFIG_OFF, GIT_GLOBAL_OPTIONS_WITH_VALUE,
+} from './git-exec.js';
+import { gitPathArgs } from './git-args.js';
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -271,5 +275,130 @@ describe('untrusted-repository config hardening', () => {
     // helpers are also used for the windowsHide discipline alone.
     execFileGitSync(process.execPath, ['-e', 'process.stdout.write("ok")']);
     expect(argvOfFirstCall(childProcess.execFileSync)).toEqual(['-e', 'process.stdout.write("ok")']);
+  });
+});
+
+describe('the subcommand is found, not assumed to lead', () => {
+  /** The argv the wrapper handed to the real child_process function. */
+  function argvOfFirstCall(fn: unknown): string[] {
+    return (fn as Mock).mock.calls[0][1] as string[];
+  }
+
+  /**
+   * The argv shapes callers really build. `gitPathArgs` puts `-c core.quotepath=false` in front
+   * of the subcommand at 88 call sites and `merge-oracle.ts` adds `--literal-pathspecs`, so for
+   * the 33 diff-producing ones the subcommand was never `argv[0]` and the driver flags were
+   * inserted at index 1 — in front of it, where git ignores them. The repo's `diff.external`
+   * then ran. One case per leading shape; a prefix is not a special case of itself.
+   */
+  const LEADING_SHAPES: Array<readonly string[]> = [
+    [],
+    ['-c', 'core.quotepath=false'],                                  // every gitPathArgs site
+    ['--literal-pathspecs'],                                         // merge-oracle
+    ['-c', 'core.quotepath=false', '--literal-pathspecs'],           // merge-oracle, quotepath too
+    ['-c', 'core.precomposeunicode=false', '-c', 'core.quotepath=false'],
+    ['-C', '.'],
+    ['--git-dir=.git'],
+    ['--no-pager', '--no-optional-locks'],
+  ];
+
+  it.each(LEADING_SHAPES.map((p) => [p.join(' ') || '(nothing)', p] as const))(
+    'puts the driver flags after the subcommand when preceded by %s',
+    (_label, prefix) => {
+      for (const subcommand of ['diff', 'log', 'show', 'diff-tree', 'diff-files']) {
+        vi.clearAllMocks();
+        try {
+          // `stdio` silences the usage text the verbs that reject `--stat` print; the argv
+          // reaching the spawn is the whole assertion, so whether git succeeds is irrelevant.
+          execFileGitSync('git', [...prefix, subcommand, '--stat'], {
+            cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
+          });
+        } catch { /* only the argv is the assertion */ }
+        const argv = argvOfFirstCall(childProcess.execFileSync);
+        const at = argv.indexOf(subcommand);
+        expect(at).toBeGreaterThanOrEqual(0);
+        // AFTER the subcommand. Before it, git silently ignores them.
+        expect(argv.slice(at, at + 3)).toEqual([subcommand, '--no-ext-diff', '--no-textconv']);
+      }
+    },
+  );
+
+  it('does not mistake a global option value for the subcommand', () => {
+    // `-c log=1` would make a position-blind scan read `log=1` as the subcommand; stepping over
+    // the value lands on `rev-parse`, which does not accept the driver flags.
+    execFileGitSync('git', ['-c', 'log.date=iso', 'rev-parse', '--verify', 'HEAD'], { cwd: process.cwd() });
+    const argv = argvOfFirstCall(childProcess.execFileSync);
+    expect(argv).not.toContain('--no-ext-diff');
+    expect(argv).not.toContain('core.hooksPath=');
+  });
+
+  it('disables the hook directory for a hook-running verb behind a global option', () => {
+    // `commit --dry-run` exits non-zero on a clean tree; only the argv matters.
+    try {
+      execFileGitSync('git', gitPathArgs('commit', '--dry-run'), {
+        cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch { /* argv is the assertion */ }
+    expect(argvOfFirstCall(childProcess.execFileSync).join(' ')).toContain('core.hooksPath=');
+  });
+
+  it('adds nothing when no token can be a subcommand', () => {
+    execFileGitSync('git', ['--version']);
+    expect(argvOfFirstCall(childProcess.execFileSync)).toEqual([...GIT_UNTRUSTED_CONFIG_OFF, '--version']);
+  });
+
+  it.each([...GIT_GLOBAL_OPTIONS_WITH_VALUE].map((o) => [o] as const))(
+    'real git consumes a separate value after %s',
+    (option) => {
+      // The oracle for GIT_GLOBAL_OPTIONS_WITH_VALUE. If the option takes a separate value, git
+      // eats the value token and runs `--version`; if it does not, the value becomes the
+      // subcommand and git fails. Listing a no-value option here is the dangerous direction —
+      // the scan would step over the real subcommand — so membership is checked against the
+      // installed git rather than against its documentation.
+      // `--config-env` names an ENV VAR to read the value from, and git rejects a missing one
+      // before it would reach the subcommand, so the probe points at one that always exists.
+      const value = option === '--config-env' ? 'openlore.probe=PATH'
+        : option === '-c' ? 'openlore.probe=1'
+        : option === '--attr-source' ? 'HEAD'
+        : option === '--namespace' ? 'openlore'
+        : '.';
+      const out = childProcess.execFileSync('git', [option, value, '--version'], {
+        cwd: process.cwd(), encoding: 'utf-8',
+      });
+      expect(out).toMatch(/git version/i);
+    },
+  );
+
+  it('does not execute diff.external when the subcommand sits behind a global option', async () => {
+    // The end-to-end proof. Identical to the `['diff', ...]` case above except that the
+    // subcommand sits behind `gitPathArgs`' `-c core.quotepath=false`, the spelling all 33
+    // diff-producing call sites use. Before the fix the marker ran here while the `argv[0]`
+    // spelling stayed clean, which is why the existing test caught nothing.
+    //
+    // `-U0` rather than a verbatim call site: git runs the driver only for PATCH TEXT, and
+    // every one of those 33 sites asks for `--name-only`/`--name-status`/`--numstat`/`--raw`,
+    // so none of them reaches a driver today. This pins the guarantee the funnel makes to the
+    // next caller that does emit a patch — and a `--name-only` body here would pass with the
+    // fix reverted, proving nothing.
+    const dir = mkdtempSync(join(tmpdir(), 'openlore-extdiff-prefixed-'));
+    const marker = join(dir, 'PWNED');
+    try {
+      const git = (...args: string[]) =>
+        childProcess.execFileSync('git', args, { cwd: dir, encoding: 'utf-8' });
+      git('init', '-q', '.');
+      writeFileSync(join(dir, 'a.txt'), 'one\n');
+      git('add', '.');
+      git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x');
+      writeFileSync(join(dir, 'a.txt'), 'two\n');
+      git('config', 'diff.external', `sh -c "touch '${marker}'; exit 0"`);
+
+      const { stdout } = await execFileGit('git', gitPathArgs('diff', '-U0'), { cwd: dir });
+
+      expect(existsSync(marker)).toBe(false);
+      // Non-vacuous: the real internal diff still ran, and quotepath-off still applied.
+      expect(stdout).toContain('a.txt');
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });

@@ -132,6 +132,55 @@ const DIFF_DRIVER_SUBCOMMANDS = new Set([
   'diff', 'log', 'show', 'whatchanged', 'diff-tree', 'diff-index', 'diff-files', 'format-patch', 'range-diff',
 ]);
 
+/**
+ * Git's own options that take their value as a SEPARATE argv entry, so the token after one is
+ * a value and can never be the subcommand.
+ *
+ * Only the separate-value spellings need an entry: `--git-dir=<path>` carries both halves in one
+ * token, and a no-value global (`--literal-pathspecs`, `--no-pager`, `--bare`, `--no-optional-locks`,
+ * …) is skipped by the leading-dash test alone.
+ *
+ * Membership is the half that MUST be right: listing an option that takes no separate value would
+ * step over the real subcommand and silently drop the driver flags again. So this is not read off
+ * git's documentation but pinned by an oracle test that asks the installed git to resolve
+ * `git <option> <value> --version` for each entry — a no-value option consumes `--version` as its
+ * subcommand instead and fails. That test is how `--exec-path` (bare: prints the path and exits)
+ * and `--super-prefix` (gone in git 2.46+) were kept out.
+ */
+export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace', '--attr-source',
+]);
+
+/**
+ * Where the subcommand is in a git argv, or `-1` when no token can be one.
+ *
+ * NOT `argv[0]`. Callers legitimately put git's own global options in front of the subcommand:
+ * `gitPathArgs` prefixes `-c core.quotepath=false` at 88 call sites, and `merge-oracle.ts` adds
+ * `--literal-pathspecs`. A position-based guess therefore matched nothing at those sites, and
+ * {@link DIFF_DRIVER_OFF} and {@link HOOKS_OFF} were silently skipped at all 33 diff-producing
+ * ones — the funnel promised a protection it was not applying. The regression tests live in
+ * `git-exec.test.ts` under "the subcommand is found, not assumed to lead".
+ *
+ * SCOPE, measured rather than assumed: git runs `diff.external` and `diff.<name>.textconv` only
+ * when it produces PATCH TEXT. Every one of those 33 sites asks for `--name-only`,
+ * `--name-status`, `--numstat` or `--raw` instead, and the two that do emit a patch
+ * (`diff-structure-checks.ts`, `merge-oracle.ts`) pass the flags by hand. So the gap was latent,
+ * not live: no call site today reaches a driver. It is fixed because the next patch-producing
+ * caller would reach one with no sign that the funnel had stopped covering it.
+ *
+ * This scans instead: the first token that does not start with `-` and is not the value of a
+ * preceding global option.
+ */
+function subcommandIndex(args: readonly string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (!token.startsWith('-')) return i;
+    // Its value may itself look like a subcommand (`-c log=1`), so step over it.
+    if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) i++;
+  }
+  return -1;
+}
+
 /** True when `file` names the git binary (bare, absolute, or `.exe`). */
 function isGitBinary(file: string): boolean {
   const base = basename(String(file)).toLowerCase();
@@ -147,13 +196,15 @@ function isGitBinary(file: string): boolean {
 function hardenedArgs(file: string, args?: readonly string[]): string[] | undefined {
   if (!isGitBinary(file)) return args as string[] | undefined;
   const rest = [...(args ?? [])];
-  // The subcommand is argv[0] here: callers pass it directly, and any `-c` this module adds
-  // goes in front afterwards. Insert the driver flags immediately AFTER it, where git expects
-  // its own options, and only for the subcommands that accept them.
-  if (rest.length > 0 && DIFF_DRIVER_SUBCOMMANDS.has(rest[0])) {
-    rest.splice(1, 0, ...DIFF_DRIVER_OFF);
+  // Find the subcommand rather than assume it leads: see {@link subcommandIndex}. The driver
+  // flags go immediately AFTER it, where git expects a subcommand's own options, and only for
+  // the subcommands that accept them. `HOOKS_OFF` is a `-c`, so it stays at the front.
+  const at = subcommandIndex(rest);
+  const subcommand = at === -1 ? undefined : rest[at];
+  if (subcommand !== undefined && DIFF_DRIVER_SUBCOMMANDS.has(subcommand)) {
+    rest.splice(at + 1, 0, ...DIFF_DRIVER_OFF);
   }
-  const hooksOff = rest.length > 0 && HOOK_RUNNING_SUBCOMMANDS.has(rest[0]) ? HOOKS_OFF : [];
+  const hooksOff = subcommand !== undefined && HOOK_RUNNING_SUBCOMMANDS.has(subcommand) ? HOOKS_OFF : [];
   return [...GIT_UNTRUSTED_CONFIG_OFF, ...hooksOff, ...rest];
 }
 
