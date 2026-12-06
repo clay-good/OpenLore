@@ -172,13 +172,16 @@ export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
  * neither verb set, and injects nothing — the exact silent gap this module just closed, and
  * `--shallow-file` showed that git's own manual does not list them all.
  *
- * So an unclassified leading option is not guessed at: {@link subcommandIndex} THROWS. Every argv
- * reaching this funnel is written by OpenLore itself (the only repo-derived tokens are `-c
- * <key>=<value>` pairs, which carry their value), so the throw cannot be provoked by an analyzed
- * repository — it is a programming error, raised at the call site that added the option, instead
- * of a protection that quietly stops applying. That is also why a source-scanning guard was not
- * the answer: it saw only literal first tokens in tracked files, and missed wrapper helpers,
- * other quote styles, spreads and untracked work in progress.
+ * On an unclassified leading option {@link subcommandIndex} hardens NOTHING and says so in a
+ * build error, rather than guessing which token is the subcommand. The enforcement is at build
+ * time, in `git-exec.test.ts`, not at run time.
+ *
+ * A runtime throw was tried first and reverted, which is worth recording: 35 of the 65 funnel
+ * calls that sit under a `try` have a bare `catch` returning `null`/`[]`/`false`/`undefined`, so
+ * the throw would not have surfaced at the call site — it would have been swallowed into a
+ * silently EMPTY answer (`dirtySourcePaths` went from one dirty path to zero, no disclosure).
+ * That turns a missing protection into a wrong answer, which is worse than the gap it closes.
+ * Returning -1 keeps the answer exactly what it is today and leaves the gap to CI.
  *
  * Only the options the tree may pass need an entry; this is not a mirror of git's manual. An
  * oracle test asks the installed git to confirm each member consumes no separate value.
@@ -235,19 +238,22 @@ function subcommandIndex(args: readonly string[]): number {
     const token = args[i];
     if (!token.startsWith('-')) return i;
     // `git --help diff` runs `help`, not `diff`; the path queries exit before any subcommand.
+    // Exact tokens: `--exec-path=<path>` SETS the path and the verb still runs.
     if (GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV.has(token)) return -1;
     // Its value may itself look like a subcommand (`--namespace diff`), so step over it.
     if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) { i++; continue; }
     // `--git-dir=<path>` carries its value in the one token, so nothing follows it to step over.
+    // One harmless counterexample, verified: `--list-cmds=<type>` prints the command list and
+    // exits, so the token after it is not a subcommand either. Treating it as value-carrying only
+    // splices flags after a verb git never runs, and nothing here passes it.
     if (token.includes('=') || GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.has(token)) continue;
-    throw new Error(
-      `git-exec: unclassified leading git option ${JSON.stringify(token)}. Add it to `
-      + 'GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_GLOBAL_OPTIONS_WITHOUT_VALUE or '
-      + 'GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV in src/utils/git-exec.ts. Guessing is what dropped '
-      + 'the hardening before: an unknown separate-value option makes its VALUE look like the '
-      + 'subcommand, so --no-ext-diff/--no-textconv and -c core.hooksPath= are silently skipped.',
-    );
+    // Unclassified. Which token is the subcommand is now unknown, and guessing either way is how
+    // the hardening was lost in the first place, so nothing is injected — the answer stays what it
+    // would have been without this module's per-subcommand flags. `git-exec.test.ts` fails CI on
+    // an unclassified leading option in `src/`, which is where this is meant to be caught.
+    return -1;
   }
+  // Nothing but options: `git --version`, and nothing to harden.
   return -1;
 }
 

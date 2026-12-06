@@ -360,7 +360,8 @@ describe('the subcommand is found, not assumed to lead', () => {
         run(['init', '-q', '.']);
         writeFileSync(join(dir, 'a.txt'), 'one\n');
         run(['add', '.']);
-        run(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'x']);
+        run(['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+          '-c', 'core.hooksPath=', 'commit', '-qm', 'x']);
         writeFileSync(join(dir, 'a.txt'), 'two\n');
         // Non-vacuity: the verb really does name the file when it runs.
         expect(run(['diff', '--name-only']).stdout).toContain('a.txt');
@@ -484,7 +485,10 @@ describe('the subcommand is found, not assumed to lead', () => {
         for (const line of ['one', 'two']) {
           writeFileSync(join(dir, 'a.txt'), `${line}\n`);
           git('add', '.');
-          git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', line);
+          // `commit.gpgsign` / `core.hooksPath` / `init.templateDir` in the developer's global
+          // config would otherwise break the seed commit.
+          git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false',
+            '-c', 'core.hooksPath=', 'commit', '-qm', line);
         }
         writeFileSync(join(dir, 'a.txt'), 'three\n');
         let status = 0;
@@ -506,41 +510,128 @@ describe('the subcommand is found, not assumed to lead', () => {
     },
   );
 
-  it('refuses an unclassified leading option instead of guessing past it', () => {
-    // The bound for the direction no oracle over a set's own members can see. A separate-value
-    // global the scan does not know makes its VALUE look like the subcommand, so the hardening is
-    // silently skipped — `--shallow-file` was exactly that, and it is in neither git's SYNOPSIS
-    // nor its OPTIONS list. Refusing turns the next one into an error at the call site that added
-    // it. A source-scanning guard was the first attempt and was weaker: it saw only literal first
-    // tokens in tracked files, so wrapper helpers, other quote styles, spreads and unstaged work
-    // in progress all slipped past it.
-    expect(() => execFileGitSync('git', ['--not-a-git-option', '/dev/null', 'diff']))
-      .toThrow(/unclassified leading git option "--not-a-git-option"/);
-    // An `--opt=value` token carries its value, so there is nothing after it to step over and
-    // nothing to classify. (Git itself then rejects the option — that is git's answer, not the
-    // funnel refusing to parse, which is what this asserts.)
-    expect(() => execFileGitSync('git', ['--unknown=x', 'rev-parse', '--verify', 'HEAD'],
-      { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] })).not.toThrow(/unclassified/);
-    // A non-git binary is not parsed at all.
-    expect(() => execFileGitSync(process.execPath, ['-e', 'process.exit(0)'])).not.toThrow();
+  it.each([
+    ['at the front, two dashes', ['--not-a-git-option', 'diff', '--stat']],
+    ['at the front, one dash', ['-Z', 'diff', '--stat']],
+    ['behind a classified option', ['-c', 'x=1', '--not-a-git-option', 'diff', '--stat']],
+    ['behind a no-value option', ['--literal-pathspecs', '-Z', 'diff', '--stat']],
+    ['before a hook-running verb', ['-Z', 'commit', '--dry-run']],
+    ['with a verb one token further on', ['-Z', 'some-value', 'diff', '--stat']],
+  ] as const)('hardens nothing when a leading option is unclassified: %s', (_label, argv) => {
+    // Which token is the subcommand is unknown, and guessing either way is how the hardening was
+    // lost: guess "no value" and the flags land after the option's VALUE, where git rejects them;
+    // guess "takes a value" and the real subcommand is skipped. So nothing is injected, and CI
+    // catches the option itself (see the guard below).
+    //
+    // The cases are shaped so that each wrong guess changes the argv. With a non-verb after the
+    // unknown option nothing is injected either way, and three narrowings of this rule passed:
+    // fall through for single-dash options, refuse only at index 0, and treat an unknown as
+    // no-value — so the token after it is a VERB NAME. The last case puts a verb one token
+    // FURTHER on, which is what catches the opposite guess, "unknown takes a value". The dash
+    // count and the position vary because the first two narrowings are exactly the weakness the
+    // first source guard was faulted for.
+    try {
+      execFileGitSync('git', [...argv], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch { /* git rejects the option; the argv is the assertion */ }
+    expect(argvOfFirstCall(childProcess.execFileSync)).toEqual([...GIT_UNTRUSTED_CONFIG_OFF, ...argv]);
   });
 
-  it('every argv the tree builds is classified', async () => {
-    // Non-vacuity for the refusal above: it would be worthless if real call sites tripped it. The
-    // suites exercise ~93 git call sites, but this pins the ones with a leading option literal,
-    // including the three-token prefix in `served-content.ts` that a first-token scan missed.
-    for (const argv of [
-      ['-c', 'core.quotepath=false', 'diff', '--name-only'],
-      ['-c', 'diff.relative=false', '--literal-pathspecs', 'diff', '--name-only'],
-      ['-c', 'core.precomposeunicode=false', '--literal-pathspecs', 'ls-tree', '--full-tree', 'HEAD'],
-      ['--no-optional-locks', 'status', '--porcelain=v1'],
-      ['--git-dir=.git', 'diff-tree', '-r', 'HEAD'],
-      ['--version'],
-    ]) {
-      expect(() => { try {
-        execFileGitSync('git', argv, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
-      } catch (e) { if (/unclassified/.test(String(e))) throw e; } }).not.toThrow();
+  /**
+   * Every leading option literal in one source text that is in none of the three registries.
+   *
+   * Walks EVERY leading token of each git argv in every quote style, not just the first — the
+   * first version of this scan read only the first token of a single-quoted argv, and the tree
+   * already has a three-token prefix (`served-content.ts`: `-c diff.relative=false
+   * --literal-pathspecs diff …`).
+   *
+   * DISCLOSED LIMIT: source text shows only literal tokens, so an argv built from a variable or a
+   * spread is invisible, as is a wrapper helper not named here. The registries' own oracles, not
+   * this scan, are what pin the classifications themselves.
+   */
+  function unclassifiedLeadingOptions(text: string): string[] {
+    const known = new Set([
+      ...GIT_GLOBAL_OPTIONS_WITH_VALUE,
+      ...GIT_GLOBAL_OPTIONS_WITHOUT_VALUE,
+      ...GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV,
+    ]);
+    /** `gitPathArgs(` (git by construction), a funnel call on `'git'`, or a wrapper that forwards. */
+    const funnel = '(?:execFileGit|execFileGitSync|execFileAsync|spawnGit|spawnGitSync)';
+    const wrapper = '(?:readGit|runGit|gitPaths)';
+    const argvStart = new RegExp(
+      `(?:gitPathArgs\\(|${funnel}\\(\\s*'git'\\s*,\\s*\\[|${wrapper}\\([^,()]+,\\s*\\[)`, 'g');
+    /** One string literal followed by a comma, in any of the three quote styles. */
+    const literal = /^\s*(?:'([^'\\]*)'|"([^"\\]*)"|`([^`\\$]*)`)\s*,/;
+
+    const found: string[] = [];
+    for (const opener of text.matchAll(argvStart)) {
+      let rest = text.slice(opener.index! + opener[0].length);
+      for (;;) {
+        const token = literal.exec(rest);
+        if (!token) break;
+        const value = token[1] ?? token[2] ?? token[3];
+        if (!value.startsWith('-')) break;                   // the subcommand: done
+        // An `--opt=value` token carries its value, so it needs no classification.
+        if (!known.has(value) && !value.includes('=')) found.push(value);
+        rest = rest.slice(token[0].length);
+        // Step over a separate value exactly as `subcommandIndex` does. Without this the walk
+        // stopped at `-c`'s value, mistaking it for the subcommand — so for all 88 `gitPathArgs`
+        // sites it only ever looked at `-c` itself.
+        if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(value)) {
+          const valueToken = literal.exec(rest);
+          if (!valueToken) break;
+          rest = rest.slice(valueToken[0].length);
+        }
+      }
     }
+    return found;
+  }
+
+  it('finds an unclassified leading option wherever it sits, in any quote style', () => {
+    // Non-vacuity for the tree scan below, which has nothing to find and so cannot show that the
+    // walk works. Narrowing the walk to the first token leaves the tree scan green.
+    expect(unclassifiedLeadingOptions(
+      `execFileGit('git', ['-c', 'k=v', '--at-index-two', p, 'diff'], o);`,
+    )).toEqual(['--at-index-two']);
+    expect(unclassifiedLeadingOptions(
+      'execFileGit(\'git\', ["--double-quoted", p, \'diff\'], o);',
+    )).toEqual(['--double-quoted']);
+    expect(unclassifiedLeadingOptions(
+      'execFileGit(\'git\', [`--backticked`, p, \'diff\'], o);',
+    )).toEqual(['--backticked']);
+    expect(unclassifiedLeadingOptions(
+      "readGit(repoPath, ['--via-a-wrapper', 'v', 'ls-tree'], deadline);",
+    )).toEqual(['--via-a-wrapper']);
+    expect(unclassifiedLeadingOptions(
+      "gitPathArgs('-c', 'core.quotepath=false', '--literal-pathspecs', 'diff', '--name-only')",
+    )).toEqual([]);
+    // `--opt=value` carries its value; a non-git binary is not a git argv.
+    expect(unclassifiedLeadingOptions("gitPathArgs(`--git-dir=${d}`, 'diff')")).toEqual([]);
+    expect(unclassifiedLeadingOptions("execFileGitSync(process.execPath, ['-e', 'x'])")).toEqual([]);
+  });
+
+  it('classifies every leading git option the tree passes', async () => {
+    // Where an unclassified option is meant to be caught, since the scan itself hardens nothing
+    // when it meets one. git's global options cannot be enumerated at runtime and git's own
+    // manual does not list them all — `--shallow-file` is in neither the SYNOPSIS nor the OPTIONS
+    // list — so a new leading option at a call site must be classified in `git-exec.ts` or this
+    // fails. It reads the WORKING TREE rather than `git ls-files`, so an unstaged new call site
+    // counts too.
+    const { readdir, readFile } = await import('node:fs/promises');
+    const walk = async (dir: string, out: string[] = []): Promise<string[]> => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const path = `${dir}/${entry.name}`;
+        if (entry.isDirectory()) await walk(path, out);
+        else if (path.endsWith('.ts') && !path.endsWith('.test.ts')) out.push(path);
+      }
+      return out;
+    };
+    const unclassified: string[] = [];
+    for (const file of await walk('src')) {
+      for (const option of unclassifiedLeadingOptions(await readFile(file, 'utf-8'))) {
+        unclassified.push(`${file}: ${option}`);
+      }
+    }
+    expect(unclassified).toEqual([]);
   });
 
   it.each([...GIT_GLOBAL_OPTIONS_WITHOUT_VALUE].map((o) => [o] as const))(
@@ -552,9 +643,12 @@ describe('the subcommand is found, not assumed to lead', () => {
       const probe = childProcess.spawnSync('git', [option, 'rev-parse', '--git-dir'], {
         cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8',
       });
-      // `--bare` reinterprets the cwd, so it refuses the verb rather than mislocating it.
+      // `--bare` reinterprets the cwd, so git refuses the verb rather than mislocating it. Asserted
+      // on the exit status, not on git's message: git is localized upstream, so a runner with
+      // git-l10n and a non-C locale would fail an English-string assertion.
       if (option === '--bare') {
-        expect(probe.stderr).toContain('not a git repository');
+        expect(probe.status).not.toBe(0);
+        expect(probe.stdout.trim()).toBe('');
         return;
       }
       expect({ option, status: probe.status, stderr: probe.stderr }).toMatchObject({ status: 0 });
@@ -567,9 +661,15 @@ describe('the subcommand is found, not assumed to lead', () => {
     (option) => {
       // Pins this registry's effect. It used to be unexported and hand-copied into the guard's
       // allowlist, so three members could be deleted from the source set on a green build.
-      // No live git here: `git --help diff` execs a man viewer, which a slim CI image lacks.
+      //
+      // The exit status is swallowed on purpose: `git --help diff` execs a man viewer, and Git for
+      // Windows ships `help.format=html`, so on a headless runner it exits 128 — a failure about
+      // the runner's man setup, not about the argv this asserts. An earlier version of this test
+      // ran it uncaught and would have gated `Windows Unit Tests` on that.
       const argv = [option, 'diff'];
-      execFileGitSync('git', argv, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+      try {
+        execFileGitSync('git', argv, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch { /* the argv is the assertion */ }
       expect(argvOfFirstCall(childProcess.execFileSync)).toEqual([...GIT_UNTRUSTED_CONFIG_OFF, ...argv]);
     },
   );
@@ -584,7 +684,11 @@ describe('the subcommand is found, not assumed to lead', () => {
     expect([...GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV].sort()).toEqual([
       '-h', '--help', '-v', '--version', '--exec-path', '--html-path', '--man-path', '--info-path',
     ].sort());
-    expect(GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.size).toBe(14);
+    expect([...GIT_GLOBAL_OPTIONS_WITHOUT_VALUE].sort()).toEqual([
+      '-P', '-p', '--bare', '--glob-pathspecs', '--icase-pathspecs', '--literal-pathspecs',
+      '--no-advice', '--no-lazy-fetch', '--no-literal-pathspecs', '--no-optional-locks',
+      '--no-pager', '--no-replace-objects', '--noglob-pathspecs', '--paginate',
+    ].sort());
     // The three must stay disjoint: an option in two would be classified by whichever check the
     // scan reaches first.
     for (const option of GIT_GLOBAL_OPTIONS_WITH_VALUE) {
