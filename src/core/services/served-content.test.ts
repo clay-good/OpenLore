@@ -848,6 +848,45 @@ describe('batched provenance (bound-orient-git-work)', () => {
     }
   });
 
+  // The win32 arm of the absolute-path refusal, which only this platform reaches. `posix` sees
+  // neither shape, and git exits 0 with no output for a pathspec that matches nothing, so without
+  // the refusal a drive-letter path to a LOCALLY EDITED file came back `reviewed-corpus`. The
+  // POSIX side asserts the complement: there these are ordinary file names, and the per-path
+  // command answers for them, so they must NOT be refused — see the parity test's path list.
+  it.runIf(process.platform === 'win32')('refuses a Windows-absolute path shape', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-winabs-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      // Locally edited, so a refusal and a real answer are distinguishable.
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# edited\n', 'utf8');
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
+        .toBe('local-unreviewed');
+
+      for (const shape of [
+        join(root, 'openspec/decisions/adr.md'),            // C:\...\adr.md
+        join(root, 'openspec/decisions/adr.md').replace(/\\/g, '/'),
+        'C:\\openspec\\decisions\\adr.md',
+        'C:/openspec/decisions/adr.md',
+        '\\\\server\\share\\openspec\\decisions\\adr.md',
+        '//server/share/openspec/decisions/adr.md',
+      ]) {
+        expect(await reviewedFileContentProvenance(root, shape), `shape ${shape}`)
+          .toBe('local-unreviewed');
+      }
+      // Non-vacuity: a clean file reached by its relative path is still classifiable, so the
+      // refusals above are about the SHAPE and not a read that failed outright.
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
+        .toBe('reviewed-corpus');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
   // Past MAX_PATHSPEC_ENTRIES the pathspec rolls up to enclosing folders, so the read is wider
   // than the paths that asked for it. That is a width change and must never be a label change.
   it.skipIf(process.platform === 'win32')('keeps every label when the pathspec rolls up', async () => {
