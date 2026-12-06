@@ -3,7 +3,7 @@ import { join, posix, resolve } from 'node:path';
 import { ARTIFACT_ANALYSIS_ORIGIN, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import type { PendingDecision } from '../../types/index.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
-import { provenanceRootState } from './provenance-request.js';
+import { provenanceRootState, type GitFrame, type RepoChangeSnapshot } from './provenance-request.js';
 
 /** Factual origin labels for content OpenLore serves to an agent or reviewer. */
 export const SERVED_CONTENT_PROVENANCES = [
@@ -94,26 +94,6 @@ export type ReviewedContentProvenance = Extract<
  * `local-unreviewed` whenever the read itself cannot answer. A directory (the spec corpus root) is
  * matched by path prefix and a file by exact path — exactly what the per-path commands did.
  */
-interface GitFrame {
-  /** The repository-root → analyzed-root prefix, without a trailing slash (`''` at the root). */
-  prefix: string;
-  /** The base ref the diff compares against, resolved once for the request. */
-  baseRef: string;
-}
-
-interface RepoChangeSnapshot {
-  /**
-   * Every repository-relative path git reported as changed, plus every ancestor directory of one.
-   * Pre-expanding the ancestors turns "is any changed path under this directory?" into one `Set`
-   * lookup, so 200 paths against a large diff stay O(1) each.
-   */
-  changedOrUnder: Set<string>;
-  /** True when git reported nothing changed anywhere the read looked. */
-  empty: boolean;
-  /** The frame the paths in {@link changedOrUnder} are named in. */
-  prefix: string;
-}
-
 /**
  * The read is bounded in the repository's shape, not only in the number of paths:
  * `--untracked-files=all` over a subtree scales with the untracked tree. A timeout fails the read,
@@ -231,9 +211,14 @@ function porcelainChangedPaths(stdout: string): string[] {
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
     if (record.length < 4) continue;
-    const [x, y] = [record[0], record[1]];
+    // The source field is emitted for an INDEX rename or copy, so X alone decides. `git status`
+    // does not detect a work-tree rename at all (it reports ` D` plus `??`, even with
+    // `status.renames`), so a Y of R or C carries no extra field. Consuming one on Y would
+    // swallow the NEXT record and drop a real change — the one direction this check must never
+    // go — while failing to consume one that somehow existed only adds a path that is not a
+    // path, which can make a label unreviewed but never reviewed.
     out.push(record.slice(3));
-    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+    if (record[0] === 'R' || record[0] === 'C') {
       const source = records[++i];
       if (source) out.push(source);
     }
@@ -322,7 +307,7 @@ async function readRepoChanges(
  */
 function snapshotFor(rootPath: string, askable: readonly string[]): Promise<RepoChangeSnapshot | null> {
   const wanted = enclosingFolders(askable);
-  const state = provenanceRootState<GitFrame, RepoChangeSnapshot>(rootPath);
+  const state = provenanceRootState(rootPath);
   if (!state) return readRepoChanges(rootPath, () => resolveGitFrame(rootPath), wanted);
   const frameOf = (): Promise<GitFrame | null> => (state.frame ??= resolveGitFrame(rootPath));
   const already = state.read;

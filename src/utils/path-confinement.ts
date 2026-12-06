@@ -364,6 +364,32 @@ export async function confinedAtomicWriteFile(
   // asks about it from being told its own fresh, unreviewed bytes are `reviewed-corpus`
   // (change: bound-orient-git-work). A no-op outside a request scope.
   noteRepoContentWritten();
+  try {
+    await confinedAtomicWriteFileBody(absRoot, absPath, data, options);
+  } finally {
+    // AND once the rename has landed: see `atomicWriteFile` for the window the head call alone
+    // leaves open.
+    noteRepoContentWritten();
+  }
+}
+
+async function confinedAtomicWriteFileBody(
+  absRoot: string,
+  absPath: string,
+  data: string,
+  options: {
+    mode?: number;
+    /** Remove the captured existing file instead of publishing data. Requires the target lock and recovery journal. */
+    removeIfUnchanged?: boolean;
+    preserveMode?: boolean;
+    /** Publish only if the target still has this identity; null means it must remain absent. */
+    expectedIdentity?: Pick<Stats, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'ctimeMs' | 'mode'> | null;
+    /** Exact bytes read with expectedIdentity, for the decisive post-rename comparison. */
+    expectedContent?: string;
+    /** Trusted, lock-bound journal used to recover an interrupted guarded publication. */
+    recoveryJournalPath?: string;
+  },
+): Promise<void> {
   const lexicalRoot = resolve(absRoot);
   const canonicalRoot = await realpath(lexicalRoot);
   const requested = resolve(absPath);

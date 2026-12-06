@@ -829,4 +829,44 @@ describe('batched provenance (bound-orient-git-work)', () => {
       await removeTree(root);
     }
   });
+
+  // Dropping the read only at the HEAD of a write leaves a window: a read that starts after that
+  // call and finishes before the bytes land installs a snapshot nothing drops again. The write
+  // drops it at the tail too, so no read taken across a write survives it.
+  it.skipIf(process.platform === 'win32')('drops a read taken across one of its own writes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-crosswrite-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/committed.md'), '# committed\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/target.md'), '# target\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      let spawnsBefore = 0;
+      let spawnsAfter = 0;
+      try {
+        await withProvenanceRequestScope(async () => {
+          // Both calls run synchronously far enough to matter: the write's head invalidation
+          // fires before this line returns, and the read installs its snapshot before it awaits.
+          const write = atomicWriteFile(join(root, 'openspec/decisions/target.md'), '# edited\n');
+          const across = reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+          await Promise.all([write, across]);
+          spawnsBefore = gitWork(await readFile(shim.log, 'utf8')).status;
+          await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+          spawnsAfter = gitWork(await readFile(shim.log, 'utf8')).status;
+        });
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      // The read taken across the write is gone, so the next question asks git again.
+      expect(spawnsAfter).toBe(spawnsBefore + 1);
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/target.md'))
+        .toBe('local-unreviewed');
+    } finally {
+      await removeTree(root);
+    }
+  });
 });

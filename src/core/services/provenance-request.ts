@@ -16,18 +16,44 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/** The repository prefix and base ref both of a request's reads are named in. */
+export interface GitFrame {
+  /** The repository-root → analyzed-root prefix, without a trailing slash (`''` at the root). */
+  prefix: string;
+  /** The base ref the diff compares against, resolved once for the request. */
+  baseRef: string;
+}
+
+/** What one batched read of the work tree found, in the frame it was read in. */
+export interface RepoChangeSnapshot {
+  /**
+   * Every repository-relative path git reported as changed, plus every ancestor directory of one.
+   * Pre-expanding the ancestors turns "is any changed path under this directory?" into one `Set`
+   * lookup, so 200 paths against a large diff stay O(1) each.
+   */
+  changedOrUnder: Set<string>;
+  /** True when git reported nothing changed anywhere the read looked. */
+  empty: boolean;
+  /** The frame the paths in {@link changedOrUnder} are named in. */
+  prefix: string;
+}
+
 /**
  * One analyzed root's reads for this request. `pathspec` is what the read covers, so a later
  * question about a path outside it is answered by one widening read rather than a wrong label.
- * `frame` is the repository prefix and base ref, resolved once and shared by both reads.
+ * `frame` is resolved once and shared by both reads.
+ *
+ * The shapes live here rather than being generic parameters: a `Map` keyed by root alone and cast
+ * to whatever the caller named would hand a second consumer the first one's objects with no type
+ * error.
  */
-export interface ProvenanceRootState<Frame, Snapshot> {
-  frame?: Promise<Frame | null>;
-  read?: { pathspec: readonly string[]; snapshot: Promise<Snapshot | null> };
+export interface ProvenanceRootState {
+  frame?: Promise<GitFrame | null>;
+  read?: { pathspec: readonly string[]; snapshot: Promise<RepoChangeSnapshot | null> };
 }
 
 interface ProvenanceScopeStore {
-  roots: Map<string, ProvenanceRootState<unknown, unknown>>;
+  roots: Map<string, ProvenanceRootState>;
 }
 
 const scope = new AsyncLocalStorage<ProvenanceScopeStore>();
@@ -45,15 +71,13 @@ export function withProvenanceRequestScope<T>(fn: () => Promise<T>): Promise<T> 
 }
 
 /** This request's state for one analyzed root, or `undefined` outside a scope. */
-export function provenanceRootState<Frame, Snapshot>(
-  rootPath: string,
-): ProvenanceRootState<Frame, Snapshot> | undefined {
+export function provenanceRootState(rootPath: string): ProvenanceRootState | undefined {
   const store = scope.getStore();
   if (!store) return undefined;
   const existing = store.roots.get(rootPath);
-  if (existing) return existing as ProvenanceRootState<Frame, Snapshot>;
-  const fresh: ProvenanceRootState<Frame, Snapshot> = {};
-  store.roots.set(rootPath, fresh as ProvenanceRootState<unknown, unknown>);
+  if (existing) return existing;
+  const fresh: ProvenanceRootState = {};
+  store.roots.set(rootPath, fresh);
   return fresh;
 }
 

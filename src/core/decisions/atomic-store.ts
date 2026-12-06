@@ -196,6 +196,20 @@ export async function atomicWriteFile(path: string, data: string, newFileMode = 
   // asks about it from being told its own fresh, unreviewed bytes are `reviewed-corpus`
   // (change: bound-orient-git-work). A no-op outside a request scope.
   noteRepoContentWritten();
+  try {
+    await atomicWriteFileBody(path, data, newFileMode);
+  } finally {
+    // AND once the bytes have landed. Dropping the read only at the head leaves a window: a
+    // provenance read that STARTS after that call and finishes before the rename installs a
+    // pre-write snapshot which nothing drops again, so every later question in the request —
+    // including about the file just written — is answered from a state that predates it. A write
+    // large enough to outlast two git processes is all it takes. In `finally`, because a write
+    // that threw may still have replaced the file.
+    noteRepoContentWritten();
+  }
+}
+
+async function atomicWriteFileBody(path: string, data: string, newFileMode: number): Promise<void> {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   // Unique temp name per in-flight write (pid + monotonic counter): concurrent
