@@ -414,6 +414,18 @@ async function perPathProvenance(root: string, relativePath: string): Promise<st
   }
 }
 
+/**
+ * A file name holding a `"`, where the platform allows one.
+ *
+ * Windows forbids `< > : " / \\ | ? *` in a file name, so creating this fixture there fails with
+ * ENOENT and takes the whole parity test with it — which is how it failed in Windows CI. The shape
+ * it covers (a quoting character that `-z` must pass through verbatim) only exists on POSIX, so it
+ * is asked for only there; the space shape is covered on both.
+ */
+const QUOTED_NAME = process.platform === 'win32'
+  ? null
+  : 'openspec/decisions/spa ce and "quote".md';
+
 async function initRepo(root: string): Promise<void> {
   await execFileAsync('git', ['init', '-b', 'main'], { cwd: root });
   await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
@@ -474,7 +486,11 @@ describe('batched provenance (bound-orient-git-work)', () => {
         'openspec/decisions/staged.md': 'staged\n',
         'openspec/decisions/renamed-from.md': 'renamed\n',
         'openspec/decisions/deleted.md': 'deleted\n',
-        'openspec/decisions/spa ce and "quote".md': 'quoted\n',
+        // `"` cannot appear in a Windows file name, so this shape is POSIX-only: on Windows
+        // `writeFile` fails with ENOENT and the whole fixture dies. The space is covered on both
+        // platforms by the name below.
+        ...(QUOTED_NAME ? { [QUOTED_NAME]: 'quoted\n' } : {}),
+        'openspec/decisions/spa ce only.md': 'spaced\n',
         'openspec/decisions/café-ünïcode.md': 'non-ascii\n',
         'nested/deep/clean.md': 'nested\n',
         'root-level.md': 'root\n',
@@ -494,7 +510,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
       await execFileAsync('git', ['mv', 'openspec/decisions/renamed-from.md', 'openspec/decisions/renamed-to.md'], { cwd: root });
       await rm(join(root, 'openspec/decisions/deleted.md'));
       await writeFile(join(root, 'openspec/decisions/untracked.md'), 'untracked\n', 'utf8');
-      await writeFile(join(root, 'openspec/decisions/spa ce and "quote".md'), 'quoted locally\n', 'utf8');
+      if (QUOTED_NAME) {
+        await writeFile(join(root, QUOTED_NAME), 'quoted locally\n', 'utf8');
+      }
+      await writeFile(join(root, 'openspec/decisions/spa ce only.md'), 'spaced locally\n', 'utf8');
       await writeFile(join(root, 'openspec/decisions/café-ünïcode.md'), 'non-ascii locally\n', 'utf8');
       await writeFile(join(root, 'openspec/decisions/-dash-dirty.md'), 'dash dirty locally\n', 'utf8');
 
@@ -547,7 +566,8 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(batched.get('openspec/decisions/renamed-to.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/deleted.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/untracked.md')).toBe('local-unreviewed');
-      expect(batched.get('openspec/decisions/spa ce and "quote".md')).toBe('local-unreviewed');
+      if (QUOTED_NAME) expect(batched.get(QUOTED_NAME)).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/spa ce only.md')).toBe('local-unreviewed');
       expect(batched.get('openspec/decisions/café-ünïcode.md')).toBe('local-unreviewed');
       expect(batched.get('openspec')).toBe('local-unreviewed');       // prefix match
       expect(batched.get('nested')).toBe('reviewed-corpus');          // nothing changed under it
@@ -754,6 +774,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
       await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
       await writeFile(join(root, 'openspec/decisions/committed.md'), '# committed\n', 'utf8');
       await writeFile(join(root, 'openspec/decisions/later.md'), '# later\n', 'utf8');
+      // A directory this test leaves clean, for the stale-read control below: the decisions
+      // folder is genuinely dirty by then, so it cannot show a STALE label.
+      await mkdir(join(root, 'openspec', 'specs'), { recursive: true });
+      await writeFile(join(root, 'openspec/specs/clean.md'), '# clean\n', 'utf8');
       await execFileAsync('git', ['add', '-A'], { cwd: root });
       await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
 
@@ -774,16 +798,29 @@ describe('batched provenance (bound-orient-git-work)', () => {
         modified: 'local-unreviewed',
         created: 'local-unreviewed',
       });
-      // The invalidation is what does it, not the batch-of-one: with the snapshot kept, the
-      // reader would answer from it.
+      // The invalidation is what does it, not the batch-of-one. Shown on a DIRECTORY question,
+      // because that is the one case the mtime re-check deliberately does not cover: modifying a
+      // file inside a directory does not move the directory's own mtime, and walking the tree
+      // would cost more than the read being checked. So a raw write that bypasses both funnels
+      // leaves the directory's label stale until something announces it — the disclosed limit,
+      // pinned here so losing the invalidation is a test failure and not a silent regression.
       const stale = await withProvenanceRequestScope(async () => {
-        await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
-        await writeFile(join(root, 'openspec/decisions/committed.md'), '# raw edit\n', 'utf8');
-        const kept = await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+        await reviewedFileContentProvenance(root, 'openspec/specs');
+        await writeFile(join(root, 'openspec/specs/clean.md'), '# raw edit\n', 'utf8');
+        const kept = await reviewedFileContentProvenance(root, 'openspec/specs');
         noteRepoContentWritten();
-        return { kept, afterNote: await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md') };
+        return { kept, afterNote: await reviewedFileContentProvenance(root, 'openspec/specs') };
       });
       expect(stale).toEqual({ kept: 'reviewed-corpus', afterNote: 'local-unreviewed' });
+      // And the FILE whose bytes a handler would serve is not stale, even for that raw write:
+      // its own mtime is past the read, so the label cannot be the permissive one.
+      await execFileAsync('git', ['checkout', '--', 'openspec/specs/clean.md'], { cwd: root });
+      const served = await withProvenanceRequestScope(async () => {
+        const before = await reviewedFileContentProvenance(root, 'openspec/specs/clean.md');
+        await writeFile(join(root, 'openspec/specs/clean.md'), '# edited by someone else\n', 'utf8');
+        return { before, after: await reviewedFileContentProvenance(root, 'openspec/specs/clean.md') };
+      });
+      expect(served).toEqual({ before: 'reviewed-corpus', after: 'local-unreviewed' });
     } finally {
       await removeTree(root);
     }
@@ -883,6 +920,95 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
         .toBe('reviewed-corpus');
     } finally {
+      await removeTree(root);
+    }
+  });
+
+  // A path holding `*`, `?` or `[...]` is a pattern to git, and the per-path command answered
+  // about whatever it matched: with only the sibling `a` edited, it calls a question about the
+  // directory literally named `*` `local-unreviewed`. The batch answers about the asked path,
+  // which is the accurate answer, so this is a DECLARED divergence from the oracle rather than a
+  // narrowing — pinned here in both directions so it stays deliberate.
+  //
+  // `--literal-pathspecs` is why git is not asked a pattern in the first place. It does not change
+  // these labels — the in-memory compare is by exact path, so a glob's matches never equal the
+  // asked string — so the flag is pinned in the argv rather than through a label: it keeps the read
+  // scoped to the path that asked for it, and stops pathspec magic being interpreted at all, which
+  // is defence in depth behind the explicit refusals in `gitRelativePath`.
+  it.skipIf(process.platform === 'win32')('answers about the literal path, not what it globs onto', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-glob-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'specs', '*'), { recursive: true });
+      await mkdir(join(root, 'openspec', 'specs', 'a'), { recursive: true });
+      await writeFile(join(root, 'openspec/specs/*/spec.md'), '# star\n', 'utf8');
+      await writeFile(join(root, 'openspec/specs/a/spec.md'), '# a\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      // Only the sibling is edited. The literal `*` directory is untouched.
+      await writeFile(join(root, 'openspec/specs/a/spec.md'), '# a, edited\n', 'utf8');
+
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      try {
+        expect(await withProvenanceRequestScope(() =>
+          reviewedFileContentProvenance(root, 'openspec/specs/*/spec.md'))).toBe('reviewed-corpus');
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      // Every scoped read asks git for a literal path, never a pattern.
+      const scoped = (await readFile(shim.log, 'utf8')).split('\n')
+        .filter((line) => line.includes(' -- '));
+      expect(scoped.length).toBeGreaterThan(0);
+      for (const line of scoped) expect(line).toContain('--literal-pathspecs');
+      // The per-path command globs onto the edited sibling and answers about it instead. Pinned so
+      // the divergence stays deliberate and visible rather than becoming a silent difference.
+      expect(await perPathProvenance(root, 'openspec/specs/*/spec.md')).toBe('local-unreviewed');
+      // Non-vacuity: the literal file really is classifiable, and the edited sibling really is dirty.
+      await writeFile(join(root, 'openspec/specs/*/spec.md'), '# star, edited\n', 'utf8');
+      expect(await reviewedFileContentProvenance(root, 'openspec/specs/*/spec.md'))
+        .toBe('local-unreviewed');
+      expect(await reviewedFileContentProvenance(root, 'openspec/specs/a/spec.md'))
+        .toBe('local-unreviewed');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // A read that SUCCEEDS but whose output this parser cannot read is a failed read, not an empty
+  // one. Treating it as empty would answer `reviewed-corpus` from bytes we could not parse; the
+  // per-path form could not get this wrong, because its rule was "any output means dirty".
+  it.skipIf(process.platform === 'win32')('fails the read when git output does not parse', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-garbage-'));
+    const shim = await mkdtemp(join(tmpdir(), 'openlore-provenance-garbageshim-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      // Baseline: with the real git this path is classifiable.
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
+        .toBe('reviewed-corpus');
+
+      // A `git` whose status prints a record too short to hold `XY <path>`, and exits 0.
+      const real = (await execFileAsync('which', ['git'])).stdout.trim();
+      await writeFile(
+        join(shim, 'git'),
+        `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "status" ]; then printf 'X'; exit 0; fi; done\nexec ${real} "$@"\n`,
+        { encoding: 'utf8', mode: 0o755 },
+      );
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim}:${originalPath ?? ''}`;
+      try {
+        expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
+          .toBe('local-unreviewed');
+      } finally {
+        process.env.PATH = originalPath;
+      }
+    } finally {
+      await removeTree(shim);
       await removeTree(root);
     }
   });

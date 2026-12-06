@@ -4,6 +4,7 @@ import { ARTIFACT_ANALYSIS_ORIGIN, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from
 import type { PendingDecision } from '../../types/index.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import {
+  MAX_FAILED_READS,
   provenanceRootState,
   repoWriteEpoch,
   type GitFrame,
@@ -106,6 +107,15 @@ export type ReviewedContentProvenance = Extract<
  * and a failed read is `local-unreviewed`, which is the safe direction.
  */
 const GIT_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * The frame's own budget, much smaller than a read's: `rev-parse --show-prefix` answers from the
+ * repository's layout in constant time, while a read scans the work tree and scales with it. The
+ * frame is resolved before either read, so its budget is added to theirs on a repository where
+ * git hangs — giving it a read's 10 s made one hung `--show-prefix` cost 20 s across the request's
+ * budgeted retry, where 2 s is already generous for a query that normally takes milliseconds.
+ */
+const GIT_FRAME_TIMEOUT_MS = 2_000;
 
 /**
  * A path as git would name it, or `null` when this read must not ask git about it.
@@ -253,12 +263,18 @@ function coveredBy(wanted: readonly string[], covered: readonly string[]): boole
 }
 
 /** `XY <path>\0` records, with a rename's or copy's source in the NEXT field. Both are changed. */
-function porcelainChangedPaths(stdout: string): string[] {
+function porcelainChangedPaths(stdout: string): string[] | null {
   const out: string[] = [];
   const records = stdout.split('\0');
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
-    if (record.length < 4) continue;
+    // A trailing empty field is how `-z` ends; anything else too short to hold `XY <path>` is
+    // output this parser does not understand. Returning null fails the read, because the
+    // alternative is to treat an unparsed record as "nothing changed here" and answer
+    // `reviewed-corpus` from output we could not read. The per-path form could not get this
+    // wrong: its rule was "any output for this pathspec means dirty".
+    if (record.length === 0) continue;
+    if (record.length < 4 || record[2] !== ' ') return null;
     // The source field is emitted for an INDEX rename or copy, so X alone decides. `git status`
     // does not detect a work-tree rename at all (it reports ` D` plus `??`, even with
     // `status.renames`), so a Y of R or C carries no extra field. Consuming one on Y would
@@ -283,11 +299,31 @@ function porcelainChangedPaths(stdout: string): string[] {
  */
 async function resolveGitFrame(rootPath: string): Promise<GitFrame | null> {
   try {
-    const { getRepoPrefix, resolveBaseRef } = await import('../drift/git-diff.js');
-    const prefix = await getRepoPrefix(rootPath);
-    if (prefix === null) return null;
-    return { prefix: prefix.replace(/\/+$/, ''), baseRef: await resolveBaseRef(rootPath, 'auto') };
+    const { execFileGit } = await import('../../utils/git-exec.js');
+    const { gitPathArgs } = await import('../../utils/git-args.js');
+    const { resolveBaseRef } = await import('../drift/git-diff.js');
+    // The prefix is read here rather than through `getRepoPrefix` for two reasons, both about
+    // this being a NEW call on the provenance path. It carries the same timeout as a read: a
+    // `Promise.race` would not do, because a hung git keeps the process alive until the child
+    // exits whatever the promise resolves to — measured at 41 s against a shim that sleeps on
+    // `--show-prefix`, and 51 s when raced, so only killing the child bounds it. And
+    // `getRepoPrefix` spawns git directly rather than through the hardened runner, so it would
+    // miss `GIT_UNTRUSTED_CONFIG_OFF` on a path that reads an untrusted repository.
+    //
+    // `resolveBaseRef` is left as it is: the per-path code it replaces called it on this same
+    // path, so its lack of a timeout is not something this change introduces.
+    const prefix = await execFileGit('git', gitPathArgs('rev-parse', '--show-prefix'), {
+      cwd: rootPath,
+      timeout: GIT_FRAME_TIMEOUT_MS,
+    });
+    return {
+      // `--show-prefix` ends with a newline, and is empty at the repository root.
+      prefix: String(prefix.stdout).replace(/\r?\n/g, '').replace(/\/+$/, ''),
+      baseRef: await resolveBaseRef(rootPath, 'auto'),
+    };
   } catch {
+    // Not a repository, or git could not answer inside the budget: no frame, so every path the
+    // caller asked about is `local-unreviewed`.
     return null;
   }
 }
@@ -304,7 +340,16 @@ async function readRepoChanges(
     // The whole-subtree output can exceed execFile's 1 MB default, and an overflow KILLS the
     // child: without this, a large diff would label every path `local-unreviewed`.
     const options = { cwd: rootPath, maxBuffer: 64 * 1024 * 1024, timeout: GIT_READ_TIMEOUT_MS };
+    // Before the processes start, so a write racing the read itself is on the wrong side of it.
+    const takenAtMs = Date.now();
     const terminated = ['--', ...pathspec];
+    // `--literal-pathspecs` is what makes an in-memory compare answer for the path that was
+    // ASKED about. Without it git expands `*`, `?` and `[...]` in a path, so a question about a
+    // directory literally named `*` was answered from whatever the glob happened to match — and
+    // pathspec magic such as `:(exclude)` is interpreted rather than treated as a name. Verified
+    // on git 2.54: with it, a glob matches only the literal name and `.` still means the subtree.
+    // The explicit refusals in `gitRelativePath` stay as defence in depth.
+    const literal = '--literal-pathspecs';
     // `git status` needs no base ref, so it starts BEFORE the frame is resolved and runs alongside
     // `git diff`: the pair costs one git's wall time rather than two, which is what the per-path
     // code's short-circuit (skip the diff when the working tree is already dirty) used to buy.
@@ -312,7 +357,7 @@ async function readRepoChanges(
     // and a dirty one says nothing about the rest — so the saving is taken as concurrency instead.
     const statusRead = execFileGit(
       'git',
-      gitPathArgs('status', '--porcelain=v1', '-z', '--untracked-files=all', ...terminated),
+      gitPathArgs(literal, 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...terminated),
       options,
     );
     // Claim the rejection now: an unobserved one while the frame resolves is an unhandled
@@ -323,7 +368,7 @@ async function readRepoChanges(
     const diffRead = execFileGit(
       'git',
       gitPathArgs(
-        '-c', 'diff.relative=false',
+        '-c', 'diff.relative=false', literal,
         'diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
         frame.baseRef, ...terminated,
       ),
@@ -331,6 +376,7 @@ async function readRepoChanges(
     );
     const [status, diff] = await Promise.all([statusRead, diffRead]);
     const changed = porcelainChangedPaths(String(status.stdout));
+    if (changed === null) return null;
     for (const path of String(diff.stdout).split('\0')) if (path.length > 0) changed.push(path);
     const changedOrUnder = new Set<string>();
     for (const path of changed) {
@@ -339,7 +385,7 @@ async function readRepoChanges(
         changedOrUnder.add(path.slice(0, cut));
       }
     }
-    return { changedOrUnder, empty: changed.length === 0, prefix: frame.prefix };
+    return { changedOrUnder, empty: changed.length === 0, prefix: frame.prefix, takenAtMs };
   } catch {
     return null;
   }
@@ -362,9 +408,10 @@ async function readRepoChanges(
  *
  * A FAILED READ IS NOT KEPT. A read that git could not answer — a timeout on a very large
  * repository, a transient lock — is dropped instead of cached, so the next question reads again
- * rather than inheriting `local-unreviewed` for the whole request. The cost of a repository that
- * fails every time is one read per question, which is what the per-path code did; the cost of
- * caching the failure would be a request that silently stops classifying anything.
+ * rather than inheriting `local-unreviewed` for the whole request. Caching the failure would make
+ * a request silently stop classifying anything. Retrying without limit would make a repository
+ * whose git always hangs pay the timeout once per question, so the retries are budgeted
+ * ({@link MAX_FAILED_READS}) and the request then answers `local-unreviewed`.
  *
  * HONEST ABOUT THE WINDOW: every label in one request describes one instant, the moment of its
  * read, so an edit another process makes mid-request is not seen. That is why a write OpenLore
@@ -388,10 +435,19 @@ function snapshotFor(rootPath: string, askable: readonly string[]): Promise<Repo
   // write made by a DIFFERENT request the daemon is serving concurrently.
   const already = state.read?.epoch === repoWriteEpoch() ? state.read : undefined;
   if (already && coveredBy(wanted, already.pathspec)) return already.snapshot;
+  // Not caching a failure means a repository whose git always times out pays the timeout once per
+  // question — measured at 10 s each, so 20 s for two. Past a small budget this request stops
+  // asking and answers `local-unreviewed`, which bounds the latency while still letting a single
+  // transient failure recover.
+  if ((state.failures ?? 0) >= MAX_FAILED_READS) return Promise.resolve(null);
   const pathspec = already ? ['.'] : wanted;
   const entry = { pathspec, epoch: repoWriteEpoch(), snapshot: readRepoChanges(rootPath, frameOf, pathspec) };
   state.read = entry;
-  void entry.snapshot.then((snapshot) => { if (snapshot === null && state.read === entry) delete state.read; });
+  void entry.snapshot.then((snapshot) => {
+    if (snapshot !== null) return;
+    state.failures = (state.failures ?? 0) + 1;
+    if (state.read === entry) delete state.read;
+  });
   return entry.snapshot;
 }
 
@@ -426,9 +482,61 @@ export async function reviewedContentProvenanceBatch(
       const key = candidate === '' ? snapshot.prefix : [snapshot.prefix, candidate].filter(Boolean).join('/');
       return snapshot.changedOrUnder.has(key);
     });
-    labels.set(path, changed ? 'local-unreviewed' : 'reviewed-corpus');
+    labels.set(
+      path,
+      changed || await touchedSinceRead(rootPath, path, snapshot) ? 'local-unreviewed' : 'reviewed-corpus',
+    );
   }
   return labels;
+}
+
+/**
+ * True when a FILE's own mtime says it may have changed since the read was issued.
+ *
+ * The epoch covers writes this process makes; this covers everyone else's. A snapshot describes
+ * one instant, and a request now lives for a second or two rather than the few milliseconds a
+ * per-path command took, so an ordinary editor save during a request fell inside the window. That
+ * matters most where the handler serves the file's CURRENT bytes beside the label — `get_spec`
+ * does — because the bytes and the label then disagree, and the label is the permissive one.
+ *
+ * One `stat` per path, no process, so the whole point of batching survives. Checked only when the
+ * snapshot would answer `reviewed-corpus`: it can turn that into `local-unreviewed` and never the
+ * reverse.
+ *
+ * THREE LIMITS, all disclosed. A write in the same millisecond as the read instant is left to the
+ * read itself, which is sound because git's scan runs after that instant. A DIRECTORY is not
+ * covered: a file deep inside it can change without
+ * the directory's mtime moving, and walking the tree would cost more than the read it is checking,
+ * so a directory label still describes the read's instant. And a filesystem with coarse mtime
+ * granularity can hide a write that lands inside its resolution.
+ */
+async function touchedSinceRead(
+  rootPath: string,
+  relativePath: string,
+  snapshot: RepoChangeSnapshot,
+): Promise<boolean> {
+  const direct = gitRelativePath(relativePath);
+  if (direct === null || direct === '') return false;
+  try {
+    const { stat } = await import('node:fs/promises');
+    const { resolve } = await import('node:path');
+    const entry = await stat(resolve(rootPath, relativePath));
+    if (entry.isDirectory()) return false;
+    // Compared at the resolution the read instant actually has. `Date.now()` is whole
+    // milliseconds while `mtimeMs` is fractional, so a file written at 1000.8 ms looks LATER than
+    // a read instant of 1000 ms on every comparison — which made a file written in the same
+    // millisecond as the request's start read `local-unreviewed`, a 1-in-4 flake and a spurious
+    // answer in production. Flooring the mtime compares whole milliseconds to whole milliseconds.
+    //
+    // Leaving the same-millisecond case to the read itself is sound: git's scan starts after that
+    // instant, so it reports such a write as changed. This check exists for a write that lands
+    // after the read, which is the window it cannot see.
+    return Math.floor(entry.mtimeMs) > snapshot.takenAtMs;
+  } catch {
+    // The path is gone or unreadable. A deletion is already a change git reported, and anything
+    // else is not a file whose bytes we are about to serve as reviewed.
+    return false;
+  }
 }
 
 /**

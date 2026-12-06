@@ -47,6 +47,8 @@ waiting.
 - The read is dropped at the two atomic-write funnels — which carry the spec, ADR and index writes a request makes — and at the two non-atomic `writeFile`s in `change.ts`. A repository-content write that reaches none of those does not drop it.
 - A write and a failed read each cost an extra read, so "at most two" bounds a request that neither writes nor fails, per analyzed root. A request spanning two analyzed roots reads up to twice for each.
 - Each read carries a 10-second timeout and a 64 MB output buffer. A repository that cannot answer inside either is `local-unreviewed` for the paths that asked, which is the fail-closed direction, and the next question retries rather than inheriting it.
+- A FILE is additionally checked against its own mtime, so a save by any other process after the read is seen. One `stat`, no process. A DIRECTORY is not: a file deep inside one can change without the directory's mtime moving, and walking the tree would cost more than the read it is checking. A filesystem with coarse mtime granularity can also hide a write inside its resolution.
+- Every git command the check runs carries a time budget: 10 s for a read, 2 s for the frame, which answers in constant time. A request pays for at most two failed reads before it stops asking and answers `local-unreviewed`.
 - A read describes one instant. An edit another process makes mid-request is not seen; only the request's own writes drop the read. Request scope is chosen because it cannot mis-attribute across the concurrent requests a daemon serves, not because it is instantaneous within one.
 
 ## Depends on

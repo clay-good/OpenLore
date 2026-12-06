@@ -40,6 +40,13 @@ export interface RepoChangeSnapshot {
   empty: boolean;
   /** The frame the paths in {@link changedOrUnder} are named in. */
   prefix: string;
+  /**
+   * When the read was issued, as `Date.now()`. A file whose mtime is at or after this may have
+   * changed since, so its `reviewed-corpus` answer is not trustworthy: see the mtime re-check in
+   * `served-content.ts`. Captured BEFORE the git processes start, so a write racing the read
+   * itself is caught too.
+   */
+  takenAtMs: number;
 }
 
 /**
@@ -53,6 +60,12 @@ export interface RepoChangeSnapshot {
  */
 export interface ProvenanceRootState {
   frame?: Promise<GitFrame | null>;
+  /**
+   * How many reads for this root have failed in this request. A failed read is not cached, so a
+   * repository whose git always times out would otherwise pay the timeout once per question; past
+   * {@link MAX_FAILED_READS} this request stops asking and answers `local-unreviewed`.
+   */
+  failures?: number;
   read?: {
     pathspec: readonly string[];
     snapshot: Promise<RepoChangeSnapshot | null>;
@@ -60,6 +73,9 @@ export interface ProvenanceRootState {
     epoch: number;
   };
 }
+
+/** Failed reads a request will pay for before it gives up on a root. */
+export const MAX_FAILED_READS = 2;
 
 interface ProvenanceScopeStore {
   roots: Map<string, ProvenanceRootState>;
