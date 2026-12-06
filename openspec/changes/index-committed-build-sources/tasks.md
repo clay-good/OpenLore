@@ -31,3 +31,27 @@
   `skipped-source-coverage.test.ts` now fails if a new not-found answer forgets.
   `get_function_body`'s two messages are registered there as out of scope with the reason: that
   answer already read and named the one file it is about.
+
+## What round 3 changed (adversarial review)
+
+- The disclosure named things that are not this repository's source: the spec corpus (prose that
+  mentions every symbol name in the system), every pruned dot-directory, and committed build
+  artifacts (`.jar`, `Assets.car`). Each is now never-source. `NEVER_SOURCE_DIRECTORIES` claimed
+  in its docstring to be the complement of the ambiguous names over every group; that claim is
+  now a test, because it was false.
+- Only `.gitignore` is lifted for a folder git opened. A glob `excludePatterns` stopped pruning
+  such a folder, so the walk entered an output tree the operator had excluded — far enough to
+  throw the entry budget at them.
+- A `!` entry in `excludePatterns` is consulted as an include, restoring the one cross-layer
+  negation the old single ordered matcher provided. A repository `.gitignore` negation no longer
+  overrides OpenLore's built-in deny lists: deliberate, and a corpus narrowing in a repository
+  that uses the `*` + `!src/**` allowlist idiom (it stops indexing the images and fonts in it).
+- The watcher calls the walk's own `listTrackedFiles` instead of running its own `git ls-files`.
+  Its copy did not normalize git's NFC keys, refused the whole list for one undecodable name, and
+  omitted `--recurse-submodules` — three ways for the index and the live lane to disagree.
+- A partial file list is a disclosed state (`'partial'`), not a complete one.
+- `skippedSourceNote` says what its bounded lookup did not read, and claims a textual match
+  rather than a declaration in a file it never parsed.
+- The guards were weaker than they read: the coverage guard saw only `error:` on one line (it
+  found two more unwired answers once widened), the skip-list guard looked a claim up instead of
+  counting it, and the published-exclusions check ran in one direction.

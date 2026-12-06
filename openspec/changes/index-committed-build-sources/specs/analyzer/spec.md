@@ -10,8 +10,7 @@ when git tracks source files in it, and SHALL index only those tracked files, ev
 exclusions, `.openlore-ignore`, the generated-file rules and the file cap SHALL still apply.
 
 A tracked file counts as source when the walk would index it anywhere, not when a call-graph
-parser knows its language. Every skip list SHALL be composed from this one rule; each scan's set
-SHALL remain its own, and a scan with no git file list SHALL keep deciding by name.
+parser knows its language.
 
 #### Scenario: Tracked source in a build folder
 
@@ -36,3 +35,22 @@ SHALL remain its own, and a scan with no git file list SHALL keep deciding by na
 - **GIVEN** a tracked file under `pkg/build` changes
 - **WHEN** the watcher runs
 - **THEN** the file is re-indexed, and untracked files in that folder are not watched
+
+### Requirement: OneSkipRuleAndOneGitFileList
+
+Every skip list SHALL be composed from one shared rule, and each scan's set SHALL remain its own.
+A packaged or linked build artifact SHALL neither open a folder nor count as source. A file list
+git gave only in part SHALL be used and SHALL be disclosed as partial. The walk and the watcher
+SHALL read that list the same way, so the index and the live lane cannot disagree about one file.
+
+#### Scenario: A glob exclusion over an opened folder
+
+- **GIVEN** git tracks `pkg/build/http.ts` and the operator set `excludePatterns: ["**/build"]`
+- **WHEN** the repository is analyzed
+- **THEN** the folder is not walked, and the answer names `pkg/build/http.ts` and `includePatterns`
+
+#### Scenario: git's file list is incomplete
+
+- **GIVEN** a git that rejects `--recurse-submodules`, or a filename that fails the UTF-8 decode
+- **WHEN** the repository is analyzed
+- **THEN** the names git did give are used, and the walk reports the list as partial
