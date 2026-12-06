@@ -753,6 +753,12 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   // it because a committed bundle under such a folder can out-rank its own source, and nothing
   // else in an answer says the folder was opened on git's word.
   trackedSourceAdmitted: 'Names the build-named folders git opened and the files admitted from them: what the corpus holds, not a gap in it.',
+  // change: index-committed-build-sources — marks the `not-indexed` branch where there is NO
+  // retrieval index at all, so `explain_retrieval_miss` does not attach the skipped-source note
+  // (which would offer "index this file" when the real remedy is to build the index). The
+  // incompleteness it marks is already stated by the `not-indexed` cause itself; this field is
+  // the internal discriminator for that cause, not a second signal about it.
+  indexMissing: 'Discriminates the no-retrieval-index branch of the `not-indexed` cause; the cause itself is the disclosure.',
   lookedFor: 'Names the spec sources checked, beside `reason: "no-spec-source"`: a state of the repository, not a gap in the answer.',
   skipped: 'Names a step that has nothing to act on in this repository (decision sync with no OpenSpec corpus): a state, not a gap in the answer.',
   specSources: 'A state of the repository (no spec source found, and the sources looked for), not a gap in the computed answer (change: spec-framework-neutrality).',

@@ -136,14 +136,80 @@ disagree about one file.
 
 A file list git gave only in part SHALL be used and SHALL be disclosed as partial, whatever
 folders the walk met. A submodule whose subtree is on disk and absent from the list SHALL make the
-list partial. A walk with NO list SHALL say so only where a folder it could have overruled was
-pruned.
+list partial. A walk with NO list SHALL say so too, whatever folders it met: every name is then
+missing, so no file can be named as skipped tracked source. A directory holding no repository at
+all SHALL stay silent.
+
+#### Scenario: No list at all, and no folder the names would have overruled
+- **GIVEN** a repository whose file list git cannot read, holding a force-added source file and
+  no `build`, `out`, `android` or other ambiguously named folder
+- **WHEN** the repository is analyzed
+- **THEN** the walk reports the list as unreadable
+
+#### Scenario: A submodule subtree with nothing in the list
+- **GIVEN** a superproject whose submodule is on disk and whose gitdir has been removed, for
+  which git's listing exits successfully and omits that subtree
+- **WHEN** the repository is analyzed
+- **THEN** the walk reports the list as partial
 
 #### Scenario: git's file list is incomplete
 
 - **GIVEN** a git that rejects `--recurse-submodules`, or a filename that fails the UTF-8 decode
 - **WHEN** the repository is analyzed
 - **THEN** the names git did give are used, and the walk reports the list as partial
+
+### Requirement: EveryTrackedPathIsIndexedOrNameable
+
+A path git tracks SHALL be indexed or SHALL be nameable as skipped tracked source. A path that is
+no longer a directory on disk SHALL make its whole tracked subtree nameable, not only itself.
+Content already indexed under another path SHALL NOT be named as skipped. The file cap,
+`filePolicies` and the protected exclusions SHALL still apply inside a folder git opened.
+
+#### Scenario: A tracked directory that is a pipe on disk
+- **GIVEN** git tracks `src/widget/alpha.ts`, and `src/widget` is a pipe on disk
+- **WHEN** a tool reports a symbol declared only there as absent
+- **THEN** the answer names `src/widget/alpha.ts`, not only `src/widget`
+
+#### Scenario: The reason names what is really wrong
+- **WHEN** a file is named because a folder above it is not a directory on disk
+- **THEN** the answer says a folder above it is the problem, and asks for that directory to be
+  restored rather than the file
+
+#### Scenario: One directory reachable twice
+- **GIVEN** a tracked directory reachable both directly and through a symbolic link to it
+- **WHEN** the repository is analyzed
+- **THEN** its files are indexed once, and neither path is named as skipped tracked source
+
+#### Scenario: The cap inside an opened folder
+- **GIVEN** three force-added source files in a gitignored `build/`, and a cap of two files
+- **WHEN** the repository is analyzed
+- **THEN** two files are indexed and the walk reports the corpus as truncated
+
+#### Scenario: A committed binary with no extension
+- **GIVEN** git tracks `bin/tool`, a compiled binary, beside a hand-written `bin/keep.ts`
+- **WHEN** the repository is analyzed
+- **THEN** `bin/keep.ts` is indexed and `bin/tool` is not named as skipped source
+
+### Requirement: EveryRemedyOfferedIsOneThatWorks
+
+A remedy named beside a skipped tracked file SHALL be one that lifts THAT file. The
+`includePatterns` configuration key SHALL NOT be offered: a repository-authored include is gated
+on the repository's own ignore files, which a committed build folder is force-added past. The
+remedy SHALL be the trusted-lane flag, or an action naming the rule that really denied the file.
+
+#### Scenario: A force-added file in an ignored folder
+- **GIVEN** `dist/` in `.gitignore` and a force-added `dist/hand.ts`
+- **WHEN** a tool names it as skipped tracked source
+- **THEN** the remedy is the include FLAG, and the answer does not name the `includePatterns` key
+  or ask for a further re-run
+
+#### Scenario: A rule with no setting behind it
+- **WHEN** a file is excluded because it sits inside OpenLore's own output folder
+- **THEN** the answer names that output location, not a configuration key that does not exist
+
+#### Scenario: A link whose target is outside the repository
+- **WHEN** a tracked path is a symbolic link leading outside the repository
+- **THEN** the answer says the target is outside it, and never offers to index the real path
 
 ### Requirement: GitPresenceIsDecidedFromDisk
 

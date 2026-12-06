@@ -418,6 +418,14 @@ export type SkipReason =
    */
   | 'not-a-regular-file'
   /**
+   * git tracks a file whose PARENT path is not a directory OpenLore can enter: a pipe, a socket,
+   * a device, a regular file or a broken link where a directory used to be. Its own code, and not
+   * the entry's, because the file at this path is not itself the pipe — the sentence for
+   * `not-a-regular-file` would name the wrong thing about it, and the remedy is to restore the
+   * directory, not the file.
+   */
+  | 'ancestor-not-a-directory'
+  /**
    * Kept out on a signal the GENERATOR wrote: a source map committed beside the file, or a
    * minified name. Its own code, because `generated` says a built-in rule matched the file's own
    * name or a folder above it, and for these files no such rule matched — the cause is a
@@ -1499,7 +1507,13 @@ export class FileWalker {
             // therefore never reaches the file loop's own symlink branches, which is why the
             // record added for them was dead for the very case it documented.
             this.recordSkip('symlink:unresolvable');
+            // BOTH lanes of the record, because this entry may be the path git tracks as a
+            // DIRECTORY. A dangling link where a directory used to be never reaches the
+            // directory loop, so `…Under` — the only call that names a pruned SUBTREE — was
+            // never made and every tracked file beneath it was in neither lane. For a real
+            // file `…Under` names nothing extra: it prefix-matches on `<path>/`.
             this.recordSkippedTrackedSource(entryRepositoryPath(), 'symlink:unresolvable');
+            this.recordSkippedTrackedSourceUnder(entryRepositoryPath(), 'ancestor-not-a-directory');
             continue;
           }
         }
@@ -1512,6 +1526,9 @@ export class FileWalker {
         if (!isDirectory && !isFile) {
           this.recordSkip('not-a-regular-file');
           this.recordSkippedTrackedSource(entryRepositoryPath(), 'not-a-regular-file');
+          // And the subtree: a path git tracks as a directory, replaced on disk by a pipe, left
+          // its whole tracked subtree in neither lane while the per-reason count said one file.
+          this.recordSkippedTrackedSourceUnder(entryRepositoryPath(), 'ancestor-not-a-directory');
           continue;
         }
         if (isFile && entry.name === '.gitignore') hasGitignore = true;
@@ -1647,7 +1664,11 @@ export class FileWalker {
           continue;
         }
         if (this.visitedRealDirs.has(realSubPath)) {
-          this.recordSkipUnder(posixSubPath, 'symlink:already-visited');
+          // Counted, NOT named. This directory's files are in the corpus already, under the
+          // path the walk met first (the link, when it sorts earlier): naming the real path as
+          // skipped tracked source told the agent OpenLore could not read a file it had read,
+          // on every unfound name in the repository, with an action that is a no-op.
+          this.recordSkip('symlink:already-visited');
           continue;
         }
         this.visitedRealDirs.add(realSubPath);
@@ -2031,13 +2052,13 @@ export class FileWalker {
         // one undecodable filename in it needs no `build/` anywhere. Gating this on having met
         // an ambiguous folder put that file back behind a silence.
         //
-        // No list AT ALL still needs the folder: every ambiguous name is then pruned exactly as
-        // it was before this change, and on a repository holding no such folder the sentence
-        // would name a decision that was never made — a standing false lead until the next
-        // analyze. So the two codes keep different gates.
-        ...(this.trackedListingReason === 'partial'
-          ? { trackedListingUnavailable: 'partial' as const }
-          : this.trackedListingReason === 'unavailable' && this.prunedAmbiguousDirectory
+        // That argument is STRONGEST with no list at all: then every name is missing, and
+        // `recordSkippedTrackedSource` returns at `trackedFiles === null`, so a force-added
+        // source file is in neither lane with no disclosure of any kind. Both codes mean a
+        // repository IS present and its file list could not be read in full; a directory that
+        // holds no repository is `not-a-repository`, which is decided from disk and stays
+        // silent, so neither code is a standing false lead in an extracted tarball.
+        ...(this.trackedListingReason === 'partial' || this.trackedListingReason === 'unavailable'
           ? { trackedListingUnavailable: this.trackedListingReason }
           : {}),
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated

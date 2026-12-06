@@ -616,6 +616,56 @@ describe('FileWalker', () => {
       ]);
     });
 
+    it('does not name a tracked BINARY with no extension', async () => {
+      // `bin/` is an ambiguous name, so a committed `gradlew` or a compiled `bin/tool` is now
+      // reachable by the disclosure. Naming it as skipped SOURCE sends an agent to read a
+      // machine-code blob for a declaration. The existing binary test uses `weird.ts`, which has
+      // an extension, so the guard that stops this was never exercised: removing it was green.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'bin'), { recursive: true });
+      await writeFile(join(testDir, 'bin', 'keep.ts'), 'export const k = 1;');
+      await writeFile(join(testDir, 'bin', 'tool'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]));
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a committed binary with no extension');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('bin/keep.ts');
+      expect(result.summary.skippedTrackedSource?.files ?? [])
+        .not.toContainEqual({ path: 'bin/tool', reason: 'binary' });
+    });
+
+    it('still applies the file cap and `filePolicies` inside a folder git opened', async () => {
+      // The requirement says the `.gitignore` lift is the ONLY layer this change removes: "the
+      // file cap SHALL still apply". Neither the cap nor a `filePolicies` rule had a test inside
+      // an opened folder, so a future `trackedAdmitted` early return could lift them unnoticed.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      for (const n of ['a', 'b', 'c']) {
+        await writeFile(join(testDir, 'build', `${n}.ts`), `export const ${n} = 1;`);
+      }
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'add', '-f', 'build');
+      await git(testDir, 'commit', '-m', 'three force-added files in a gitignored build folder');
+
+      const capped = await walkDirectory(testDir, { maxFiles: 2 });
+      expect(capped.files.length).toBe(2);
+      expect(capped.summary.truncated).toBeTruthy();
+
+      const policied = await walkDirectory(testDir, {
+        filePolicies: {
+          rules: [{
+            id: 'no-build', pattern: 'build/**', lanes: { index: 'exclude' },
+            reason: 'output',
+          }],
+        },
+      });
+      expect(policied.files.map(f => f.path)).not.toContain('build/a.ts');
+      expect(policied.summary.skippedTrackedSource?.files ?? [])
+        .toContainEqual({ path: 'build/a.ts', reason: 'file-policy' });
+    });
+
     it('does not open an ambiguous folder that holds only generated tracked files', async () => {
       await initRepo(testDir);
       await mkdir(join(testDir, 'out'), { recursive: true });
@@ -1011,6 +1061,8 @@ describe('FileWalker', () => {
       // replaced on disk by a FIFO fell past both of the walk's lists and was dropped with no
       // record of any kind: not indexed, not disclosed, not even in the per-reason skip counts.
       // `orient` then gave the bare "no such symbol" the whole change exists to remove.
+      // A FIFO is not a Windows concept, and `mkfifo` is not on its PATH.
+      if (process.platform === 'win32') return;
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
       await writeFile(join(testDir, 'src', 'pipe.ts'), 'export function pipedThing() { return 1; }');
@@ -1217,6 +1269,35 @@ describe('FileWalker', () => {
       expect(result.summary.trackedListingUnavailable).toBe('partial');
     });
 
+    it('says the list was partial when a submodule subtree is on disk and absent from it', async () => {
+      // The requirement's own second sentence, with no test: `git ls-files --recurse-submodules`
+      // exits 0 and simply OMITS a submodule whose gitdir is gone, so the subtree is walked with
+      // nothing in the list to vouch for it. That is the shape `submoduleSubtreeMissing` exists
+      // to catch, and it was production code no test touched.
+      if (process.platform === 'win32') return;
+      const sub = join(testDir, 'sub');
+      const sup = join(testDir, 'sup');
+      await mkdir(sub, { recursive: true });
+      await mkdir(sup, { recursive: true });
+      await initRepo(sub);
+      await writeFile(join(sub, 'a.ts'), 'export const a = 1;');
+      await git(sub, 'add', '-A');
+      await git(sub, 'commit', '-m', 'the submodule');
+      await initRepo(sup);
+      await writeFile(join(sup, 'root.ts'), 'export const r = 1;');
+      await git(sup, 'add', '-A');
+      await git(sup, 'commit', '-m', 'the superproject');
+      const added = await execFileAsync('git', ['-c', 'protocol.file.allow=always',
+        'submodule', 'add', sub, 'mod'], { cwd: sup }).then(() => true, () => false);
+      if (!added) return;
+      await git(sup, 'commit', '-m', 'add the submodule');
+      await rm(join(sup, '.git', 'modules', 'mod'), { recursive: true, force: true });
+
+      const result = await walkDirectory(sup);
+
+      expect(result.summary.trackedListingUnavailable).toBe('partial');
+    });
+
     it('reports a `!` exclude pattern that matched nothing', async () => {
       // The negation is a FILE-level rule, so one naming a file inside a `.gitignore`d directory
       // does nothing: the directory is pruned before the file is tested. That was silent, which
@@ -1351,6 +1432,96 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toEqual(['src/main.ts']);
+      expect(result.summary.trackedListingUnavailable).toBe('unavailable');
+      await chmod(join(testDir, '.git', 'index'), 0o600);
+    });
+
+    it('names the SUBTREE of a tracked directory that is no longer a directory on disk', async () => {
+      // The record for a pipe or a dangling link names the entry's OWN path. When the path git
+      // tracks as a DIRECTORY is a pipe on disk, the entry never reaches the directory loop, so
+      // `recordSkippedTrackedSourceUnder` — the only call that names a pruned subtree — was
+      // never made, and every tracked file beneath it was in neither lane while the per-reason
+      // count claimed one file. `src/widget` is not itself tracked, so without the subtree call
+      // the disclosure is empty.
+      // A FIFO is not a Windows concept, and `mkfifo` is not on its PATH.
+      if (process.platform === 'win32') return;
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src', 'widget'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'widget', 'alpha.ts'), 'export function alphaThing() { return 1; }');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a directory later replaced by a pipe');
+      await rm(join(testDir, 'src', 'widget'), { recursive: true });
+      await execFileAsync('mkfifo', [join(testDir, 'src', 'widget')]);
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('src/widget/alpha.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/widget/alpha.ts', reason: 'ancestor-not-a-directory' }]);
+    });
+
+    it('names the subtree of a tracked directory that is a dangling link on disk', async () => {
+      // The same shape through the classifier's other branch. Visible side by side with
+      // `symlink:outside-root`, which uses `recordSkipUnder` and therefore always named its
+      // subtree: one lane each, from one `continue` apart.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src', 'widget'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'widget', 'alpha.ts'), 'export function alphaThing() { return 1; }');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a directory later replaced by a dangling link');
+      await rm(join(testDir, 'src', 'widget'), { recursive: true });
+      await symlink(join(testDir, 'src', 'gone'), join(testDir, 'src', 'widget'));
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/widget/alpha.ts', reason: 'ancestor-not-a-directory' }]);
+    });
+
+    it('does NOT name a directory the walk already indexed under a link to it', async () => {
+      // A real directory reachable both directly and through a link that sorts earlier: the
+      // walk indexes its files under the LINK's path and meets the real path second. Recording
+      // the real path as skipped tracked source said OpenLore could not read a file it had just
+      // read, on every unfound name in the repository, with an action that is a no-op. The
+      // content is in the corpus, so there is no gap to disclose — only a count.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'pkg', 'impl'), { recursive: true });
+      await writeFile(join(testDir, 'pkg', 'impl', 'x.ts'), 'export function aliasedThing() { return 1; }');
+      await symlink(join(testDir, 'pkg', 'impl'), join(testDir, 'aaa'));
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a directory reachable twice');
+
+      const result = await walkDirectory(testDir);
+
+      const paths = result.files.map(f => f.path);
+      expect(paths.some(p => p.endsWith('x.ts'))).toBe(true);
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+      expect(result.summary.skippedReasons['symlink:already-visited']).toBe(1);
+    });
+
+    it('says the list is unreadable even where no ambiguous folder was met', async () => {
+      // The gate was `unavailable && prunedAmbiguousDirectory`, and the argument for disclosing
+      // `partial` — a name missing from the list is a name the disclosure cannot write — is
+      // STRONGEST here: with no list at all EVERY name is missing, so a force-added source file
+      // is in neither lane. This repository holds no `build`, `out`, `android` or other
+      // ambiguous folder, so under the gate it disclosed nothing of any kind.
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'gen'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'gen/\n');
+      await writeFile(join(testDir, 'gen', 'x.ts'), 'export const x = 1;');
+      await writeFile(join(testDir, 'keep.ts'), 'export const k = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'add', '-f', 'gen/x.ts');
+      await git(testDir, 'commit', '-m', 'a force-added file and no ambiguous folder');
+      await chmod(join(testDir, '.git', 'index'), 0o000);
+      const readable = await readFile(join(testDir, '.git', 'index')).then(() => true, () => false);
+      if (readable) return;
+
+      const result = await walkDirectory(testDir);
+
       expect(result.summary.trackedListingUnavailable).toBe('unavailable');
       await chmod(join(testDir, '.git', 'index'), 0o600);
     });

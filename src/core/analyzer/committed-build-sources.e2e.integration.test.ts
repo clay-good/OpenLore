@@ -119,7 +119,7 @@ describe('committed source under a folder skipped by name', () => {
     expect(JSON.stringify(path)).toContain('requestPath');
   }, 180_000);
 
-  it('names the excluded folder and includePatterns when the operator excluded it', async () => {
+  it('names the excluded folder and a remedy that works when the operator excluded it', async () => {
     const root = await newRepo();
     await setExcludePatterns(root, ['pkg/build/**']);
     await analyze(root);
@@ -141,7 +141,12 @@ describe('committed source under a folder skipped by name', () => {
       const result = await call(tool, root, args) as Record<string, unknown>;
       const text = `${errorOf(result)} ${typeof result.reason === 'string' ? result.reason : ''}`;
       expect(text, `${tool} should name the file`).toContain('pkg/build/http.ts');
-      expect(text, `${tool} should name the setting`).toContain('includePatterns');
+      // The FLAG, not the `includePatterns` key: a repository-authored include lands in the
+      // restricted lane, gated on the repository's own ignore files, so for a force-added file in
+      // an ignored folder the key matches nothing and the operator watches nothing change.
+      expect(text, `${tool} should name a remedy that works`)
+        .toContain('openlore analyze --include');
+      expect(text, `${tool} should not name the key`).not.toContain('`includePatterns`');
     }
   }, 240_000);
 
@@ -158,24 +163,30 @@ describe('committed source under a folder skipped by name', () => {
     const impact = await call('analyze_impact', root, { symbol: 'nulByte' });
     expect(errorOf(impact)).toContain('src/weird.ts');
     expect(errorOf(impact)).toContain('binary');
-    // Nothing a setting can lift, so none is offered.
-    expect(errorOf(impact)).not.toContain('includePatterns');
+    // Nothing can lift it, so no include is offered.
+    expect(errorOf(impact)).not.toContain('--include');
   }, 180_000);
 
-  it('writes no artifact when nothing tracked was skipped, and deletes a stale one', async () => {
+  it('names no skipped file when nothing tracked was skipped, and drops a stale name', async () => {
     const root = await newRepo();
     const artifact = join(root, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_SKIPPED_SOURCE);
     await analyze(root);
-    await expect(readFile(artifact, 'utf-8')).rejects.toThrow();
+    // The artifact exists because git OPENED `pkg/build` here, and that receipt lives in it. What
+    // must be empty is the skipped list: nothing tracked was kept out.
+    const opened = JSON.parse(await readFile(artifact, 'utf-8'));
+    expect(opened.files).toHaveLength(0);
+    expect(opened.admittedDirectories).toEqual([{ path: 'pkg/build/', files: 1 }]);
 
-    // Exclude the folder: the artifact appears.
+    // Exclude the folder: the file is named, and the folder is no longer reported as opened.
     await setExcludePatterns(root, ['pkg/build/**']);
     await analyze(root);
-    expect(JSON.parse(await readFile(artifact, 'utf-8')).files).toHaveLength(1);
+    const excluded = JSON.parse(await readFile(artifact, 'utf-8'));
+    expect(excluded.files).toHaveLength(1);
+    expect(excluded.admittedDirectories ?? []).toHaveLength(0);
 
-    // Stop excluding it: the artifact goes, so no answer keeps citing a folder that is now indexed.
+    // Stop excluding it: the name goes, so no answer keeps citing a file that is now indexed.
     await setExcludePatterns(root, []);
     await analyze(root);
-    await expect(readFile(artifact, 'utf-8')).rejects.toThrow();
+    expect(JSON.parse(await readFile(artifact, 'utf-8')).files).toHaveLength(0);
   }, 300_000);
 });

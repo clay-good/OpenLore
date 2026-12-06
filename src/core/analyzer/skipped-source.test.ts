@@ -180,38 +180,61 @@ describe('loadSkippedSourceReport', () => {
 });
 
 describe('describeSkipReason', () => {
-  it('offers no setting for a file no setting can bring in', () => {
-    expect(describeSkipReason('binary').setting).toBeUndefined();
+  it('offers no remedy a file can never be brought in by', () => {
+    expect(describeSkipReason('binary').action).not.toContain('--include');
     expect(describeSkipReason('binary').why).toContain('binary');
   });
 
   it('names the folder for a name-skipped directory', () => {
     const described = describeSkipReason('directory:build');
     expect(described.why).toContain('`build/`');
-    expect(described.setting).toBe('includePatterns');
+    expect(described.action).toContain('--include');
   });
 
-  it('offers includePatterns only where includePatterns would work', () => {
-    // Tested BEFORE the built-in rules and the operator's own exclusions in the walk, so it
-    // lifts those.
-    for (const reason of ['openlore-ignore', 'pattern', 'generated']) {
-      expect(describeSkipReason(reason).setting).toBe('includePatterns');
+  it('never sends the operator to the `includePatterns` key, whatever closed the path', () => {
+    // The key is the RESTRICTED lane, gated on the repository's own ignore files. A committed
+    // build folder is force-added precisely because it is gitignored, so for this feature's
+    // headline shape the key matched no files and the operator watched nothing change — twice
+    // over, since `.openlore-ignore` is one of those files too. Proven end to end: with `dist/`
+    // in `.gitignore`, `analysis.includePatterns: ["dist/hand.ts"]` plus `--reanalyze` printed
+    // `Include pattern(s) matched no files`, while `--include dist/hand.ts` indexed it.
+    //
+    // So no reason may name it. The flag is the trusted lane: it works whatever closed the path,
+    // and it enters the analysis fingerprint, so it needs no second run.
+    const reasons = [
+      'binary', 'generated', 'generator-signal', 'gitignore', 'openlore-ignore', 'pattern',
+      'protected-pattern', 'file-policy', 'untracked', 'not-a-regular-file',
+      'ancestor-not-a-directory',
+      'directory:build', 'directory:dist', 'symlink:unresolvable', 'symlink:outside-root',
+      'symlink:already-visited', 'error:permission', 'error:eio', 'unknown-reason',
+    ];
+    for (const reason of reasons) {
+      const { why, action } = describeSkipReason(reason);
+      expect(`${why} ${action ?? ''}`).not.toContain('includePatterns');
     }
-    // NOT `.gitignore`. A repository-authored include lands in the restricted lane, which is
-    // gated on the repository's own ignore files, so it cannot lift a `.gitignore` on a folder or
-    // on a file — the operator edits the key they were told to and nothing changes. The flag is
-    // the trusted lane and does work, so that is the action offered.
-    expect(describeSkipReason('gitignore').setting).toBeUndefined();
-    expect(describeSkipReason('gitignore').action).toContain('--include');
-    // Enforced AHEAD of it, or not liftable at all: offering a setting that would not work sends
-    // the operator to edit a file and watch nothing change.
-    for (const reason of ['file-policy', 'protected-pattern', 'binary']) {
-      expect(describeSkipReason(reason).setting).toBeUndefined();
+  });
+
+  it('offers the trusted-lane flag wherever a file can be brought in at all', () => {
+    for (const reason of ['gitignore', 'openlore-ignore', 'pattern', 'generated',
+      'generator-signal', 'directory:build']) {
+      expect(describeSkipReason(reason).action).toContain('openlore analyze --include');
     }
-    // `untracked` is not a reason the walk can RECORD — the record needs a path git tracks, which
-    // is what the reason denies — so it gets no sentence and no setting, and the reader drops a
-    // record carrying it rather than restating it.
-    expect(describeSkipReason('untracked').setting).toBeUndefined();
+    // Not liftable at all, or decided after the include: a remedy that cannot work sends the
+    // operator to edit something and watch nothing change.
+    for (const reason of ['file-policy', 'protected-pattern', 'binary', 'not-a-regular-file',
+      'ancestor-not-a-directory', 'symlink:unresolvable', 'symlink:outside-root']) {
+      expect(describeSkipReason(reason).action).not.toContain('--include');
+    }
+  });
+
+  it('names a rule an operator can actually find', () => {
+    // `protectedExcludePatterns` is not a configuration key: the list is computed per run from
+    // `--output` and the spec directory plus OpenLore's own filenames. An operator told to change
+    // it greps their config and finds nothing, which is the failure already fixed for
+    // `--exclude`. The reachable case is an operator-chosen `--output` inside their source tree.
+    const described = describeSkipReason('protected-pattern');
+    expect(`${described.why} ${described.action ?? ''}`).not.toContain('protectedExcludePatterns');
+    expect(described.action).toContain('--output');
   });
 
   it('says a generator signed the file, not that a rule matched its name', () => {
@@ -223,7 +246,26 @@ describe('describeSkipReason', () => {
     const described = describeSkipReason('generator-signal');
     expect(described.why).toContain('source map');
     expect(described.why).not.toContain('generated-file rule');
-    expect(described.setting).toBe('includePatterns');
+  });
+
+  it('says a folder ABOVE the file is the problem, not the file', () => {
+    // The subtree of a path that is a pipe on disk shares no sentence with the pipe itself: the
+    // file at `src/widget/alpha.ts` is not a pipe — `src/widget` is — so "it is not a regular
+    // file on disk now" was false of it, and the remedy is to restore the DIRECTORY.
+    const described = describeSkipReason('ancestor-not-a-directory');
+    expect(described.why).toContain('above it');
+    expect(described.action).toContain('directory');
+  });
+
+  it('says a link target outside the repository can never be indexed', () => {
+    // "Index its real path instead of the link" is impossible by construction: confinement is
+    // checked against the real path, so no setting admits a target outside the repository. And
+    // the walk DID follow it — `realpath` succeeded, confinement refused it — so "a symbolic
+    // link the walk does not follow" was false of this reason as well.
+    const described = describeSkipReason('symlink:outside-root');
+    expect(described.why).toContain('outside the repository');
+    expect(described.why).not.toContain('does not follow');
+    expect(described.action).not.toContain('real path');
   });
 
   it('names the layer that actually rejected the file, not a setting it says nothing about', () => {
@@ -248,7 +290,7 @@ describe('skippedSourceNote', () => {
 
     expect(note).toContain('pkg/build/http.ts:2');
     expect(note).toContain('excludePatterns');
-    expect(note).toContain('includePatterns');
+    expect(note).toContain('openlore analyze --include');
   });
 
   it('says a file was skipped as binary, and offers no setting', async () => {
@@ -373,7 +415,7 @@ describe('skippedSourceNote', () => {
       ['error:permission', 'grant read access'],
       ['file-policy', 'change that `filePolicies` rule'],
       ['gitignore', 'openlore analyze --include'],
-      ['pattern', 'add it to `includePatterns`'],
+      ['pattern', 'openlore analyze --include'],
     ];
     for (const [reason, expected] of cases) {
       await writeReport(buildSkippedSourceReport({
@@ -384,18 +426,17 @@ describe('skippedSourceNote', () => {
       // One remedy for the one file named, and no second one loose in the sentence.
       expect((note ?? '').match(/; /g) ?? [], reason).toHaveLength(1);
     }
-    // A newly added include does not invalidate the analysis cache, so the answer says what makes
-    // it take effect — once, and only where a setting was actually offered.
-    await writeReport(buildSkippedSourceReport({
-      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'pattern' }] },
-    }));
-    expect(await skippedSourceNote(root, ['httpGetThing'], nextNow()))
-      .toContain('applies on the next `openlore analyze --reanalyze`');
-    await writeReport(buildSkippedSourceReport({
-      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'binary' }] },
-    }));
-    expect(await skippedSourceNote(root, ['httpGetThing'], nextNow()))
-      .not.toContain('--reanalyze');
+    // And no second-run sentence. It belonged to the `includePatterns` KEY, which no reason
+    // offers any more: the flag enters the analysis fingerprint, so it takes effect in the very
+    // command that carries it, and "applies on the next `openlore analyze --reanalyze`" told the
+    // agent one more run was needed when the one run it was given already did it.
+    for (const reason of ['pattern', 'gitignore', 'generated', 'directory:build', 'binary']) {
+      await writeReport(buildSkippedSourceReport({
+        skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: reason as never }] },
+      }));
+      expect(await skippedSourceNote(root, ['httpGetThing'], nextNow()), reason)
+        .not.toContain('--reanalyze');
+    }
   });
 
   it('carries exactly one action, whatever the reason and the state of the list', async () => {
@@ -425,8 +466,7 @@ describe('skippedSourceNote', () => {
       // The full stop that closes the named-files sentence itself.
       .replace(/^\./, '')
       .trim();
-    expect(['', 'A newly added include applies on the next `openlore analyze --reanalyze`.'])
-      .toContain(afterLastFile);
+    expect(afterLastFile).toBe('');
     expect(note).not.toContain('submodule initialized');
   });
 
@@ -458,10 +498,12 @@ describe('skippedSourceNote', () => {
     const between = (from: string, to: string, needle: string): boolean => {
       const start = (note ?? '').indexOf(from);
       const end = to === '' ? (note ?? '').length : (note ?? '').indexOf(to);
-      const at = (note ?? '').indexOf(needle);
+      // Searched FROM this file's own path: both remedies may now be the same sentence, so a
+      // search from the start of the note finds the first file's and reads it as the second's.
+      const at = (note ?? '').indexOf(needle, start);
       return start >= 0 && at > start && at < end;
     };
-    expect(between('`build/a.ts:1`', '`build/b.ts:1`', 'add it to `includePatterns`')).toBe(true);
+    expect(between('`build/a.ts:1`', '`build/b.ts:1`', 'openlore analyze --include')).toBe(true);
     expect(between('`build/b.ts:1`', '', 'openlore analyze --include')).toBe(true);
     expect(note).not.toContain('the reason beside each file');
 
@@ -482,7 +524,7 @@ describe('skippedSourceNote', () => {
     const hardBetween = (from: string, to: string, needle: string): boolean => {
       const start = (hard ?? '').indexOf(from);
       const end = to === '' ? (hard ?? '').length : (hard ?? '').indexOf(to);
-      const at = (hard ?? '').indexOf(needle);
+      const at = (hard ?? '').indexOf(needle, start);
       return start >= 0 && at > start && at < end;
     };
     expect(hardBetween('`build/b.ts:1`', '`build/nul.ts`', 'openlore analyze --include')).toBe(true);

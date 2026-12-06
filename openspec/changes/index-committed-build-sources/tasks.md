@@ -218,3 +218,64 @@ a claim the module cannot make.
 - The replaced test guard counted the per-file separator, which cannot see loose prose appended to
   the tail — the class it replaced. The tail is now asserted to be one of exactly two shapes.
 
+## What round 14 changed (adversarial review, two reviewers)
+
+Two reviewers converged independently on the same headline defect, each proving it end to end.
+
+- **The one remedy the answer offered did not work in the normal case.** `config.analysis.includePatterns`
+  reaches the walk as `restrictedIncludePatterns`, and the restricted lane is gated on the
+  repository's own ignore files. A committed build folder is force-added precisely BECAUSE it is
+  gitignored — so for this feature's headline shape the key matched no files: with `dist/` in
+  `.gitignore`, `includePatterns: ["dist/hand.ts"]` plus `--reanalyze` printed `Include pattern(s)
+  matched no files` and the identical answer came back, while `--include dist/hand.ts` indexed it.
+  Round 9 had already found this for `gitignore` and fixed only that one reason. The key is now
+  offered by NO reason: every remedy is the trusted-lane flag, or an action naming the rule that
+  really denied the file. The `--reanalyze` tail went with the key — the flag enters the analysis
+  fingerprint, so it takes effect in the command that carries it, and the sentence was telling the
+  agent a no-op was expected.
+- **A fourteenth neither-lane path.** The record for a pipe or a dangling link names the entry's
+  OWN path. When the path git tracks as a DIRECTORY is a pipe, a regular file or a broken link on
+  disk, the entry never reaches the directory loop, so the only call that names a pruned SUBTREE
+  was never made: every tracked file beneath it was in neither lane, with a per-reason count
+  claiming one file. The asymmetry was visible one `continue` apart — `symlink:outside-root` used
+  the subtree call and always named its files.
+- That subtree has its own reason, because the file named is not itself the pipe: its parent is.
+  "It is not a regular file on disk now" was false of it, and the remedy is to restore the
+  directory, not the file.
+- **A record for a file OpenLore had read.** A real directory reachable both directly and through
+  a link that sorts earlier is indexed under the LINK's path; the real path was then recorded as
+  skipped tracked source. The sentence said OpenLore could not read a file it had just read, on
+  every unfound name in the repository, with an action that is a no-op — and at one caller it
+  fired while the symbol WAS in the graph. The content is in the corpus, so it is counted now,
+  not named.
+- `symlink:outside-root` offered "index its real path instead of the link", which is impossible by
+  construction: confinement is checked against the real path, so no setting admits a target
+  outside the repository. And "a link the walk does not follow" was false — `realpath` succeeded;
+  confinement refused it. Its own sentence now.
+- `protected-pattern` told the operator to change `protectedExcludePatterns`, which is not a
+  configuration key: the list is computed per run from `--output` and the spec directory. Reachable
+  with an operator-chosen `--output` inside their own source tree. It names that instead.
+- **A disclosure gate that was strictly weaker where its own argument was strongest.** `partial`
+  is disclosed unconditionally, because a name missing from the list is a name the disclosure
+  cannot write. With NO list every name is missing — yet that was gated on having pruned an
+  ambiguous folder, so a repository with a force-added source file and no `build/` anywhere
+  disclosed nothing of any kind. Both codes mean a repository is present and its list could not be
+  read; a directory holding no repository is a separate code, decided from disk, and stays silent.
+
+Test quality, from the second reviewer, each proven by removing the rule and watching the suite
+stay green:
+
+- "Keeps every scan … skipping exactly what it skipped before" pinned 2 of 9 sets. Deleting
+  `['dist','build','out','target']` from the auto-init SIZING set — so the size estimate counts
+  every build-output file and can fire background auto-init on a repository too big for it — left
+  all 67 tests of that file and the cold-start suite green. All nine are pinned now.
+- The `WATCHER_IGNORED_DIRECTORIES` docstring said four ambiguous names are absent so a file
+  created under `android/` keeps being watched. The new rule in `isIgnoredRelPath` ignores them
+  anyway, which is what makes the two lanes agree — the docstring described the set, not the
+  watcher.
+- The extensionless-binary guard, which stops a committed `bin/tool` being named to an agent as
+  source, had no test: the binary test uses `weird.ts`, which has an extension.
+- `submoduleSubtreeMissing` — the requirement's own second sentence — appeared in no test.
+- "The file cap SHALL still apply" had no test inside a folder git opened, nor did `filePolicies`.
+- `indexMissing`, a new agent-facing field, was in neither completeness registry.
+

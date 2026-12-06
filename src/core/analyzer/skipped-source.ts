@@ -29,7 +29,7 @@ import {
 } from '../../constants.js';
 import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
-import { INCLUDE_SETTING, GENERATED_OUTPUT_DIRECTORIES } from '../../utils/skip-directories.js';
+import { GENERATED_OUTPUT_DIRECTORIES } from '../../utils/skip-directories.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { EXTENSION_TO_LANGUAGE } from './language-detection.js';
 import type { SkipReason } from './file-walker.js';
@@ -66,6 +66,10 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   // because "reached through a symbolic link the walk does not follow" is false of each: the walk
   // followed the first one, and the second has no file at the end of it to read.
   'not-a-regular-file',
+  // The SUBTREE of such a path. Not the same sentence: the file at this path is not itself the
+  // pipe — its parent is — so naming it "not a regular file on disk now" would be false of it,
+  // and the remedy is to restore the directory above it.
+  'ancestor-not-a-directory',
 ]);
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
@@ -354,12 +358,19 @@ function isRepositoryRelativePath(path: string): boolean {
  * Two rules, and both are the point of the function. The phrase names the layer that ACTUALLY
  * rejected the file: reporting a `.gitignore` match, a minified bundle and a `filePolicies` denial
  * all as "a configured exclusion (`excludePatterns`)" told the operator their own setting excluded
- * a file it says nothing about. And a setting is offered only where it works: `includePatterns` is
+ * a file it says nothing about. And a remedy is offered only where it works: the `includePatterns`
+ * KEY is offered nowhere, because a repository-authored include lands in the restricted lane,
+ * which is gated on the repository's own ignore files — and a committed build folder is
+ * force-added precisely BECAUSE it is gitignored, so for this feature's headline shape the key
+ * silently matched no files. The `--include` flag is the trusted lane; it works whatever closed
+ * the path, and it re-analyzes in the same command. A record does not carry whether its path is
+ * gitignored, so the flag is the only remedy true of every one of them. The old `setting` field
+ * is gone with it: a remedy an operator can follow to no effect is worse than none.
  * tested before the ignore files and the built-in rules, so it lifts those — but `filePolicies`
  * and `protectedExcludePatterns` are enforced ahead of it, and nothing includes a file the parser
  * reads as binary. Offering a setting that would not work is worse than offering none.
  */
-export function describeSkipReason(reason: string): { why: string; setting?: string; action?: string } {
+export function describeSkipReason(reason: string): { why: string; action?: string } {
   switch (reason) {
     case 'binary':
       // No rule to change: a NUL byte is not a setting. The action is the agent's own decision,
@@ -375,14 +386,17 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // hand-written `assets.map/parser.ts` was described to the agent as a lock file, a
       // minified bundle, an archive or a binary — told not to edit the very file it wanted,
       // which is the inversion this whole change exists to prevent.
-      return { why: 'a built-in generated-file rule matches its name or the name of a folder above it (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
+      return {
+        why: 'a built-in generated-file rule matches its name or the name of a folder above it (a lock file, a minified or bundled file, an archive or a binary)',
+        action: 'Index it with `openlore analyze --include <path>`.',
+      };
     case 'generator-signal':
       // Its own sentence, because the cause is a DIFFERENT file: naming a built-in rule here told
       // the agent a rule matched `levels.ts` when none does, and sent them to look for it.
       // `includePatterns` does lift it — the rule is OpenLore's own, not the repository's.
       return {
         why: 'a generator signed it as output: a source map is committed beside it, or its name is minified',
-        setting: INCLUDE_SETTING,
+        action: 'Index it with `openlore analyze --include <path>`.',
       };
     case 'gitignore':
       // NOT `includePatterns`. A repository-authored include lands in the restricted lane, which
@@ -394,7 +408,14 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
         action: 'Index it with `openlore analyze --include <path>`.',
       };
     case 'openlore-ignore':
-      return { why: '`.openlore-ignore` excludes it', setting: INCLUDE_SETTING };
+      // NOT `includePatterns`, for the reason `gitignore` is not: a repository-authored include
+      // lands in the restricted lane, which is gated on the repository's own ignore files —
+      // `.openlore-ignore` among them. The offered setting was gated on the very file it was
+      // offered to lift. The flag is the trusted lane, and it does work.
+      return {
+        why: '`.openlore-ignore` excludes it',
+        action: 'Index it with `openlore analyze --include <path>`.',
+      };
     case 'pattern':
       // "configured" alone was false for `--exclude`, which writes nothing: the operator read
       // "a configured exclusion (`excludePatterns`)", grepped their config and found an empty
@@ -402,13 +423,18 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // both rather than asserting one.
       return {
         why: 'an exclusion pattern excludes it (`excludePatterns`, or `--exclude` on the last run)',
-        setting: INCLUDE_SETTING,
+        action: 'Index it with `openlore analyze --include <path>`.',
       };
     case 'protected-pattern':
       // Tested before `includePatterns`, so no setting lifts it: the exclusion is the answer.
       return {
-        why: 'a protected exclusion (`protectedExcludePatterns`) excludes it',
-        action: 'Change `protectedExcludePatterns` to index it.',
+        why: "OpenLore's own output and spec folders are excluded, and this path is inside one",
+        // There is no `protectedExcludePatterns` key to change: the list is computed per run from
+        // `--output` and the spec directory plus OpenLore's own filenames. An operator told to
+        // change a key that does not exist greps their config and finds nothing, which is the
+        // failure already fixed for `--exclude`. The reachable case is an operator-chosen
+        // `--output` inside their own source tree, so the answer names that.
+        action: 'Write the analysis output somewhere outside it (`--output`), then re-run `openlore analyze`.',
       };
     case 'file-policy':
       // Enforced after `includePatterns` in the walk, so an include does not rescue it.
@@ -427,7 +453,12 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // control into it, and `PREFIXED_REASON` deliberately admits non-ASCII so a folder really
       // called `café` is not dropped.
       why: `it is under \`${forCodeSpan(reason.slice('directory:'.length))}/\`, a folder the walk skips by name`,
-      setting: INCLUDE_SETTING,
+      // The flag, not the key. `dist/` in `.gitignore` plus a force-added source file is this
+      // feature's most common shape, and there a repository-authored include is gated on the
+      // same `.gitignore` line: the operator edits what they were told to, re-runs, and gets
+      // the identical answer. The walk is not told which rule closed the folder, so the answer
+      // names the one remedy that works either way.
+      action: 'Index it with `openlore analyze --include <path>`.',
     };
   }
   if (reason === 'symlink:unresolvable') {
@@ -439,15 +470,29 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       action: 'Repoint the link, or commit the file itself.',
     };
   }
+  if (reason === 'ancestor-not-a-directory') {
+    return {
+      why: 'a folder above it is not a directory OpenLore can enter: a pipe, a device, a regular file, or a link that leads nowhere',
+      action: 'Restore the directory on that path, then re-run `openlore analyze`.',
+    };
+  }
   if (reason === 'not-a-regular-file' || reason === 'symlink:not-a-regular-file') {
     return {
       why: 'it is not a regular file on disk now: a pipe, a socket or a device',
       action: 'Restore the file at that path, then re-run `openlore analyze`.',
     };
   }
+  if (reason === 'symlink:outside-root') {
+    // "Index its real path" is impossible by construction here: confinement is checked against
+    // the real path, so no setting — `includePatterns` included — admits a target outside the
+    // repository. "The walk does not follow" was false too: `realpath` succeeded, and
+    // confinement is what refused it.
+    return {
+      why: "it is a symbolic link whose target is outside the repository, which OpenLore does not index",
+      action: 'Commit the file inside the repository, or read it directly.',
+    };
+  }
   if (reason.startsWith('symlink:')) {
-    // No setting includes it: the link target is either outside the repository or already walked
-    // under its real name, and `includePatterns` does not change either.
     return {
       why: 'it was reached through a symbolic link the walk does not follow',
       action: 'Read that file directly, or index its real path instead of the link.',
@@ -504,7 +549,8 @@ const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIR
  * re-run that rewrote the identical record.
  */
 function isUnreadableByDesign(reason: string): boolean {
-  return reason === 'not-a-regular-file' || reason.startsWith('symlink:');
+  return reason === 'not-a-regular-file' || reason === 'ancestor-not-a-directory'
+    || reason.startsWith('symlink:');
 }
 
 /** Identifier characters, so a name is only matched whole. */
@@ -712,8 +758,8 @@ async function buildNote(
         + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
         + ` named here.${unlooked}${onDiskClause}`
         // One action, as every pushed finding must carry, and one that is true for every cause
-        // that reaches here: an include forces the folder open whether git can be read or not.
-        + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
+        // that reaches here: the flag forces the folder open whether git can be read or not.
+        + ' Index that folder with `openlore analyze --include <path>` to index it anyway.';
     }
     if (report.trackedListingUnavailable === 'partial') {
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
@@ -723,7 +769,7 @@ async function buildNote(
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
-        + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
+        + ' Index that folder with `openlore analyze --include <path>` to index it anyway.';
     }
     // The scan read every record it holds and none contains the name: there is nothing to say —
     // unless there are generated-output records it never opened, which is a gap, not silence.
@@ -747,7 +793,7 @@ async function buildNote(
       // any one of them unreadable, on a repository whose git list was whole.
       + unlookedGenerated
       + onDiskClause
-      + (notLookedAt > 0 ? ` Add those files to the index with \`${INCLUDE_SETTING}\` so this answer does not depend on a bounded lookup.` : '');
+      + (notLookedAt > 0 ? ' Index those files with `openlore analyze --include <path>` so this answer does not depend on a bounded lookup.' : '');
   }
 
   // Said BESIDE a hit as well. One named file does not make the record whole: with an incomplete
@@ -762,21 +808,17 @@ async function buildNote(
       + ' named here.'
     : '';
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
-  let anySetting = false;
   const parts = shown.map(({ file, line }) => {
-    const { why, setting, action } = describeSkipReason(file.reason);
-    if (setting) anySetting = true;
+    const { why, action } = describeSkipReason(file.reason);
     // The remedy rides WITH the file it is true of. Collected into one tail it was false of
     // every other file named beside it, in both shapes that were tried: picking one file's
     // setting asserted it of the rest, and listing all of them produced three bare "it"s with
     // no referent, the first true of the first file and false of the other two.
-    const remedy = setting
-      ? `add it to \`${setting}\``
-      : action
-        // Lowercased and stripped of its full stop, so one vocabulary serves both the standalone
-        // sentence other callers use and this clause; a parallel set of short phrases drifted.
-        ? action.replace(/\.$/, '').replace(/^./, c => c.toLowerCase())
-        : 'read it directly';
+    const remedy = action
+      // Lowercased and stripped of its full stop, so one vocabulary serves both the standalone
+      // sentence other callers use and this clause; a parallel set of short phrases drifted.
+      ? action.replace(/\.$/, '').replace(/^./, c => c.toLowerCase())
+      : 'read it directly';
     // Screened HERE, not only at the dispatch boundary: the path is a repository-authored value,
     // POSIX filenames allow a newline or an ESC in them, and the outer screen deliberately keeps
     // newlines in an assembled message. The sibling disclosure readers sanitize in-module for the
@@ -787,13 +829,11 @@ async function buildNote(
     return `\`${forCodeSpan(file.path)}${at}\` (${why}; ${remedy})`;
   });
   const more = hits.length - shown.length;
-  // No pooled remedy any more: each file carries its own above. What is left is the one fact an
-  // agent cannot see from the setting's name — a newly ADDED include does not invalidate the
-  // analysis cache, so a plain re-run returns this same answer. Said once, and only where a
-  // setting was actually offered.
-  const tail = anySetting
-    ? ' A newly added include applies on the next `openlore analyze --reanalyze`.'
-    : '';
+  // No pooled remedy, and no tail: each file carries its own above. The `--reanalyze` sentence
+  // went with the `includePatterns` key it belonged to — the flag enters the analysis
+  // fingerprint, so it takes effect in the very command that carries it, and a sentence saying
+  // one more run is needed told the agent a no-op was expected.
+  const tail = '';
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`

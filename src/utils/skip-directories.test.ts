@@ -10,7 +10,14 @@ import {
   AMBIGUOUS_SOURCE_DIRECTORIES,
   CACHE_DIRECTORIES,
   CONFIGURATION_PRUNED_DIRECTORIES,
+  CONTRACT_SKIP_DIRECTORIES,
+  CONTRACT_TRACKED_SKIP_DIRECTORIES,
   DEPENDENCY_DIRECTORIES,
+  ENV_EXTRACTION_SKIP_DIRECTORIES,
+  IAC_SCAN_SKIP_DIRECTORIES,
+  NESTED_MANIFEST_SKIP_DIRECTORIES,
+  PREFLIGHT_SKIP_DIRECTORIES,
+  SIZING_SKIP_DIRECTORIES,
   FRAMEWORK_CACHE_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
@@ -84,8 +91,10 @@ describe('the shared skip rule', () => {
   });
 
   it('gives the watcher the three ambiguous names its one-shot file list can vouch for', () => {
-    // The other four are deliberately absent: the list is read once at startup, so ignoring
-    // them would stop watching a file created under `android/` during the session.
+    // Set membership ONLY. The watcher's decision is `isIgnoredRelPath`, which applies the
+    // walk's ambiguous-name rule on top of this set, so the four names absent here are ignored
+    // all the same — asserting their absence under a title about what the watcher watches was
+    // true of the set and false of the watcher. `mcp-watcher.test.ts` pins the behaviour.
     for (const name of ['build', 'target', 'obj']) {
       expect(WATCHER_IGNORED_DIRECTORIES.has(name)).toBe(true);
     }
@@ -107,6 +116,32 @@ describe('the shared skip rule', () => {
     expect([...CONFIGURATION_PRUNED_DIRECTORIES].sort())
       .toEqual(['.cache', '.git', '.hg', '.next', '.openlore', '.svn', '.venv', '__pycache__',
         'build', 'coverage', 'dist', 'node_modules', 'target', 'vendor', 'venv']);
+    // The other seven, which this test's own title claimed and did not check: deleting
+    // `['dist','build','out','target']` from the sizing set — so auto-init's size estimate counts
+    // every build-output file and can fire on a repository too big for it — left all 67 tests of
+    // this file and `cold-start-bootstrap.test.ts` green.
+    expect([...PREFLIGHT_SKIP_DIRECTORIES].sort())
+      .toEqual(['.git', '.openlore', 'build', 'coverage', 'dist', 'node_modules', 'out']);
+    expect([...SIZING_SKIP_DIRECTORIES].sort())
+      .toEqual(['.cache', '.git', '.next', '.nuxt', '.openlore', '.venv', '__pycache__', 'build',
+        'coverage', 'dist', 'node_modules', 'out', 'target', 'vendor', 'venv']);
+    expect([...NESTED_MANIFEST_SKIP_DIRECTORIES].sort())
+      .toEqual(['.git', '.openlore', '.venv', 'build', 'coverage', 'dist', 'node_modules',
+        'target', 'vendor']);
+    expect([...CONTRACT_SKIP_DIRECTORIES].sort())
+      .toEqual(['.git', 'build', 'dist', 'node_modules', 'vendor']);
+    expect([...CONTRACT_TRACKED_SKIP_DIRECTORIES].sort()).toEqual(['node_modules']);
+    expect([...IAC_SCAN_SKIP_DIRECTORIES].sort())
+      .toEqual(['.git', '.openlore', 'build', 'dist', 'node_modules', 'vendor']);
+    // The one deliberate change: `build` is out, because this scan matches the RELATIVE path and
+    // a declaration under a committed `build/` is a declaration.
+    expect([...ENV_EXTRACTION_SKIP_DIRECTORIES].sort())
+      .toEqual(['.openlore', 'coverage', 'dist', 'node_modules']);
+    expect([...WATCHER_IGNORED_DIRECTORIES].sort())
+      .toEqual(['.cache', '.git', '.gradle', '.hg', '.idea', '.mypy_cache', '.next', '.nuxt',
+        '.openlore', '.parcel-cache', '.pytest_cache', '.ruff_cache', '.svelte-kit', '.svn',
+        '.tox', '.turbo', '.venv', '.vite', '__pycache__', 'build', 'coverage', 'dist',
+        'node_modules', 'obj', 'target', 'vendor', 'venv']);
   });
 
   it('matches a skipped folder on a segment boundary, never inside a longer name', () => {
