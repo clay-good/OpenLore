@@ -178,7 +178,13 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 #### Scenario: One directory reachable twice
 - **GIVEN** a tracked directory reachable both directly and through a symbolic link to it
 - **WHEN** the repository is analyzed
-- **THEN** its files are indexed once, and neither path is named as skipped tracked source
+- **THEN** its files are indexed once, and no path whose file arrived is named as skipped
+
+#### Scenario: A file the first path did not admit
+- **GIVEN** the same two paths, and an ignore rule that rejects the file under the path the walk
+  met the directory by first, while git tracks it under the other
+- **WHEN** a tool reports a symbol declared only in that file as absent
+- **THEN** the answer names the file, and says this directory was indexed under another path
 
 #### Scenario: The cap inside an opened folder
 - **GIVEN** three force-added source files in a gitignored `build/`, and a cap of two files

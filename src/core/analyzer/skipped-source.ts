@@ -70,6 +70,9 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   // pipe — its parent is — so naming it "not a regular file on disk now" would be false of it,
   // and the remedy is to restore the directory above it.
   'ancestor-not-a-directory',
+  // A real record again: a file the walk could not reach under the path it indexed this directory
+  // by. Explained, because the generic `symlink:` sentence is false of it.
+  'symlink:already-visited',
 ]);
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
@@ -393,7 +396,6 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
     case 'generator-signal':
       // Its own sentence, because the cause is a DIFFERENT file: naming a built-in rule here told
       // the agent a rule matched `levels.ts` when none does, and sent them to look for it.
-      // `includePatterns` does lift it — the rule is OpenLore's own, not the repository's.
       return {
         why: 'a generator signed it as output: a source map is committed beside it, or its name is minified',
         action: 'Index it with `openlore analyze --include <path>`.',
@@ -492,6 +494,16 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
       action: 'Commit the file inside the repository, or read it directly.',
     };
   }
+  if (reason === 'symlink:already-visited') {
+    // Written only for a file that did NOT arrive under the path the walk met this directory by
+    // first — the rules ran against that path, where an ignore line may match a name git
+    // force-added under this one. So "the walk does not follow it" is false (it followed it, and
+    // indexed its siblings), and the remedy is the path the walk actually used.
+    return {
+      why: 'this directory was indexed under another path that reaches it, and this file was not admitted there',
+      action: 'Index it with `openlore analyze --include <path>`, or read it directly.',
+    };
+  }
   if (reason.startsWith('symlink:')) {
     return {
       why: 'it was reached through a symbolic link the walk does not follow',
@@ -549,6 +561,11 @@ const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIR
  * re-run that rewrote the identical record.
  */
 function isUnreadableByDesign(reason: string): boolean {
+  // `symlink:already-visited` is the exception among the `symlink:` reasons: the path is an
+  // ordinary file the lookup opens without trouble — the walk simply indexed this directory under
+  // another path that reaches it. Reading its text is how the name is found, so it belongs in the
+  // lane that looks, not in the one that says OpenLore could not read it.
+  if (reason === 'symlink:already-visited') return false;
   return reason === 'not-a-regular-file' || reason === 'ancestor-not-a-directory'
     || reason.startsWith('symlink:');
 }
@@ -753,13 +770,15 @@ async function buildNote(
     // artifact may carry for this: git's stderr, or a filename from the repository, would put
     // repository-authored text — newlines included — inside an agent-facing answer.
     if (report.trackedListingUnavailable === 'unavailable') {
-      return 'OpenLore could not read git\'s list of tracked files for this repository, and skipped'
-        + ' at least one folder whose name it could have overruled, so source committed under'
-        + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
-        + ` named here.${unlooked}${onDiskClause}`
-        // One action, as every pushed finding must carry, and one that is true for every cause
-        // that reaches here: the flag forces the folder open whether git can be read or not.
-        + ' Index that folder with `openlore analyze --include <path>` to index it anyway.';
+      // No claim about a folder. The disclosure is unconditional now — with no list every name
+      // is missing, so nothing can be named — and the old sentence asserted "skipped at least one
+      // folder whose name it could have overruled", which is false in a repository that holds no
+      // such folder, on every answer it gives.
+      return 'OpenLore could not read git\'s list of tracked files for this repository, so a file'
+        + ' committed under a folder the walk skips by name is not in the index and cannot be'
+        + ` named here.${unlooked}${unlookedGenerated}${onDiskClause}`
+        + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
+        + ' in it.';
     }
     if (report.trackedListingUnavailable === 'partial') {
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
@@ -769,7 +788,8 @@ async function buildNote(
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
-        + ' Index that folder with `openlore analyze --include <path>` to index it anyway.';
+        + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
+        + ' in it.';
     }
     // The scan read every record it holds and none contains the name: there is nothing to say —
     // unless there are generated-output records it never opened, which is a gap, not silence.
@@ -829,16 +849,12 @@ async function buildNote(
     return `\`${forCodeSpan(file.path)}${at}\` (${why}; ${remedy})`;
   });
   const more = hits.length - shown.length;
-  // No pooled remedy, and no tail: each file carries its own above. The `--reanalyze` sentence
-  // went with the `includePatterns` key it belonged to — the flag enters the analysis
-  // fingerprint, so it takes effect in the very command that carries it, and a sentence saying
-  // one more run is needed told the agent a no-op was expected.
-  const tail = '';
+
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${onDiskClause}${shortRecord}${tail}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${onDiskClause}${shortRecord}`;
 }
 
 /**

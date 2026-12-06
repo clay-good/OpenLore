@@ -279,3 +279,35 @@ stay green:
 - "The file cap SHALL still apply" had no test inside a folder git opened, nor did `filePolicies`.
 - `indexMissing`, a new agent-facing field, was in neither completeness registry.
 
+## What round 15 changed (adversarial review of round 14 itself)
+
+A fix round is where the next defect lives. All three of round 14's own code changes were wrong at
+an edge, each proven with the real CLI.
+
+- **The regular file.** Round 14's commit message claims the new subtree record covers "a pipe, a
+  regular file or a broken link", and the reason's own sentence enumerates a regular file. It did
+  not: a regular file — or a link resolving to one — sets `isFile`, so the entry goes to the FILE
+  loop, which names no subtree. A tracked `build/` replaced on disk by a text file left
+  `build/hand.ts` in neither lane, with no record of any kind. The one shape the new sentence
+  named by name was the one it could not produce.
+- **A conditional premise, an unconditional fix.** "This directory's files are in the corpus
+  already, under the path the walk met first" is not always true. The first path is a DIFFERENT
+  repository path, so the file-level rules ran against it — and `.gitignore` is lifted only for a
+  path git tracks. With `hand.ts` in `.gitignore` and `build/hand.ts` force-added, the file is
+  rejected as `gitignore` under `alink/` (git does not track that path, so the record is dropped)
+  and merely counted under `build/`: not indexed, not nameable, found nowhere in the analysis.
+  The walk now asks whether each file really arrived, by remembering which repository path it
+  entered each directory by, and names only the ones that did not.
+- **A sentence that outlived its gate.** Removing `&& prunedAmbiguousDirectory` left the sentence
+  saying "and skipped at least one folder whose name it could have overruled", with `build/`,
+  `out/` and `android/` named in it — false in a repository holding no such folder, on every
+  answer it gives there. The deleted comment had predicted exactly this. The disclosure stays
+  unconditional and the claim is gone; `prunedAmbiguousDirectory` went with it rather than
+  remaining as state nothing reads.
+- The generic `symlink:` sentence was left attached to `symlink:already-visited`, which is the one
+  reason it is false of: the walk followed that link and indexed its siblings. Its own sentence
+  now, and it is not in the unreadable-by-design lane — the path is an ordinary file the lookup
+  opens, so reading its text is how the name is found.
+- The stale `generator-signal` comment still said `includePatterns` lifts it, and `const tail = ''`
+  was dead. Both gone.
+

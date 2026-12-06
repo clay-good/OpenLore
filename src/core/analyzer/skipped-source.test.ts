@@ -326,13 +326,20 @@ describe('skippedSourceNote', () => {
     expect(await skippedSourceNote(root, ['httpGet'], nextNow())).toBeUndefined();
   });
 
-  it('says the git file list was unavailable when it was, in its own words', async () => {
+  it('says the git file list was unavailable without claiming a folder was skipped', async () => {
+    // The disclosure is unconditional, because with no list EVERY name is missing and nothing can
+    // be named. So the sentence may not assert what the old one did — "skipped at least one
+    // folder whose name it could have overruled", plus `build/`, `out/`, `android/` by name —
+    // which is false in a repository holding no such folder, on every answer it gives there.
     await writeReport(buildSkippedSourceReport({ trackedListingUnavailable: 'unavailable' }));
 
     const note = await skippedSourceNote(root, ['httpGet'], nextNow());
 
     expect(note).toContain("could not read git's list of tracked files");
-    expect(note).toContain('build/');
+    expect(note).not.toContain('skipped at least one folder');
+    expect(note).not.toContain('`build/`');
+    // Still one action, as every pushed finding must carry.
+    expect(note).toContain('openlore analyze --include');
   });
 
   it('says the list was incomplete when git gave a partial one', async () => {

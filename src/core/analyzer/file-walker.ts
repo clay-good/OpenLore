@@ -946,14 +946,6 @@ export class FileWalker {
   private trackedFiles: ReadonlySet<string> | null = null;
   /** Why {@link trackedFiles} is null, when it is. Disclosed in the summary. */
   private trackedListingReason: TrackedListingFailure | null = null;
-  /**
-   * Did the walk actually prune a folder whose name a git file list could have overruled? The
-   * "no git file list" disclosure says committed source under `build/` or `android/` may be
-   * missing, and that is only true if such a folder was there and was pruned. Without this the
-   * sentence was appended to every answer in any directory that is not a git repository, where
-   * nothing is committed at all and the tree may hold no such folder.
-   */
-  private prunedAmbiguousDirectory = false;
   /** Build-named folders the walk OPENED on git's word, and how many files came from them. */
   private admittedDirectories = new Map<string, number>();
   /**
@@ -1015,7 +1007,15 @@ export class FileWalker {
   /** Real paths of directories already walked — stops a symlink cycle from walking forever. */
   private policy: FilePolicyResolver | undefined;
   private readonly explicitPolicies: FilePolicies | undefined;
-  private readonly visitedRealDirs = new Set<string>();
+  /**
+   * Real path of every directory the walk has entered, to the REPOSITORY path it entered it by.
+   * The second value is what makes `symlink:already-visited` answerable: the content of a
+   * directory met twice is in the corpus under the FIRST path only, and the file-level rules were
+   * re-evaluated against that path — a file-level `.gitignore` rule can reject it there while git
+   * force-added it under the real path. So the walk must ask whether each file really arrived,
+   * not assume it did.
+   */
+  private readonly visitedRealDirs = new Map<string, string>();
 
   /** The root, resolved, so confinement compares like with like when the root itself is a link. */
   private realRootPath = '';
@@ -1151,6 +1151,29 @@ export class FileWalker {
       const file = this.trackedSourceSorted[i];
       if (!file.startsWith(prefix)) break;
       this.recordSkippedTrackedSource(file, reason);
+    }
+  }
+
+  /**
+   * One directory, two repository paths. The walk indexed this directory's files under
+   * `firstVisitedAs` and is meeting it again as `posixDir`; the file-level rules ran against the
+   * first path, where a `.gitignore` line may match a name git force-added under this one. Each
+   * tracked file here whose counterpart under the first path is NOT in the corpus is named, and
+   * the rest are not, because for them nothing is missing.
+   */
+  private recordTrackedSourceMissedUnderAlias(posixDir: string, firstVisitedAs: string): void {
+    if (this.trackedFiles === null || this.trackedSourceSorted.length === 0) return;
+    const dir = normalizeRepositoryKey(posixDir);
+    const prefix = dir === '' || dir === '.' ? '' : `${dir}/`;
+    const first = normalizeRepositoryKey(firstVisitedAs);
+    // Built here rather than kept current: a directory met twice is rare, and a parallel set of
+    // every indexed path would be one more thing to keep in step with `this.files`.
+    const indexed = new Set(this.files.map(f => normalizeRepositoryKey(f.path)));
+    for (const file of this.trackedSourceSorted) {
+      if (!file.startsWith(prefix)) continue;
+      const suffix = file.slice(prefix.length);
+      const alias = first === '' || first === '.' ? suffix : `${first}/${suffix}`;
+      if (!indexed.has(alias)) this.recordSkippedTrackedSource(file, 'symlink:already-visited');
     }
   }
 
@@ -1311,7 +1334,6 @@ export class FileWalker {
     // rule, the not-at-root names and `excludePatterns` above all still decide.
     if (SKIP_DIRECTORIES.has(dirName) && !(trackedOpen && isAmbiguousSourceDirectory(dirName))) {
       // Noted so the "no git file list" disclosure can only be said where it is true.
-      if (isAmbiguousSourceDirectory(dirName)) this.prunedAmbiguousDirectory = true;
       return `directory:${dirName}`;
     }
 
@@ -1531,6 +1553,14 @@ export class FileWalker {
           this.recordSkippedTrackedSourceUnder(entryRepositoryPath(), 'ancestor-not-a-directory');
           continue;
         }
+        // A path git tracks as a DIRECTORY may be a regular file on disk, or a link to one. Then
+        // `isFile` is true, the entry goes to the file loop below, and that loop never names a
+        // SUBTREE — so everything git tracks beneath it was in neither lane, which is the very
+        // case the two calls above were added for. For an ordinary file this is a no-op: the
+        // prefix searched is `<path>/`, and a file has no children.
+        if (isFile) {
+          this.recordSkippedTrackedSourceUnder(entryRepositoryPath(), 'ancestor-not-a-directory');
+        }
         if (isFile && entry.name === '.gitignore') hasGitignore = true;
         entries.push({ name: entry.name, isDirectory, isFile, isSymlink });
       }
@@ -1663,15 +1693,17 @@ export class FileWalker {
           this.recordSkipUnder(posixSubPath, 'symlink:outside-root');
           continue;
         }
-        if (this.visitedRealDirs.has(realSubPath)) {
-          // Counted, NOT named. This directory's files are in the corpus already, under the
-          // path the walk met first (the link, when it sorts earlier): naming the real path as
-          // skipped tracked source told the agent OpenLore could not read a file it had read,
-          // on every unfound name in the repository, with an action that is a no-op.
+        const firstVisitedAs = this.visitedRealDirs.get(realSubPath);
+        if (firstVisitedAs !== undefined) {
+          // Counted always; named only for the files that did NOT arrive under the first path.
+          // Naming them all said OpenLore could not read a file it had just read, on every
+          // unfound name in the repository. Naming none of them lost the file that the first
+          // path's own rules rejected: neither indexed nor nameable.
           this.recordSkip('symlink:already-visited');
+          this.recordTrackedSourceMissedUnderAlias(posixSubPath, firstVisitedAs);
           continue;
         }
-        this.visitedRealDirs.add(realSubPath);
+        this.visitedRealDirs.set(realSubPath, posixSubPath);
 
         // A directory reached THROUGH a symlink is now being analyzed rather than dropped. The
         // corpus is correct, but the walk summary must be able to explain why files under a link
@@ -1887,7 +1919,7 @@ export class FileWalker {
     // outside itself.
     this.realRootPath = await realpath(this.rootPath).catch(() => this.rootPath);
     this.visitedRealDirs.clear();
-    this.visitedRealDirs.add(this.realRootPath);
+    this.visitedRealDirs.set(this.realRootPath, '');
     // Reset every accumulator so a re-used instance re-walks cleanly rather than double-counting.
     this.files = [];
     this.skippedCount = 0;
@@ -1907,7 +1939,6 @@ export class FileWalker {
     this.restrictedIncludeMatchesAnyDir = false;
     this.trackedFiles = null;
     this.trackedListingReason = null;
-    this.prunedAmbiguousDirectory = false;
     this.admittedDirectories = new Map();
     this.trackedSourceSorted = [];
     this.trackedAllSorted = [];

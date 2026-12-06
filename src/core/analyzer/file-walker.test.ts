@@ -1480,6 +1480,66 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'src/widget/alpha.ts', reason: 'ancestor-not-a-directory' }]);
     });
 
+    it('names the subtree of a tracked directory that is a REGULAR FILE on disk', async () => {
+      // The shape the first two subtree records do NOT cover: a regular file, or a link to one,
+      // sets `isFile`, so the entry goes to the file loop — and that loop names no subtree. The
+      // reason's own sentence says "a pipe, a device, a regular file, or a link that leads
+      // nowhere", and the regular file was the one producing no record at all.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src', 'widget'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'widget', 'alpha.ts'), 'export function alphaThing() { return 1; }');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a directory later replaced by a file');
+      await rm(join(testDir, 'src', 'widget'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'widget'), 'notes, not a directory\n');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('src/widget/alpha.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toContainEqual({ path: 'src/widget/alpha.ts', reason: 'ancestor-not-a-directory' });
+    });
+
+    it('names the subtree of a tracked directory that is a LINK to a regular file', async () => {
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src', 'widget'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'widget', 'alpha.ts'), 'export function alphaThing() { return 1; }');
+      await writeFile(join(testDir, 'src', 'notes.txt'), 'notes\n');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a directory later replaced by a link to a file');
+      await rm(join(testDir, 'src', 'widget'), { recursive: true });
+      await symlink(join(testDir, 'src', 'notes.txt'), join(testDir, 'src', 'widget'));
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toContainEqual({ path: 'src/widget/alpha.ts', reason: 'ancestor-not-a-directory' });
+    });
+
+    it('names a file the path it met this directory by first did not admit', async () => {
+      // The premise "its files are in the corpus already" is CONDITIONAL. The first path is a
+      // different repository path, so the file-level rules run against it — and `.gitignore` is
+      // lifted only for a path git tracks. A file-level ignore line therefore rejects the file
+      // under the link's path while git force-added it under the real one, so counting the
+      // second visit and naming nothing left the file neither indexed nor nameable.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\nhand.ts\n');
+      await writeFile(join(testDir, 'build', 'hand.ts'), 'export function handWrittenThing() { return 1; }');
+      await writeFile(join(testDir, 'src.ts'), 'export const s = 1;');
+      await symlink(join(testDir, 'build'), join(testDir, 'alink'));
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'add', '-f', 'build/hand.ts');
+      await git(testDir, 'commit', '-m', 'a force-added file reachable through an earlier link');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('alink/hand.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toContainEqual({ path: 'build/hand.ts', reason: 'symlink:already-visited' });
+    });
+
     it('does NOT name a directory the walk already indexed under a link to it', async () => {
       // A real directory reachable both directly and through a link that sorts earlier: the
       // walk indexes its files under the LINK's path and meets the real path second. Recording
