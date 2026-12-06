@@ -23,7 +23,7 @@ import { sep } from 'node:path';
 import type { DependencyGraphResult } from '../analyzer/dependency-graph.js';
 import { loadDurableDecisionProjections } from './corpus-integrity.js';
 import { loadDecisionStore } from './store.js';
-import { decisionContentProvenance, reviewedFileContentProvenance } from '../services/served-content.js';
+import { decisionContentProvenance, reviewedContentProvenanceBatch } from '../services/served-content.js';
 
 const MARKER_LABEL = '> OpenLore constraints: ';
 const MAX_MARKER_BYTES = 131_072;
@@ -518,6 +518,14 @@ async function loadCorpusDecisions(rootPath: string, openspecPath: string, readO
     loadDecisionStore(rootPath, { readOnly }),
     loadDurableDecisionProjections(rootPath, openspecPath),
   ]);
+  // One provenance read for every projection in the corpus, before the per-decision loop. A
+  // `reviewedFileContentProvenance` inside the loop spawned up to three git processes per
+  // projection file — 160 of `orient`'s 198 provenance calls, and the bulk of its 595 git
+  // processes (change: bound-orient-git-work).
+  const provenanceByPath = await reviewedContentProvenanceBatch(
+    rootPath,
+    [...new Set(durable.map((projection) => projection.path))],
+  );
   const durableGroups = new Map<string, typeof durable>();
   for (const projection of durable) {
     const group = durableGroups.get(projection.decision.id) ?? [];
@@ -570,8 +578,8 @@ async function loadCorpusDecisions(rootPath: string, openspecPath: string, readO
       }
     }
     const payload = errors.length === 0 ? candidate : undefined;
-    const projectionProvenances = await Promise.all(projections.map((projection) =>
-      reviewedFileContentProvenance(rootPath, projection.path)));
+    const projectionProvenances = projections.map((projection) =>
+      provenanceByPath.get(projection.path) ?? 'local-unreviewed');
     records.push({
       decision: base,
       constraints: payload?.constraints,

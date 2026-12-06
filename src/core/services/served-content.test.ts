@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,9 +12,11 @@ import {
   detectInjectionShapes,
   frameServedContent,
   indexedSpecContentProvenance,
+  reviewedContentProvenanceBatch,
   reviewedFileContentProvenance,
   screenServedText,
   specCorpusContentProvenance,
+  withProvenanceRequestScope,
   WITHHELD_SERVED_TEXT,
   type ServedContentMetadata,
 } from './served-content.js';
@@ -383,5 +385,279 @@ describe('every serving path screens post-sanitize (structural invariant)', () =
   it('the guard fires on the shape it is meant to catch (non-vacuity)', () => {
     expect(/\bdetectInjectionShapes\s*\(/.test('  const shapes = detectInjectionShapes(kept);')).toBe(true);
     expect(/\bdetectInjectionShapes\s*\(/.test('  const screen = screenServedText(kept);')).toBe(false);
+  });
+});
+
+// ── bound-orient-git-work: one batched provenance read per request ───────────
+//
+// `orient` ran the per-path check 198 times on OpenLore's own source, up to three git processes
+// each. These tests pin the two properties the batch has to keep: EVERY label equals what the
+// per-path pair of commands answered (asserted against that pair, run for real, as an oracle),
+// and the number of git processes does not grow with the number of paths.
+
+/** The pre-batch implementation, verbatim, as the oracle every batched label is compared to. */
+async function perPathProvenance(root: string, relativePath: string): Promise<string> {
+  try {
+    const status = await execFileAsync(
+      'git',
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', relativePath],
+      { cwd: root },
+    );
+    if (status.stdout.length > 0) return 'local-unreviewed';
+    const { resolveBaseRef } = await import('../drift/git-diff.js');
+    const baseRef = await resolveBaseRef(root, 'auto');
+    await execFileAsync('git', ['diff', '--quiet', baseRef, '--', relativePath], { cwd: root });
+    return 'reviewed-corpus';
+  } catch {
+    return 'local-unreviewed';
+  }
+}
+
+async function initRepo(root: string): Promise<void> {
+  await execFileAsync('git', ['init', '-b', 'main'], { cwd: root });
+  await execFileAsync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+  await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: root });
+  await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], { cwd: root });
+}
+
+/**
+ * A `git` on PATH that appends its argv to a log and then runs the real one, so a test can count
+ * the processes one call spawns. `execFileGit` inherits `process.env`, which is what PATH reaches.
+ */
+async function gitCountingShim(root: string): Promise<{ dir: string; log: string }> {
+  const realGit = (await execFileAsync('which', ['git'])).stdout.trim();
+  const dir = join(root, 'shim-bin');
+  const log = join(root, 'git-argv.log');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`, 'utf8');
+  await chmod(join(dir, 'git'), 0o755);
+  await writeFile(log, '', 'utf8');
+  return { dir, log };
+}
+
+/** Argv lines the shim recorded, by the git work they do. */
+function gitWork(logText: string): { status: number; diffNames: number; showPrefix: number; revParse: number } {
+  const lines = logText.split('\n').filter((line) => line.length > 0);
+  return {
+    status: lines.filter((line) => line.includes(' status ')).length,
+    diffNames: lines.filter((line) => line.includes('--name-only')).length,
+    showPrefix: lines.filter((line) => line.includes('--show-prefix')).length,
+    revParse: lines.filter((line) => line.includes('rev-parse --verify') || line.includes('--verify')).length,
+  };
+}
+
+describe('batched provenance (bound-orient-git-work)', () => {
+  it('gives every path shape the label the per-path commands gave it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-batch-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await mkdir(join(root, 'nested', 'deep'), { recursive: true });
+      const committed = {
+        'openspec/decisions/clean.md': 'clean\n',
+        'openspec/decisions/modified.md': 'modified\n',
+        'openspec/decisions/staged.md': 'staged\n',
+        'openspec/decisions/renamed-from.md': 'renamed\n',
+        'openspec/decisions/deleted.md': 'deleted\n',
+        'openspec/decisions/spa ce and "quote".md': 'quoted\n',
+        'openspec/decisions/café-ünïcode.md': 'non-ascii\n',
+        'nested/deep/clean.md': 'nested\n',
+        'root-level.md': 'root\n',
+      };
+      for (const [rel, body] of Object.entries(committed)) await writeFile(join(root, rel), body, 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+
+      // Every kind of local difference at once, so one batch has to separate them.
+      await writeFile(join(root, 'openspec/decisions/modified.md'), 'modified locally\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/staged.md'), 'staged locally\n', 'utf8');
+      await execFileAsync('git', ['add', 'openspec/decisions/staged.md'], { cwd: root });
+      await execFileAsync('git', ['mv', 'openspec/decisions/renamed-from.md', 'openspec/decisions/renamed-to.md'], { cwd: root });
+      await rm(join(root, 'openspec/decisions/deleted.md'));
+      await writeFile(join(root, 'openspec/decisions/untracked.md'), 'untracked\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/spa ce and "quote".md'), 'quoted locally\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/café-ünïcode.md'), 'non-ascii locally\n', 'utf8');
+
+      const paths = [
+        ...Object.keys(committed),
+        'openspec/decisions/renamed-to.md',
+        'openspec/decisions/untracked.md',
+        'openspec/decisions/never-existed.md',
+        'openspec',              // a directory: matched by prefix
+        'openspec/decisions',
+        'nested',                // a directory with nothing changed under it
+        'nested/deep',
+        '.',                     // the analyzed root itself
+        'openspec/decisions/../decisions/clean.md', // normalizes back inside
+        `openspec${sep}decisions${sep}modified.md`, // this platform's separator
+        'openspec\\decisions\\modified.md',         // a Windows-style spelling on any platform
+        '../outside.md',         // climbs out
+        ':(exclude)openspec',    // pathspec magic
+        '',                      // empty
+      ];
+
+      const batched = await reviewedContentProvenanceBatch(root, paths);
+      const oracle = new Map<string, string>();
+      for (const path of paths) oracle.set(path, await perPathProvenance(root, path));
+
+      expect([...batched.keys()].sort()).toEqual([...new Set(paths)].sort());
+      // Two shapes are DELIBERATELY narrowed, in the fail-closed direction, and are asserted
+      // on their own below; every other shape must carry the per-path label unchanged.
+      const narrowed = new Set([':(exclude)openspec']);
+      for (const path of paths) {
+        if (narrowed.has(path)) continue;
+        expect(batched.get(path), `label for ${JSON.stringify(path)}`).toBe(oracle.get(path));
+      }
+      // Non-vacuity: the fixture really does exercise both labels, and the shapes that matter.
+      expect(batched.get('openspec/decisions/clean.md')).toBe('reviewed-corpus');
+      expect(batched.get('openspec/decisions/modified.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/staged.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/renamed-from.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/renamed-to.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/deleted.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/untracked.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/spa ce and "quote".md')).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/café-ünïcode.md')).toBe('local-unreviewed');
+      expect(batched.get('openspec')).toBe('local-unreviewed');       // prefix match
+      expect(batched.get('nested')).toBe('reviewed-corpus');          // nothing changed under it
+      expect(batched.get('nested/deep')).toBe('reviewed-corpus');
+      expect(batched.get('.')).toBe('local-unreviewed');
+      expect(batched.get('../outside.md')).toBe('local-unreviewed');
+      expect(batched.get('')).toBe('local-unreviewed');
+      // A pathspec-magic string used to EXCLUDE the very path it was asking about: the per-path
+      // commands looked everywhere but `openspec`, found that clean, and answered
+      // `reviewed-corpus` for a dirty corpus. The batch refuses the shape instead.
+      expect(oracle.get(':(exclude)openspec')).toBe('reviewed-corpus');
+      expect(batched.get(':(exclude)openspec')).toBe('local-unreviewed');
+      // The platform's own separator always reaches the right file; the other platform's
+      // spelling gets the answer git's own pathspec matching gives it there (the oracle above).
+      expect(batched.get(`openspec${sep}decisions${sep}modified.md`)).toBe('local-unreviewed');
+      expect(batched.get('openspec/decisions/never-existed.md')).toBe(oracle.get('openspec/decisions/never-existed.md'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('labels every path local-unreviewed when the batch cannot read git', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-nogit-'));
+    try {
+      await writeFile(join(root, 'a.md'), 'a\n', 'utf8');
+      const labels = await reviewedContentProvenanceBatch(root, ['a.md', 'b/c.md', 'openspec']);
+      expect([...labels.values()]).toEqual(['local-unreviewed', 'local-unreviewed', 'local-unreviewed']);
+      expect(await reviewedFileContentProvenance(root, 'a.md')).toBe('local-unreviewed');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('spends two git processes on a batch, whatever the number of paths', async () => {
+    for (const fileCount of [20, 200]) {
+      const root = await mkdtemp(join(tmpdir(), `openlore-provenance-budget-${fileCount}-`));
+      try {
+        await initRepo(root);
+        await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+        const decisions = Array.from({ length: fileCount }, (_, i) => `openspec/decisions/adr-${String(i).padStart(4, '0')}.md`);
+        for (const rel of decisions) await writeFile(join(root, rel), `# ${rel}\n`, 'utf8');
+        await execFileAsync('git', ['add', '-A'], { cwd: root });
+        await execFileAsync('git', ['commit', '-m', 'decisions'], { cwd: root });
+        const shim = await gitCountingShim(root);
+        const originalPath = process.env.PATH;
+        process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+        let labels: Map<string, string>;
+        try {
+          labels = await reviewedContentProvenanceBatch(root, decisions);
+        } finally {
+          process.env.PATH = originalPath;
+        }
+        const work = gitWork(await readFile(shim.log, 'utf8'));
+        expect(new Set(labels.values()), `${fileCount} files`).toEqual(new Set(['reviewed-corpus']));
+        expect(work.status, `status processes for ${fileCount} files`).toBe(1);
+        expect(work.diffNames, `diff processes for ${fileCount} files`).toBe(1);
+        expect(work.showPrefix, `prefix lookups for ${fileCount} files`).toBe(1);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('resolves the git frame once for a whole request, then spawns nothing more', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-request-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await mkdir(join(root, 'openspec', 'specs', 'api'), { recursive: true });
+      const decisions = Array.from({ length: 200 }, (_, i) => `openspec/decisions/adr-${String(i).padStart(4, '0')}.md`);
+      for (const rel of decisions) await writeFile(join(root, rel), `# ${rel}\n`, 'utf8');
+      await writeFile(join(root, 'openspec/specs/api/spec.md'), '# API\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'corpus'], { cwd: root });
+
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      let labels: string[];
+      try {
+        labels = await withProvenanceRequestScope(async () => {
+          // The three readers `orient` reaches in turn, plus a nested scope a handler may open.
+          const batch = await reviewedContentProvenanceBatch(root, decisions);
+          const corpus = await specCorpusContentProvenance(root);
+          const single = await withProvenanceRequestScope(() =>
+            reviewedFileContentProvenance(root, 'openspec/specs/api/spec.md'));
+          const indexed = await indexedSpecContentProvenance(root, 'openspec/specs/api/spec.md', ['API']);
+          return [...new Set([...batch.values(), corpus, single, indexed])];
+        });
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      const work = gitWork(await readFile(shim.log, 'utf8'));
+      expect(labels).toEqual(['reviewed-corpus']);
+      expect(work.status, 'status processes for the whole request').toBe(1);
+      expect(work.diffNames, 'diff processes for the whole request').toBe(1);
+      expect(work.showPrefix, 'prefix lookups for the whole request').toBe(1);
+      // Base resolution is one `rev-parse --verify` chain: `main` resolves first, so one call.
+      expect(work.revParse, 'base resolutions for the whole request').toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the decision corpus and the architecture invariants inside that budget', async () => {
+    for (const fileCount of [20, 200]) {
+      const root = await mkdtemp(join(tmpdir(), `openlore-provenance-corpus-${fileCount}-`));
+      try {
+        await initRepo(root);
+        await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+        for (let i = 0; i < fileCount; i++) {
+          await writeFile(
+            join(root, 'openspec', 'decisions', `ADR-${String(i).padStart(4, '0')}-rule.md`),
+            `# ADR-${i}\n\n**Status:** Approved\n**ID:** ${String(i).padStart(8, 'a')}\n\nRationale here.\n`,
+            'utf8',
+          );
+        }
+        await execFileAsync('git', ['add', '-A'], { cwd: root });
+        await execFileAsync('git', ['commit', '-m', 'decisions'], { cwd: root });
+
+        const { loadDecisionConstraintState } = await import('../decisions/constraint-ledger.js');
+        const { loadArchitectureRules } = await import('../architecture/rules.js');
+        const shim = await gitCountingShim(root);
+        const originalPath = process.env.PATH;
+        process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+        try {
+          await withProvenanceRequestScope(async () => {
+            await loadDecisionConstraintState(root, 'openspec');
+            await loadArchitectureRules(root, { openspecPath: 'openspec' });
+            await specCorpusContentProvenance(root);
+          });
+        } finally {
+          process.env.PATH = originalPath;
+        }
+        const work = gitWork(await readFile(shim.log, 'utf8'));
+        expect(work.status, `status processes for ${fileCount} decisions`).toBeLessThanOrEqual(1);
+        expect(work.diffNames, `diff processes for ${fileCount} decisions`).toBeLessThanOrEqual(1);
+        expect(work.showPrefix, `prefix lookups for ${fileCount} decisions`).toBeLessThanOrEqual(1);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
   });
 });
