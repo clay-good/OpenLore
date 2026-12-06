@@ -1082,6 +1082,23 @@ describe('many files kept out for one reason', () => {
     expect(note).toContain('and 5 more');
   });
 
+  it('says the reason about each file in the group, not about the last one named', async () => {
+    // Every `why` is written about one file ("differs from this one only in case"). Three paths
+    // followed by that singular sentence reads as a fact about the third.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          { path: 'src/a.ts', reason: 'case-collides-in-index' },
+          { path: 'src/b.ts', reason: 'case-collides-in-index' },
+        ],
+      },
+    }));
+
+    const note = await skippedSourceNote(root, ['init'], nextNow()) ?? '';
+
+    expect(note).toContain('of each: git tracks another path');
+  });
+
   it('keeps a separate explanation per distinct reason', async () => {
     await writeReport(buildSkippedSourceReport({
       skippedTrackedSource: {
@@ -1096,5 +1113,34 @@ describe('many files kept out for one reason', () => {
 
     expect(note).toContain('this filesystem holds one file for both names');
     expect(note).toContain('not a regular file');
+  });
+});
+
+describe('a disclosure whose whole content is a number', () => {
+  it('is kept, not read as nothing to disclose', async () => {
+    // The guard was written when only named files were disclosure, so the one shape the caps
+    // produce — counts and no file — was dropped on read and every answer in that repository
+    // went back to claiming nothing was missing.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], omitted: 3 },
+    }));
+
+    // A name the lookup will actually scan for: `init` is declined as a common name, and that
+    // path says only what is true of the whole index.
+    expect(await skippedSourceNote(root, ['handWrittenThing'], nextNow())).toContain('3');
+  });
+
+  it('counts an unexamined case collision apart from a skipped source file', async () => {
+    // Folded into the skipped count, 1,001 collisions that all hold the same content under both
+    // names — where nothing is missing — were reported as source files git tracks that the
+    // answer did not look at. Whether anything is missing under them was never established.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], collisionsNotExamined: 2 },
+    }));
+
+    const note = await skippedSourceNote(root, ['init'], nextNow()) ?? '';
+
+    expect(note).toContain('2 further paths git tracks collide by case');
+    expect(note).not.toContain('such files were not looked at');
   });
 });

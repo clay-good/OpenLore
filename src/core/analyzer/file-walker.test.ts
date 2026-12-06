@@ -845,6 +845,59 @@ describe('FileWalker', () => {
       expect(result.summary.skippedTrackedSource).toBeUndefined();
     });
 
+    it('does not read a committed link text as the bytes on disk', async () => {
+      // A `120000` entry's blob is the LINK TEXT, not the bytes a reader gets. Taken as the work
+      // tree's content it matched the other spelling's committed blob exactly when that blob was
+      // the link text, and the one real gap — a committed file whose content is in nothing the
+      // walk can open — was passed over as settled.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'impl.ts'), 'export function linkedThing() { return 1; }');
+      await symlink('impl.ts', join(testDir, 'src', 'thing.ts'));
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a tracked symlink');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      // The other spelling's committed content is the link text itself, which is what the entry
+      // of the symlink holds: index-to-index, the two are the same blob.
+      await writeFile(join(testDir, 'other.tmp'), 'impl.ts');
+      const text = (await execFileAsync('git', ['hash-object', '-w', 'other.tmp'], { cwd: testDir })).stdout.trim();
+      await rm(join(testDir, 'other.tmp'));
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${text},src/Thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/Thing.ts', reason: 'case-collides-in-index' }]);
+    });
+
+    it('names a collision git was told not to look at', async () => {
+      // The fast path reads the index entry as the bytes on disk whenever git reports the path
+      // unmodified. `--assume-unchanged` makes git report exactly that without looking, so the
+      // index entry was read as the work tree's content, the two blobs matched, and the one real
+      // gap in the repository went unsaid.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function alphaUpper() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'one spelling');
+      const caseInsensitive = await stat(join(testDir, 'src', 'THING.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      const alpha = (await execFileAsync('git', ['hash-object', 'src/Thing.ts'], { cwd: testDir })).stdout.trim();
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${alpha},src/thing.ts`);
+      await git(testDir, 'commit', '-m', 'two files one fold apart');
+      // The one dirent now holds neither spelling's committed bytes, so what git keeps under
+      // `src/thing.ts` is in no file the walk could open.
+      await writeFile(join(testDir, 'src', 'Thing.ts'), 'export function betaLower() { return 2; }');
+      await git(testDir, 'update-index', '--assume-unchanged', 'src/Thing.ts');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/thing.ts', reason: 'case-collides-in-index' }]);
+    });
+
     it('names a collision git cannot answer for', async () => {
       // A conflicted path has entries at stages 1, 2 and 3 and no stage-0 entry. Reading the last
       // of them put an arbitrary side of the merge in the comparison, and which side won decided
@@ -893,9 +946,12 @@ describe('FileWalker', () => {
 
       const result = await walkDirectory(testDir, { maxFoldCollisions: 0 });
 
-      // Nothing is named, because nothing was examined — and the count says so.
+      // Nothing is named, because nothing was examined — and the count says so, under its own
+      // name: `omitted` counts source files the answer established were skipped, and whether
+      // anything is missing under an unexamined collision was never established.
       expect(result.summary.skippedTrackedSource?.files ?? []).toEqual([]);
-      expect(result.summary.skippedTrackedSource?.omitted).toBe(1);
+      expect(result.summary.skippedTrackedSource?.collisionsNotExamined).toBe(1);
+      expect(result.summary.skippedTrackedSource?.omitted).toBeUndefined();
     });
 
     it('does not carry one walk\'s unassessed cap into the next', async () => {

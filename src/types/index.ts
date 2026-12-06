@@ -432,6 +432,7 @@ export interface FileWalkerResult {
       files: SkippedTrackedSourceFile[];
       omitted?: number;
       omittedGeneratorWritten?: number;
+      collisionsNotExamined?: number;
     };
     /**
      * Present when the walk could not read git's file list (no repository, a timeout) AND pruned a

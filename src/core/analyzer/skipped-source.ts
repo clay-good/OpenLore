@@ -144,6 +144,12 @@ export interface SkippedSourceReport {
    * finished within the cap.
    */
   corpusTruncated?: { limit: number; assessed?: false };
+  /**
+   * Paths git tracks that collide by case with a file the index holds and were not examined. Its
+   * own number, and its own sentence: whether anything is missing under them was never
+   * established, so counting them as skipped source files asserted a skip that did not happen.
+   */
+  collisionsNotExamined?: number;
 }
 
 /** One build-named folder git opened, and how many files the walk admitted from it. */
@@ -157,7 +163,12 @@ export type TrackedListingState = 'unavailable' | 'partial';
 
 /** The walk summary fields this module reads. */
 interface WalkSkipSummary {
-  skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number; omittedGeneratorWritten?: number };
+  skippedTrackedSource?: {
+    files: SkippedSourceFile[];
+    omitted?: number;
+    omittedGeneratorWritten?: number;
+    collisionsNotExamined?: number;
+  };
   trackedListingUnavailable?: string;
   trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
   truncated?: { limit: number; atPath: string; assessed?: false };
@@ -180,6 +191,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     summary.trackedListingUnavailable === 'unavailable' ? 'unavailable'
       : summary.trackedListingUnavailable === 'partial' ? 'partial'
         : undefined;
+  const collisions = summary.skippedTrackedSource?.collisionsNotExamined ?? 0;
   const usable = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
   const admitted = usable.slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
   const admittedOmitted = usable.length - admitted.length;
@@ -190,7 +202,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ? { limit, ...(summary.truncated?.assessed === false ? { assessed: false as const } : {}) }
     : undefined;
   if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined
-    && omitted === 0 && omittedGenerated === 0) {
+    && omitted === 0 && omittedGenerated === 0 && collisions === 0) {
     return undefined;
   }
   return {
@@ -202,6 +214,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
     ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
     ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
+    ...(collisions > 0 ? { collisionsNotExamined: collisions } : {}),
   };
 }
 
@@ -335,8 +348,16 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     const truncated = typeof cap === 'number' && Number.isInteger(cap) && cap > 0
       ? { limit: cap, ...(assessed === false ? { assessed: false as const } : {}) }
       : undefined;
+    const claimed = parsed.collisionsNotExamined;
+    const collisions = typeof claimed === 'number' && Number.isInteger(claimed) && claimed > 0
+      ? claimed
+      : undefined;
+    // The COUNTS are disclosure too. This guard was written when only named files were, so an
+    // artifact whose whole content was a count — the one shape the collision cap produces — was
+    // read as "nothing to disclose" and every answer went back to silence.
     if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0
-      && truncated === undefined) {
+      && truncated === undefined && omitted === undefined && omittedGenerated === undefined
+      && collisions === undefined) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
     return {
@@ -349,6 +370,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
         ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
         ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
+        ...(collisions !== undefined ? { collisionsNotExamined: collisions } : {}),
       },
       artifactUnreadable: false,
       refusedRecords,
@@ -742,6 +764,7 @@ async function wholeIndexNote(absDir: string, now: number): Promise<string | und
   // `index` was told nothing while OpenLore was holding an unreadable tracked file.
   const clauses = unreadableFilesClause(report)
     + refusedRecordsClause(refusedRecords)
+    + collisionsNotExaminedClause(report)
     + truncatedCorpusClause(report);
   // Not the count of records held and never opened. That one is a property of the QUESTION — the
   // name cannot be searched for — not of the index, so it is the same sentence on every reply in
@@ -779,7 +802,10 @@ function unreadableFilesClause(report: SkippedSourceReport): string {
     const { why, action } = describeSkipReason(reason);
     const named = `${shown.map(path => `\`${forCodeSpan(path)}\``).join(', ')}`
       + `${more > 0 ? `, and ${more} more` : ''}`;
-    return `${named} (${why}; ${
+    // `of each` when the group names more than one path: every `why` is written about one file
+    // ("differs from this one", "its first bytes"), so a bare list of three paths followed by a
+    // singular sentence reads as a fact about the last one named.
+    return `${named} (${paths.length === 1 ? '' : 'of each: '}${why}; ${
       (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
   });
   return ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks:`
@@ -796,6 +822,18 @@ function refusedRecordsClause(refusedRecords: number): string {
   return ` ${refusedRecords} record${refusedRecords === 1 ? '' : 's'} of a skipped file could not be`
     + ' read, so this answer says nothing about'
     + ` ${refusedRecords === 1 ? 'it' : 'them'}; re-run \`openlore analyze\` to rewrite the record.`;
+}
+
+/**
+ * Collisions the walk did not examine. Not "skipped source files": whether anything is missing
+ * under them was never established, and saying it was would assert a skip that did not happen.
+ */
+function collisionsNotExaminedClause(report: SkippedSourceReport): string {
+  const n = report.collisionsNotExamined ?? 0;
+  if (n === 0) return '';
+  return ` ${n} further path${n === 1 ? '' : 's'} git tracks collide${n === 1 ? 's' : ''} by case`
+    + ` with a file the index holds and ${n === 1 ? 'was' : 'were'} not examined, so this answer`
+    + ' says nothing about them.';
 }
 
 /** The cap, in the words each of its two causes earns. */

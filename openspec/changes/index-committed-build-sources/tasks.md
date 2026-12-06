@@ -607,3 +607,31 @@ the walk, which is its own change with its own blast radius.
   meant eight copies of the same ~300 characters, on every not-found answer in the repository, for
   every name — the standing noise this module refuses for other counts. Grouped by reason now:
   every path still named, the explanation and the remedy once per group.
+
+### Round 24 — what the previous round's fix still got wrong
+
+- **A comparison git refuses to make.** The collision check read the index entry as the bytes on
+  disk whenever git reported the path unmodified. Two cases where that is not what a reader gets:
+  a `120000` entry holds the LINK TEXT, and `--assume-unchanged` / `--skip-worktree` make git
+  report "unmodified" without looking. Both passed over the one real gap as settled. The entry is
+  now used only for a regular file that git itself compares (`ls-files -v` first letter `H`,
+  `diff-files` clean); everything else is hashed from disk.
+- **One spawn per collision.** `git hash-object` ran once per pair (15 s on a repository with
+  1,000 of them). Replaced by `bytesWalkedAt`: one `ls-files -s` / `diff-files` / `ls-files -v`
+  per `GIT_PATHSPEC_CHUNK` paths, then one batched `hash-object` for the rest.
+- **A disclosure whose whole content is a number was dropped on read.** The reader's
+  "nothing to disclose" guard was written when only named files were disclosure, so the one shape
+  the caps produce — counts and no file — was read as silence and every answer in that repository
+  went back to claiming nothing was missing.
+- **An unexamined collision was counted as a skipped source file.** Folded into `omitted`, 1,001
+  collisions that all hold the same content under both names — where nothing is missing — were
+  reported as source files git tracks that the answer did not look at. Whether anything is missing
+  under them was never established, so they carry their own count
+  (`collisionsNotExamined`) and their own sentence.
+- **A singular sentence after a list of paths.** Every `why` is written about one file ("differs
+  from this one only in case"); a group of three read as a fact about the third. The group is
+  prefixed `of each:` when it names more than one.
+
+Considered and deliberately NOT changed: the `omitted` count stays out of `wholeIndexNote` (it is
+a property of the question asked, not of the index), while `collisionsNotExamined` goes in (it is
+a property of the repository).

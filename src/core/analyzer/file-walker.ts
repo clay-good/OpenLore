@@ -606,20 +606,27 @@ async function foldsAt(root: string, repositoryPath: string): Promise<boolean | 
   }
 }
 /**
- * What git's index says about these paths: the blob of each, and which of them the work tree no
- * longer matches. Asked only for the handful of paths that collide by case, in bounded chunks, so
- * this costs nothing in a repository without a collision.
+ * The bytes the WALK read at each of these paths, as a git blob, or absent when that could not be
+ * established. Asked only for the handful of paths that collide by case, so this costs nothing in
+ * a repository without a collision.
  *
- * STAGE 0 only. A conflicted path has entries at stages 1, 2 and 3 and no stage-0 entry; keeping
- * the last of them put an arbitrary side of the merge in the map, and which side won decided
- * whether a real gap was disclosed. A path with no entry here is one git could not answer for,
- * and the caller records it rather than comparing against a guess.
+ * The index entry is used only where it really is those bytes: a regular-file entry (mode
+ * `100644` or `100755`) that git calls clean and carries no flag suspending its own comparison. A
+ * committed SYMLINK's entry is the link text, not the content the walk indexed through it, and a
+ * path marked `assume-unchanged` or `skip-worktree` is one git stops comparing — in each case the
+ * entry was somebody else's bytes, and comparing against it reported a file as missing whose
+ * content was in the graph.
+ *
+ * Everything else is hashed, in chunks, the way git would hash it at its own path: a bare
+ * `git hash-object -- a b c` applies each path's own filters, so a repository with `core.autocrlf`
+ * or a clean filter is handled without a spawn per file. One spawn per file cost 15 s on 600
+ * dirty collisions against 0.6 s without them — the shape of the probe regression round 14 fixed.
  */
-async function indexFacts(
+async function bytesWalkedAt(
   root: string,
   paths: readonly string[],
   signal: AbortSignal,
-): Promise<{ blobs: Map<string, string>; modified: Set<string> } | null> {
+): Promise<{ walked: Map<string, string>; committed: Map<string, string> } | null> {
   if (signal.aborted) return null;
   try {
     const [{ execFileGit }, { gitPathArgs }] = await Promise.all([
@@ -635,10 +642,10 @@ async function indexFacts(
       });
       return stdout.toString('utf8');
     };
-    const blobs = new Map<string, string>();
-    const modified = new Set<string>();
-    // Chunked: one spawn per 256 paths, so a repository with many collisions cannot build an argv
-    // the system refuses.
+    /** Blob of each path in git's index, stage 0 only, with the mode it is stored under. */
+    const committed = new Map<string, string>();
+    const regular = new Set<string>();
+    const settled = new Set<string>();
     for (let at = 0; at < paths.length; at += GIT_PATHSPEC_CHUNK) {
       const chunk = paths.slice(at, at + GIT_PATHSPEC_CHUNK);
       for (const record of (await run(gitPathArgs('ls-files', '-s', '-z', '--', ...chunk))).split('\0')) {
@@ -646,49 +653,49 @@ async function indexFacts(
         const tab = record.indexOf('\t');
         if (tab < 0) continue;
         const fields = record.slice(0, tab).split(' ');
+        // STAGE 0 only. A conflicted path has entries at stages 1, 2 and 3 and no stage-0 entry;
+        // keeping the last of them put an arbitrary side of the merge in the map, and which side
+        // won decided whether a real gap was disclosed.
         if (fields.length < 3 || fields[2] !== '0') continue;
-        blobs.set(normalizeRepositoryKey(record.slice(tab + 1)), fields[1]);
+        const key = normalizeRepositoryKey(record.slice(tab + 1));
+        committed.set(key, fields[1]);
+        if (fields[0] === '100644' || fields[0] === '100755') regular.add(key);
+        settled.add(key);
       }
       for (const name of (await run(gitPathArgs('diff-files', '-z', '--name-only', '--', ...chunk))).split('\0')) {
-        if (name.length > 0) modified.add(normalizeRepositoryKey(name));
+        if (name.length > 0) settled.delete(normalizeRepositoryKey(name));
+      }
+      // `H` is tracked and compared; every other letter — `h` (assume-unchanged), `S`/`s`
+      // (skip-worktree), `M` (conflicted) — means git is not comparing this path to the disk, so
+      // its entry vouches for nothing.
+      for (const record of (await run(gitPathArgs('ls-files', '-v', '-z', '--', ...chunk))).split('\0')) {
+        if (record.length < 2) continue;
+        if (record[0] !== 'H') settled.delete(normalizeRepositoryKey(record.slice(2)));
       }
     }
-    return { blobs, modified };
+    const walked = new Map<string, string>();
+    const toHash: string[] = [];
+    for (const path of paths) {
+      const blob = committed.get(path);
+      if (blob !== undefined && regular.has(path) && settled.has(path)) walked.set(path, blob);
+      else toHash.push(path);
+    }
+    for (let at = 0; at < toHash.length; at += GIT_PATHSPEC_CHUNK) {
+      const chunk = toHash.slice(at, at + GIT_PATHSPEC_CHUNK);
+      // Order is the argv's order, one hash per line; a path git cannot hash (gone, a pipe) makes
+      // it exit non-zero, and the whole chunk then falls through to "not established".
+      const lines = (await run(['hash-object', '--', ...chunk])).split('\n').filter(l => l.length > 0);
+      if (lines.length !== chunk.length) continue;
+      for (let i = 0; i < chunk.length; i++) {
+        if (/^[0-9a-f]{40,64}$/.test(lines[i])) walked.set(chunk[i], lines[i]);
+      }
+    }
+    return { walked, committed };
   } catch {
     return null;
   }
 }
 
-/**
- * The blob of the bytes the walk read at `path`, or null when that cannot be established.
- *
- * Free when the work tree matches git for that path: the index entry IS those bytes. Otherwise
- * the file is hashed the way git would hash it at that path, with that path's own filters applied
- * (`--path`), because a repository with `core.autocrlf` or a clean filter stores a blob the raw
- * bytes do not hash to, and treating that difference as a missing file would be a false record.
- */
-async function bytesWalked(
-  root: string,
-  path: string,
-  facts: { blobs: Map<string, string>; modified: Set<string> } | null,
-  signal: AbortSignal,
-): Promise<string | null> {
-  if (facts === null || signal.aborted) return null;
-  const indexed = facts.blobs.get(path);
-  if (indexed !== undefined && !facts.modified.has(path)) return indexed;
-  try {
-    const { execFileGit } = await import('../../utils/git-exec.js');
-    const { stdout } = await execFileGit(
-      'git',
-      ['hash-object', `--path=${path}`, '--', path],
-      { cwd: root, encoding: 'utf-8', maxBuffer: 4096, timeout: TRACKED_LISTING_TIMEOUT_MS },
-    );
-    const hash = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(hash) ? hash : null;
-  } catch {
-    return null;
-  }
-}
 /** Paths per `git` spawn, so many collisions cannot build an argv the system refuses. */
 const GIT_PATHSPEC_CHUNK = 256;
 /**
@@ -1170,6 +1177,13 @@ export class FileWalker {
   private skippedTrackedSource: SkippedTrackedSourceFile[] = [];
   private skippedTrackedSourceOmitted = 0;
   /**
+   * Case collisions past the examination cap. Its OWN count: folded into the skipped-source total
+   * it asserted a skip that was never established — 1,001 collisions that all hold the same
+   * content under both names, where nothing is missing, were reported as a source file git tracks
+   * that the answer did not examine.
+   */
+  private foldCollisionsNotExamined = 0;
+  /**
    * Does this filesystem fold case? Probed once per walk, because the one shape the case retry
    * exists for — git's spelling of a folder differing from the disk's, with a clean `git status` —
    * can only happen where it does.
@@ -1482,14 +1496,14 @@ export class FileWalker {
     }
     // Counted first: a walk that examined NO pair still has collisions to account for, and
     // returning before this said nothing about them.
-    this.skippedTrackedSourceOmitted += beyondCap;
+    this.foldCollisionsNotExamined += beyondCap;
     if (pairs.length === 0) return;
-    const facts = await indexFacts(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
+    const git = await bytesWalkedAt(this.rootPath, [...new Set(pairs.flat())], this.options.signal);
     for (const [tracked, indexed] of pairs) {
-      const onDisk = await bytesWalked(this.rootPath, indexed, facts, this.options.signal);
-      const committed = facts?.blobs.get(tracked);
+      const onDisk = git?.walked.get(indexed);
+      const committed = git?.committed.get(tracked);
       // The bytes git has for this path ARE the bytes the walk read, so nothing is missing.
-      if (onDisk !== null && committed !== undefined && committed === onDisk) continue;
+      if (onDisk !== undefined && committed !== undefined && committed === onDisk) continue;
       this.recordSkippedTrackedSource(tracked, 'case-collides-in-index');
     }
   }
@@ -2343,6 +2357,7 @@ export class FileWalker {
     this.ambiguousOpenDirs = new Set();
     this.skippedTrackedSource = [];
     this.skippedTrackedSourceOmitted = 0;
+    this.foldCollisionsNotExamined = 0;
     this.skippedTrackedSourceSeen.clear();
     this.skippedOwnSource = 0;
     this.skippedGeneratorWritten = 0;
@@ -2484,10 +2499,14 @@ export class FileWalker {
         ...(skippedTrackedSourceFiles.length > 0
           || this.skippedTrackedSourceOmitted > 0
           || this.skippedGeneratorWrittenOmitted > 0
+          || this.foldCollisionsNotExamined > 0
           ? {
             skippedTrackedSource: {
               files: [...skippedTrackedSourceFiles].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
               ...(this.skippedTrackedSourceOmitted > 0 ? { omitted: this.skippedTrackedSourceOmitted } : {}),
+              ...(this.foldCollisionsNotExamined > 0
+                ? { collisionsNotExamined: this.foldCollisionsNotExamined }
+                : {}),
               ...(this.skippedGeneratorWrittenOmitted > 0
                 ? { omittedGeneratorWritten: this.skippedGeneratorWrittenOmitted }
                 : {}),

@@ -173,6 +173,20 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
   open
 - **AND** nothing is said about a spelling whose committed content is the content on disk
 
+#### Scenario: A comparison git cannot make
+- **GIVEN** two spellings of one path, where the file on disk is a symlink or git was told not to
+  compare it to the work tree (`--assume-unchanged`, `--skip-worktree`)
+- **WHEN** the answer decides whether the committed content is in a file it could open
+- **THEN** it reads the bytes on disk rather than git's record of them, and names the path when
+  they differ
+
+#### Scenario: Collisions past the examination cap
+- **GIVEN** more colliding spellings than the walk examines
+- **WHEN** a tool answers a name it cannot find
+- **THEN** the answer says how many collisions it did not examine and that it says nothing about
+  them
+- **AND** does not count them as source files it established were skipped
+
 #### Scenario: A spelling only git holds
 - **GIVEN** git tracks `build/Hand.ts` and the disk spells that file `build/hand.ts`
 - **WHEN** a tool reports a symbol declared only there as absent
