@@ -16,7 +16,9 @@ import {
   VCS_DIRECTORIES,
   composeSkipDirectories,
   deriveAmbiguousTrackedSource,
+  hasAmbiguousSourceSegment,
   isAmbiguousSourceDirectory,
+  posixParent,
   skipDirectorySegmentPattern,
 } from './skip-directories.js';
 
@@ -83,7 +85,6 @@ describe('the shared skip rule', () => {
 
       expect([...derived.files]).toEqual(['pkg/build/http.ts']);
       expect([...derived.openDirs].sort()).toEqual(['pkg', 'pkg/build']);
-      expect([...derived.trackedOnlyDirs].sort()).toEqual(['pkg', 'pkg/build']);
     });
 
     it('does not open a folder whose only tracked files are not source', () => {
@@ -100,10 +101,20 @@ describe('the shared skip rule', () => {
       expect(derived.openDirs.size).toBe(0);
     });
 
-    it('restricts every directory from the ambiguous segment downwards', () => {
+    it('opens every directory down to the tracked file, so the walk can reach it', () => {
       const derived = deriveAmbiguousTrackedSource(['a/build/deep/x.ts'], isSource);
 
-      expect([...derived.trackedOnlyDirs].sort()).toEqual(['a', 'a/build', 'a/build/deep']);
+      expect([...derived.openDirs].sort()).toEqual(['a', 'a/build', 'a/build/deep']);
+    });
+
+    it('reads the folder from the path, so a subfolder with no tracked file is still inside it', () => {
+      expect(hasAmbiguousSourceSegment('pkg/build/stale')).toBe(true);
+      expect(hasAmbiguousSourceSegment('pkg/build')).toBe(true);
+      expect(hasAmbiguousSourceSegment('pkg/src')).toBe(false);
+      expect(hasAmbiguousSourceSegment('')).toBe(false);
+      expect(hasAmbiguousSourceSegment('.')).toBe(false);
+      // A FILE named `build` is not a folder: the caller passes the parent directory.
+      expect(hasAmbiguousSourceSegment(posixParent('scripts/build'))).toBe(false);
     });
   });
 

@@ -640,6 +640,39 @@ describe('FileWalker', () => {
       expect(result.summary.skippedTrackedSource).toBeUndefined();
     });
 
+    it('keeps indexing the untracked files in the ORDINARY folders above it', async () => {
+      await layout(testDir);
+      // An untracked file in `pkg/`, which the walk only descends on its way to `pkg/build`.
+      await writeFile(join(testDir, 'pkg', 'scratch.ts'), 'export const scratch = 1;');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('pkg/scratch.ts');
+    });
+
+    it('keeps the untracked output in a SUBFOLDER of the opened folder out', async () => {
+      await initRepo(testDir);
+      // Tracked source two levels inside `build`, so the walk opens the subfolder too, plus an
+      // untracked sibling there and a subfolder nothing tracked in at all.
+      await mkdir(join(testDir, 'build', 'deep'), { recursive: true });
+      await mkdir(join(testDir, 'build', 'stale'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'deep', 'a.ts'), 'export const a = 1;');
+      await writeFile(join(testDir, 'build', 'deep', 'b.ts'), 'export const b = 2;');
+      await writeFile(join(testDir, 'build', 'stale', 'old.ts'), 'export const old = 3;');
+      await git(testDir, 'add', '-f', 'build/deep/a.ts');
+      await git(testDir, 'commit', '-m', 'one tracked file, deep');
+
+      const result = await walkDirectory(testDir);
+      const paths = result.files.map(f => f.path);
+
+      expect(paths).toContain('build/deep/a.ts');
+      expect(paths).not.toContain('build/deep/b.ts');
+      expect(paths).not.toContain('build/stale/old.ts');
+      // Named for what it is — untracked output in an opened folder — not as a pattern match,
+      // which is the reason the built-in ignore layer would otherwise have given.
+      expect(result.summary.skippedReasons.untracked).toBe(1);
+    });
+
     it('lets includePatterns override the tracked-only rule inside an opened folder', async () => {
       await layout(testDir);
 

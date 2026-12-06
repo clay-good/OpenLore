@@ -107,11 +107,6 @@ export interface AmbiguousTrackedSource {
    * scan ever reached the folder git told us about.
    */
   openDirs: ReadonlySet<string>;
-  /**
-   * Directories at or below the ambiguous segment. There the folder is build output until git says
-   * otherwise, so a scan admits only the files in {@link files}.
-   */
-  trackedOnlyDirs: ReadonlySet<string>;
 }
 
 /**
@@ -130,24 +125,35 @@ export function deriveAmbiguousTrackedSource(
 ): AmbiguousTrackedSource {
   const files = new Set<string>();
   const openDirs = new Set<string>();
-  const trackedOnlyDirs = new Set<string>();
   for (const file of tracked) {
+    if (!hasAmbiguousSourceSegment(posixParent(file))) continue;
+    if (!isSource(file)) continue;
+    files.add(file);
     const segments = file.split('/');
-    if (segments.length < 2) continue;
-    let firstAmbiguous = -1;
     for (let i = 0; i < segments.length - 1; i++) {
-      if (isAmbiguousSourceDirectory(segments[i])) { firstAmbiguous = i; break; }
+      openDirs.add(segments.slice(0, i + 1).join('/'));
     }
-    if (firstAmbiguous < 0) continue;
-    const source = isSource(file);
-    for (let i = 0; i < segments.length - 1; i++) {
-      const dir = segments.slice(0, i + 1).join('/');
-      if (source) openDirs.add(dir);
-      trackedOnlyDirs.add(dir);
-    }
-    if (source) files.add(file);
   }
-  return { files, openDirs, trackedOnlyDirs };
+  return { files, openDirs };
+}
+
+/**
+ * Is any segment of this directory path an ambiguous folder name? The test for "inside a folder
+ * that is build output until git says otherwise", which is what bounds the tracked-only rule.
+ *
+ * It reads the path, not a derived set of directories, because a subdirectory of such a folder
+ * that happens to hold no tracked file is still inside it: `pkg/build/stale/old.js` is build
+ * output even though nothing on its own lineage is tracked.
+ */
+export function hasAmbiguousSourceSegment(posixDirPath: string): boolean {
+  if (posixDirPath.length === 0 || posixDirPath === '.') return false;
+  return posixDirPath.split('/').some(isAmbiguousSourceDirectory);
+}
+
+/** The POSIX parent directory of a repository path: `pkg/build/a.ts` -> `pkg/build`, `a.ts` -> ``. */
+export function posixParent(posixPath: string): string {
+  const cut = posixPath.lastIndexOf('/');
+  return cut < 0 ? '' : posixPath.slice(0, cut);
 }
 
 /**

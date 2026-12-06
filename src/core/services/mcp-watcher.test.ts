@@ -937,7 +937,6 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
     const tracked = {
       files: new Set(['pkg/build/http.ts']),
       openDirs: new Set(['pkg', 'pkg/build']),
-      trackedOnlyDirs: new Set(['pkg', 'pkg/build']),
     };
 
     it('watches the tracked file and the folders above it', async () => {
@@ -959,7 +958,6 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       const vendored = {
         files: new Set(['node_modules/build/x.ts']),
         openDirs: new Set(['node_modules', 'node_modules/build']),
-        trackedOnlyDirs: new Set(['node_modules', 'node_modules/build']),
       };
       expect(isIgnoredRelPath('node_modules/build/x.ts', vendored)).toBe(true);
     });

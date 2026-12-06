@@ -28,7 +28,9 @@ import {
   TOOL_DIRECTORIES,
   composeSkipDirectories,
   deriveAmbiguousTrackedSource,
+  hasAmbiguousSourceSegment,
   isAmbiguousSourceDirectory,
+  posixParent,
 } from './skip-directories.js';
 // `ignore` ships as CJS with `module.exports = ignore` plus a self-referencing
 // `.default`, and which of the two an interop path hands back varies. The runtime
@@ -79,12 +81,6 @@ export function includePatternPrefix(pattern: string): string {
  */
 export function isIndexableSourcePath(path: string): boolean {
   return detectLanguage(path) !== 'unknown';
-}
-
-/** The POSIX parent directory of a repository path: `pkg/build/a.ts` -> `pkg/build`, `a.ts` -> ``. */
-function posixDir(posixPath: string): string {
-  const cut = posixPath.lastIndexOf('/');
-  return cut < 0 ? '' : posixPath.slice(0, cut);
 }
 
 /**
@@ -660,8 +656,6 @@ export class FileWalker {
   private trackedAmbiguousSource: ReadonlySet<string> = new Set();
   /** Every directory on the lineage of a {@link trackedAmbiguousSource} file: the walk must descend it. */
   private ambiguousOpenDirs: ReadonlySet<string> = new Set();
-  /** Directories at or below an ambiguous-named segment: there, only a tracked source file is admitted. */
-  private ambiguousTrackedOnlyDirs: ReadonlySet<string> = new Set();
   private skippedTrackedSource: SkippedTrackedSourceFile[] = [];
   private skippedTrackedSourceOmitted = 0;
   private skippedCount = 0;
@@ -726,7 +720,6 @@ export class FileWalker {
     const derived = deriveAmbiguousTrackedSource(files, isIndexableSourcePath);
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;
-    this.ambiguousTrackedOnlyDirs = derived.trackedOnlyDirs;
     this.trackedSourceSorted = [...files]
       .filter(isIndexableSourcePath)
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -1189,9 +1182,26 @@ export class FileWalker {
         const trackedAdmitted = this.trackedAmbiguousSource.has(posixPath);
 
         // Inside an ambiguous folder the walk only entered because git vouched for it, every other
-        // file is the build output the folder name promised. `includePatterns` still overrides.
-        if (!includedByTrustedPattern && !trackedAdmitted && this.ambiguousTrackedOnlyDirs.has(posixDir(posixPath))) {
-          this.recordSkip(this.trackedFiles?.has(posixPath) ? 'non-source' : 'untracked');
+        // file is the build output the folder name promised — including one in a subdirectory of
+        // that folder with no tracked file of its own. Decided on the path, not on a set of
+        // directories derived from the tracked files, so `pkg/build/stale/old.js` cannot slip in
+        // behind a tracked `pkg/build/http.ts`.
+        //
+        // The built-in `build/` ignore pattern would also drop these files, so this check is not
+        // the only thing keeping them out. It is here for two reasons: it names the real reason
+        // (`untracked`, not `pattern`, which would point the operator at a setting they did not
+        // write), and it makes "only the tracked files" a property of this rule rather than a
+        // side effect of `loadIgnorePatterns` happening to list the same folder names.
+        //
+        // Only with a git list: without one the folder was pruned by name, and anything inside it
+        // was reached through `includePatterns`, whose own rule decides below.
+        if (
+          this.trackedFiles !== null
+          && !includedByTrustedPattern
+          && !trackedAdmitted
+          && hasAmbiguousSourceSegment(posixParent(posixPath))
+        ) {
+          this.recordSkip(this.trackedFiles.has(posixPath) ? 'non-source' : 'untracked');
           continue;
         }
 
@@ -1335,7 +1345,6 @@ export class FileWalker {
     this.trackedSourceSorted = [];
     this.trackedAmbiguousSource = new Set();
     this.ambiguousOpenDirs = new Set();
-    this.ambiguousTrackedOnlyDirs = new Set();
     this.skippedTrackedSource = [];
     this.skippedTrackedSourceOmitted = 0;
 
