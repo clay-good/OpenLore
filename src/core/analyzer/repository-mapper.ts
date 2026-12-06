@@ -115,6 +115,10 @@ export interface RepositoryMapSummary {
    * Absent means the walk completed (or a persisted map that never recorded it).
    */
   truncated?: { limit: number; atPath: string };
+  /** Tracked source files the walk did not index, with the reason (see FileWalkerResult). */
+  skippedTrackedSource?: { files: { path: string; reason: string }[]; omitted?: number };
+  /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
+  trackedListingUnavailable?: string;
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];
@@ -886,6 +890,8 @@ export class RepositoryMapper {
         symlinkFollowed: walkResult.summary.symlinkFollowed,
         includePatternsUnmatched: walkResult.summary.includePatternsUnmatched,
         truncated: walkResult.summary.truncated,
+        skippedTrackedSource: walkResult.summary.skippedTrackedSource,
+        trackedListingUnavailable: walkResult.summary.trackedListingUnavailable,
         languages,
         frameworks,
         directories,

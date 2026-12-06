@@ -420,6 +420,21 @@ export interface FileWalkerResult {
      * completed within the cap.
      */
     truncated?: { limit: number; atPath: string };
+    /**
+     * Source files git tracks that the walk did NOT index, each with the skip reason
+     * (change: index-committed-build-sources). A "not found" answer reads these to name the file
+     * and the reason, instead of "no function matching", which an agent reads as "no such
+     * function". `omitted` is how many more there were past the walk's cap. Absent means the walk
+     * skipped no tracked source file.
+     */
+    skippedTrackedSource?: { files: { path: string; reason: string }[]; omitted?: number };
+    /**
+     * Present when the walk could not read git's file list (no repository, a timeout, an
+     * undecodable name) and so could not tell committed source under `build/`, `out/`, `android/`
+     * and the other ambiguous folder names from build output. The names then decided alone, which
+     * is the behaviour before this change — stated, never left to read as "nothing is tracked".
+     */
+    trackedListingUnavailable?: string;
   };
   rootPath: string;
   timestamp: string;

@@ -17,7 +17,20 @@ import { open, opendir, readFile, realpath, stat, type FileHandle } from 'node:f
 import { join, relative, basename, extname, dirname, sep } from 'node:path';
 import ignoreModule from 'ignore';
 import { isConfinedPath } from '../../utils/path-confinement.js';
-import { DEFAULT_MAX_FILES, OPENLORE_DIR, OPENSPEC_DIR } from '../../constants.js';
+import { execFileGit } from '../../utils/git-exec.js';
+import { gitPathArgs } from '../../utils/git-args.js';
+import { DEFAULT_MAX_FILES } from '../../constants.js';
+import { detectLanguage } from './language-detection.js';
+import {
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  DEPENDENCY_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  SPEC_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  composeSkipDirectories,
+  isAmbiguousSourceDirectory,
+} from './skip-directories.js';
 // `ignore` ships as CJS with `module.exports = ignore` plus a self-referencing
 // `.default`, and which of the two an interop path hands back varies. The runtime
 // unwrap is kept exactly as it was — v7 only dropped `.default` from its published
@@ -58,6 +71,12 @@ export function includePatternPrefix(pattern: string): string {
     literal.push(seg);
   }
   return literal.join('/');
+}
+
+/** The POSIX parent directory of a repository path: `pkg/build/a.ts` -> `pkg/build`, `a.ts` -> ``. */
+function posixDir(posixPath: string): string {
+  const cut = posixPath.lastIndexOf('/');
+  return cut < 0 ? '' : posixPath.slice(0, cut);
 }
 
 /**
@@ -114,26 +133,21 @@ export interface FileWalkerProgress {
 }
 
 /**
- * Built-in directories to always skip
+ * Built-in directories skipped by name. Composed from the one shared rule
+ * (`skip-directories.ts`) so the ten scans in this codebase cannot disagree about a tree.
+ *
+ * {@link AMBIGUOUS_SOURCE_DIRECTORIES} is the group a git file list overrules: when git tracks
+ * source inside such a folder, the walk enters it and indexes the tracked files only (change:
+ * index-committed-build-sources).
  */
-const SKIP_DIRECTORIES = new Set([
-  'node_modules',
-  'dist',
-  'build',
-  'out',
-  'target',
-  'bin',
-  'obj',
-  '__pycache__',
-  'coverage',
-  'vendor',
-  'storybook-static',
-  'cdk.out',
-  'android',
-  'ios',
-  OPENSPEC_DIR,
-  OPENLORE_DIR,
-]);
+const SKIP_DIRECTORIES = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  TOOL_DIRECTORIES,
+  SPEC_DIRECTORIES,
+  AMBIGUOUS_SOURCE_DIRECTORIES,
+);
 
 /**
  * Hidden directories (dot-prefixed) we DO want to traverse — they hold
@@ -327,6 +341,59 @@ const MAX_READ_SIZE = 10_000_000;
  */
 const POST_CAP_PROBE_LIMIT = 10_000;
 const DEFAULT_MAX_WALK_DEPTH = 100;
+
+/**
+ * How long the one `git ls-files` of a walk may take. Past it the walk has no file list, which is
+ * the pre-git behaviour: the ambiguous folder names decide alone, and the summary says the list was
+ * unavailable rather than letting "nothing tracked" read like "nothing there".
+ */
+const TRACKED_LISTING_TIMEOUT_MS = 20_000;
+
+/**
+ * How many skipped tracked source files the walk keeps, with the count it dropped. A path and a
+ * reason is about 80 bytes, so the cap is a few hundred kilobytes in the worst case — enough to
+ * name the folder for any realistic repository, bounded for the one that commits a dependency tree.
+ */
+const MAX_SKIPPED_TRACKED_SOURCE = 10_000;
+
+/** A tracked source file the walk did not index, and why. */
+export interface SkippedTrackedSourceFile {
+  /** Repository-relative, POSIX-separated. */
+  path: string;
+  /**
+   * The skip reason, the same vocabulary as `skippedReasons`: `directory:<name>`, `gitignore`,
+   * `pattern`, `file-policy`, `binary`, `untracked`, `non-source`.
+   */
+  reason: string;
+}
+
+/**
+ * The files git tracks under the walk root, repository-relative and POSIX-separated, or the reason
+ * the list could not be read. `git ls-files` run inside a subdirectory already reports paths
+ * relative to it, which is the same key `toRepositoryPath(relative(root, …))` builds, and `-z`
+ * emits them unquoted, so no path is lost to escaping.
+ *
+ * One process per walk. Only `--cached` is asked for: an untracked file in one of these folders is
+ * build output until someone adds it.
+ */
+async function listTrackedFiles(root: string): Promise<{ files: Set<string> } | { reason: string }> {
+  try {
+    const { stdout } = await execFileGit('git', gitPathArgs('ls-files', '-z', '--cached'), {
+      cwd: root,
+      encoding: 'buffer',
+      maxBuffer: 256 * 1024 * 1024,
+      timeout: TRACKED_LISTING_TIMEOUT_MS,
+    });
+    const names = stdout.toString('utf8').split('\0').filter(Boolean);
+    // A name that did not survive the UTF-8 decode cannot be compared with a walked path, so the
+    // list is not usable as proof of what git tracks.
+    const unreadable = names.find(n => n.includes('\uFFFD'));
+    if (unreadable) return { reason: `a tracked file name is not valid UTF-8 (${unreadable})` };
+    return { files: new Set(names) };
+  } catch (error) {
+    return { reason: error instanceof Error ? error.message.split('\n')[0] : String(error) };
+  }
+}
 
 /**
  * Check if a file has a shebang line
@@ -525,6 +592,11 @@ export class FileWalker {
   /** Separate ignore instance used to check if a file matches includePatterns. */
   private igInclude: Ignore | null = null;
   private igRestrictedInclude: Ignore | null = null;
+  /**
+   * `excludePatterns` alone, so a tracked force-added file can be let past the gitignore layer
+   * while the operator's own exclusions still apply with full glob semantics.
+   */
+  private igExclude: Ignore | null = null;
   private igRepositoryIgnore: Ignore | null = null;
   /**
    * Glob-free directory prefixes of the include patterns. A directory on the lineage of any
@@ -556,6 +628,27 @@ export class FileWalker {
   /** Entries examined past the `maxFiles` cap while probing for an overflow file (see the bound). */
   private postCapEntriesExamined = 0;
   private files: FileMetadata[] = [];
+  /**
+   * Every file git tracks under the root, or null when there is no git list (no repository, a
+   * timeout, an undecodable name). Null means the ambiguous folder names decide alone.
+   */
+  private trackedFiles: ReadonlySet<string> | null = null;
+  /** Why {@link trackedFiles} is null, when it is. Disclosed in the summary. */
+  private trackedListingReason: string | null = null;
+  /** Tracked SOURCE files, sorted, for the prefix lookup a skipped directory needs. */
+  private trackedSourceSorted: string[] = [];
+  /**
+   * The tracked source files that lie inside an {@link AMBIGUOUS_SOURCE_DIRECTORIES} folder: the
+   * exact set the walk admits there, and the only files whose `.gitignore` match it overrides
+   * (someone force-added them on purpose).
+   */
+  private trackedAmbiguousSource = new Set<string>();
+  /** Every directory on the lineage of a {@link trackedAmbiguousSource} file: the walk must descend it. */
+  private ambiguousOpenDirs = new Set<string>();
+  /** Directories at or below an ambiguous-named segment: there, only a tracked source file is admitted. */
+  private ambiguousTrackedOnlyDirs = new Set<string>();
+  private skippedTrackedSource: SkippedTrackedSourceFile[] = [];
+  private skippedTrackedSourceOmitted = 0;
   private skippedCount = 0;
   private skippedReasons: Record<string, number> = {};
   private directoriesScanned = 0;
@@ -603,6 +696,81 @@ export class FileWalker {
   private recordSkip(reason: string): void {
     this.skippedCount++;
     this.skippedReasons[reason] = (this.skippedReasons[reason] ?? 0) + 1;
+  }
+
+  /**
+   * Derive, from one git file list, which ambiguous-named folders hold committed source and which
+   * files inside them the walk may admit.
+   *
+   * A folder qualifies on a tracked file of a language the analyzer knows
+   * (`detectLanguage`). A tracked `build/report.pdf` is not a reason to walk `build/`; a tracked
+   * `build/http.ts` is. Only directory segments count: a FILE named `build` cannot open anything.
+   */
+  private indexTrackedSource(files: ReadonlySet<string>): void {
+    this.trackedFiles = files;
+    const sourceFiles: string[] = [];
+    for (const file of files) {
+      const isSource = detectLanguage(file) !== 'unknown';
+      if (isSource) sourceFiles.push(file);
+      const segments = file.split('/');
+      if (segments.length < 2) continue;
+      let firstAmbiguous = -1;
+      for (let i = 0; i < segments.length - 1; i++) {
+        if (isAmbiguousSourceDirectory(segments[i])) { firstAmbiguous = i; break; }
+      }
+      if (firstAmbiguous < 0) continue;
+      for (let i = 0; i < segments.length - 1; i++) {
+        const dir = segments.slice(0, i + 1).join('/');
+        // Every ancestor must be descendable, including the ones ABOVE the ambiguous folder: a
+        // `.gitignore` or a skip name higher up would otherwise prune the path before the walk
+        // ever reached the folder git told us about.
+        if (isSource) this.ambiguousOpenDirs.add(dir);
+        // At and below the ambiguous segment the folder is build output until git says otherwise,
+        // so only the tracked source inside it is admitted.
+        this.ambiguousTrackedOnlyDirs.add(dir);
+      }
+      if (isSource) this.trackedAmbiguousSource.add(file);
+    }
+    this.trackedSourceSorted = sourceFiles.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /**
+   * Name a tracked source file the walk did not index, so a later "not found" answer can say which
+   * file holds the symbol and why it is absent — instead of "no function matching", which reads as
+   * "no such function". Bounded; past the cap only the dropped count is kept.
+   */
+  private recordSkippedTrackedSource(posixPath: string, reason: string): void {
+    if (this.trackedFiles === null) return;
+    if (!this.trackedFiles.has(posixPath)) return;
+    if (detectLanguage(posixPath) === 'unknown') return;
+    if (this.skippedTrackedSource.length >= MAX_SKIPPED_TRACKED_SOURCE) {
+      this.skippedTrackedSourceOmitted++;
+      return;
+    }
+    this.skippedTrackedSource.push({ path: posixPath, reason });
+  }
+
+  /**
+   * Name every tracked source file under a directory the walk is about to prune. The whole subtree
+   * disappears at once, so the files inside it are never visited one by one.
+   *
+   * Binary search over the sorted tracked-source list: a skipped `node_modules` in a repository
+   * that commits its dependencies costs a lookup, not a scan.
+   */
+  private recordSkippedTrackedSourceUnder(posixDir: string, reason: string): void {
+    if (this.trackedFiles === null || this.trackedSourceSorted.length === 0) return;
+    const prefix = posixDir === '' || posixDir === '.' ? '' : `${posixDir}/`;
+    let low = 0;
+    let high = this.trackedSourceSorted.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.trackedSourceSorted[mid] < prefix) low = mid + 1; else high = mid;
+    }
+    for (let i = low; i < this.trackedSourceSorted.length; i++) {
+      const file = this.trackedSourceSorted[i];
+      if (!file.startsWith(prefix)) break;
+      this.recordSkippedTrackedSource(file, reason);
+    }
   }
 
   /**
@@ -714,43 +882,57 @@ export class FileWalker {
   }
 
   /**
-   * Check if we should skip a directory
+   * Why this directory is skipped, or null to descend it.
+   *
+   * It returns the REASON, not a bare boolean, because the reason is what a later answer quotes:
+   * a folder the operator excluded is skipped by `pattern`, and reporting that as
+   * `directory:<name>` would tell the agent to lift a built-in rule it cannot lift, instead of the
+   * setting it owns.
    */
-  private shouldSkipDirectory(dirName: string, depth: number, relativeDir?: string): boolean {
-    // Always skip these directories
-    if (SKIP_DIRECTORIES.has(dirName)) {
-      return true;
+  private shouldSkipDirectory(
+    dirName: string,
+    depth: number,
+    relativeDir?: string,
+    trackedOpen = false,
+  ): string | null {
+    // Check exclude patterns first: the operator's own rule is the honest reason when both it and
+    // a built-in name apply.
+    if (relativeDir) {
+      for (const pattern of this.options.excludePatterns) {
+        const normalized = toPosixPath(pattern).replace(/\/\*\*$/, '').replace(/\/$/, '');
+        const posixDirPath = toRepositoryPath(relativeDir);
+        if (posixDirPath === normalized || posixDirPath.startsWith(normalized + '/')) {
+          return 'pattern';
+        }
+      }
+    }
+
+    // Always skip these directories — unless the name is one git can overrule and git told us it
+    // holds committed source. The name is the ONLY layer the file list lifts: the dot-directory
+    // rule, the not-at-root names and `excludePatterns` above all still decide.
+    if (SKIP_DIRECTORIES.has(dirName) && !(trackedOpen && isAmbiguousSourceDirectory(dirName))) {
+      return `directory:${dirName}`;
     }
 
     // Skip hidden directories (dot-prefixed) — never contain analyzable source code.
     // Allow-list a few that hold CI/config metadata we DO want to detect.
     if (dirName.startsWith('.') && !ALLOW_DOT_DIRECTORIES.has(dirName)) {
-      return true;
+      return `directory:${dirName}`;
     }
 
     // Skip these only when not at root
     if (depth > 0 && SKIP_DIRECTORIES_NOT_ROOT.has(dirName)) {
-      return true;
+      return `directory:${dirName}`;
     }
 
-    // Check exclude patterns against relative path
-    if (relativeDir) {
-      for (const pattern of this.options.excludePatterns) {
-        const normalized = pattern.replace(/\/\*\*$/, '').replace(/\/$/, '');
-        if (relativeDir === normalized || relativeDir.startsWith(normalized + '/')) {
-          return true;
-        }
-      }
-    }
-
-    return false;
+    return null;
   }
 
   /**
    * Check if we should skip a file. `posixPath` is the caller's already-normalized relative path
    * (avoids re-running `toPosixPath` per file on the walk's hot path).
    */
-  private shouldSkipFile(posixPath: string): boolean {
+  private shouldSkipFile(posixPath: string, trackedAdmitted = false): boolean {
     for (const pattern of this.options.protectedExcludePatterns) {
       const normalized = toPosixPath(pattern).replace(/\/\*\*$/, '').replace(/\/$/, '');
       if (posixPath === normalized || posixPath.startsWith(normalized + '/')) return true;
@@ -766,8 +948,14 @@ export class FileWalker {
       return false;
     }
 
-    // Check against ignore patterns (gitignore + excludePatterns)
-    if (this.ig && this.ig.ignores(posixPath)) {
+    // Tracked source inside an ambiguous folder: someone added it on purpose, so a `.gitignore`
+    // match on it is not evidence that it is build output — `git add -f` says the opposite. The
+    // operator's own `excludePatterns` are still honoured, which is why they are tested on their
+    // own instance here instead of through `this.ig` (which also carries the built-in skip names
+    // and the repository's ignore files).
+    if (trackedAdmitted) {
+      if (this.igExclude?.ignores(posixPath)) return true;
+    } else if (this.ig && this.ig.ignores(posixPath)) {
       return true;
     }
 
@@ -902,8 +1090,11 @@ export class FileWalker {
         });
         if (protectedExclude) {
           this.recordSkip('pattern');
+          this.recordSkippedTrackedSourceUnder(posixSubPath, 'pattern');
           continue;
         }
+        // git tracks source under this path, inside a folder whose NAME would prune it.
+        const trackedOpen = this.ambiguousOpenDirs.has(posixSubPath);
         const trustedForceInclude = this.matchesIncludeLineage(relativeSubPath);
         const restrictedForceInclude = this.matchesRestrictedIncludeLineage(relativeSubPath)
           && !this.igRepositoryIgnore?.ignores(posixSubPath + '/')
@@ -911,26 +1102,36 @@ export class FileWalker {
         const forceInclude = trustedForceInclude || restrictedForceInclude;
 
         if (!forceInclude) {
-          if (this.shouldSkipDirectory(entry.name, depth, relativeSubPath)) {
-            this.recordSkip(`directory:${entry.name}`);
+          const directorySkip = this.shouldSkipDirectory(entry.name, depth, relativeSubPath, trackedOpen);
+          if (directorySkip) {
+            this.recordSkip(directorySkip);
+            this.recordSkippedTrackedSourceUnder(posixSubPath, directorySkip);
             continue;
           }
 
-          // Check against ignore patterns (root gitignore + built-ins + excludes)
-          if (this.ig && this.ig.ignores(posixSubPath + '/')) {
-            this.recordSkip('gitignore');
-            continue;
-          }
+          // The ignore layers are skipped for a folder git vouched for: a `build/` line in
+          // `.gitignore` is the normal case for a folder that also holds force-added source, and
+          // honouring it here would prune the subtree before any file was tested.
+          if (!trackedOpen) {
+            // Check against ignore patterns (root gitignore + built-ins + excludes)
+            if (this.ig && this.ig.ignores(posixSubPath + '/')) {
+              this.recordSkip('gitignore');
+              this.recordSkippedTrackedSourceUnder(posixSubPath, 'gitignore');
+              continue;
+            }
 
-          // Check against nested `.gitignore` scopes active for this subtree
-          if (this.isIgnoredByNested(posixSubPath + '/', activeNested)) {
-            this.recordSkip('gitignore');
-            continue;
+            // Check against nested `.gitignore` scopes active for this subtree
+            if (this.isIgnoredByNested(posixSubPath + '/', activeNested)) {
+              this.recordSkip('gitignore');
+              this.recordSkippedTrackedSourceUnder(posixSubPath, 'gitignore');
+              continue;
+            }
           }
         }
 
         if (this.policy && !this.policy.admitted(posixSubPath,'index',true,true) && !this.policy.mayIncludeDescendant(posixSubPath)) {
           this.recordSkip('file-policy');
+          this.recordSkippedTrackedSourceUnder(posixSubPath, 'file-policy');
           continue;
         }
 
@@ -985,13 +1186,26 @@ export class FileWalker {
         // A nested `.gitignore` excludes its own subtree's files — unless an include pattern
         // overrides it, keeping includePatterns supreme over every exclusion layer.
         const includedByTrustedPattern = this.igInclude?.ignores(posixPath) ?? false;
-        if (!includedByTrustedPattern && this.isIgnoredByNested(posixPath, activeNested)) {
-          this.recordSkip('gitignore');
+        // Tracked source inside a folder the git list opened. Not a force-include: the operator's
+        // exclusions, the file policy and the file cap all still apply below.
+        const trackedAdmitted = this.trackedAmbiguousSource.has(posixPath);
+
+        // Inside an ambiguous folder the walk only entered because git vouched for it, every other
+        // file is the build output the folder name promised. `includePatterns` still overrides.
+        if (!includedByTrustedPattern && !trackedAdmitted && this.ambiguousTrackedOnlyDirs.has(posixDir(posixPath))) {
+          this.recordSkip(this.trackedFiles?.has(posixPath) ? 'non-source' : 'untracked');
           continue;
         }
 
-        if (this.shouldSkipFile(posixPath) || (this.policy && !this.policy.admitted(posixPath,'index',true))) {
+        if (!includedByTrustedPattern && !trackedAdmitted && this.isIgnoredByNested(posixPath, activeNested)) {
+          this.recordSkip('gitignore');
+          this.recordSkippedTrackedSource(posixPath, 'gitignore');
+          continue;
+        }
+
+        if (this.shouldSkipFile(posixPath, trackedAdmitted) || (this.policy && !this.policy.admitted(posixPath,'index',true))) {
           this.recordSkip('pattern');
+          this.recordSkippedTrackedSource(posixPath, 'pattern');
           continue;
         }
 
@@ -1057,6 +1271,7 @@ export class FileWalker {
       const lines = await countLines(absolutePath);
       if (lines === BINARY_FILE) {
         this.recordSkip('binary');
+        this.recordSkippedTrackedSource(repositoryPath, 'binary');
         return false;
       }
 
@@ -1117,6 +1332,20 @@ export class FileWalker {
     this.includeMatchesAnyDir = false;
     this.restrictedIncludePrefixes = [];
     this.restrictedIncludeMatchesAnyDir = false;
+    this.trackedFiles = null;
+    this.trackedListingReason = null;
+    this.trackedSourceSorted = [];
+    this.trackedAmbiguousSource = new Set();
+    this.ambiguousOpenDirs = new Set();
+    this.ambiguousTrackedOnlyDirs = new Set();
+    this.skippedTrackedSource = [];
+    this.skippedTrackedSourceOmitted = 0;
+
+    // One `git ls-files` per walk, before any directory is pruned. Without it the ambiguous folder
+    // names decide alone — the behaviour before this change — and the summary says so.
+    const listed = await listTrackedFiles(this.rootPath);
+    if ('reason' in listed) this.trackedListingReason = listed.reason;
+    else this.indexTrackedSource(listed.files);
 
     // Only when rules exist. Protected patterns are enforced by the checks above, which match
     // case-sensitively; the rule matcher is veto-only and must not re-interpret them.
@@ -1126,8 +1355,10 @@ export class FileWalker {
     this.igRepositoryIgnore = await loadRepositoryIgnorePatterns(this.rootPath);
 
     // Add user-specified exclude patterns
+    this.igExclude = this.options.excludePatterns.length > 0 ? ignore() : null;
     for (const pattern of this.options.excludePatterns) {
       this.ig.add(pattern);
+      this.igExclude?.add(pattern);
     }
 
     // includePatterns override gitignore/excludePatterns at file level.
@@ -1202,6 +1433,21 @@ export class FileWalker {
         ...(this.symlinkFollowedCount > 0 ? { symlinkFollowed: this.symlinkFollowedCount } : {}),
         // Include patterns the user set that matched no admitted file — a visible config no-op.
         ...(includePatternsUnmatched ? { includePatternsUnmatched } : {}),
+        // Tracked source files the walk did not index, so a "not found" answer can name the file
+        // and the reason instead of reading as "no such symbol". Absent means none were skipped.
+        ...(this.skippedTrackedSource.length > 0
+          ? {
+            skippedTrackedSource: {
+              files: [...this.skippedTrackedSource].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+              ...(this.skippedTrackedSourceOmitted > 0 ? { omitted: this.skippedTrackedSourceOmitted } : {}),
+            },
+          }
+          : {}),
+        // No git file list: the ambiguous folder names decided alone, so committed source under one
+        // of them may be missing and the walk cannot say which file. Never silently "nothing tracked".
+        ...(this.trackedListingReason !== null
+          ? { trackedListingUnavailable: this.trackedListingReason }
+          : {}),
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated
         // prefix of the repository, which every downstream tool would otherwise present as the
         // whole repo. Absent means the walk completed within the cap.

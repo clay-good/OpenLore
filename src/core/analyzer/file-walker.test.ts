@@ -6,7 +6,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { walkDirectory } from './file-walker.js';
+
+const execFileAsync = promisify(execFile);
 
 describe('FileWalker', () => {
   let testDir: string;
@@ -518,6 +522,132 @@ describe('FileWalker', () => {
       const meta = result.files.find(f => f.path === 'small.ts');
       expect(meta).toBeDefined();
       expect(meta!.lines).toBeGreaterThan(0);
+    });
+  });
+
+  // ── committed source in a folder the walk skips by name (change: index-committed-build-sources)
+  describe('tracked source in an ambiguous folder', () => {
+    const git = async (dir: string, ...args: string[]): Promise<void> => {
+      await execFileAsync('git', args, { cwd: dir });
+    };
+    const initRepo = async (dir: string): Promise<void> => {
+      await git(dir, 'init', '-b', 'main');
+      await git(dir, 'config', 'user.email', 'test@test.com');
+      await git(dir, 'config', 'user.name', 'Test User');
+      await git(dir, 'config', 'commit.gpgSign', 'false');
+    };
+
+    /** repository B's shape: tracked source under `pkg/build`, untracked output beside it. */
+    const layout = async (dir: string): Promise<void> => {
+      await initRepo(dir);
+      await mkdir(join(dir, 'pkg', 'build'), { recursive: true });
+      await mkdir(join(dir, 'src'), { recursive: true });
+      await writeFile(join(dir, 'src', 'main.ts'), 'export const main = 1;');
+      await writeFile(join(dir, 'pkg', 'build', 'http.ts'), 'export function httpGet() { return 1; }');
+      await writeFile(join(dir, 'pkg', 'build', 'out.js'), 'module.exports = {};');
+      await git(dir, 'add', 'src/main.ts', 'pkg/build/http.ts');
+      await git(dir, 'commit', '-m', 'initial');
+    };
+
+    it('indexes the tracked source and leaves the untracked output out', async () => {
+      await layout(testDir);
+
+      const result = await walkDirectory(testDir);
+      const paths = result.files.map(f => f.path);
+
+      expect(paths).toContain('pkg/build/http.ts');
+      expect(paths).not.toContain('pkg/build/out.js');
+      expect(result.summary.skippedReasons.untracked).toBe(1);
+      expect(result.summary.trackedListingUnavailable).toBeUndefined();
+    });
+
+    it('indexes a force-added file that .gitignore matches', async () => {
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, 'build', 'shim.ts'), 'export function shim() { return 1; }');
+      await git(testDir, 'add', '-f', 'build/shim.ts');
+      await git(testDir, 'commit', '-m', 'force-added');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('build/shim.ts');
+    });
+
+    it('keeps a dependency folder out even when git tracks source in it', async () => {
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'node_modules', 'dep'), { recursive: true });
+      await writeFile(join(testDir, 'node_modules', 'dep', 'index.ts'), 'export const dep = 1;');
+      await git(testDir, 'add', '-f', 'node_modules/dep/index.ts');
+      await git(testDir, 'commit', '-m', 'vendored');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('node_modules/dep/index.ts');
+      expect(result.summary.skippedTrackedSource?.files).toEqual([
+        { path: 'node_modules/dep/index.ts', reason: 'directory:node_modules' },
+      ]);
+    });
+
+    it('honours excludePatterns over the git file list', async () => {
+      await layout(testDir);
+
+      const result = await walkDirectory(testDir, { excludePatterns: ['pkg/build/**'] });
+
+      expect(result.files.map(f => f.path).filter(p => p.startsWith('pkg/build'))).toEqual([]);
+      expect(result.summary.skippedTrackedSource?.files).toEqual([
+        { path: 'pkg/build/http.ts', reason: 'pattern' },
+      ]);
+    });
+
+    it('names a tracked source file skipped as binary', async () => {
+      await initRepo(testDir);
+      await writeFile(join(testDir, 'weird.ts'), Buffer.from('export const a = 1;\0rest'));
+      await git(testDir, 'add', '-f', 'weird.ts');
+      await git(testDir, 'commit', '-m', 'nul byte');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('weird.ts');
+      expect(result.summary.skippedTrackedSource?.files).toEqual([
+        { path: 'weird.ts', reason: 'binary' },
+      ]);
+    });
+
+    it('does not open an ambiguous folder that holds only tracked non-source files', async () => {
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'report.pdf'), 'not source');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'docs only');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toEqual(['index.ts']);
+      expect(result.summary.skippedReasons['directory:out']).toBe(1);
+    });
+
+    it('says so when git has no file list to give', async () => {
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'shim.ts'), 'export const shim = 1;');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toEqual(['index.ts']);
+      expect(result.summary.trackedListingUnavailable).toBeTruthy();
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('lets includePatterns override the tracked-only rule inside an opened folder', async () => {
+      await layout(testDir);
+
+      const result = await walkDirectory(testDir, { includePatterns: ['pkg/build/**'] });
+
+      const paths = result.files.map(f => f.path);
+      expect(paths).toContain('pkg/build/http.ts');
+      expect(paths).toContain('pkg/build/out.js');
     });
   });
 
