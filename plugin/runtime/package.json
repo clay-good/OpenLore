@@ -7,6 +7,8 @@
     "openlore": "3.9.0"
   },
   "overrides": {
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.5",
+    "tar": "^8.1.0",
+    "minimatch": "^11.0.10"
   }
 }
