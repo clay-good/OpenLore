@@ -9,6 +9,7 @@ import type { Dirent } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
 import { isTestFile } from '../analyzer/test-file.js';
+import { TEST_SCAN_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 import { mapFilesBounded, readSourceCapped } from '../analyzer/bounded-file-scan.js';
 import type { DriftResult } from '../../types/index.js';
 
@@ -45,7 +46,7 @@ async function walkTestFiles(dir: string, rootPath: string): Promise<string[]> {
     try { entries = await readdir(current, { withFileTypes: true }); } catch { return; }
 
     for (const entry of entries) {
-      if (['node_modules', '.git', 'dist', 'build', '.openlore'].includes(entry.name)) continue;
+      if (TEST_SCAN_SKIP_DIRECTORIES.has(entry.name)) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
         await walk(full);

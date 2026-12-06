@@ -60,6 +60,7 @@ import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH } fro
 import { MODULE_CALLER_LANGUAGES, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { escapeRegExp } from '../../../utils/misc.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 
 export interface FindDeadCodeInput {
   directory: string;
@@ -1116,7 +1117,9 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
   if (input.ifDeleted !== undefined) {
     const target = codeNodes.find(n => n.name === input.ifDeleted)
       ?? codeNodes.find(n => n.name.toLowerCase() === input.ifDeleted!.toLowerCase());
-    if (!target) return { error: `Symbol "${input.ifDeleted}" not found in the code graph.` };
+    if (!target) {
+      return { error: await notFoundMessage(absDir, [input.ifDeleted], `Symbol "${input.ifDeleted}" not found in the code graph.`) };
+    }
 
     // Which module code is loaded is decided again without the target: a file loaded only because
     // the target was live is not loaded any more (change: record-every-call-site).

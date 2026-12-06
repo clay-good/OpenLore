@@ -17,6 +17,7 @@ import {
   ARTIFACT_FINGERPRINT,
   ARTIFACT_LLM_CONTEXT,
   ARTIFACT_REPO_STRUCTURE,
+  ARTIFACT_SKIPPED_SOURCE,
   DEEP_ANALYSIS_FILE_RATIO,
   MAX_DEEP_ANALYSIS_FILES,
   MAX_VALIDATION_FILES,
@@ -251,6 +252,27 @@ export async function runAnalysisCore(
     status: 'info',
     detail: `Files skipped: ${repoMap.summary.skippedFiles}${skipReasons.length > 0 ? ` (${skipReasons.join(', ')})` : ''}`,
   });
+  // The one effect this feature has on a walk that succeeds, said once: an index that grew
+  // because git tracks source under a build-named folder. Silent otherwise, as a walk that
+  // opened no such folder has nothing new to report.
+  const admitted = repoMap.summary.trackedSourceAdmitted;
+  if (admitted && admitted.directories.length > 0) {
+    // Per folder, and the DEEPEST one each file sits under. A single total under the outermost
+    // name told an operator with the ordinary Android layout to `--exclude android`, which
+    // deletes the hand-written Android source this feature exists to add.
+    // Bounded like every other inventory line: a monorepo of 100 packages each committing a
+    // `bin/` wrote one unbounded line across the operator's terminal.
+    const named = joinCapped(
+      admitted.directories.map(d => `${d.path} (${d.files})`),
+      INVENTORY_ITEMS_SHOWN, ', ', 'folder',
+    );
+    emit({
+      stage: 'mapping',
+      status: 'info',
+      detail: `Indexed files under ${named} because git tracks source there.`
+        + ' Exclude one with `--exclude <folder>` if its contents are build output.',
+    });
+  }
   if (repoMap.summary.includePatternsUnmatched?.length) {
     emit({ stage: 'mapping', status: 'warning', detail: `Include pattern(s) matched no files: ${repoMap.summary.includePatternsUnmatched.join(', ')}` });
   }
@@ -463,8 +485,12 @@ export async function runAnalysisCore(
     });
     await writeFullShardReceipt(outputPath, workspaceShards, rootPath);
     await writeJsonAtomicStreaming(join(outputPath, ARTIFACT_DEPENDENCY_GRAPH), depGraph);
+    // Whether this run wrote the skipped-source disclosure, so a later cache hit can tell a
+    // record that was lost from one that was never needed.
+    const wroteSkippedSource = existsSync(join(outputPath, ARTIFACT_SKIPPED_SOURCE));
     await atomicWriteFile(join(outputPath, ARTIFACT_FINGERPRINT), JSON.stringify({
       hash: fingerprintHash,
+      skippedSource: wroteSkippedSource,
       commit: sourceState.commit,
       sourceTreeState: sourceState.treeState,
       computedAt: new Date().toISOString(),

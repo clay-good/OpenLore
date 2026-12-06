@@ -202,6 +202,94 @@ describe('handleOrient', () => {
     });
   });
 
+  it('names the build-named folders git opened, and says nothing when none were', async () => {
+    // The agent pays the cost of this change as well as the operator: a committed bundle under
+    // `build/` is indexed, can out-rank `src/`, and an insertion point in it points at a file the
+    // next build overwrites. The analyze receipt reaches only whoever ran analyze, so the line
+    // the agent reads has to come from here.
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([
+      makeSearchResult({ name: 'handleAuth', filePath: 'src/auth.ts' }),
+    ]);
+    const root = await mkdtemp(join(tmpdir(), 'ol-orient-admitted-'));
+    const analysis = join(root, '.openlore', 'analysis');
+    await mkdir(analysis, { recursive: true });
+
+    // The WALK's own artifact. The first wiring read `repo-structure.json`, which does not carry
+    // the walk summary at all, so the note could never fire in the field — green test, dead code.
+    await writeFile(join(analysis, 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [], admittedDirectories: [{ path: 'pkg/build/', files: 2 }],
+    }));
+    const named = await handleOrient(root, 'auth handler', 2) as Record<string, unknown>;
+    expect(named.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
+    // Provenance, and provenance carries no action: a finding carries exactly one. The advice
+    // this line used to end in — "exclude the folder if its contents are output" — rode on EVERY
+    // orient answer in a Rails repository (tracked `bin/`) and in every React Native or Flutter
+    // app (`android/`, `ios/`), telling the agent to consider dropping the repository's own
+    // hand-written source, where nothing about the walk was interesting at all.
+    expect(String(named.trackedSourceAdmitted)).not.toContain('exclude');
+    expect(String(named.trackedSourceAdmitted)).not.toContain('output;');
+
+    // A rejected entry never reaches the sentence. It is still COUNTED, by a decision an earlier
+    // round made for a corrupted record of a real folder — so the number may move, but no
+    // repository-authored path does, and that is the part that must hold.
+    const planted = await mkdtemp(join(tmpdir(), 'ol-orient-planted-'));
+    await mkdir(join(planted, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(planted, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: [
+        { path: 'pkg/build/', files: 2 },
+        { path: '/etc/passwd', files: 9 },
+        { path: '../../outside/', files: 9 },
+      ],
+    }));
+    const screened = await handleOrient(planted, 'auth handler', 2) as Record<string, unknown>;
+    expect(screened.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
+    expect(String(screened.trackedSourceAdmitted)).not.toContain('passwd');
+    expect(String(screened.trackedSourceAdmitted)).not.toContain('outside');
+    expect(screened.trackedSourceAdmitted).toContain('2 more this answer did not list');
+
+    // A bounded list says it is bounded. A monorepo of 70 packages each committing a `bin/` read
+    // as a complete list of 64 folders, with nothing anywhere saying six more exist.
+    const capped = await mkdtemp(join(tmpdir(), 'ol-orient-capped-'));
+    await mkdir(join(capped, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(capped, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: [{ path: 'pkg/build/', files: 2 }],
+      admittedDirectoriesOmitted: 6,
+    }));
+    const bounded = await handleOrient(capped, 'auth handler', 2) as Record<string, unknown>;
+    expect(bounded.trackedSourceAdmitted).toContain('6 more');
+    await rm(capped, { recursive: true, force: true });
+
+    // And the sentence itself is bounded, like the analyze line: 64 folders was a
+    // 1,500-character line before the answer, charged against the token budget and not in the
+    // trim order, so no function could give those tokens back.
+    const wide = await mkdtemp(join(tmpdir(), 'ol-orient-wide-'));
+    await mkdir(join(wide, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(wide, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: Array.from({ length: 64 }, (_, i) => ({ path: `pkg${i}/bin/`, files: 1 })),
+    }));
+    const long = await handleOrient(wide, 'auth handler', 2) as Record<string, unknown>;
+    expect(String(long.trackedSourceAdmitted).length).toBeLessThan(400);
+    expect(long.trackedSourceAdmitted).toContain('pkg0/bin/');
+    expect(long.trackedSourceAdmitted).not.toContain('pkg63/bin/');
+    await rm(wide, { recursive: true, force: true });
+
+    // Nothing new means nothing said: a walk that opened no such folder leaves no field behind.
+    const plain = await mkdtemp(join(tmpdir(), 'ol-orient-plain-'));
+    await mkdir(join(plain, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(plain, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+    }));
+    const quiet = await handleOrient(plain, 'auth handler', 2) as Record<string, unknown>;
+    expect(quiet.trackedSourceAdmitted).toBeUndefined();
+
+    await rm(root, { recursive: true, force: true });
+    await rm(plain, { recursive: true, force: true });
+  });
+
   it('keeps a primed orient free of full node-table loads and adjacency rebuilds', async () => {
     vi.mocked(VectorIndex.exists).mockReturnValue(true);
     vi.mocked(VectorIndex.search).mockResolvedValue([

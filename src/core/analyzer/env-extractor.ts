@@ -12,6 +12,7 @@
  */
 
 import { extname, relative, basename } from 'node:path';
+import { ENV_EXTRACTION_SKIP_DIRECTORIES, skipDirectorySegmentPattern } from '../../utils/skip-directories.js';
 
 import {
   scanEnvHelperBindings,
@@ -168,7 +169,15 @@ function extractFromSource(source: string, relPath: string, ext: string): Array<
  */
 export const ENV_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.pyw', '.go', '.rb']);
 const SOURCE_EXTENSIONS = ENV_SOURCE_EXTENSIONS;
-const SKIP_DIRS = ['/node_modules/', '/.openlore/', '/dist/', '/build/', '/coverage/'];
+/**
+ * Directories whose files hold no environment variable this repository owns, from the one shared
+ * rule, which states why `build/` is no longer in the set.
+ *
+ * Tested against the path RELATIVE to the repository root, never the absolute path: a repository
+ * checked out under `~/dist/app` or `~/coverage/clones/app` has one of these names as an
+ * ANCESTOR, and matching there reported zero environment variables for the whole repository.
+ */
+const SKIP_DIRS = skipDirectorySegmentPattern(ENV_EXTRACTION_SKIP_DIRECTORIES);
 
 /**
  * Extract all environment variables referenced or declared in the project.
@@ -207,11 +216,10 @@ export async function extractEnvVars(
   const perFileOps = await mapFilesBounded(
     filePaths,
     async (fp): Promise<UpsertOp[]> => {
-      if (SKIP_DIRS.some(d => fp.replace(/\\/g, '/').includes(d))) return [];
-
       const name = basename(fp);
       const ext = extname(fp).toLowerCase();
       const rel = relative(rootDir, fp);
+      if (SKIP_DIRS.test(rel.replace(/\\/g, '/'))) return [];
 
       const isDeclaration = ENV_DECLARATION_FILES.has(name);
       // Decide whether this file can contribute BEFORE reading it. The read used to come

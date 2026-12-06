@@ -44,6 +44,7 @@ import {
 } from '../../../constants.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable, safeJoin } from './utils.js';
 import { readFileConfined } from '../../../utils/path-confinement.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { hashSpan } from '../../decisions/anchor.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import type { FunctionNode } from '../../analyzer/call-graph.js';
@@ -160,6 +161,10 @@ export async function handleLocateSymbolSpan(input: LocateSymbolSpanInput): Prom
     const near = [...new Set(pool.map(n => n.name))]
       .filter(nm => nm.toLowerCase().includes(nameLower))
       .slice(0, 10);
+    // The record of what the walk skipped, as every other absent-symbol answer does. This one
+    // carries its conclusion in a `verdict` and no message at all, which is how it stayed unwired
+    // while the coverage guard was looking only for a sentence.
+    const skipped = await notFoundMessage(absDir, [namePart], '');
     return {
       verdict: 'not-found' as const,
       query: sym,
@@ -167,6 +172,7 @@ export async function handleLocateSymbolSpan(input: LocateSymbolSpanInput): Prom
       hint: near.length
         ? 'Did you mean one of these? Pass name::path to disambiguate.'
         : 'If the code is new, run analyze_codebase.',
+      ...(skipped.length > 0 ? { notFoundMessage: skipped } : {}),
     };
   }
   if (candidates.length > 1) {

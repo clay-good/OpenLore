@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { CODE_LANGUAGES } from './core/analyzer/language-support.js';
+import { CONTRACT_SKIP_DIRECTORIES, CONTRACT_TRACKED_SKIP_DIRECTORIES } from './utils/skip-directories.js';
 import { IAC_LANGUAGES, isIacLanguage } from './core/analyzer/iac/types.js';
 import {
   DERIVED_ARTIFACT_EQUIVALENCE_MATRIX,
@@ -150,6 +151,48 @@ describe('doc-claim sync: package metadata matches the recorded north star', () 
     // The description is the fixed anchor the keywords/summary must not contradict.
     expect(pkg.description.toLowerCase()).toContain('architectural memory');
     expect(pkg.description.toLowerCase()).toContain('coding agents');
+  });
+
+  it('the published contract-discovery exclusions are the set the code applies', () => {
+    // `docs/contracts.md` and `docs/cli-reference.md` ENUMERATE these names to the reader, so
+    // widening either set makes a published sentence false. That is the one class of defect the
+    // honesty contract calls a defect even when no test fails — hence this guard
+    // (change: index-committed-build-sources).
+    const docs = read('docs/contracts.md');
+    const cli = read('docs/cli-reference.md');
+    for (const name of CONTRACT_SKIP_DIRECTORIES) {
+      expect(docs, `docs/contracts.md must name ${name}`).toContain(`\`${name}/\``);
+    }
+    // The CLI page lists the same names without trailing slashes.
+    for (const name of CONTRACT_SKIP_DIRECTORIES) {
+      if (name === '.git') continue; // the CLI sentence says "not ignored" instead
+      expect(cli, `docs/cli-reference.md must name ${name}`).toContain(`\`${name}\``);
+    }
+    // BOTH directions. The loops above catch a widened set (a name the code skips and the page
+    // does not), and this catches a NARROWED one (a name the page still promises is excluded and
+    // the code no longer skips) — the page would then over-claim, with every test green. The
+    // sentence is read back and compared as a set, rather than scanned for substrings, so an
+    // unrelated mention of `dist` elsewhere on the page cannot satisfy it.
+    const leadIn = docs.indexOf('Discovery excludes');
+    // Asserted, so a REWORDED lead-in fails saying the lead-in is gone. Without this the
+    // `indexOf` returns -1, the published set comes out empty, and the diagnosis points at the
+    // code — the wrong half of the pair.
+    expect(leadIn, 'docs/contracts.md must still say "Discovery excludes"').toBeGreaterThanOrEqual(0);
+    // To the end of the PARAGRAPH, not the end of the line: reflowing the sentence changes
+    // neither its meaning nor the code, and must not fail this.
+    const paragraphEnd = docs.indexOf('\n\n', leadIn);
+    // Guarded: `indexOf` returns -1 when the paragraph ends the file, and `slice(leadIn, -1)`
+    // would then be the whole rest of the document, quietly turning a scoped check into a
+    // page-wide one.
+    const paragraph = docs.slice(leadIn, paragraphEnd < 0 ? undefined : paragraphEnd);
+    expect(paragraphEnd, 'the exclusions paragraph must not be the last thing on the page')
+      .toBeGreaterThan(leadIn);
+    const published = new Set([...paragraph.matchAll(/`([^`/\n]+)\/`/g)].map(m => m[1]));
+    expect([...published].sort()).toEqual([...CONTRACT_SKIP_DIRECTORIES].sort());
+
+    // And the one exception applied to tracked files too.
+    expect([...CONTRACT_TRACKED_SKIP_DIRECTORIES]).toEqual(['node_modules']);
+    expect(docs).toContain('`node_modules/` is the one named exception');
   });
 
   it('keywords do not restate the retired pre-pivot framing', () => {

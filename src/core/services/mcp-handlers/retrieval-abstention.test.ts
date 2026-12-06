@@ -89,6 +89,33 @@ describe('retrieval handlers — coverage verdict and abstention', () => {
     expect(coverage.reason).toContain('Nothing in the index matched');
   });
 
+  it('search_code says what the index does not hold when nothing matched', async () => {
+    // The highest-traffic absent answer in the product, and it was the one surface the record was
+    // never wired into: a bare identifier query returned "Nothing in the index matched this
+    // query" with `moreMayExist: false` while the artifact named a tracked source file whose text
+    // holds that very name. The fact was one hop away, in `explain_retrieval_miss`.
+    const { buildSkippedSourceReport } = await import('../../analyzer/skipped-source.js');
+    await mkdir(join(tmpDir, 'dist'), { recursive: true });
+    await writeFile(join(tmpDir, 'dist', 'helper.ts'), 'export function handWrittenWidget() { return 1; }\n');
+    await writeFile(
+      join(tmpDir, ANALYSIS, 'skipped-source.json'),
+      JSON.stringify(buildSkippedSourceReport({
+        skippedTrackedSource: { files: [{ path: 'dist/helper.ts', reason: 'directory:dist' }] },
+      })),
+      'utf-8',
+    );
+    mockSearch([]);
+    const { handleSearchCode } = await import('./semantic.js');
+
+    const result = await handleSearchCode(tmpDir, 'handWrittenWidget') as Record<string, unknown>;
+
+    expect((result.coverage as Record<string, unknown>).verdict).toBe('uncovered');
+    expect(result.notFoundMessage).toContain('dist/helper.ts');
+    // And the payload stops claiming nothing else exists. `moreMayExist: false` is about the
+    // served limit, and read beside that note it said the opposite of it in the same answer.
+    expect((result.composition as Record<string, unknown>).moreMayExist).toBeUndefined();
+  });
+
   it('search_code finds a new working-tree symbol when the index has no hits', async () => {
     execFileSync('git', ['init', '-q'], { cwd: tmpDir });
     await mkdir(join(tmpDir, 'src'), { recursive: true });

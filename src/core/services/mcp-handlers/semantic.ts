@@ -31,6 +31,7 @@ import {
   type AnalysisContentProvenance,
 } from '../served-content.js';
 import { computeIndexStaleness, withIndexStaleness } from './index-staleness.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { dirtySourcePaths, overlayResults } from './overlay-results.js';
 import {
   coverageDisclosure,
@@ -267,7 +268,7 @@ export interface SearchComposition {
   /** Present only when the request was clamped — the receipt for the clamp. */
   limitClamped?: string;
   /** The served limit was reached, so matches may exist beyond this page. */
-  moreMayExist: boolean;
+  moreMayExist?: boolean;
 }
 
 export function searchComposition(
@@ -509,6 +510,14 @@ export async function handleSearchCode(
     } catch { /* text index unavailable: return the symbol answer below */ }
   }
   if (verdict === 'uncovered') {
+    // The record of what the walk skipped, as every other absent-answer surface carries it. This
+    // is the highest-traffic one and it was unwired: a bare identifier query returned
+    // "Nothing in the index matched this query" with `moreMayExist: false` while the artifact
+    // named a tracked source file whose text holds that very name. A MULTI-WORD query cannot produce
+    // a false lead here — `lastSegment` drops anything holding whitespace, a slash or a colon, and
+    // a short or common word is declined — so a task-shaped query degrades to what is true of the
+    // whole index.
+    const skipped = await notFoundMessage(absDir, [query], '');
     return withIndexStaleness(absDir, {
       query,
       searchMode,
@@ -518,7 +527,12 @@ export async function handleSearchCode(
       coverage: resolveCoverage(verdict, questionKind, unreadable),
       ...(parseHealthNote ? { parseHealth: parseHealthNote } : {}),
       count: 0,
-      composition: searchComposition(requestedLimit, limit, 0, 0),
+      // No claim about what else exists when the record says the index does not hold a file whose
+      // text has this name. `moreMayExist: false` is about the served limit, and read beside that
+      // note it says the opposite of it in the same payload.
+      composition: skipped.length > 0
+        ? { ...searchComposition(requestedLimit, limit, 0, 0), moreMayExist: undefined }
+        : searchComposition(requestedLimit, limit, 0, 0),
       // No ranked list: withholding it IS the abstention. `explain_retrieval_miss`
       // answers which field would have had to match.
       results: [],
@@ -526,6 +540,7 @@ export async function handleSearchCode(
       ...(overlaid.removed.length > 0 ? { removedInWorkingTree: overlaid.removed } : {}),
       nextStep: 'explain_retrieval_miss(directory, query, target) names why an expected symbol did not come back.',
       ...(indexDegraded ? { indexDegraded } : {}),
+      ...(skipped.length > 0 ? { notFoundMessage: skipped } : {}),
     }, llmCtx);
   }
 

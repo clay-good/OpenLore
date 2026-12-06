@@ -596,6 +596,19 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
     fires: (v) => v === 'unverifiable',
     detail: () => 'The verdict is "unverifiable": this answer is a refusal, not a conclusion — read `reason`.',
   },
+  // change: index-committed-build-sources — a tool that reports a named symbol as absent from the
+  // code graph and found it in the text of a file git tracks and the index does NOT hold, or
+  // could not read the record of what the walk skipped. Either way the answer is not a complete
+  // statement about the repository, and an agent told the symbol does not exist would stop
+  // looking. Registered as a channel, not a non-disclosure field: the two tools that carry it in
+  // a field of their own (`locate_symbol_span`, `get_function_body_focused`) emit no boundary
+  // today, and the day one of them adopts `assembleBoundary` this must not ship beside
+  // `complete: true`.
+  {
+    path: 'notFoundMessage',
+    fires: (v) => typeof v === 'string' && v.length > 0,
+    detail: () => 'The name was not in the code graph but IS in a source file git tracks that the index does not hold, or the record of what was skipped could not be read: read `notFoundMessage`.',
+  },
   {
     path: 'withheld',
     fires: (v) => v === true || (typeof v === 'string' && v.length > 0),
@@ -734,6 +747,18 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   truncation: 'Present on every answer; the `truncation.bounded` channel carries the firing form.',
   changeGranularity: 'Present whenever per-symbol detection ran; the `.reasons`/`.fallbacks` channels carry the firing form.',
   coverage: 'Describes which languages/signals the answer used, not a gap in it.',
+  // change: index-committed-build-sources — the folders git opened and the files admitted from
+  // them. It says what the corpus HOLDS, not what is missing from it, so it is the opposite of a
+  // completeness signal: an answer carrying it is MORE complete than one without. The agent needs
+  // it because a committed bundle under such a folder can out-rank its own source, and nothing
+  // else in an answer says the folder was opened on git's word.
+  trackedSourceAdmitted: 'Names the build-named folders git opened and the files admitted from them: what the corpus holds, not a gap in it.',
+  // change: index-committed-build-sources — marks the `not-indexed` branch where there is NO
+  // retrieval index at all, so `explain_retrieval_miss` does not attach the skipped-source note
+  // (which would offer "index this file" when the real remedy is to build the index). The
+  // incompleteness it marks is already stated by the `not-indexed` cause itself; this field is
+  // the internal discriminator for that cause, not a second signal about it.
+  indexMissing: 'Discriminates the no-retrieval-index branch of the `not-indexed` cause; the cause itself is the disclosure.',
   lookedFor: 'Names the spec sources checked, beside `reason: "no-spec-source"`: a state of the repository, not a gap in the answer.',
   skipped: 'Names a step that has nothing to act on in this repository (decision sync with no OpenSpec corpus): a state, not a gap in the answer.',
   specSources: 'A state of the repository (no spec source found, and the sources looked for), not a gap in the computed answer (change: spec-framework-neutrality).',

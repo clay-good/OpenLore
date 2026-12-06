@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -920,6 +920,23 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
     expect(isIgnoredRelPath('.')).toBe(false);
   });
 
+  it('does not watch an untracked file under a build-named folder the walk prunes', async () => {
+    // The two lanes must not disagree about one file. Of the ambiguous names only `build`,
+    // `target` and `obj` are on the watcher's own deny list, so an untracked `out/bundle.ts`,
+    // `android/gen.js`, `ios/x.m` or `bin/tool.py` was watched and indexed LIVE while the walk
+    // pruned it as untracked — the index then held a file no analyze would ever produce.
+    const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+    // The AMBIGUOUS names only. `gen/`, which the walk prunes by name whatever git says, is a
+    // different and pre-existing asymmetry: the watcher's deny list is startup-only by design.
+    for (const p of ['out/bundle.ts', 'android/gen.js', 'ios/x.m', 'bin/tool.py']) {
+      expect(isIgnoredRelPath(p), `${p} should not be watched`).toBe(true);
+    }
+    // And still watched when git vouched for it, which is the whole point of the change.
+    const tracked = { files: new Set(['out/bundle.ts']), openDirs: new Set(['out']) };
+    expect(isIgnoredRelPath('out/bundle.ts', tracked)).toBe(false);
+    expect(isIgnoredRelPath('out/other.ts', tracked)).toBe(true);
+  });
+
   it('ignores test-file suffixes', async () => {
     const { isIgnoredRelPath } = await import('./mcp-watcher.js');
     expect(isIgnoredRelPath('src/foo.test.ts')).toBe(true);
@@ -930,6 +947,216 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
     const { isIgnoredRelPath } = await import('./mcp-watcher.js');
     expect(isIgnoredRelPath('target\\debug\\x.rs')).toBe(true);
     expect(isIgnoredRelPath('src\\main.rs')).toBe(false);
+  });
+
+  // change: index-committed-build-sources
+  describe('a folder git tracks source in', () => {
+    const tracked = {
+      files: new Set(['pkg/build/http.ts']),
+      openDirs: new Set(['pkg', 'pkg/build']),
+    };
+
+    it('watches the tracked file and the folders above it', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/http.ts', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/', tracked)).toBe(false);
+      expect(isIgnoredRelPath('pkg\\build\\http.ts', tracked)).toBe(false);
+    });
+
+    it('does not watch the untracked files beside it', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build/out.js', tracked)).toBe(true);
+      expect(isIgnoredRelPath('pkg/build/nested', tracked)).toBe(true);
+    });
+
+    it('still never watches a dependency tree, whatever git tracks', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const vendored = {
+        files: new Set(['node_modules/build/x.ts']),
+        openDirs: new Set(['node_modules', 'node_modules/build']),
+      };
+      expect(isIgnoredRelPath('node_modules/build/x.ts', vendored)).toBe(true);
+    });
+
+    it('keeps the name rule when git could not be asked', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      expect(isIgnoredRelPath('pkg/build/http.ts')).toBe(true);
+    });
+
+    // The walk normalizes git's keys to NFC and so must this lane, or the index and the live
+    // lane disagree about one file: on macOS git holds `café` composed while the disk hands
+    // chokidar the decomposed spelling, so the tracked file was indexed and never watched.
+    // Asserted on the spellings themselves rather than on a file on disk, so it is a real test
+    // on Linux CI too, where the filesystem preserves whatever bytes were written.
+    it('matches git\'s composed key against a decomposed path', async () => {
+      const { isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const composed = 'pkg/build/caf\u00e9.ts';
+      const decomposed = 'pkg/build/cafe\u0301.ts';
+      expect(composed).not.toBe(decomposed);
+      const accented = {
+        files: new Set([composed]),
+        openDirs: new Set(['pkg', 'pkg/build']),
+      };
+      expect(isIgnoredRelPath(composed, accented)).toBe(false);
+      expect(isIgnoredRelPath(decomposed, accented)).toBe(false);
+    });
+  });
+
+  // The load-bearing half: the gitignore bypass and the git listing itself. The cases above all
+  // hand `isIgnoredRelPath` a literal, so deleting either of these from the watcher left them
+  // green. change: index-committed-build-sources
+  describe('the git listing the watcher loads', () => {
+    const git = async (cwd: string, ...args: string[]): Promise<void> => {
+      await new Promise<void>((done, fail) => {
+        const child = spawn('git', args, { cwd, stdio: 'ignore' });
+        child.on('error', fail);
+        child.on('exit', code => code === 0 ? done() : fail(new Error(`git ${args[0]} exited ${code}`)));
+      });
+    };
+
+    it('reads what git tracks, with the walk\'s own rule', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ol-watch-git-'));
+      await git(root, 'init', '-b', 'main');
+      await git(root, 'config', 'user.email', 't@example.com');
+      await git(root, 'config', 'user.name', 'T');
+      await mkdir(join(root, 'pkg', 'build'), { recursive: true });
+      await writeFile(join(root, '.gitignore'), 'pkg/build/\n');
+      await writeFile(join(root, 'pkg', 'build', 'http.ts'), 'export const a = 1;\n');
+      await writeFile(join(root, 'pkg', 'build', 'bundle.min.js'), 'var a=1\n');
+      await writeFile(join(root, 'pkg', 'build', 'app.js'), 'var b=2\n');
+      await writeFile(join(root, 'pkg', 'build', 'app.js.map'), '{"version":3}\n');
+      await writeFile(join(root, 'pkg', 'main.ts'), 'export const b = 2;\n');
+      await git(
+        root, 'add', '-f', 'pkg/build/http.ts', 'pkg/build/bundle.min.js', 'pkg/build/app.js',
+        'pkg/build/app.js.map', 'pkg/main.ts', '.gitignore',
+      );
+
+      const { loadTrackedAmbiguousSourceForTesting, isIgnoredRelPath } = await import('./mcp-watcher.js');
+      const tracked = await loadTrackedAmbiguousSourceForTesting(root);
+      expect(tracked).toBeDefined();
+      // The force-added source is watched even though `.gitignore` names its folder…
+      expect(isIgnoredRelPath('pkg/build/http.ts', tracked)).toBe(false);
+      // …the minified bundle beside it is not source by the walk's own rule, so it neither
+      // opens the folder on its own nor is watched…
+      expect(tracked!.files.has('pkg/build/bundle.min.js')).toBe(false);
+      // …and nor is the file whose source map git tracks beside it: the walk reads the same
+      // signal, so watching it would insert a compiled twin the next `analyze` removes.
+      expect(tracked!.files.has('pkg/build/app.js')).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/app.js', tracked)).toBe(true);
+      // …and an untracked file in the opened folder is still build output.
+      expect(isIgnoredRelPath('pkg/build/later.js', tracked)).toBe(true);
+
+      // The whole decision, not one clause of it. `isIgnoredRelPath` admitting the file proved
+      // nothing on its own: the watcher's predicate also asks the watch policy, which re-read the
+      // same `.gitignore` and refused — so the vouch changed nothing in the one case it exists
+      // for, and every edit to a file `analyze` had indexed was dropped by the live lane.
+      const { ConfigurationWatchPolicy } = await import('../configuration/watch-policy.js');
+      const { FilePolicyResolver } = await import('../configuration/policy.js');
+      const policy = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      const { vouchedByGitForTesting } = await import('./mcp-watcher.js');
+      for (const path of ['pkg/build', 'pkg/build/http.ts']) {
+        const vouched = vouchedByGitForTesting(path, tracked);
+        expect(vouched).toBe(true);
+        expect(policy.admitted(path, path === 'pkg/build', vouched)).toBe(true);
+      }
+      // The operator's own exclusion still decides: the vouch lifts the repository's ignore
+      // files, nothing else.
+      const excluded = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), ['pkg/build/**']);
+      expect(excluded.admitted('pkg/build/http.ts', false, true)).toBe(false);
+
+      // And `.openlore-ignore` still decides. The vouch is the author saying a `.gitignore` rule
+      // does not describe this file; it says nothing about the OPERATOR's own boundary, which
+      // outranks `git add -f` in the walk — so lifting it here would have the watcher live-index
+      // a path the walk refuses with reason `openlore-ignore`, the lane divergence inverted.
+      await writeFile(join(root, '.openlore-ignore'), 'pkg/build/\n');
+      const refused = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      expect(refused.admitted('pkg/build/http.ts', false, true)).toBe(false);
+      // The repository's own ignore file is still lifted by the vouch.
+      await rm(join(root, '.openlore-ignore'));
+      const lifted = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      expect(lifted.admitted('pkg/build/http.ts', false, true)).toBe(true);
+    });
+
+    it('is passed to every decision the live lane makes', async () => {
+      // A STRUCTURAL guard, because the two real call sites cannot be reached from a unit test:
+      // one is inside the chokidar `ignored` predicate, the other inside `countSourceFiles`'s
+      // recursive walk. Dropping the tracked set from both deletes the whole feature from the
+      // live lane — a committed `build/*.ts` is neither watched nor counted — and every test in
+      // this file stayed green, because they all call `isIgnoredRelPath` directly.
+      //
+      // So the claim this pins is narrow and checkable: no call that decides what to WATCH may
+      // ask the question without the git list. The one call deliberately without it is the
+      // nested-gitignore scope loader, which runs before the list is read.
+      const root = resolve(import.meta.dirname, '../..');
+      const text = await readFile(resolve(root, 'core/services/mcp-watcher.ts'), 'utf-8');
+      // A BALANCED argument scan, so wrapping the first argument (`isIgnoredRelPath(norm(rel),
+      // tracked)`) does not break the guard with a nonsense diagnosis.
+      const calls: string[] = [];
+      const call = 'isIgnoredRelPath(';
+      for (let at = text.indexOf(call); at >= 0; at = text.indexOf(call, at + 1)) {
+        let depth = 0;
+        for (let j = at + call.length - 1; j < text.length; j++) {
+          if (text[j] === '(') depth++;
+          else if (text[j] === ')' && --depth === 0) {
+            calls.push(text.slice(at + call.length, j).trim());
+            break;
+          }
+        }
+      }
+      // The definition's own signature, by its parameter name.
+      const live = calls.filter(args => !args.startsWith('relPath:'));
+      expect(live.length).toBeGreaterThanOrEqual(3);
+
+      // The second argument must be one of the NAMES that hold the git list, not merely
+      // something called `tracked…`: a local `const trackedNone = undefined` passed at both
+      // walk sites deletes the whole feature from the live lane, and a name-shaped check
+      // admitted it.
+      const HOLDS_THE_LIST = /,\s*(?:this\.trackedAmbiguous|trackedAmbiguous|tracked)\s*$/;
+      const withoutList = live.filter(args => !HOLDS_THE_LIST.test(args));
+      // Exactly one call decides anything without the list: `loadGitignoreScopes`' own walk,
+      // which runs before the list is read and only chooses which nested `.gitignore` files to
+      // LOAD. Identified by the function it is in rather than by its local variable's name, so
+      // renaming that variable does not fail this for the wrong reason.
+      expect(withoutList.length).toBe(1);
+      const scopes = text.slice(text.indexOf('async function loadGitignoreScopes'));
+      expect(scopes.slice(0, scopes.indexOf('\nasync function')))
+        .toContain(`isIgnoredRelPath(${withoutList[0]})`);
+
+      // The WATCH POLICY has to be asked the same way. The guard above watched one function and
+      // the vouch was threaded into two call sites and not the third — `watched()`, the gate every
+      // `change` and `add` event passes through — so chokidar delivered the event for a committed
+      // build folder and it was discarded there: the file `analyze` indexed, never live-updated.
+      const policyCalls: string[] = [];
+      for (const marker of ['watchPolicy.admitted(', 'watchPolicy?.admitted(']) {
+        for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+          let depth = 0;
+          for (let j = at + marker.length - 1; j < text.length; j++) {
+            if (text[j] === '(') depth++;
+            else if (text[j] === ')' && --depth === 0) {
+              policyCalls.push(text.slice(at + marker.length, j).trim());
+              break;
+            }
+          }
+        }
+      }
+      expect(policyCalls.length).toBeGreaterThanOrEqual(3);
+      expect(policyCalls.filter(args => !/vouched/i.test(args))).toEqual([]);
+    });
+
+    it('gives nothing when the directory is not a git work tree', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'ol-watch-nogit-'));
+      const { loadTrackedAmbiguousSourceForTesting } = await import('./mcp-watcher.js');
+      // Guarded, not assumed: if TMPDIR itself sits inside a work tree, `git ls-files` succeeds
+      // and this case is about something else entirely.
+      const inWorkTree = await new Promise<boolean>(done => {
+        const child = spawn('git', ['rev-parse', '--git-dir'], { cwd: root, stdio: 'ignore' });
+        child.on('error', () => done(false));
+        child.on('exit', code => done(code === 0));
+      });
+      if (inWorkTree) return;
+      expect(await loadTrackedAmbiguousSourceForTesting(root)).toBeUndefined();
+    });
   });
 });
 

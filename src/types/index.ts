@@ -1,4 +1,5 @@
 import type { FilePolicies, ConfigurationAssistantConfig } from '../core/configuration/types.js';
+import type { SkippedTrackedSourceFile } from '../core/analyzer/file-walker.js';
 /**
  * Core type definitions for openlore
  */
@@ -419,7 +420,46 @@ export interface FileWalkerResult {
      * stopped — so a partial corpus is never presented as complete. Absent means the walk
      * completed within the cap.
      */
-    truncated?: { limit: number; atPath: string };
+    truncated?: { limit: number; atPath: string; assessed?: false };
+    /**
+     * Source files git tracks that the walk did NOT index, each with the skip reason
+     * (change: index-committed-build-sources). A "not found" answer reads these to name the file
+     * and the reason, instead of "no function matching", which an agent reads as "no such
+     * function". `omitted` is how many more there were past the walk's cap. Absent means the walk
+     * skipped no tracked source file.
+     */
+    skippedTrackedSource?: {
+      files: SkippedTrackedSourceFile[];
+      omitted?: number;
+      omittedGeneratorWritten?: number;
+      collisionsNotExamined?: number;
+      dependencyTreeNotNamed?: number;
+    };
+    /**
+     * Present when the walk could not read git's file list in a repository that has one (git
+     * missing, a timeout, a listing too large), so it could not tell committed source under
+     * `build/`, `out/`, `android/` or another ambiguous name from build output. The names then
+     * decided alone, which is the behaviour before this change — stated, never left to read as
+     * "nothing is tracked". Said whether or not such a folder was actually pruned: gating it on
+     * having met one put the file it could not name back behind a silence. A directory with no
+     * repository at all is `not-a-repository`, which stays silent, because nothing there is
+     * tracked.
+     *
+     * A fixed CODE, never a message from git or a path from the repository: the sentence is
+     * written where the disclosure is written. See `TrackedListingFailure`.
+     */
+    trackedListingUnavailable?: 'unavailable' | 'partial';
+    /**
+     * Folders named like build output that the walk OPENED because git tracks source in them,
+     * with the number of files admitted from them. Absent when there were none.
+     *
+     * The admit direction needs a receipt of its own. The skip direction gets a JSON artifact and
+     * a sentence in every absent-symbol answer, but a repository that commits compiled output
+     * under `build/` had its index grow with nothing said anywhere — no line, no field — and no
+     * way for the operator to learn that `excludePatterns` is the remedy. This is the one thing
+     * about a walk that changed with this feature, so it is the one thing it states.
+     */
+    trackedSourceAdmitted?: { directories: { path: string; files: number }[] };
   };
   rootPath: string;
   timestamp: string;

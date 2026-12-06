@@ -40,7 +40,7 @@ A wrong fact found later goes here, ordered by harm to an agent that trusts the 
 | 3 | `record-every-call-site` (shipped; [archived](openspec/changes/archive/2026-12-04-record-every-call-site)) | Module-level calls, and Python `_private` and dunder functions, are in the graph | — |
 | 4 | [`parse-clients-and-types-from-syntax`](openspec/changes/parse-clients-and-types-from-syntax) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |
 | 5 | [`make-stop-quiet-and-fast`](openspec/changes/make-stop-quiet-and-fast) | Stop is quick, and hands back only an exact, open break | 1, 2, 3 |
-| 6 | [`index-committed-build-sources`](openspec/changes/index-committed-build-sources) | Tracked source under `build/`, `android/` and similar folders is found; a skipped file is named | — |
+| 6 | `index-committed-build-sources` (shipped; [archived](openspec/changes/archive/2026-12-06-index-committed-build-sources)) | Tracked source under `build/`, `android/` and similar folders is found; a skipped file is named | — |
 | 7 | [`serve-every-client-from-one-core`](openspec/changes/serve-every-client-from-one-core) | Any MCP client gets the same answers; Claude Code and Codex get facts through thin, proven hooks | 1, 5; task 5.2 waits for gate group 2 |
 | 8 | [`bound-orient-git-work`](openspec/changes/bound-orient-git-work) | `orient` no longer starts hundreds of git processes | — |
 

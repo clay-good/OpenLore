@@ -1,6 +1,6 @@
 # Index source that git tracks in a folder the walker skips by name
 
-> Priority: P1 · Not built
+> Priority: P1 · Built and archived 2026-12-06
 > Reaches the agent through: every answer about a file in such a folder, and every "not found" answer
 > Why it helps the agent: committed code is found, or the agent is told which file was skipped and why.
 > Evidence (2026-11-30, OpenLore 3.9.0): OpenLore's own source; repository B, a private TypeScript application of about 1,300 source files; repository C, a private Python project of about 1,150 source files. Private code is never committed: tests reproduce its shapes in fixtures.
@@ -25,11 +25,11 @@ matching". The same skip names are repeated in at least eight other lists (task 
 - Dependency and cache folders stay out: `node_modules`, `dist`, `vendor`, `coverage`, `__pycache__` and the rest.
 - A file git tracks is included even when `.gitignore` matches it, because someone added it on purpose. `excludePatterns`, generated-file rules and the file cap still apply.
 - One shared function decides, and every skip list uses it. The watcher watches only the tracked paths in those folders.
-- The walker keeps a bounded list of skipped tracked source files with their reason. Every not-found answer names the matching file and reason, and the setting that includes it when there is one.
+- The walker keeps a bounded list of skipped tracked source files with their reason. Every not-found answer names the matching file, its reason and the action that reaches it.
 
 ## What does not change
 
-- `includePatterns` still overrides every exclusion. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
+- The `--include` flag still overrides every exclusion. A repository-authored `analysis.includePatterns` is gated on the repository's own ignore files, and the walk says so and names the flag. No new MCP tool, service, network call or LLM. Enforcement stays opt-in.
 - Without git, the skip list works as it does today, and not-found answers say so.
 
 ## Limits we disclose

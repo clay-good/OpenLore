@@ -26,6 +26,7 @@ import {
   ARTIFACT_CALL_GRAPH_DB,
   ARTIFACT_STYLE_FINGERPRINT,
   ARTIFACT_PARSE_HEALTH,
+  ARTIFACT_SKIPPED_SOURCE,
   ARTIFACT_LOG_TEMPLATES,
   ARTIFACT_FFI_BINDINGS,
   ARTIFACT_DYNAMIC_BOUNDARY,
@@ -37,6 +38,7 @@ import { graphDigest, writeTraversalIndexArtifact } from './condensation.js';
 import { CfgSpill, sweepLeakedCfgSpills } from './cfg-spill.js';
 import { buildStyleFingerprint, type StyleFingerprint } from './style-fingerprint.js';
 import { buildParseHealthReport, isLossyUtf8, type ParseHealthReport, type FileParseHealth } from './parse-health.js';
+import { buildSkippedSourceReport, type SkippedSourceReport } from './skipped-source.js';
 import { buildDynamicBoundaryReport, type DynamicBoundaryReport } from './dynamic-boundary.js';
 import { buildLogTemplateReport, type LogTemplateReport } from './log-template-extractor.js';
 import { buildFfiReport, type FfiReport } from './ffi-bindings.js';
@@ -310,6 +312,14 @@ export interface AnalysisArtifacts {
   /** Cross-language bindings and computed foreign names (change: add-ffi-boundary-edges). Absent when none. */
   ffiBindings?: FfiReport;
   /**
+   * The source files git tracks that the walk did NOT index, each with its skip reason, plus the
+   * reason git's file list was unavailable when it was (change: index-committed-build-sources).
+   * Absent only when there is nothing at all to disclose — no skip, no count, no opened folder,
+   * no cap, and a readable list (see `buildSkippedSourceReport`). Persisted as its own
+   * `skipped-source.json`.
+   */
+  skippedSource?: SkippedSourceReport;
+  /**
    * A one-line note about the Pass-1 extraction lane, present ONLY when something degraded
    * (change: optimize-parallel-extraction-pool) — a worker failed, or the worker pool could
    * not be used at all. It describes HOW the facts were computed, never WHAT they are.
@@ -548,6 +558,7 @@ export class AnalysisArtifactGenerator {
       llmContext,
       styleFingerprint: this._styleFingerprint,
       parseHealth: this._parseHealth,
+      skippedSource: buildSkippedSourceReport(repoMap.summary),
       dynamicBoundary: this._dynamicBoundary,
       logTemplates: this._logTemplates,
       ffiBindings: this._ffiBindings,
@@ -684,6 +695,28 @@ export class AnalysisArtifactGenerator {
       } else {
         saves.push(
           rm(join(this.options.outputDir, ARTIFACT_PARSE_HEALTH), { force: true }).catch(() => {})
+        );
+      }
+
+      // Tracked source the walk did not index (change: index-committed-build-sources) — the same
+      // fail-soft and delete-when-absent as the sidecars around it. The delete is load-bearing: a
+      // repository whose `excludePatterns` stop hiding a folder must stop telling agents it is
+      // hidden, and two full runs on the same tree must not differ on disk because of history.
+      if (artifacts.skippedSource) {
+        saves.push(
+          atomicWriteFile(
+            join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE),
+            JSON.stringify(artifacts.skippedSource),
+          ).catch(() => {})
+        );
+      } else {
+        saves.push(
+          // `recursive` as well as `force`: anything at that path must go. A DIRECTORY there —
+          // left by a crashed run, or by a user who made one — is EISDIR for a plain `rm`, so the
+          // stale disclosure would never be cleared and the reader would keep refusing to read
+          // it, permanently answering "the record could not be read" for this repository.
+          rm(join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE), { force: true, recursive: true })
+            .catch(() => {})
         );
       }
 

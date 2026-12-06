@@ -24,6 +24,7 @@ import type { WeightedReach } from './graph.js';
 import { assembleBoundary, buildPairEdgeIndex, computeStaleness, edgeBasisForChains, hopVia } from './confidence-boundary.js';
 import { SUBGRAPH_MAX_DEPTH_LIMIT } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 
 export const MAX_ALTERNATES = 3;
 /** Cost budget for the call-distance traversal (a path beyond this is "too far"). */
@@ -210,8 +211,12 @@ export async function handleFindPath(
   const fromRes = resolveEndpoint(from, cg, traversal, filtered);
   const toRes = resolveEndpoint(to, cg, traversal, filtered);
   const SELECTOR_HELP = 'Use a function name, landmark:<id>, role:entrypoint|hub|sink, or file:<path>.';
-  if (fromRes.kind === 'error') return { error: `Unknown "from" selector "${from}". ${SELECTOR_HELP}` };
-  if (toRes.kind === 'error') return { error: `Unknown "to" selector "${to}". ${SELECTOR_HELP}` };
+  if (fromRes.kind === 'error') {
+    return { error: await notFoundMessage(absDir, [from], `Unknown "from" selector "${from}". ${SELECTOR_HELP}`) };
+  }
+  if (toRes.kind === 'error') {
+    return { error: await notFoundMessage(absDir, [to], `Unknown "to" selector "${to}". ${SELECTOR_HELP}`) };
+  }
 
   const describe = (r: ResolvedEndpoint, selector: string) => ({
     selector, kind: r.kind, matched: r.nodes.length, sample: r.nodes.slice(0, 5).map(n => n.name),
@@ -262,7 +267,9 @@ export async function handleFindPath(
   }
   const withFed = <T extends Record<string, unknown>>(obj: T): T => (federationBlock ? { ...obj, federation: federationBlock } : obj);
 
-  if (fromRes.nodes.length === 0) return withFed({ error: `"${from}" resolved to no functions.` });
+  if (fromRes.nodes.length === 0) {
+    return withFed({ error: await notFoundMessage(absDir, [from], `"${from}" resolved to no functions.`) });
+  }
   if (toRes.nodes.length === 0) {
     // `to` isn't in the home graph. When federation locates it in another repo,
     // answer with the cross-repo location + bridge instead of a bare error.
@@ -285,7 +292,7 @@ export async function handleFindPath(
         note,
       });
     }
-    return withFed({ error: `"${to}" resolved to no functions.` });
+    return withFed({ error: await notFoundMessage(absDir, [to], `"${to}" resolved to no functions.`) });
   }
 
   // Same-endpoint query: every resolved target is also a source — no traversal needed.

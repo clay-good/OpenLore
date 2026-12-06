@@ -269,6 +269,7 @@ describe('every incomplete answer names WHICH part is incomplete', () => {
       incomplete: { envDeclarations: 'the env check threw' },
       'checkWeakening.incomplete': ['file cap'],
       notAssessedFiles: ['deploy/main.tf'],
+      notFoundMessage: 'The text of a source file git tracks that the index does not hold contains this name: `pkg/build/http.ts:3`.',
     };
     // Guard the table itself: a new channel must be exercised here, not silently skipped.
     expect(Object.keys(firingValue).sort()).toEqual(DISCLOSURE_CHANNELS.map(c => c.path).sort());

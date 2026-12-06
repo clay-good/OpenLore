@@ -141,6 +141,15 @@ export const ARTIFACT_STYLE_FINGERPRINT = 'style-fingerprint.json';
 export const ARTIFACT_PARSE_HEALTH = 'parse-health.json';
 
 /**
+ * Filename for the skipped-tracked-source artifact (change: index-committed-build-sources): the
+ * source files git tracks that the walk did not index, each with the skip reason. A fail-soft
+ * disclosure sidecar like `parse-health.json`: absent means the walk skipped no tracked source,
+ * so a clean repository pays nothing. Read by every answer that can report a symbol as not found,
+ * which names the file and the reason instead of "no function matching".
+ */
+export const ARTIFACT_SKIPPED_SOURCE = 'skipped-source.json';
+
+/**
  * Filename for the dynamic-boundary site artifact (change: disclose-dynamic-boundary-regions).
  * A fail-soft disclosure sidecar like `parse-health.json`: absent when the repository records no
  * site, so every consumer reads "no artifact" as "no boundary" and a clean repo pays nothing.
@@ -1049,23 +1058,10 @@ export const CONFIGURATION_HARD_BUDGET = {
 };
 export const CONFIGURATION_SOURCE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|php|cs|c|cpp|h|swift|vue|svelte|astro|graphql|proto)$/;
-export const CONFIGURATION_PRUNED = new Set([
-  '.git',
-  '.hg',
-  '.svn',
-  '.openlore',
-  'node_modules',
-  'target',
-  'dist',
-  'build',
-  'vendor',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.cache',
-  '.next',
-  'coverage',
-]);
+// The directory names configuration inspection does not descend used to live here. They moved to
+// the one shared rule (`utils/skip-directories.ts`, `CONFIGURATION_PRUNED_DIRECTORIES`) so
+// the ten scans in this codebase cannot disagree about a tree; this file imports nothing, so the
+// set cannot be composed here (change: index-committed-build-sources).
 
 export const CONFIGURATION_POLICY_VERSION = 1;
 export const CONFIGURATION_MAX_RULES = 100;

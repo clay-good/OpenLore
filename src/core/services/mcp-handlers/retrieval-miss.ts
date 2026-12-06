@@ -15,6 +15,7 @@ import {
 } from '../../analyzer/spec-vector-index.js';
 import { detectLanguage, languageSupport } from '../../analyzer/language-support.js';
 import { queryTooLongError, validateDirectory } from './utils.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { requireMatchEvidence, type SearchableFields } from '../../analyzer/retrieval-evidence.js';
 import { expandVocabularyQuery } from '../../analyzer/repo-vocabulary.js';
 
@@ -173,7 +174,7 @@ async function explainRetrievalMiss(
         return { cause: 'capability-unsupported-for-language', target: input.target, ...extensionUnsupported };
       }
     }
-    if (!VectorIndex.exists(outputDir)) return { cause: 'not-indexed', target: input.target };
+    if (!VectorIndex.exists(outputDir)) return { cause: 'not-indexed', target: input.target, indexMissing: true };
     const rows = await readIndexRows(outputDir, 'functions', codePredicate(input.target));
     if (generation !== indexGenerationStamp(outputDir, input.surface)) {
       return snapshotRetry === 0
@@ -320,5 +321,26 @@ export async function handleExplainRetrievalMiss(
   directory: string,
   input: ExplainRetrievalMissInput,
 ): Promise<unknown> {
-  return explainRetrievalMiss(directory, input);
+  const answer = await explainRetrievalMiss(directory, input);
+  // `not-indexed` is the one cause this tool cannot explain from the index, because the reason
+  // lies outside it: the walk chose not to open the file. This tool exists to answer "why did an
+  // expected symbol not come back", and `search_code`'s own `nextStep` sends the agent here — so
+  // answering `{cause:"not-indexed"}` and naming no file, no reason and no setting was the
+  // emptiest possible answer at exactly the moment the record had the answer (spec
+  // `mcp-handlers` NotFoundNamesSkippedTrackedSource).
+  // `not-indexed` is overloaded: it is also the answer when there is NO retrieval index at all,
+  // where nothing was looked up and the symbol may be sitting in the call graph. The record on
+  // disk outlives the vector index, so attaching the note there replaced a real remedy (rebuild
+  // the index) with a wrong one (`includePatterns`). `indexMissing` marks that branch.
+  if (
+    typeof answer === 'object' && answer !== null
+    && (answer as { cause?: unknown }).cause === 'not-indexed'
+    && (answer as { indexMissing?: unknown }).indexMissing !== true
+    && input.target.kind === 'symbol'
+  ) {
+    const absDir = await validateDirectory(directory);
+    const skipped = await notFoundMessage(absDir, [input.target.value], '');
+    if (skipped.length > 0) return { ...answer, notFoundMessage: skipped };
+  }
+  return answer;
 }

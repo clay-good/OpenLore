@@ -21,6 +21,7 @@ import {
   SOURCE_SCAN_MAX_FILE_BYTES,
 } from '../../constants.js';
 import type { ProjectType, ScoredFile, FileMetadata } from '../../types/index.js';
+import type { FileWalkerResult } from '../../types/index.js';
 import { FileWalker, type FileWalkerOptions } from './file-walker.js';
 import { SignificanceScorer, type ScoringConfig } from './significance-scorer.js';
 import { classifyDomainFile, deriveDomainOwnershipFromPath, DOMAIN_NOISE_DIRS } from './domain-naming.js';
@@ -114,7 +115,12 @@ export interface RepositoryMapSummary {
    * disclose the partial corpus instead of reporting a smaller count as if it were complete.
    * Absent means the walk completed (or a persisted map that never recorded it).
    */
-  truncated?: { limit: number; atPath: string };
+  truncated?: FileWalkerResult['summary']['truncated'];
+  /** Tracked source files the walk did not index, with the reason (see FileWalkerResult). */
+  skippedTrackedSource?: FileWalkerResult['summary']['skippedTrackedSource'];
+  /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
+  trackedListingUnavailable?: 'unavailable' | 'partial';
+  trackedSourceAdmitted?: { directories: { path: string; files: number }[] };
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];
@@ -886,6 +892,9 @@ export class RepositoryMapper {
         symlinkFollowed: walkResult.summary.symlinkFollowed,
         includePatternsUnmatched: walkResult.summary.includePatternsUnmatched,
         truncated: walkResult.summary.truncated,
+        skippedTrackedSource: walkResult.summary.skippedTrackedSource,
+        trackedListingUnavailable: walkResult.summary.trackedListingUnavailable,
+        trackedSourceAdmitted: walkResult.summary.trackedSourceAdmitted,
         languages,
         frameworks,
         directories,

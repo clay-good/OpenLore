@@ -73,6 +73,17 @@ import {
 } from '../analyzer/sfc-script-extractor.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
+import {
+  isAdmissibleTrackedSource,
+  listTrackedFiles,
+  normalizeRepositoryKey,
+} from '../analyzer/file-walker.js';
+import {
+  WATCHER_IGNORED_DIRECTORIES,
+  deriveAmbiguousTrackedSource,
+  isAmbiguousSourceDirectory,
+  type AmbiguousTrackedSource,
+} from '../../utils/skip-directories.js';
 
 const ignore = (ignoreModule as typeof ignoreModule & { default?: typeof ignoreModule }).default ?? ignoreModule;
 type GitignoreScope = { baseDir: string; matcher: ReturnType<typeof ignore> };
@@ -415,26 +426,9 @@ function isIndexedOpenSpecFile(openspecRoot: string, filePath: string): boolean 
 //     so chokidar still descends into target/ and readdir-storms before pruning.
 //   • Only segments BELOW the watch root are considered, so a repo that happens
 //     to live under e.g. /home/user/dist/myapp is not wrongly ignored.
-const IGNORED_DIR_NAMES = new Set([
-  // VCS / openlore
-  '.git', '.hg', '.svn', '.openlore',
-  // JS / TS
-  'node_modules', 'dist', 'build', '.next', '.nuxt', '.svelte-kit',
-  '.turbo', '.parcel-cache', '.cache', 'coverage', '.vite',
-  // Rust
-  'target',
-  // Python
-  '.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache',
-  '.tox', '.ruff_cache',
-  // Go / vendored deps
-  'vendor',
-  // JVM
-  '.gradle',
-  // .NET
-  'obj',
-  // Editor metadata
-  '.idea',
-]);
+// From the one shared rule (`utils/skip-directories.ts`), which states what is in this set and
+// what is deliberately not.
+const IGNORED_DIR_NAMES = WATCHER_IGNORED_DIRECTORIES;
 const IGNORED_SUFFIXES = ['.test.ts', '.test.js', '.spec.ts', '.spec.js'];
 
 /** The files whose edit changes what the watcher indexes. */
@@ -446,18 +440,106 @@ const IGNORE_RULE_FILES = new Set(['.gitignore', '.openlore-ignore']);
  * ignored if ANY of its segments is a known build/dependency/VCS directory
  * name, or it has a test-file suffix. Exported for testing.
  *
+ * `tracked` lifts the name rule for the folders git vouched for, and for them only: when every
+ * blocking segment is an {@link AMBIGUOUS_SOURCE_DIRECTORIES} name and git tracks source on this
+ * path, it is watched (change: index-committed-build-sources). A dependency tree or a cache is
+ * still never watched, and an untracked file inside such a folder is still build output.
+ *
  * @param relPath path relative to the watch root (forward- or back-slashed)
+ * @param tracked what git said about the ambiguous folder names, when the watcher could ask
  */
-export function isIgnoredRelPath(relPath: string): boolean {
+export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
   if (!relPath || relPath === '.') return false;
-  const segments = relPath.split(/[/\\]/);
+  // Normalized, because the keys in `tracked` came from git's index (NFC) and this path came from
+  // the filesystem, which on macOS may spell the same name decomposed.
+  const posix = normalizeRepositoryKey(relPath.replace(/\\/g, '/').replace(/\/+$/, ''));
+  const segments = posix.split('/');
+  let blocked = false;
+  let onlyAmbiguous = true;
   for (const seg of segments) {
-    if (IGNORED_DIR_NAMES.has(seg)) return true;
+    if (!IGNORED_DIR_NAMES.has(seg)) continue;
+    blocked = true;
+    if (!isAmbiguousSourceDirectory(seg)) { onlyAmbiguous = false; break; }
+  }
+  if (blocked && !(onlyAmbiguous && tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))) {
+    return true;
+  }
+  // The WALK's rule for the ambiguous names, which `IGNORED_DIR_NAMES` does not carry in full:
+  // of the ambiguous names only `build`, `target` and `obj` are in it, so an untracked
+  // `out/bundle.ts`, `android/gen.js`, `ios/App.swift` or `bin/tool.py` was watched and indexed live
+  // while the walk pruned it as untracked — the two lanes disagreeing about one file, which this
+  // change forbids. With no list at all every such folder is closed, exactly as the walk closes
+  // it.
+  //
+  // Parity with the walk's GIT rule only. The walk also re-admits a skipped folder for a
+  // configured `includePatterns`, and the watcher reads that setting nowhere, so an operator who
+  // widens the corpus that way gets the file indexed by `analyze` and not live-updated. For
+  // `build`, `target` and `obj` that was already true before this change; closing the other four
+  // names here widened it to them. Fixing it means teaching the watcher the walk's include
+  // matcher (lineage prefixes included), which is its own change.
+  if (
+    segments.slice(0, -1).some(isAmbiguousSourceDirectory)
+    && !(tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))
+  ) {
+    return true;
   }
   for (const suf of IGNORED_SUFFIXES) {
-    if (relPath.endsWith(suf)) return true;
+    if (posix.endsWith(suf)) return true;
   }
   return false;
+}
+
+/**
+ * Did git vouch for this path inside an ambiguous folder? Then the repository's ignore files are
+ * not evidence about it either: `build/` in `.gitignore` beside a force-added `build/shim.ts` is
+ * the normal shape of a committed build folder.
+ */
+function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolean {
+  if (!tracked) return false;
+  const posix = normalizeRepositoryKey(relPath.replace(/\\/g, '/').replace(/\/+$/, ''));
+  return tracked.files.has(posix) || tracked.openDirs.has(posix);
+}
+
+/** Exported for the test that asserts the whole decision, not one clause of it. */
+export const vouchedByGitForTesting = vouchedByGit;
+
+/**
+ * What git tracks under the ambiguous folder names, or undefined when it could not be asked or
+ * git tracks nothing there.
+ * One `git ls-files` per watcher start. A file added to git later is picked up by the next
+ * `analyze`, not by this list.
+ */
+async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTrackedSource | undefined> {
+  // The WALK's own listing, not a second `git ls-files` here. Three times this lane asked a
+  // different question from the walk's and the two then disagreed about the same file: the walk
+  // normalizes git's NFC keys against the disk's (so a tracked `build/café.ts` was indexed and
+  // never watched), drops one undecodable name instead of refusing the whole list (so a single
+  // such file turned the feature off for the repository), and passes `--recurse-submodules` (so a
+  // committed `mod/build/s.ts` was indexed and never watched). One function, one answer.
+  // The walk's byte ceiling too, not a larger one of its own. A watcher that could read a list
+  // the walk could not would watch and re-index a tracked `build/*.ts` the index does not hold,
+  // which is the two lanes disagreeing about one file — the thing sharing this function is for.
+  const listed = await listTrackedFiles(root, new AbortController().signal);
+  if ('reason' in listed) return undefined;
+  // The walk's OWN predicate, not `isIndexableSourcePath` alone: a committed bundle whose source
+  // map is tracked beside it is not admitted by the walk, and watching it inserted a compiled
+  // twin into the live index that the next `analyze` removed.
+  const derived = deriveAmbiguousTrackedSource(
+    listed.files,
+    (key: string) => isAdmissibleTrackedSource(key, listed.files),
+  );
+  return derived.files.size > 0 ? derived : undefined;
+}
+
+/**
+ * The git listing, exposed for the tests. The chokidar `ignored` predicate and `countSourceFiles`
+ * both read what this returns, and neither is reachable from a unit test without starting a real
+ * watcher — so without this the half of the change that reads git had no test at all.
+ */
+export async function loadTrackedAmbiguousSourceForTesting(
+  root: string,
+): Promise<AmbiguousTrackedSource | undefined> {
+  return await loadTrackedAmbiguousSource(root);
 }
 
 /**
@@ -581,6 +663,11 @@ export class McpWatcher {
 
   private filePolicy = new FilePolicyResolver();
   private watchPolicy: ConfigurationWatchPolicy | undefined;
+  /**
+   * What git tracks under the folder names the watcher skips by name, loaded once at start.
+   * Undefined means git could not be asked, or there is nothing there: the names decide alone.
+   */
+  private trackedAmbiguous: AmbiguousTrackedSource | undefined;
   /** Set by `start`: drop cached ignore rules after `.gitignore` / `.openlore-ignore` changes. */
   private onIgnoreRulesChanged: (() => void) | undefined;
   get configurationWatchedDirectories(): string[] { return Object.keys(this.fsWatcher?.getWatched() ?? {}).map(p => repositoryPath(relative(this.watchRoot,p))).slice(0,1000); }
@@ -607,6 +694,10 @@ export class McpWatcher {
     this.watchPolicy = new ConfigurationWatchPolicy(this.rootPath, this.filePolicy, excludePatterns);
 
     let gitignoreScopes = await loadGitignoreScopes(this.rootPath);
+    // The folders whose NAME would prune them but that git says hold committed source. Loaded
+    // before anything is watched, so the first event on such a file is already honoured.
+    const trackedAmbiguous = await loadTrackedAmbiguousSource(this.rootPath);
+    this.trackedAmbiguous = trackedAmbiguous;
     // An edited ignore file applies to the next event, not the next start: the cached rules are
     // dropped and the gitignore scopes reloaded. A path it newly excludes stops being indexed
     // at once; a directory it newly includes is picked up when the watcher next starts.
@@ -639,7 +730,15 @@ export class McpWatcher {
         // parent path components above the watch root.
         ignored: (filePath: string, stats?: Stats) => {
           const rel = relative(rootPath, filePath);
-          return isIgnoredRelPath(rel) || isGitignoredPath(rel, gitignoreScopes, stats?.isDirectory()) || extraIgnore.some((p) => rel.includes(p)) || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory()) : false);
+          const vouched = vouchedByGit(rel, trackedAmbiguous);
+          return isIgnoredRelPath(rel, trackedAmbiguous)
+            || (!vouched && isGitignoredPath(rel, gitignoreScopes, stats?.isDirectory()))
+            || extraIgnore.some((p) => rel.includes(p))
+            // The vouch goes INTO the policy as well. Applied only around `isGitignoredPath`, it
+            // was undone one clause later: `admitted` re-reads the same `.gitignore` for the root
+            // and every ancestor, so the one case the vouch exists for — a committed build folder
+            // the repository gitignores — stayed unwatched while `analyze` indexed it.
+            || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory(),vouched) : false);
         },
         persistent: true,
         ignoreInitial: true,
@@ -651,7 +750,15 @@ export class McpWatcher {
         const rel = repositoryPath(relative(this.rootPath, p));
         // The rules are checked again here, not only in `ignored`: an ignore file edited after
         // start must apply to files chokidar already watches.
-        if (this.watchPolicy && !this.watchPolicy.admitted(rel)) return false;
+        //
+        // WITH the vouch. This is the gate every `change` and `add` event passes through, and
+        // without it the two watch-decision sites let a committed build folder through, chokidar
+        // delivered the event, and it was discarded here — so the file `analyze` had indexed was
+        // still never live-updated.
+        if (this.watchPolicy
+          && !this.watchPolicy.admitted(rel, false, vouchedByGit(rel, this.trackedAmbiguous))) {
+          return false;
+        }
         return ((SOURCE_EXTENSIONS.test(p) || HTML_EXTENSIONS.test(p)) && this.filePolicy.admitted(rel, 'index', true)) || isIndexedOpenSpecFile(this.openspecRoot, p);
       };
       const ignoreRulesFile = (p: string): boolean => IGNORE_RULE_FILES.has(basename(p));
@@ -3328,8 +3435,9 @@ export class McpWatcher {
         const abs = join(dir, entry.name);
         const rel = relative(this.rootPath, abs);
         if (entry.isDirectory()) {
-          if (!isIgnoredRelPath(rel) && !isGitignoredPath(rel, gitignoreScopes, true) && (this.watchPolicy?.admitted(repositoryPath(rel),true) ?? true)) await walk(abs);
-        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel) && !isGitignoredPath(rel, gitignoreScopes) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
+          const vouchedDir = vouchedByGit(rel, this.trackedAmbiguous);
+          if (!isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedDir || !isGitignoredPath(rel, gitignoreScopes, true)) && (this.watchPolicy?.admitted(repositoryPath(rel),true,vouchedDir) ?? true)) await walk(abs);
+        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes)) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel),false,vouchedByGit(rel, this.trackedAmbiguous)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
           count++;
         }
       }

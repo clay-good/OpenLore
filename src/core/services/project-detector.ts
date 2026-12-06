@@ -8,11 +8,13 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProjectType } from '../../types/index.js';
 import { fileExists } from '../../utils/command-helpers.js';
+import { NESTED_MANIFEST_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 
-/** Depth-1 subdirs commonly holding a nested manifest (monorepo / polyglot layout). */
-const NESTED_SCAN_IGNORE = new Set([
-  'node_modules', '.git', 'dist', 'build', 'coverage', '.openlore', 'vendor', '.venv', 'target',
-]);
+/**
+ * Depth-1 subdirs commonly holding a nested manifest (monorepo / polyglot layout), from the one
+ * shared rule.
+ */
+const NESTED_SCAN_IGNORE = NESTED_MANIFEST_SKIP_DIRECTORIES;
 
 /**
  * Project detection result

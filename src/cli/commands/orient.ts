@@ -418,6 +418,10 @@ function printHuman(result: Record<string, unknown>): void {
   // see a briefing with no callers, which reads as "nothing calls this" rather than "I could not
   // look" (change: shrink-receiver-resolution-boundary).
   if (result.graphIndexNote) logger.warning(safe(String(result.graphIndexNote)));
+  // Said on the human surface for the same reason: without this the JSON caller learns that some
+  // of the files below come from a folder named like build output and the terminal caller does
+  // not — and an insertion point in one of them is a file the next build overwrites.
+  if (result.trackedSourceAdmitted) console.log(safe(String(result.trackedSourceAdmitted)));
 
   if (fns.length > 0) {
     console.log('\nRelevant functions:');

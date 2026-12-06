@@ -72,6 +72,9 @@ import {
 import { withIndexStaleness } from './index-staleness.js';
 import { buildPairEdgeIndex, hopVia } from './confidence-boundary.js';
 import { confinedOpenspecRel } from '../../../utils/openspec-dir.js';
+import { loadSkippedSourceReport } from '../../analyzer/skipped-source.js';
+import { joinCapped, INVENTORY_ITEMS_SHOWN } from '../../../utils/capped-list.js';
+import { sanitizeForTerminal } from '../../../utils/misc.js';
 
 // ============================================================================
 // MANIFEST CACHE
@@ -218,6 +221,67 @@ interface InlineSpec {
 // HANDLER
 // ============================================================================
 
+/*
+ * Why `orient` does NOT carry the skipped-source note.
+ *
+ * It was wired, twice. A task is a PHRASE, and every way of mining names out of prose produced
+ * standing false leads at the highest-traffic surface in the product: passing every word matched
+ * `the` in a comment and named two arbitrary files as holding "this name" — never saying which
+ * name — and narrowing to identifier-shaped words still passed every acronym, so
+ * `orient "fix the iOS build"` named a file, with `ios` being one of the very folder names this
+ * change is about. Requiring an interior capital also lost 45 of this repository's own
+ * all-lowercase exported functions, so it was inexact in both directions at once.
+ *
+ * The note belongs where a NAMED symbol is reported absent, which is what the requirement says
+ * and what the other callers do — `explain_retrieval_miss` among them, which is where
+ * `search_code`'s own `nextStep` sends an agent that came through here.
+ */
+
+/**
+ * The folders git opened, as one sentence for the agent.
+ *
+ * NOT a name-mining note: it extracts nothing from the task and names no symbol, so it cannot
+ * produce the false leads that took the skipped-source note out of this handler. It is here
+ * because the cost this change deliberately accepts is otherwise invisible to the agent — a
+ * committed bundle under `build/` is indexed and can out-rank `src/`, and an insertion point
+ * reading "add your feature here" then points at a file the next build overwrites. One line of
+ * provenance is what makes that cost an informed one.
+ */
+async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitted?: string }> {
+  // The WALK's own artifact, which already carries this and is already read on every not-found
+  // path. The first wiring read `repo-structure.json`, which does not carry the walk summary at
+  // all: the note could never fire in the field, and its test was green against a hand-written
+  // file. Memoized and fail-soft inside the loader, like every other `.openlore` disclosure read.
+  const report = await loadSkippedSourceReport(absDir);
+  const directories = report?.admittedDirectories ?? [];
+  if (directories.length === 0) return {};
+  // Bounded, like the analyze line this commit's sibling bounds for the same reason: 64 folders
+  // was a 1,500-character line before the answer, and this field is counted by `servedTokens`
+  // while not being in the budget trim order, so it spent ~400 tokens that no function could
+  // give back.
+  const named = joinCapped(
+    directories.map(d => `\`${sanitizeForTerminal(d.path).replaceAll('`', '')}\` (${d.files})`),
+    INVENTORY_ITEMS_SHOWN, ', ', 'folder',
+  );
+  // The cap SAID. A monorepo of 70 packages each committing a `bin/` read as a complete list of
+  // 64 folders with nothing anywhere saying six more exist — a bounded answer asserted as whole,
+  // which is the one thing this project's disclosure rule does not allow.
+  const omitted = report?.admittedDirectoriesOmitted ?? 0;
+  return {
+    trackedSourceAdmitted: `Some indexed files come from folders named like build output, opened`
+      + ` because git tracks source in them: ${named}`
+      + `${omitted > 0 ? `, and ${omitted} more this answer did not list` : ''}.`
+      // The FACT, without the recommendation that used to follow it. "Exclude the folder if its
+      // contents are output" is advice, and this line is provenance — a finding carries exactly
+      // one action, provenance carries none — and it was wrong where it fires most often: `bin/`
+      // is tracked in every Rails repository, and `android/` and `ios/` hold all the native
+      // source of a React Native or Flutter app, so an agent was told on every answer to consider
+      // excluding the repository's own code. The fact is the part an agent can use: a compiled
+      // twin indexed from one of these folders may outrank the `src/` file it was built from.
+      + ' A committed build artifact in one of them is indexed too.',
+  };
+}
+
 /**
  * How many spec domains the corpus holds, for the one question `specDomains: []` cannot answer on
  * its own: is this repository ungoverned, or is the link index simply not built? A depth-bounded
@@ -299,7 +363,7 @@ export async function handleOrient(
   const entryPool = tokenBudget ? Math.max(clampedLimit, ORIENT_BUDGET_CANDIDATE_POOL) : clampedLimit;
 
   // ── Parallel data loading ──────────────────────────────────────────────────
-  const [rawResults, mappingIdx, llmCtx, parseHealth] = await Promise.all([
+  const [rawResults, mappingIdx, llmCtx, parseHealth, openedFolders] = await Promise.all([
     VectorIndex.search(outputDir, task, embedSvc, {
       limit: tokenBudget ? Math.max(clampedLimit * 3, entryPool) : clampedLimit * 3,
       vocabularyExpansion,
@@ -313,6 +377,7 @@ export async function handleOrient(
     // read inside the existing parallel block costs nothing on the hot path (change:
     // fix-retrieval-coverage-over-unread-content).
     loadParseHealth(absDir),
+    openedFoldersNote(absDir),
   ]);
   const searchMode = isKeywordRetrievalMode(retrievalMode) ? 'bm25_fallback' : 'hybrid';
 
@@ -328,7 +393,6 @@ export async function handleOrient(
   // What the retrieval could not read, repository-wide. The verdict reads this; so does the
   // boundary text below.
   const unreadable = readabilityShortfall(parseHealth.report, parseHealth.artifactUnreadable);
-
 
   // ── Relevant functions (top-N) ────────────────────────────────────────────
   // Exclude external synthetic nodes (fetch, https.request, etc.) — they have no spec/docstring
@@ -1240,6 +1304,7 @@ export async function handleOrient(
     relevantFunctions,
     coverage,
     ...(emptyResult ? { emptyResult } : {}),
+    ...openedFolders,
     specDomains,
     callPaths,
     suggestedTools,

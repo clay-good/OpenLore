@@ -41,6 +41,11 @@ import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type GovernanceFinding } from './enforcement-policy.js';
 import { emittedText } from '../generated-file-guard.js';
 import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
+import {
+  CONTRACT_SKIP_DIRECTORIES,
+  CONTRACT_TRACKED_SKIP_DIRECTORIES,
+  skipDirectorySegmentPattern,
+} from '../../../utils/skip-directories.js';
 
 export interface CertifyServiceContractInput {
   directory: string;
@@ -99,13 +104,13 @@ const BARE_ROOT_MARKER = /(?:^|\/)\.graphqlconfig$/;
  * `build/` appears somewhere in their path, with no boundary and no `notAssessed`
  * (change: disclose-schema-provenance).
  */
-const SKIP_DIR = /(?:^|\/)(?:node_modules|vendor|dist|build|\.git)\//;
+const SKIP_DIR = skipDirectorySegmentPattern(CONTRACT_SKIP_DIRECTORIES);
 /**
  * The one exception applied to tracked files too: a committed dependency tree is genuinely another
  * project's contract, and grading it as this repository's is wrong whoever committed it. Named
  * apart from the blanket rule, and disclosed like every other exclusion.
  */
-const SKIP_DIR_TRACKED = /(?:^|\/)node_modules\//;
+const SKIP_DIR_TRACKED = skipDirectorySegmentPattern(CONTRACT_TRACKED_SKIP_DIRECTORIES);
 const MAX_SPEC_FILES = 200;
 const CLIENT_EXT = /\.(?:[cm]?[jt]sx?|py|pyw|go)$/i;
 const MAX_CLIENT_FILES = 3000;

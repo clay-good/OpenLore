@@ -37,6 +37,7 @@ import {
   OPENLORE_ANALYSIS_REL_PATH,
 } from '../../constants.js';
 import { readOpenLoreConfigDataSync, resolveOpenLoreConfigPath } from './config-manager.js';
+import { SIZING_SKIP_DIRECTORIES as SHARED_SIZING_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 
 /**
  * Why a background repair was started. `index-absent` is the original cold-start
@@ -305,11 +306,11 @@ function isGitDirEntry(path: string): boolean {
   }
 }
 
-/** Directory names never descended when sizing a tree for the auto-init ceiling. */
-const SIZING_SKIP_DIRECTORIES = new Set([
-  '.git', 'node_modules', '.openlore', 'dist', 'build', 'out', 'target',
-  'vendor', '.venv', 'venv', '__pycache__', '.next', '.nuxt', '.cache', 'coverage',
-]);
+/**
+ * Directory names never descended when sizing a tree for the auto-init ceiling, from the one
+ * shared rule, which states why this set is not widened.
+ */
+const SIZING_SKIP_DIRECTORIES = SHARED_SIZING_SKIP_DIRECTORIES;
 
 /**
  * Count files under `directory`, stopping as soon as `limit` is exceeded.

@@ -26,6 +26,7 @@ import { readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import type { PendingDecision, StructuralAnchor } from '../../../types/index.js';
 import type { ContractDocument, ContractOperation } from '../../analyzer/contract/openapi.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 
 export type GraphClaimKind = 'endpoint-implemented' | 'endpoint-consumed' | 'decision-governed' | 'lease-current' | 'log-origin';
 type Verdict = 'confirmed' | 'refuted' | 'unverifiable';
@@ -251,7 +252,7 @@ async function decisionGoverned(root: string, subject: string): Promise<unknown>
   if (!res.node) {
     return unverifiable(res.how === 'ambiguous'
       ? `Subject "${claim.subject}" is ambiguous — it matches ${res.matched} symbols. ${ambiguityAdvice(res)}`
-      : `Subject "${claim.subject}" was not found in the call graph.`);
+      : await notFoundMessage(root, [subject], `Subject "${claim.subject}" was not found in the call graph.`));
   }
   const node = res.node;
   const { loadDecisionStore } = await import('../../decisions/store.js');

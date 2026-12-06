@@ -26,7 +26,7 @@ import { __getAnalyzerWorkCountersForTests, __resetAnalyzerWorkCountersForTests 
  */
 const ARTIFACTS = [
   'llm-context.json', 'repo-structure.json', 'style-fingerprint.json', 'parse-health.json',
-  'dynamic-boundary.json',
+  'dynamic-boundary.json', 'skipped-source.json',
 ] as const;
 
 /** The subset the fixture is built to actually produce — see the non-vacuity check below. */

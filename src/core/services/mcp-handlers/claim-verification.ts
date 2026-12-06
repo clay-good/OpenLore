@@ -74,6 +74,7 @@ import { MESSAGE_TOPOLOGY_RULE } from '../../analyzer/message-topology.js';
 import { symbolTestEvidence } from '../../analyzer/test-evidence.js';
 import { isTestFile } from '../../analyzer/test-file.js';
 import type { GroundingCertificate, StructuralAnchor, PendingDecision } from '../../../types/index.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 
 export type ClaimKind = 'calls' | 'reaches' | 'dead' | 'impacts' | 'safe-to-change' | 'decision-current'
   | 'decision-governed' | 'endpoint-implemented' | 'endpoint-consumed' | 'lease-current' | 'tested' | 'log-origin';
@@ -789,7 +790,7 @@ export async function handleVerifyClaim(input: VerifyClaimInput): Promise<unknow
       verdict: 'unverifiable' as Verdict,
       reason: subjRes.how === 'ambiguous'
         ? `Subject "${input.subject}" is ambiguous — it matches ${subjRes.matched} symbols. ${ambiguityAdvice(subjRes)}`
-        : `Subject "${input.subject}" was not found in the call graph. It may be external, mis-spelled, or in an unindexed file.`,
+        : await notFoundMessage(absDir, [input.subject], `Subject "${input.subject}" was not found in the call graph. It may be external, mis-spelled, or in an unindexed file.`),
       confidenceBoundary: assembleBoundary({
         extraCrossings: [{ kind: 'unindexed-repo', count: 0, detail: `"${input.subject}" does not resolve to an indexed symbol.` }],
         staleness,
@@ -805,7 +806,7 @@ export async function handleVerifyClaim(input: VerifyClaimInput): Promise<unknow
         verdict: 'unverifiable' as Verdict,
         reason: objRes.how === 'ambiguous'
           ? `Object "${input.object}" is ambiguous — it matches ${objRes.matched} symbols. ${ambiguityAdvice(objRes)}`
-          : `Object "${input.object}" was not found in the call graph. It may be external, mis-spelled, or in an unindexed file.`,
+          : await notFoundMessage(absDir, [input.object!], `Object "${input.object}" was not found in the call graph. It may be external, mis-spelled, or in an unindexed file.`),
         confidenceBoundary: assembleBoundary({
           extraCrossings: [{ kind: 'unindexed-repo', count: 0, detail: `"${input.object}" does not resolve to an indexed symbol.` }],
           staleness,

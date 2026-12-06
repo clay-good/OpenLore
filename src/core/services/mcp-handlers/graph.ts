@@ -74,6 +74,7 @@ import { findUnexplainedUses, describeUnexplainedUses } from '../unexplained-use
 import { unexplainedChainUses } from './reachability.js';
 import type { EdgeStore } from '../edge-store.js';
 import type { KnownUnknowableCrossing } from './confidence-boundary.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 
 // ============================================================================
 // SHARED GRAPH HELPERS
@@ -730,7 +731,9 @@ export async function handleGetSubgraph(
     } catch { /* ignore fallback errors */ }
   }
 
-  if (seeds.length === 0) return { error: `No function matching "${functionName}" found in call graph.` };
+  if (seeds.length === 0) {
+    return { error: await notFoundMessage(absDir, [functionName], `No function matching "${functionName}" found in call graph.`) };
+  }
 
   const seedIds = seeds.map(s => s.id);
   const bfsOpts = { directResolvedOnly };
@@ -903,7 +906,9 @@ export async function handleAnalyzeImpact(
     } catch { /* ignore fallback errors */ }
   }
 
-  if (seeds.length === 0) return { error: `No function matching "${symbol}" found in call graph.` };
+  if (seeds.length === 0) {
+    return { error: await notFoundMessage(absDir, [symbol], `No function matching "${symbol}" found in call graph.`) };
+  }
 
   const seedIds     = seeds.map(n => n.id);
   const hubIds      = new Set(ctx.edgeStore.getHubs(500).map(n => n.id));
@@ -1648,8 +1653,12 @@ export async function handleTraceExecutionPath(
   const targetMatches = resolveQualifiedSymbol(targetFunction, byName, byId)
     ?? cg.nodes.filter(n => !n.isTest && n.name.toLowerCase().includes(targetLower));
 
-  if (entryMatches.length === 0)  return { error: `No function matching "${entryFunction}" found in call graph.` };
-  if (targetMatches.length === 0) return { error: `No function matching "${targetFunction}" found in call graph.` };
+  if (entryMatches.length === 0) {
+    return { error: await notFoundMessage(absDir, [entryFunction], `No function matching "${entryFunction}" found in call graph.`) };
+  }
+  if (targetMatches.length === 0) {
+    return { error: await notFoundMessage(absDir, [targetFunction], `No function matching "${targetFunction}" found in call graph.`) };
+  }
 
   // Prefer EXACT name matches when any exist (same as find_path). Otherwise a query
   // like "area" also resolves "totalArea", and the DFS — which stops at the first
