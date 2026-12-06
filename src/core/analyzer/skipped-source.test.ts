@@ -59,6 +59,35 @@ describe('buildSkippedSourceReport', () => {
     expect(buildSkippedSourceReport({ trackedListingUnavailable: 'partial' })?.files).toEqual([]);
   });
 
+  it('carries the opened folders, on their own if nothing was skipped', () => {
+    // `repo-structure.json` does not carry the walk summary at all, so the first wiring of the
+    // `orient` note read a field that is never there: the note could not fire in the field, and
+    // its test was green against a hand-written file. This is the walk's own record, and it is
+    // written for an opened folder even when nothing was hidden — the folder is the whole point.
+    expect(buildSkippedSourceReport({
+      trackedSourceAdmitted: { directories: [{ path: 'pkg/build/', files: 2 }] },
+    })).toEqual({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [],
+      admittedDirectories: [{ path: 'pkg/build/', files: 2 }],
+    });
+  });
+
+  it('drops a folder record it could not stand behind', () => {
+    // Validated on the write side for the same reason the listing code is: this path is
+    // interpolated into a sentence an agent reads.
+    expect(buildSkippedSourceReport({
+      trackedSourceAdmitted: {
+        directories: [
+          { path: '', files: 1 },
+          { path: 'ok/', files: -1 },
+          { path: 'ok/', files: 1.5 },
+          { path: 'fine/', files: 3 },
+        ] as never,
+      },
+    })?.admittedDirectories).toEqual([{ path: 'fine/', files: 3 }]);
+  });
+
   it('writes neither a sentence nor an unknown code for the listing state', () => {
     // Validated on the WRITE side as well as the read side. A caller that passed git's stderr
     // here would put repository-authored text into an artifact that agent-facing answers read,
@@ -129,10 +158,17 @@ describe('describeSkipReason', () => {
   });
 
   it('offers includePatterns only where includePatterns would work', () => {
-    // Tested BEFORE the ignore files and the built-in rules in the walk, so it lifts those.
-    for (const reason of ['gitignore', 'openlore-ignore', 'pattern', 'generated']) {
+    // Tested BEFORE the built-in rules and the operator's own exclusions in the walk, so it
+    // lifts those.
+    for (const reason of ['openlore-ignore', 'pattern', 'generated']) {
       expect(describeSkipReason(reason).setting).toBe('includePatterns');
     }
+    // NOT `.gitignore`. A repository-authored include lands in the restricted lane, which is
+    // gated on the repository's own ignore files, so it cannot lift a `.gitignore` on a folder or
+    // on a file — the operator edits the key they were told to and nothing changes. The flag is
+    // the trusted lane and does work, so that is the action offered.
+    expect(describeSkipReason('gitignore').setting).toBeUndefined();
+    expect(describeSkipReason('gitignore').action).toContain('--include');
     // Enforced AHEAD of it, or not liftable at all: offering a setting that would not work sends
     // the operator to edit a file and watch nothing change.
     for (const reason of ['file-policy', 'protected-pattern', 'binary']) {
@@ -288,7 +324,8 @@ describe('skippedSourceNote', () => {
       ['symlink:outside', 'its real path'],
       ['error:permission', 'Grant read access'],
       ['file-policy', 'Change that `filePolicies` rule'],
-      ['gitignore', 'Add it to the index with `includePatterns`'],
+      ['gitignore', 'openlore analyze --include'],
+      ['pattern', 'Add it to the index with `includePatterns`'],
     ];
     for (const [reason, expected] of cases) {
       await writeReport(buildSkippedSourceReport({
@@ -296,7 +333,7 @@ describe('skippedSourceNote', () => {
       }));
       const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
       expect(note, reason).toContain(expected);
-      expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Re-run) /g) ?? [], reason).toHaveLength(1);
+      expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g) ?? [], reason).toHaveLength(1);
     }
   });
 
@@ -316,7 +353,7 @@ describe('skippedSourceNote', () => {
 
     expect(note).toBeDefined();
     // One imperative sentence, and no second one.
-    const actions = (note ?? '').match(/(?:Add|Name|Change|Re-run) /g) ?? [];
+    const actions = (note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g) ?? [];
     expect(actions).toHaveLength(1);
     expect(note).not.toContain('submodule initialized');
   });

@@ -120,7 +120,7 @@ export interface RepositoryMapSummary {
   skippedTrackedSource?: { files: SkippedTrackedSourceFile[]; omitted?: number };
   /** Why git's file list was unavailable, when it was (see FileWalkerResult). */
   trackedListingUnavailable?: 'unavailable' | 'partial';
-  trackedSourceAdmitted?: { directories: string[]; files: number };
+  trackedSourceAdmitted?: { directories: { path: string; files: number }[] };
   languages: LanguageBreakdown[];
   frameworks: DetectedFramework[];
   directories: DirectoryStats[];

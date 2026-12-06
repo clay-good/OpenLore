@@ -36,8 +36,14 @@ A tracked file SHALL be kept out of a build-named folder's admitted set only on 
 generator itself wrote: a source map committed beside it, or a minified name.
 
 A folder-level declaration SHALL NOT be read, and a file SHALL NOT be judged by whether its name
-resembles another file's. Committed output carrying no generator signal SHALL be indexed, and the
-receipt SHALL name the folder it came from, so the cost is visible and one exclusion reverses it.
+resembles another file's. A file kept out this way SHALL be nameable as skipped tracked source,
+because a signal with no safety net hides a committed file. Committed output carrying no generator
+signal SHALL be indexed.
+
+#### Scenario: A file a generator signal keeps out
+- **GIVEN** git tracks a hand-written `target/levels.ts` beside a hand-written `target/levels.ts.map`
+- **WHEN** a tool reports a symbol declared only in `target/levels.ts` as absent
+- **THEN** the answer names `target/levels.ts`, rather than reading as "no such symbol"
 
 #### Scenario: A generator's own signal
 - **GIVEN** git tracks `out/shim.js`, `out/bundle.js`, `out/bundle.js.map` and `out/vendor.min.js`
@@ -61,14 +67,27 @@ receipt SHALL name the folder it came from, so the cost is visible and one exclu
 
 ### Requirement: AnOpenedFolderHasAReceipt
 
-A walk that opened a build-named folder SHALL state which folders git opened and how many files
-came from them, counting only files that folder admitted. A walk that opened none SHALL state
-nothing.
+A walk that opened a build-named folder SHALL state each folder git opened and how many files
+came from it, naming the deepest such folder each file sits under and counting only files that
+folder admitted. A walk that opened none SHALL state nothing. The statement SHALL be persisted in the walk's
+own record, and a briefing SHALL carry it, so the cost of indexing committed output is visible to
+the agent as well as the operator, and one exclusion reverses it.
 
 #### Scenario: The admit direction has a receipt
 - **GIVEN** git tracks two source files under `pkg/build`
 - **WHEN** the repository is analyzed
 - **THEN** the walk reports `pkg/build/` with two files admitted, and the analyze output says so
+
+#### Scenario: A briefing names them
+- **GIVEN** an analyzed repository in which git opened `pkg/build/`
+- **WHEN** `orient` answers a task
+- **THEN** it names that folder and its count, read from the record the walk wrote
+
+#### Scenario: Two build-named folders, one nested
+- **GIVEN** git tracks a hand-written `android/app/src/main/java/Main.java` and a generated
+  `android/build/generated/R.java`
+- **WHEN** the repository is analyzed
+- **THEN** the receipt names `android/build/` as well as `android/`, each with its own count
 
 #### Scenario: A folder git did not open
 - **GIVEN** nothing tracked under `build/`, and `build/forced.ts` indexed by `includePatterns`

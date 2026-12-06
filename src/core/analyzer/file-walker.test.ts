@@ -899,7 +899,7 @@ describe('FileWalker', () => {
 
       const result = await walkDirectory(testDir);
 
-      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: ['pkg/build/'], files: 2 });
+      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: [{ path: 'pkg/build/', files: 2 }] });
     });
 
     it('says nothing about admitted folders when it opened none', async () => {
@@ -939,7 +939,7 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toContain('bin/cli.js');
-      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: ['bin/'], files: 1 });
+      expect(result.summary.trackedSourceAdmitted).toEqual({ directories: [{ path: 'bin/', files: 1 }] });
     });
 
     it('does not index a file a generator wrote, even inside an open folder', async () => {
@@ -960,6 +960,50 @@ describe('FileWalker', () => {
       expect(paths).toContain('out/shim.js');
       expect(paths).not.toContain('out/bundle.js');
       expect(paths).not.toContain('out/vendor.min.js');
+    });
+
+    it('can still name a file a generator signal kept out of an open folder', async () => {
+      // A rule that keeps a committed file out needs a safety net, or it reproduces the silence
+      // the change exists to remove. The open-folder lane had none: `recordSkippedTrackedSource`
+      // was reachable only from the CLOSED-folder path, so a `.map` sibling beside a
+      // hand-written file put that file in NEITHER lane — out of the index and unnameable.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'target'), { recursive: true });
+      await writeFile(join(testDir, 'target', 'levels.ts'), 'export function levelTable() { return 1; }');
+      await writeFile(join(testDir, 'target', 'levels.ts.map'), '{"version":3}');
+      await writeFile(join(testDir, 'target', 'keep.ts'), 'export function kept() { return 2; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a map beside hand-written source');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('target/keep.ts');
+      expect(result.files.map(f => f.path)).not.toContain('target/levels.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual(expect.arrayContaining([{ path: 'target/levels.ts', reason: 'generated' }]));
+    });
+
+    it('names the deepest opened folder a file sits under, with its own count', async () => {
+      // The receipt named the FIRST ambiguous segment and carried one total, so an Android
+      // repository whose `android/build/` holds thousands of generated files read as
+      // "android/ (3000)" — the operator excluded `android/`, losing the hand-written app source
+      // with it, when `android/build/` was the folder to exclude.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'android', 'app'), { recursive: true });
+      await mkdir(join(testDir, 'android', 'build', 'generated'), { recursive: true });
+      await writeFile(join(testDir, 'android', 'app', 'Main.java'), 'class Main { void run() {} }');
+      await writeFile(join(testDir, 'android', 'build', 'generated', 'R.java'), 'class R { void id() {} }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'nested build folder');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.summary.trackedSourceAdmitted).toEqual({
+        directories: [
+          { path: 'android/', files: 1 },
+          { path: 'android/build/', files: 1 },
+        ],
+      });
     });
 
     it('admits a hand-written declaration file that is the only one of its name', async () => {

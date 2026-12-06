@@ -74,7 +74,7 @@ import {
 import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
 import {
-  isIndexableSourcePath,
+  isAdmissibleTrackedSource,
   listTrackedFiles,
   normalizeRepositoryKey,
 } from '../analyzer/file-walker.js';
@@ -510,7 +510,13 @@ async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTracke
   // which is the two lanes disagreeing about one file — the thing sharing this function is for.
   const listed = await listTrackedFiles(root, new AbortController().signal);
   if ('reason' in listed) return undefined;
-  const derived = deriveAmbiguousTrackedSource(listed.files, isIndexableSourcePath);
+  // The walk's OWN predicate, not `isIndexableSourcePath` alone: a committed bundle whose source
+  // map is tracked beside it is not admitted by the walk, and watching it inserted a compiled
+  // twin into the live index that the next `analyze` removed.
+  const derived = deriveAmbiguousTrackedSource(
+    listed.files,
+    (key: string) => isAdmissibleTrackedSource(key, listed.files),
+  );
   return derived.files.size > 0 ? derived : undefined;
 }
 

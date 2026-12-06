@@ -458,15 +458,34 @@ function isGeneratorWritten(key: string, tracked: ReadonlySet<string>): boolean 
 }
 
 /**
- * The build-named folder a repository path sits under, with its path, or null. `pkg/build/a.ts`
- * gives `pkg/build`: the receipt names the folder the operator would exclude, not the bare name.
+ * May this tracked file open a build-named folder, and be indexed from inside one?
+ *
+ * EXPORTED because the watcher has to ask the identical question. It asked
+ * `isIndexableSourcePath` alone, so editing a committed bundle made the live lane insert a
+ * compiled twin that the next `analyze` removes — the graph an agent sees depending on whether a
+ * watcher happened to touch the file, which is the disagreement the spec forbids.
  */
-function ambiguousSegmentOf(repositoryPath: string): string | null {
+export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<string>): boolean {
+  return isIndexableSourcePath(key) && !isGeneratorWritten(key, tracked);
+}
+
+/**
+ * The DEEPEST build-named folder a repository path sits under and that git opened, or null.
+ *
+ * Deepest, because the receipt's advice is to exclude it. The ordinary Android layout has two:
+ * `android/app/src/main/java/Main.java` is hand-written and `android/build/generated/R.java` is
+ * output. Naming only the outermost told the operator to `--exclude android`, which deletes the
+ * hand-written Android source this feature exists to add.
+ */
+function deepestOpenedFolder(repositoryPath: string, opened: ReadonlySet<string>): string | null {
   const segments = repositoryPath.split('/');
+  let found: string | null = null;
   for (let i = 0; i < segments.length - 1; i++) {
-    if (isAmbiguousSourceDirectory(segments[i])) return segments.slice(0, i + 1).join('/');
+    if (!isAmbiguousSourceDirectory(segments[i])) continue;
+    const prefix = segments.slice(0, i + 1).join('/');
+    if (opened.has(normalizeRepositoryKey(prefix))) found = prefix;
   }
-  return null;
+  return found;
 }
 
 /**
@@ -910,8 +929,7 @@ export class FileWalker {
    */
   private prunedAmbiguousDirectory = false;
   /** Build-named folders the walk OPENED on git's word, and how many files came from them. */
-  private admittedDirectories = new Set<string>();
-  private admittedFiles = 0;
+  private admittedDirectories = new Map<string, number>();
   /**
    * Did the walk meet a folder with one of the overrulable names at all — pruned by the name, or
    * entered because git vouched for it? The gate for a PARTIAL list: the names missing from it
@@ -1645,6 +1663,10 @@ export class FileWalker {
           // was a falsehood; those are now admitted, and this branch no longer reaches them.
           const tracked = this.trackedFiles.has(normalizeRepositoryKey(posixPath));
           this.recordSkip(tracked ? 'generated' : 'untracked');
+          // A rule that keeps a committed file out needs a safety net here too. Only the CLOSED
+          // folder path writes a record, so without this line a generator signal inside an OPEN
+          // folder put the file in neither lane: out of the index and unnameable in the answer.
+          if (tracked) this.recordSkippedTrackedSource(posixPath, 'generated');
           continue;
         }
 
@@ -1755,10 +1777,9 @@ export class FileWalker {
       // where this feature changed nothing — a `build/` with nothing tracked in it, forced in by
       // `includePatterns` — and both halves were then false: git tracks nothing there, and
       // `--exclude` cannot reverse an include, so an operator following the advice saw no change.
-      const ambiguous = ambiguousSegmentOf(repositoryPath);
-      if (ambiguous !== null && this.ambiguousOpenDirs.has(normalizeRepositoryKey(ambiguous))) {
-        this.admittedDirectories.add(ambiguous);
-        this.admittedFiles++;
+      const opened = deepestOpenedFolder(repositoryPath, this.ambiguousOpenDirs);
+      if (opened !== null) {
+        this.admittedDirectories.set(opened, (this.admittedDirectories.get(opened) ?? 0) + 1);
       }
 
       // Update counts
@@ -1804,8 +1825,7 @@ export class FileWalker {
     this.trackedFiles = null;
     this.trackedListingReason = null;
     this.prunedAmbiguousDirectory = false;
-    this.admittedDirectories = new Set();
-    this.admittedFiles = 0;
+    this.admittedDirectories = new Map();
     this.trackedSourceSorted = [];
     this.trackedAllSorted = [];
     this.trackedAmbiguousSource = new Set();
@@ -1961,11 +1981,12 @@ export class FileWalker {
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated
         // prefix of the repository, which every downstream tool would otherwise present as the
         // whole repo. Absent means the walk completed within the cap.
-        ...(this.admittedFiles > 0
+        ...(this.admittedDirectories.size > 0
           ? {
               trackedSourceAdmitted: {
-                directories: [...this.admittedDirectories].sort().map(d => `${d}/`),
-                files: this.admittedFiles,
+                directories: [...this.admittedDirectories]
+                  .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                  .map(([path, files]) => ({ path: `${path}/`, files })),
               },
             }
           : {}),

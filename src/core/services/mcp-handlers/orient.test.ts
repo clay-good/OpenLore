@@ -202,6 +202,40 @@ describe('handleOrient', () => {
     });
   });
 
+  it('names the build-named folders git opened, and says nothing when none were', async () => {
+    // The agent pays the cost of this change as well as the operator: a committed bundle under
+    // `build/` is indexed, can out-rank `src/`, and an insertion point in it points at a file the
+    // next build overwrites. The analyze receipt reaches only whoever ran analyze, so the line
+    // the agent reads has to come from here.
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([
+      makeSearchResult({ name: 'handleAuth', filePath: 'src/auth.ts' }),
+    ]);
+    const root = await mkdtemp(join(tmpdir(), 'ol-orient-admitted-'));
+    const analysis = join(root, '.openlore', 'analysis');
+    await mkdir(analysis, { recursive: true });
+
+    // The WALK's own artifact. The first wiring read `repo-structure.json`, which does not carry
+    // the walk summary at all, so the note could never fire in the field — green test, dead code.
+    await writeFile(join(analysis, 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [], admittedDirectories: [{ path: 'pkg/build/', files: 2 }],
+    }));
+    const named = await handleOrient(root, 'auth handler', 2) as Record<string, unknown>;
+    expect(named.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
+
+    // Nothing new means nothing said: a walk that opened no such folder leaves no field behind.
+    const plain = await mkdtemp(join(tmpdir(), 'ol-orient-plain-'));
+    await mkdir(join(plain, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(plain, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+    }));
+    const quiet = await handleOrient(plain, 'auth handler', 2) as Record<string, unknown>;
+    expect(quiet.trackedSourceAdmitted).toBeUndefined();
+
+    await rm(root, { recursive: true, force: true });
+    await rm(plain, { recursive: true, force: true });
+  });
+
   it('keeps a primed orient free of full node-table loads and adjacency rebuilds', async () => {
     vi.mocked(VectorIndex.exists).mockReturnValue(true);
     vi.mocked(VectorIndex.search).mockResolvedValue([
@@ -1171,4 +1205,3 @@ describe('handleOrient', () => {
     });
   });
 });
-

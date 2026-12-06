@@ -8,7 +8,7 @@
 ## 2. Answers
 
 - [x] 2.1 Persist the skipped tracked source files (path and reason, at most 10,000, with the omitted count) in the analysis output. Done when the list survives a restart.
-- [x] 2.2 Use it in every not-found answer: `analyze_impact`, `get_subgraph`, `trace_execution_path`, `find_path` and `verify_claim`. Done when a symbol in an excluded tracked folder names the folder and `includePatterns`, and a symbol in a file with a NUL byte names the file and "binary".
+- [x] 2.2 Use it in every not-found answer: `analyze_impact`, `get_subgraph`, `trace_execution_path`, `find_path` and `verify_claim`. Done when a symbol in an excluded tracked folder names the folder and `includePatterns`, a symbol in a file with a NUL byte names the file and "binary", and each answer carries exactly one action that the named reason really allows.
 
 ## 3. Prove it
 
@@ -55,3 +55,39 @@
 - The guards were weaker than they read: the coverage guard saw only `error:` on one line (it
   found two more unwired answers once widened), the skip-list guard looked a claim up instead of
   counting it, and the published-exclusions check ran in one direction.
+
+## What rounds 4 to 9 changed (adversarial review)
+
+- Compiled output cannot be told from hand-written source by its name. Two heuristics were built
+  and both reverted, because each hid hand-written source in silence: a project's declared output
+  folder (it swallowed a hand-written `build/deploy.ts`) and a basename twin in `src/` (it swallowed
+  `bin/cli.js` because an unrelated `src/cli.ts` existed). The rule that stands reads only a signal
+  the generator itself wrote: a `.map` committed beside the file, or a `.min.*` name. Committed
+  output carrying neither is indexed, and the receipt makes that visible and one exclusion reverses
+  it.
+- A file the admit lane rejects is still recorded as skipped tracked source, so a rule that keeps
+  a committed file out can never produce a bare "no such symbol". The open-folder lane had no such
+  record: `recordSkippedTrackedSource` was only reachable from the closed-folder path.
+- The walk and the watcher share one predicate (`isAdmissibleTrackedSource`) and one listing
+  ceiling, so they cannot disagree about one file. The watcher also applies the walk's
+  ambiguous-name rule, which it did not.
+- Whether a repository exists is decided from disk (`hasGitEntryAtOrAbove`), not from git's
+  message text: that text is translated, and a work tree with a pruned gitdir shares it with a
+  directory holding no repository at all. A submodule subtree on disk and absent from the list
+  makes the list partial, because `--recurse-submodules` exits 0 and omits an uninitialized one.
+- The receipt is persisted in `skipped-source.json`, the walk's own record. The first `orient`
+  wiring read `repo-structure.json`, which does not carry the walk summary at all: the note could
+  never fire in the field, and its test was green against a hand-written file. Found by running
+  the real CLI, not by any test.
+- The receipt names each opened folder and its own count — the deepest opened folder a file sits
+  under — rather than one folder and a total, and `orient` carries it, so the agent sees the cost
+  too. It is registered as a non-disclosure field: it says what the corpus holds, not what is
+  missing from it.
+- Every answer carries exactly one action, and the action matches the cause. `gitignore` no longer
+  offers `includePatterns`, which cannot lift the repository's own `.gitignore` from the restricted
+  config lane; it offers `openlore analyze --include <path>`, which can. A reason no setting lifts
+  offers what the cause allows: read the file, change the rule that denied it, grant the access.
+- The reader admits everything the walk writes (`generated`), names only tails that could be a
+  declaration, and never offers a name that source holds as syntax or a built-in type.
+- `.git` is a skipped filename: a linked worktree's `.git` pointer file was being indexed as
+  source.

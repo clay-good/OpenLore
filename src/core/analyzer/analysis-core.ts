@@ -255,13 +255,16 @@ export async function runAnalysisCore(
   // because git tracks source under a build-named folder. Silent otherwise, as a walk that
   // opened no such folder has nothing new to report.
   const admitted = repoMap.summary.trackedSourceAdmitted;
-  if (admitted && admitted.files > 0) {
+  if (admitted && admitted.directories.length > 0) {
+    // Per folder, and the DEEPEST one each file sits under. A single total under the outermost
+    // name told an operator with the ordinary Android layout to `--exclude android`, which
+    // deletes the hand-written Android source this feature exists to add.
+    const named = admitted.directories.map(d => `${d.path} (${d.files})`).join(', ');
     emit({
       stage: 'mapping',
       status: 'info',
-      detail: `Indexed ${admitted.files} file(s) under ${admitted.directories.join(', ')}`
-        + ' because git tracks source there. Exclude a folder with `--exclude <folder>` if its'
-        + ' contents are build output.',
+      detail: `Indexed files under ${named} because git tracks source there.`
+        + ' Exclude one with `--exclude <folder>` if its contents are build output.',
     });
   }
   if (repoMap.summary.includePatternsUnmatched?.length) {

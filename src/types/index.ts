@@ -450,7 +450,7 @@ export interface FileWalkerResult {
      * way for the operator to learn that `excludePatterns` is the remedy. This is the one thing
      * about a walk that changed with this feature, so it is the one thing it states.
      */
-    trackedSourceAdmitted?: { directories: string[]; files: number };
+    trackedSourceAdmitted?: { directories: { path: string; files: number }[] };
   };
   rootPath: string;
   timestamp: string;

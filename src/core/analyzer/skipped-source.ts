@@ -98,6 +98,20 @@ export interface SkippedSourceReport {
    * and an answer must say so rather than imply the index is whole.
    */
   trackedListingUnavailable?: TrackedListingState;
+  /**
+   * The build-named folders git opened, each with the files admitted from it. NOT a gap: it says
+   * what the corpus HOLDS. It rides in this artifact because this is the walk's own record and is
+   * already read on every not-found path; `repo-structure.json` does not carry the walk summary at
+   * all, so a reader that looked for it there found nothing in the field, however green its test
+   * was against a hand-written file.
+   */
+  admittedDirectories?: AdmittedDirectory[];
+}
+
+/** One build-named folder git opened, and how many files the walk admitted from it. */
+export interface AdmittedDirectory {
+  path: string;
+  files: number;
 }
 
 /** The two codes the walk may write, and the only two an answer will explain. */
@@ -107,6 +121,7 @@ export type TrackedListingState = 'unavailable' | 'partial';
 interface WalkSkipSummary {
   skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number };
   trackedListingUnavailable?: string;
+  trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
 }
 
 /**
@@ -125,12 +140,14 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     summary.trackedListingUnavailable === 'unavailable' ? 'unavailable'
       : summary.trackedListingUnavailable === 'partial' ? 'partial'
         : undefined;
-  if (files.length === 0 && state === undefined) return undefined;
+  const admitted = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
+  if (files.length === 0 && state === undefined && admitted.length === 0) return undefined;
   return {
     version: SKIPPED_SOURCE_SCHEMA_VERSION,
     files,
     ...(omitted > 0 ? { omitted } : {}),
     ...(state !== undefined ? { trackedListingUnavailable: state } : {}),
+    ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
   };
 }
 
@@ -142,6 +159,8 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
 const SKIPPED_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
 /** Records kept from one artifact, the walk's own cap: the reader does not accept more than the writer emits. */
 const SKIPPED_SOURCE_MAX_RECORDS = 10_000;
+/** Opened folders kept. A repository has a handful; a hostile artifact may claim thousands. */
+const ADMITTED_DIRECTORY_MAX_RECORDS = 64;
 const REPORT_TTL_MS = 5_000;
 /** Directories remembered. Bounded: this map lives for the life of a `serve` daemon. */
 const REPORT_MEMO_MAX = 64;
@@ -234,7 +253,10 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
       parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable'
         : parsed.trackedListingUnavailable === 'partial' ? 'partial'
           : undefined;
-    if (files.length === 0 && unavailable === undefined && refusedRecords === 0) {
+    const admitted = (Array.isArray(parsed.admittedDirectories) ? parsed.admittedDirectories : [])
+      .filter(isAdmittedDirectory)
+      .slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
+    if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
     return {
@@ -243,6 +265,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         files,
         ...(omitted !== undefined ? { omitted } : {}),
         ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
+        ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
       },
       artifactUnreadable: false,
       refusedRecords,
@@ -250,6 +273,23 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
   } catch {
     return { report: null, artifactUnreadable: true, refusedRecords: 0 };
   }
+}
+
+/**
+ * A usable folder record, or dropped. Validated on both sides for the same reason every other
+ * field here is: this one is INTERPOLATED into a sentence an agent reads, so a path is bounded and
+ * sanitized and a count must be a non-negative integer.
+ */
+function isAdmittedDirectory(value: unknown): value is AdmittedDirectory {
+  if (!value || typeof value !== 'object') return false;
+  const { path, files } = value as { path?: unknown; files?: unknown };
+  return typeof path === 'string'
+    && path.length > 0
+    && path.length <= 4096
+    && !path.includes('\0')
+    && typeof files === 'number'
+    && Number.isInteger(files)
+    && files >= 0;
 }
 
 /**
@@ -298,7 +338,14 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // which is the inversion this whole change exists to prevent.
       return { why: 'a built-in generated-file rule matches its name or the name of a folder above it (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
     case 'gitignore':
-      return { why: 'an ignore file (`.gitignore` or a nested one) excludes it', setting: INCLUDE_SETTING };
+      // NOT `includePatterns`. A repository-authored include lands in the restricted lane, which
+      // is gated on the repository's own ignore files, so it cannot lift a `.gitignore` on either
+      // a folder or a file: the operator edits the one key they were told to and nothing changes.
+      // The flag is the trusted lane, and it does work.
+      return {
+        why: 'an ignore file (`.gitignore` or a nested one) excludes it',
+        action: 'Index it with `openlore analyze --include <path>`.',
+      };
     case 'openlore-ignore':
       return { why: '`.openlore-ignore` excludes it', setting: INCLUDE_SETTING };
     case 'pattern':

@@ -86,6 +86,12 @@ reading the file, changing the rule that denied it, or granting the access it ne
 - **WHEN** a tool reports a symbol as absent from the code graph
 - **THEN** the answer carries one action, and no second one
 
+#### Scenario: A rule the config lane cannot lift
+
+- **GIVEN** a named file skipped because the repository's own `.gitignore` matches it
+- **WHEN** a tool reports a symbol declared there as absent
+- **THEN** the action is the trusted lane that can lift it, not a config setting that cannot
+
 #### Scenario: A reason no setting lifts
 
 - **GIVEN** a named file skipped for holding a NUL byte, behind a symlink, or in an unreadable

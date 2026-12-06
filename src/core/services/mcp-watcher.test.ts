@@ -1024,8 +1024,13 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       await writeFile(join(root, '.gitignore'), 'pkg/build/\n');
       await writeFile(join(root, 'pkg', 'build', 'http.ts'), 'export const a = 1;\n');
       await writeFile(join(root, 'pkg', 'build', 'bundle.min.js'), 'var a=1\n');
+      await writeFile(join(root, 'pkg', 'build', 'app.js'), 'var b=2\n');
+      await writeFile(join(root, 'pkg', 'build', 'app.js.map'), '{"version":3}\n');
       await writeFile(join(root, 'pkg', 'main.ts'), 'export const b = 2;\n');
-      await git(root, 'add', '-f', 'pkg/build/http.ts', 'pkg/build/bundle.min.js', 'pkg/main.ts', '.gitignore');
+      await git(
+        root, 'add', '-f', 'pkg/build/http.ts', 'pkg/build/bundle.min.js', 'pkg/build/app.js',
+        'pkg/build/app.js.map', 'pkg/main.ts', '.gitignore',
+      );
 
       const { loadTrackedAmbiguousSourceForTesting, isIgnoredRelPath } = await import('./mcp-watcher.js');
       const tracked = await loadTrackedAmbiguousSourceForTesting(root);
@@ -1035,6 +1040,10 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       // …the minified bundle beside it is not source by the walk's own rule, so it neither
       // opens the folder on its own nor is watched…
       expect(tracked!.files.has('pkg/build/bundle.min.js')).toBe(false);
+      // …and nor is the file whose source map git tracks beside it: the walk reads the same
+      // signal, so watching it would insert a compiled twin the next `analyze` removes.
+      expect(tracked!.files.has('pkg/build/app.js')).toBe(false);
+      expect(isIgnoredRelPath('pkg/build/app.js', tracked)).toBe(true);
       // …and an untracked file in the opened folder is still build output.
       expect(isIgnoredRelPath('pkg/build/later.js', tracked)).toBe(true);
     });

@@ -72,6 +72,8 @@ import {
 import { withIndexStaleness } from './index-staleness.js';
 import { buildPairEdgeIndex, hopVia } from './confidence-boundary.js';
 import { confinedOpenspecRel } from '../../../utils/openspec-dir.js';
+import { loadSkippedSourceReport } from '../../analyzer/skipped-source.js';
+import { sanitizeForTerminal } from '../../../utils/misc.js';
 
 // ============================================================================
 // MANIFEST CACHE
@@ -224,7 +226,7 @@ interface InlineSpec {
  * scan through the OpenSpec adapter; a folder it cannot read adds nothing, and every other failure
  * is "no disclosure" rather than a broken orient (change: fix-governance-face-dark).
  */
-/**
+/*
  * Why `orient` does NOT carry the skipped-source note.
  *
  * It was wired, twice. A task is a PHRASE, and every way of mining names out of prose produced
@@ -239,6 +241,32 @@ interface InlineSpec {
  * and what the other ten callers do — `explain_retrieval_miss` among them, which is where
  * `search_code`'s own `nextStep` sends an agent that came through here.
  */
+
+/**
+ * The folders git opened, as one sentence for the agent.
+ *
+ * NOT a name-mining note: it extracts nothing from the task and names no symbol, so it cannot
+ * produce the false leads that took the skipped-source note out of this handler. It is here
+ * because the cost this change deliberately accepts is otherwise invisible to the agent — a
+ * committed bundle under `build/` is indexed and can out-rank `src/`, and an insertion point
+ * reading "add your feature here" then points at a file the next build overwrites. One line of
+ * provenance is what makes that cost an informed one.
+ */
+async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitted?: string }> {
+  // The WALK's own artifact, which already carries this and is already read on every not-found
+  // path. The first wiring read `repo-structure.json`, which does not carry the walk summary at
+  // all: the note could never fire in the field, and its test was green against a hand-written
+  // file. Memoized and fail-soft inside the loader, like every other `.openlore` disclosure read.
+  const report = await loadSkippedSourceReport(absDir);
+  const directories = report?.admittedDirectories ?? [];
+  if (directories.length === 0) return {};
+  const named = directories.map(d => `\`${sanitizeForTerminal(d.path).replaceAll('`', '')}\` (${d.files})`).join(', ');
+  return {
+    trackedSourceAdmitted: `Some indexed files come from folders named like build output, opened`
+      + ` because git tracks source in them: ${named}. A committed build artifact there is`
+      + ` indexed too; exclude the folder if its contents are output.`,
+  };
+}
 
 async function countSpecDomains(absDir: string, openspecPath?: string): Promise<number> {
   try {
@@ -315,7 +343,7 @@ export async function handleOrient(
   const entryPool = tokenBudget ? Math.max(clampedLimit, ORIENT_BUDGET_CANDIDATE_POOL) : clampedLimit;
 
   // ── Parallel data loading ──────────────────────────────────────────────────
-  const [rawResults, mappingIdx, llmCtx, parseHealth] = await Promise.all([
+  const [rawResults, mappingIdx, llmCtx, parseHealth, openedFolders] = await Promise.all([
     VectorIndex.search(outputDir, task, embedSvc, {
       limit: tokenBudget ? Math.max(clampedLimit * 3, entryPool) : clampedLimit * 3,
       vocabularyExpansion,
@@ -329,6 +357,7 @@ export async function handleOrient(
     // read inside the existing parallel block costs nothing on the hot path (change:
     // fix-retrieval-coverage-over-unread-content).
     loadParseHealth(absDir),
+    openedFoldersNote(absDir),
   ]);
   const searchMode = isKeywordRetrievalMode(retrievalMode) ? 'bm25_fallback' : 'hybrid';
 
@@ -344,7 +373,6 @@ export async function handleOrient(
   // What the retrieval could not read, repository-wide. The verdict reads this; so does the
   // boundary text below.
   const unreadable = readabilityShortfall(parseHealth.report, parseHealth.artifactUnreadable);
-
 
   // ── Relevant functions (top-N) ────────────────────────────────────────────
   // Exclude external synthetic nodes (fetch, https.request, etc.) — they have no spec/docstring
@@ -387,7 +415,6 @@ export async function handleOrient(
         ...await VectorIndex.keywordMissDiagnostics(outputDir, task),
       }
     : undefined;
-
 
   // What the symbol selection is worth, folded from the evidence each result carries.
   // An uncovered selection returns no symbols at all; the rest of the briefing (specs,
@@ -1257,6 +1284,7 @@ export async function handleOrient(
     relevantFunctions,
     coverage,
     ...(emptyResult ? { emptyResult } : {}),
+    ...openedFolders,
     specDomains,
     callPaths,
     suggestedTools,
