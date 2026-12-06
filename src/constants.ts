@@ -141,6 +141,15 @@ export const ARTIFACT_STYLE_FINGERPRINT = 'style-fingerprint.json';
 export const ARTIFACT_PARSE_HEALTH = 'parse-health.json';
 
 /**
+ * Filename for the skipped-tracked-source artifact (change: index-committed-build-sources): the
+ * source files git tracks that the walk did not index, each with the skip reason. A fail-soft
+ * disclosure sidecar like `parse-health.json`: absent means the walk skipped no tracked source,
+ * so a clean repository pays nothing. Read by every answer that can report a symbol as not found,
+ * which names the file and the reason instead of "no function matching".
+ */
+export const ARTIFACT_SKIPPED_SOURCE = 'skipped-source.json';
+
+/**
  * Filename for the dynamic-boundary site artifact (change: disclose-dynamic-boundary-regions).
  * A fail-soft disclosure sidecar like `parse-health.json`: absent when the repository records no
  * site, so every consumer reads "no artifact" as "no boundary" and a clean repo pays nothing.
