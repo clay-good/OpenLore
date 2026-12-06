@@ -1034,14 +1034,38 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       // nested-gitignore scope loader, which runs before the list is read.
       const root = resolve(import.meta.dirname, '../..');
       const text = await readFile(resolve(root, 'core/services/mcp-watcher.ts'), 'utf-8');
-      const calls = [...text.matchAll(/isIgnoredRelPath\(([^)]*)\)/g)]
-        .map(m => m[1].trim())
-        .filter(args => !args.startsWith('relPath')); // the definition's own signature
-      expect(calls.length).toBeGreaterThanOrEqual(3);
-      const withoutList = calls.filter(args => !/,\s*(?:this\.)?tracked/.test(args));
-      // `loadGitignoreScopes`' own walk: it runs before the git list exists, and it only decides
-      // which nested `.gitignore` files to LOAD, never what is watched.
-      expect(withoutList).toEqual(['rel']);
+      // A BALANCED argument scan, so wrapping the first argument (`isIgnoredRelPath(norm(rel),
+      // tracked)`) does not break the guard with a nonsense diagnosis.
+      const calls: string[] = [];
+      const call = 'isIgnoredRelPath(';
+      for (let at = text.indexOf(call); at >= 0; at = text.indexOf(call, at + 1)) {
+        let depth = 0;
+        for (let j = at + call.length - 1; j < text.length; j++) {
+          if (text[j] === '(') depth++;
+          else if (text[j] === ')' && --depth === 0) {
+            calls.push(text.slice(at + call.length, j).trim());
+            break;
+          }
+        }
+      }
+      // The definition's own signature, by its parameter name.
+      const live = calls.filter(args => !args.startsWith('relPath:'));
+      expect(live.length).toBeGreaterThanOrEqual(3);
+
+      // The second argument must be one of the NAMES that hold the git list, not merely
+      // something called `tracked…`: a local `const trackedNone = undefined` passed at both
+      // walk sites deletes the whole feature from the live lane, and a name-shaped check
+      // admitted it.
+      const HOLDS_THE_LIST = /,\s*(?:this\.trackedAmbiguous|trackedAmbiguous|tracked)\s*$/;
+      const withoutList = live.filter(args => !HOLDS_THE_LIST.test(args));
+      // Exactly one call decides anything without the list: `loadGitignoreScopes`' own walk,
+      // which runs before the list is read and only chooses which nested `.gitignore` files to
+      // LOAD. Identified by the function it is in rather than by its local variable's name, so
+      // renaming that variable does not fail this for the wrong reason.
+      expect(withoutList.length).toBe(1);
+      const scopes = text.slice(text.indexOf('async function loadGitignoreScopes'));
+      expect(scopes.slice(0, scopes.indexOf('\nasync function')))
+        .toContain(`isIgnoredRelPath(${withoutList[0]})`);
     });
 
     it('gives nothing when the directory is not a git work tree', async () => {

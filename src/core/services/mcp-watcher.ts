@@ -77,7 +77,6 @@ import {
   isIndexableSourcePath,
   listTrackedFiles,
   normalizeRepositoryKey,
-  WATCHER_LISTING_MAX_BYTES,
 } from '../analyzer/file-walker.js';
 import {
   WATCHER_IGNORED_DIRECTORIES,
@@ -494,10 +493,10 @@ async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTracke
   // never watched), drops one undecodable name instead of refusing the whole list (so a single
   // such file turned the feature off for the repository), and passes `--recurse-submodules` (so a
   // committed `mod/build/s.ts` was indexed and never watched). One function, one answer.
-  // The walk's own byte ceiling is sized to a repository it can analyze within its other budgets;
-  // this lane has no such budget and no way to disclose a degradation, so it keeps the larger
-  // ceiling it had before it shared this function.
-  const listed = await listTrackedFiles(root, new AbortController().signal, WATCHER_LISTING_MAX_BYTES);
+  // The walk's byte ceiling too, not a larger one of its own. A watcher that could read a list
+  // the walk could not would watch and re-index a tracked `build/*.ts` the index does not hold,
+  // which is the two lanes disagreeing about one file — the thing sharing this function is for.
+  const listed = await listTrackedFiles(root, new AbortController().signal);
   if ('reason' in listed) return undefined;
   const derived = deriveAmbiguousTrackedSource(listed.files, isIndexableSourcePath);
   return derived.files.size > 0 ? derived : undefined;

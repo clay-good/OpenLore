@@ -236,18 +236,62 @@ describe('skippedSourceNote', () => {
   });
 
   it('says so when the reader refused every record, instead of saying nothing', async () => {
-    // A refused record is a tracked source file the walk hid and this answer cannot name. The
-    // reader refuses a reason whose tail runs past its bound — a 70-character directory name is
-    // enough — and dropping it silently restored the bare "no such function" with nothing said.
+    // A refused record is a tracked source file the walk hid and this answer cannot name, so the
+    // count is disclosed. The reason here is one no walk writes — a reason the reader refuses
+    // because it is genuinely outside the vocabulary.
     await writeReport({
       version: SKIPPED_SOURCE_SCHEMA_VERSION,
-      files: [{ path: 'a/httpGet.ts', reason: `directory:${'d'.repeat(70)}` }],
+      files: [{ path: 'a/httpGet.ts', reason: 'because I said so' }],
     } as never);
 
     const note = await skippedSourceNote(root, ['httpGet'], nextNow());
 
     expect(note).toContain('could not examine');
     expect(note).toContain('1 source file');
+  });
+
+  it('reads back every record the walk can write, so it never refuses its own', async () => {
+    // A reader stricter than its writer is a permanent false disclosure, not a safeguard: a
+    // dot-directory name is an arbitrary string, and at 64 characters or with `..` in it the
+    // reader refused the record OpenLore had just written and told every answer to re-run
+    // `analyze` — which rewrote the identical bytes.
+    const longName = `.${'a'.repeat(70)}`;
+    await mkdir(join(root, longName), { recursive: true });
+    await mkdir(join(root, '.gen..old'), { recursive: true });
+    await writeFile(join(root, longName, 'tool.ts'), 'export function httpGet() { return 1; }');
+    await writeFile(join(root, '.gen..old', 'other.ts'), 'export function httpGet() { return 2; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          { path: `${longName}/tool.ts`, reason: `directory:${longName}` },
+          { path: '.gen..old/other.ts', reason: 'directory:.gen..old' },
+        ],
+      },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).not.toContain('could not examine');
+    expect(note).toContain('.gen..old/other.ts');
+    expect(note).toContain(`${longName}/tool.ts`);
+  });
+
+  it('answers nothing for a path or a selector, so no selector becomes a search', async () => {
+    // The qualified-name split takes the last dotted segment, which turned `src/utils/misc.ts`
+    // into a search for `ts` and `1.2.3` into a search for `3` — and then reported the textual
+    // hit as "the text of a source file git tracks contains this name". `pathfind` passes a raw
+    // `file:<path>` selector, so a mistyped one fabricated a finding.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'http.ts'), 'const ts = 1;\nfunction method() {}\nconst c = 3;\n');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/http.ts', reason: 'gitignore' }] },
+    }));
+
+    for (const selector of ['src/utils/misc.ts', 'file:src/utils/misc.ts', 'src/a.ts::foo', '1.2.3', 'foo.', '::path']) {
+      expect(await skippedSourceNote(root, [selector], nextNow()), selector).toBeUndefined();
+    }
+    // A genuinely qualified name still works.
+    expect(await skippedSourceNote(root, ['Class.method'], nextNow())).toContain('build/http.ts');
   });
 
   it('drops a record whose file is gone rather than counting it forever', async () => {

@@ -596,6 +596,19 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
     fires: (v) => v === 'unverifiable',
     detail: () => 'The verdict is "unverifiable": this answer is a refusal, not a conclusion — read `reason`.',
   },
+  // change: index-committed-build-sources — a tool that reports a named symbol as absent from the
+  // code graph and found it in the text of a file git tracks and the index does NOT hold, or
+  // could not read the record of what the walk skipped. Either way the answer is not a complete
+  // statement about the repository, and an agent told the symbol does not exist would stop
+  // looking. Registered as a channel, not a non-disclosure field: the two tools that carry it in
+  // a field of their own (`locate_symbol_span`, `get_function_body_focused`) emit no boundary
+  // today, and the day one of them adopts `assembleBoundary` this must not ship beside
+  // `complete: true`.
+  {
+    path: 'notFoundMessage',
+    fires: (v) => typeof v === 'string' && v.length > 0,
+    detail: () => 'The name was not in the code graph but IS in a source file git tracks that the index does not hold, or the record of what was skipped could not be read: read `notFoundMessage`.',
+  },
   {
     path: 'withheld',
     fires: (v) => v === true || (typeof v === 'string' && v.length > 0),

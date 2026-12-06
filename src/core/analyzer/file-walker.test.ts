@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, rm, chmod, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -898,6 +898,69 @@ describe('FileWalker', () => {
         .toEqual([{ path: '.config/build.ts', reason: 'directory:.config' }]);
     });
 
+    it('says the list was partial even when the folder it hid in was opened', async () => {
+      // The gap bites hardest where nothing was PRUNED: the folder is open because one tracked
+      // file vouched for it, and the name missing from the list is then dropped as untracked
+      // INSIDE it. Gating this disclosure on "a folder was pruned" lost exactly that case.
+      if (process.platform === 'win32') return;
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'good.ts'), 'export const good = 1;');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'opened build folder');
+      const { stdout: blob } = await execFileAsync('git', ['hash-object', '-w', 'index.ts'], { cwd: testDir });
+      await execFileAsync('sh', ['-c',
+        `git update-index --add --cacheinfo 100644,${blob.trim()},"build/$(printf '\\377').ts"`,
+      ], { cwd: testDir });
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('build/good.ts');
+      expect(result.summary.trackedListingUnavailable).toBe('partial');
+    });
+
+    it('reports a `!` exclude pattern that matched nothing', async () => {
+      // The negation is a FILE-level rule, so one naming a file inside a `.gitignore`d directory
+      // does nothing: the directory is pruned before the file is tested. That was silent, which
+      // is the config no-op this receipt exists to surface.
+      await initRepo(testDir);
+      await writeFile(join(testDir, '.gitignore'), 'gen/\n');
+      await mkdir(join(testDir, 'gen'), { recursive: true });
+      await writeFile(join(testDir, 'gen', 'keep.ts'), 'export const k = 1;');
+      await writeFile(join(testDir, 'main.ts'), 'export const m = 1;');
+      await git(testDir, 'add', '-f', 'gen/keep.ts', 'main.ts', '.gitignore');
+      await git(testDir, 'commit', '-m', 'gitignored dir');
+
+      const result = await walkDirectory(testDir, { excludePatterns: ['!gen/keep.ts'] });
+
+      expect(result.files.map(f => f.path)).not.toContain('gen/keep.ts');
+      expect(result.summary.includePatternsUnmatched).toEqual(['gen/keep.ts']);
+    });
+
+    it('does not let a `!` exclude pattern reach inside a built-in skipped folder', async () => {
+      // Both halves of this are repository-authorable: `analysis.excludePatterns` is merged into
+      // the trusted lane, and `analysis.includePatterns` forces directories open. With the
+      // negation above the built-in directory scan, the pair pulled files out of a committed
+      // `node_modules/` that matched no include pattern of their own.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'node_modules', 'dep', 'deep'), { recursive: true });
+      await writeFile(join(testDir, 'node_modules', 'dep', 'index.ts'), 'export const d = 1;');
+      await writeFile(join(testDir, 'node_modules', 'dep', 'deep', 'x.js'), 'module.exports = 1;');
+      await writeFile(join(testDir, 'main.ts'), 'export const m = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'vendored deps');
+
+      const result = await walkDirectory(testDir, {
+        excludePatterns: ['!**/*'],
+        restrictedIncludePatterns: ['node_modules/dep/index.ts'],
+      });
+
+      // The include pattern names one file and gets it; the negation pulls nothing else out.
+      expect(result.files.map(f => f.path).filter(p => p.startsWith('node_modules/')))
+        .toEqual(['node_modules/dep/index.ts']);
+    });
+
     it('maps the two spellings of one accented name to a single key', () => {
       // The platform-independent half of the decomposed-filename case above, which only bites on
       // a filesystem that hands back the bytes it was given (macOS). On Linux CI git and the disk
@@ -960,10 +1023,11 @@ describe('FileWalker', () => {
       expect(result.summary.skippedReasons.untracked).toBe(1);
     });
 
-    it('says so when git has no file list to give', async () => {
-      // This case rests on `testDir` NOT being inside a work tree. If the temp directory is
-      // itself in one — a developer whose TMPDIR points into a checkout — `git ls-files` returns
-      // an empty list instead of failing, which is a different state with a different answer.
+    it('says nothing about git in a directory that is not a repository', async () => {
+      // Not the same as a read failure, and not disclosed: nothing is committed here, so no
+      // folder name is overruling anything and nothing is hidden from an agent — the name rule
+      // is simply the only rule, as it was before this change. An extracted tarball or an
+      // unpacked package would otherwise carry "OpenLore could not read git's list" forever.
       const inWorkTree = await git(testDir, 'rev-parse', '--git-dir').then(() => true, () => false);
       if (inWorkTree) return;
       await mkdir(join(testDir, 'build'), { recursive: true });
@@ -973,8 +1037,25 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toEqual(['index.ts']);
-      expect(result.summary.trackedListingUnavailable).toBeTruthy();
+      expect(result.summary.trackedListingUnavailable).toBeUndefined();
       expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('says so when git could not read the list of a real repository', async () => {
+      // The genuine degradation: a repository whose index git cannot read. The folder names then
+      // decide alone — the behaviour before this change — and the walk says so, because committed
+      // source under `build/` may be missing from the corpus with nothing to name it.
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      await layout(testDir);
+      await chmod(join(testDir, '.git', 'index'), 0o000);
+      const readable = await readFile(join(testDir, '.git', 'index')).then(() => true, () => false);
+      if (readable) return;
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toEqual(['src/main.ts']);
+      expect(result.summary.trackedListingUnavailable).toBe('unavailable');
+      await chmod(join(testDir, '.git', 'index'), 0o600);
     });
 
     it('keeps indexing the untracked files in the ORDINARY folders above it', async () => {

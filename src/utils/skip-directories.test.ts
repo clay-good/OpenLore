@@ -236,17 +236,22 @@ describe('the shared skip rule', () => {
 
 /**
  * The source with its comments removed. A comment that writes `` `build/` `` in prose is not a
- * skip rule, and this file's own explanations of the rule would otherwise be read as one. Crude
- * but safe for this purpose: a `//` inside a string becomes a truncated string, which can only
- * lose a token, never invent one.
+ * skip rule, and this file's own explanations of the rule would otherwise be read as one.
+ *
+ * A `//` preceded by `:` is left alone, because that is a URL inside a string and truncating the
+ * line there would hide any real skip list that follows it on the same line — losing a token is
+ * precisely how this guard fails, so "crude but it can only lose a token" was not good enough.
  */
 function stripComments(text: string): string {
   return text
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .split('\n')
     .map(line => {
-      const at = line.indexOf('//');
-      return at < 0 ? line : line.slice(0, at);
+      for (let at = line.indexOf('//'); at >= 0; at = line.indexOf('//', at + 1)) {
+        if (at > 0 && line[at - 1] === ':') continue;
+        return line.slice(0, at);
+      }
+      return line;
     })
     .join('\n');
 }

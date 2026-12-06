@@ -180,7 +180,13 @@ describe('doc-claim sync: package metadata matches the recorded north star', () 
     expect(leadIn, 'docs/contracts.md must still say "Discovery excludes"').toBeGreaterThanOrEqual(0);
     // To the end of the PARAGRAPH, not the end of the line: reflowing the sentence changes
     // neither its meaning nor the code, and must not fail this.
-    const paragraph = docs.slice(leadIn, docs.indexOf('\n\n', leadIn));
+    const paragraphEnd = docs.indexOf('\n\n', leadIn);
+    // Guarded: `indexOf` returns -1 when the paragraph ends the file, and `slice(leadIn, -1)`
+    // would then be the whole rest of the document, quietly turning a scoped check into a
+    // page-wide one.
+    const paragraph = docs.slice(leadIn, paragraphEnd < 0 ? undefined : paragraphEnd);
+    expect(paragraphEnd, 'the exclusions paragraph must not be the last thing on the page')
+      .toBeGreaterThan(leadIn);
     const published = new Set([...paragraph.matchAll(/`([^`/\n]+)\/`/g)].map(m => m[1]));
     expect([...published].sort()).toEqual([...CONTRACT_SKIP_DIRECTORIES].sort());
 

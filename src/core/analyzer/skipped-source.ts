@@ -56,10 +56,16 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
  *
- * The tail is bounded and must hold no separator, no control character and no `..`; it is NOT
- * held to an ASCII charset, because a real directory is called `.idea (old)` or `café` and
- * dropping its record would answer the symbol inside it with silence. It is screened again where
- * it is interpolated.
+ * The tail is bounded to a FILENAME's length and must hold no separator and no control
+ * character. It is not held to an ASCII charset, and `..` inside it is allowed: a real directory
+ * is called `.idea (old)`, `café` or `.gen..old`, and `/` and `\` are already excluded, so the
+ * tail cannot be a path and cannot climb whatever is in it.
+ *
+ * Both bounds exist to admit everything the WALK can write and nothing else. They were tighter
+ * (64 characters, no `..`) and the walk could write past them — a dot-directory name is an
+ * arbitrary string — so OpenLore refused its own freshly-written record and told every answer
+ * the record was unreadable and to re-run `analyze`, which rewrote the identical bytes. A reader
+ * stricter than its writer is a permanent false disclosure, not a safeguard.
  *
  * `untracked` and `generated` are deliberately absent: `recordSkippedTrackedSource` requires a
  * path git tracks AND one the walk would index, which is exactly what those two reasons deny, so
@@ -69,7 +75,7 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
 // The control characters are what it must reject: this tail is interpolated into an agent-facing
 // sentence, and a NUL or an ESC in it is the injection the screen exists to stop.
 // eslint-disable-next-line no-control-regex
-const PREFIXED_REASON = /^(?:directory|symlink|error):[^/\\\u0000-\u001f\u007f]{1,64}$/;
+const PREFIXED_REASON = /^(?:directory|symlink|error):[^/\\\u0000-\u001f\u007f]{1,255}$/;
 
 export interface SkippedSourceReport {
   version: number;
@@ -251,7 +257,7 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (record.path.length === 0 || record.path.length > 1024) return false;
   if (record.path.startsWith('/') || /^[A-Za-z]:/.test(record.path)) return false;
   if (record.path.split(/[/\\]/).some(segment => segment === '..')) return false;
-  if (record.reason.includes('..')) return false;
+
   return EXPLAINED_REASONS.has(record.reason) || PREFIXED_REASON.test(record.reason);
 }
 
@@ -367,15 +373,7 @@ export async function skippedSourceNote(
   names: readonly string[],
   now: number = Date.now(),
 ): Promise<string | undefined> {
-  // The LAST segment of a qualified name: a caller asks for `Class.method` or `name::path`, and
-  // the whole string never matches an identifier, so those answers used to get no disclosure at
-  // all. The segment is then held to an identifier, because it is compiled into a pattern.
-  const wanted = [...new Set(
-    names
-      .map(n => n.trim().split('::')[0])
-      .map(n => n.slice(n.lastIndexOf('.') + 1).trim())
-      .filter(n => n.length > 0 && /^[\w$]+$/.test(n)),
-  )];
+  const wanted = [...new Set(names.map(lastSegment).filter(n => n.length > 0))];
   // Nothing was asked that could be looked up — a selector, an address, an empty name. Said
   // before the artifact is read, because a note about a lookup that never happened is noise.
   if (wanted.length === 0) return undefined;
@@ -447,12 +445,16 @@ async function buildNote(
         // re-check inside `readFileConfined`, which a symlinked ancestor does not weaken.
         text = await readFileConfined(absDir, file.path, LOOKUP_MAX_FILE_BYTES);
       } catch (e) {
-        // A path that is GONE is dropped, not counted. The record is stale — the next `analyze`
-        // rewrites it — and counting it would append "1 further file was not looked at" to every
-        // answer in that repository forever, about a path git no longer tracks: a standing
-        // finding, which is the noise the rule forbids. Any other read failure IS counted: the
-        // file is there and this answer holds no information about it.
-        if ((e as { code?: string } | null)?.code !== 'ENOENT') notLookedAt++;
+        // Counted only when the file IS there and this answer could not read it: a permission
+        // denial. Everything else — deleted, replaced by a directory, an ancestor that is now a
+        // file, a path that no longer resolves — means the record is STALE, and the next
+        // `analyze` rewrites it. Counting those appended "1 further file was not looked at" to
+        // every answer in that repository until then, about a path git no longer tracks: a
+        // standing finding, which is the noise the rule forbids. The error shapes here are not
+        // all codes (the confinement check throws a plain `Error`), so this tests for the one
+        // case to count rather than listing the ones to drop.
+        const code = (e as { code?: string } | null)?.code;
+        if (code === 'EACCES' || code === 'EPERM') notLookedAt++;
         continue;
       }
       read++;
@@ -527,6 +529,24 @@ function refusedRecordsNote(count: number): string {
     + ' answer could not examine (its record was unreadable, or past the lookup\'s bounds), so it'
     + ' cannot say whether the name is in one of them. Re-run `openlore analyze` to rewrite the'
     + ' record.';
+}
+
+/**
+ * The identifier a caller is asking about, or `''` when what they passed is not one.
+ *
+ * A bare name, `name::path`, or a qualified `Class.method` — and NOTHING else. The whole string
+ * is tested first, so a path, a `file:<path>` selector or a version number is rejected before
+ * any splitting: taking the last dotted segment of whatever arrived turned `src/utils/misc.ts`
+ * into a search for `ts` and `1.2.3` into a search for `3`, and then reported a textual hit on a
+ * skipped file as "the text of a source file git tracks contains this name". Fabricating a
+ * finding from a mistyped selector is worse than saying nothing.
+ */
+function lastSegment(name: string): string {
+  const whole = name.trim().split('::')[0].trim();
+  // Every segment an identifier, and no later segment starting with a digit — which is what
+  // separates `Class.method` from `1.2.3`, and both from anything holding a `/` or a `:`.
+  if (!/^[\w$]+(?:\.[A-Za-z_$][\w$]*)*$/.test(whole)) return '';
+  return whole.slice(whole.lastIndexOf('.') + 1);
 }
 
 /**

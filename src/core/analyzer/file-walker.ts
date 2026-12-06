@@ -384,14 +384,6 @@ const TRACKED_LISTING_TIMEOUT_MS = 20_000;
  */
 export const TRACKED_LISTING_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * The same ceiling for the WATCHER, which reads this list once at startup and holds it for the
- * session. Larger because the walk's number is sized to a repository it can analyze within its
- * other budgets, and the watcher has no such budget: past its ceiling it watches none of the
- * ambiguous folders, and it has no channel to say so. Sixteen times the walk's, so the watcher
- * never loses the feature on a repository the walk can still index.
- */
-export const WATCHER_LISTING_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
  * How many skipped tracked source files the walk keeps, with the count it dropped. A path and a
@@ -434,7 +426,7 @@ export interface SkippedTrackedSourceFile {
  * stderr or a committed filename interpolated into it would put repository-authored text —
  * newlines included — inside an agent-facing answer.
  */
-export type TrackedListingFailure = 'unavailable' | 'partial';
+export type TrackedListingFailure = 'unavailable' | 'partial' | 'not-a-repository';
 
 /**
  * The files git tracks under the walk root, repository-relative and POSIX-separated, or the reason
@@ -504,7 +496,16 @@ export async function listTrackedFiles(
       // change exists to close.
       const plain = await run(gitPathArgs('ls-files', '-z', '--cached'));
       return { files: plain.files, partial: true };
-    } catch {
+    } catch (e) {
+      // NOT the same as a read failure, and not disclosed. There is nothing committed here, so
+      // nothing the folder names could be overruling and nothing hidden from an agent: the name
+      // rule is simply the only rule, exactly as it was before this change. An extracted
+      // tarball, a vendored copy or an unpacked package would otherwise carry "OpenLore could
+      // not read git's list of tracked files" on every answer it ever gives.
+      const stderr = String((e as { stderr?: unknown } | null)?.stderr ?? '');
+      if (/not a git repository|does not have a commit checked out/i.test(stderr)) {
+        return { reason: 'not-a-repository' };
+      }
       return { reason: 'unavailable' };
     }
   }
@@ -792,6 +793,14 @@ export class FileWalker {
    * nothing is committed at all and the tree may hold no such folder.
    */
   private prunedAmbiguousDirectory = false;
+  /**
+   * Did the walk meet a folder with one of the overrulable names at all — pruned by the name, or
+   * entered because git vouched for it? The gate for a PARTIAL list: the names missing from it
+   * are the ones that would have opened such a folder, or that live inside one the walk entered
+   * and were then dropped as untracked. Gating that on "was pruned" hid the gap in the one place
+   * it bites: a folder the list opened, whose own missing sibling is then called untracked.
+   */
+  private sawAmbiguousDirectory = false;
   /** Tracked SOURCE files, sorted, for the prefix lookup a skipped directory needs. */
   private trackedSourceSorted: string[] = [];
   /**
@@ -1116,6 +1125,7 @@ export class FileWalker {
     // Always skip these directories — unless the name is one git can overrule and git told us it
     // holds committed source. The name is the ONLY layer the file list lifts: the dot-directory
     // rule, the not-at-root names and `excludePatterns` above all still decide.
+    if (isAmbiguousSourceDirectory(dirName)) this.sawAmbiguousDirectory = true;
     if (SKIP_DIRECTORIES.has(dirName) && !(trackedOpen && isAmbiguousSourceDirectory(dirName))) {
       // Noted so the "no git file list" disclosure can only be said where it is true.
       if (isAmbiguousSourceDirectory(dirName)) this.prunedAmbiguousDirectory = true;
@@ -1172,21 +1182,6 @@ export class FileWalker {
     // tracked file either.
     if (this.igOpenloreIgnore?.ignores(posixPath)) return 'openlore-ignore';
 
-    // A `!`-prefixed `excludePatterns` entry. The layers below are independent matchers, where
-    // the old single ordered `ignore` instance let a later negation re-include what an earlier
-    // pattern had rejected — so `excludePatterns: ['!keep.log']` beside a `*.log` line in
-    // `.gitignore` admitted `keep.log`, and without this it no longer would.
-    //
-    // BELOW `.openlore-ignore`, not above it, and that is the whole point of where it sits:
-    // `excludePatterns` reaches the walk through the TRUSTED lane, and a repository's own
-    // `.openlore/config.json` is merged into it, so a negation tested before that boundary let a
-    // committed config re-include everything the operator had excluded (`['!**/*']`). It lifts
-    // the built-in deny lists and the repository's own `.gitignore`, and nothing the operator
-    // wrote. It is also a FILE-level rule only: a `.gitignore`d directory is pruned before any
-    // file inside it is tested, so `['!gen/**']` does not reach `gen/keep.ts` — the same
-    // asymmetry the single ordered matcher had.
-    if (this.igOperatorNegation?.ignores(posixPath)) return null;
-
     // A built-in skipped folder somewhere above the file. Load-bearing: `includePatterns` force
     // the DIRECTORY open, so without this test every other file in a pruned tree walks in behind
     // the one that was asked for. Lifted for a tracked file inside a folder the git list opened,
@@ -1197,6 +1192,24 @@ export class FileWalker {
         if (SKIP_DIRECTORIES.has(segments[i])) return `directory:${segments[i]}`;
       }
     }
+
+    // A `!`-prefixed `excludePatterns` entry. The layers are independent matchers now, where the
+    // old single ordered `ignore` instance let a later negation re-include what an earlier
+    // pattern had rejected — so `excludePatterns: ['!keep.log']` beside a `*.log` line in
+    // `.gitignore` admitted `keep.log`, and without this it no longer would.
+    //
+    // Where it sits is the whole point. `excludePatterns` reaches the walk through the TRUSTED
+    // lane and a repository's own `.openlore/config.json` is merged into it, so every layer a
+    // committed file could abuse is tested FIRST: the operator's own `excludePatterns` and
+    // `.openlore-ignore` above, and the built-in directory deny list immediately above this, so
+    // `['!**/*']` cannot pull a file out of `node_modules/` or `.git/`. What is left below it is
+    // the repository's own `.gitignore` and the generated-file rules — the repository
+    // re-including its own ignored file, which is what the setting is for.
+    //
+    // A FILE-level rule only: a `.gitignore`d directory is pruned before any file inside it is
+    // tested, so `['!gen/**']` does not reach `gen/keep.ts`. An entry that matched nothing is
+    // reported, below, with the unmatched include patterns.
+    if (this.igOperatorNegation?.ignores(posixPath)) return null;
 
     // The one layer `git add -f` overrules, and only for a tracked file inside a folder the git
     // list opened.
@@ -1648,6 +1661,7 @@ export class FileWalker {
     this.trackedFiles = null;
     this.trackedListingReason = null;
     this.prunedAmbiguousDirectory = false;
+    this.sawAmbiguousDirectory = false;
     this.trackedSourceSorted = [];
     this.trackedAllSorted = [];
     this.trackedAmbiguousSource = new Set();
@@ -1740,6 +1754,14 @@ export class FileWalker {
     const allIncludePatterns = [
       ...this.options.includePatterns,
       ...this.options.restrictedIncludePatterns,
+      // A `!` entry in `excludePatterns` is an include, so it belongs in the same disclosure: it
+      // is a FILE-level rule, so an operator who writes `!gen/keep.ts` for a file inside a
+      // `.gitignore`d directory gets nothing, because the directory was pruned before the file
+      // was tested. That was silent — exactly the config no-op this receipt exists to surface.
+      ...this.options.excludePatterns
+        .filter(pattern => pattern.startsWith('!'))
+        .map(pattern => pattern.slice(1))
+        .filter(pattern => pattern.trim().length > 0),
     ];
     if (allIncludePatterns.length > 0 && !this.truncatedAtPath) {
       const admitted = this.files.map((f) => f.path);
@@ -1779,11 +1801,15 @@ export class FileWalker {
         // No git file list AND a folder it could have overruled was pruned: committed source
         // under that folder may be missing and the walk cannot say which file. Never silently
         // "nothing tracked" — and never said when no such folder was there.
-        // Gated on a folder having actually been pruned by one of the names the list overrules,
-        // for BOTH codes: on a repository with no `build/` or `android/` at all, the list changed
-        // no decision, and a sentence naming folders that do not exist is a standing false lead
-        // on every answer until the next analyze.
-        ...(this.trackedListingReason !== null && this.prunedAmbiguousDirectory
+        // Gated on the list having been able to change a decision at all: on a repository with
+        // no `build/` or `android/` anywhere, a sentence naming those folders is a standing false
+        // lead on every answer until the next analyze. The two codes need different gates. With
+        // NO list every such folder is pruned by name, so "was pruned" is the test. With a
+        // PARTIAL one the gap is in a folder the list OPENED — the name it is missing is then
+        // dropped as untracked inside it — so the test is that such a folder was met at all.
+        ...(this.trackedListingReason === 'partial'
+          ? (this.sawAmbiguousDirectory ? { trackedListingUnavailable: 'partial' as const } : {})
+          : this.trackedListingReason === 'unavailable' && this.prunedAmbiguousDirectory
           ? { trackedListingUnavailable: this.trackedListingReason }
           : {}),
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated

@@ -76,6 +76,8 @@ describe('every symbol-not-found answer reads the skipped-source record', () => 
       if (file.endsWith('.test.ts')) continue;
       const text = await readFile(resolve(root, rel), 'utf-8');
       const lines = text.split('\n');
+      /** The line after the last answer found in THIS file; the wiring window starts no earlier. */
+      let previousInFile = 0;
       lines.forEach((lineText, i) => {
         // The field name has to be on THIS line, so one window is attributed to one answer; the
         // sentence may run onto the next two.
@@ -87,18 +89,24 @@ describe('every symbol-not-found answer reads the skipped-source record', () => 
         if (!SAYS_ABSENT.some(phrase => window.includes(phrase))) return;
         // The wiring may sit BEHIND the field — an answer that carries its conclusion in a
         // `verdict` computes the disclosure a few lines above the object literal — so what counts
-        // as wired is looked for in a wider window than what counts as an answer. The cost is
-        // that a `notFoundMessage` call for a different nearby answer would satisfy this one: it
-        // is a drift guard, not a proof.
-        const wiring = lines.slice(Math.max(0, i - 8), i + 8).join('\n');
+        // as wired is looked for in a wider window than what counts as an answer.
+        //
+        // Bounded by the PREVIOUS answer, though, and that is load-bearing: two sibling answers
+        // three lines apart (`pathfind.ts`'s `from` and `to` selectors, `graph.ts`'s pair) meant
+        // one call satisfied both, so deleting the wiring from either left the guard green.
+        // `previousInFile` is an INDEX into this file's lines, and it never reaches past `i`:
+        // an answer whose own wiring is on its own line must still be able to see it.
+        const back = Math.min(i, Math.max(previousInFile, i - 8, 0));
+        const wiring = lines.slice(back, i + 8).join('\n');
         answers.push({ file: file.split('/').pop()!, line: i + 1, text: window, wiring });
+        previousInFile = i + 1;
       });
     }
-    // Non-vacuity: the enumeration must actually find the answers this change wired. Raised twice
-    // as the scan widened — 9, then 12 with the `reason:`-shaped `unverifiable` verdicts, then
-    // this with `verdict:` and constant messages in view. Set near the real count, so a change
-    // that stops SEEING the answers fails here rather than passing an empty sweep.
-    expect(answers.length).toBeGreaterThanOrEqual(24);
+    // Non-vacuity: the enumeration must actually find the answers this change wired. Raised each
+    // time the scan widened — 9, then 12 with the `reason:`-shaped `unverifiable` verdicts, then
+    // 24 with `verdict:` and constant messages in view, and now to the real count, so a change
+    // that stops SEEING a third of the answers fails here rather than passing a thinner sweep.
+    expect(answers.length).toBeGreaterThanOrEqual(33);
 
     const bare = answers
       .filter(a => !a.wiring.includes('notFoundMessage'))
