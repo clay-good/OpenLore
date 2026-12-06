@@ -1144,3 +1144,65 @@ describe('a disclosure whose whole content is a number', () => {
     expect(note).not.toContain('such files were not looked at');
   });
 });
+
+describe('a fact about the index, whatever was asked', () => {
+  it('says an unexamined collision on the lookup path too', async () => {
+    // The clause was reached only from the no-name path, so the one artifact shape the collision
+    // cap produces answered a real name with nothing at all.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], collisionsNotExamined: 3 },
+    }));
+
+    expect(await skippedSourceNote(root, ['handWrittenThing'], nextNow()))
+      .toContain('3 further paths git tracks collide by case');
+  });
+
+  it('says a record the walk could not keep whether or not a name was asked', async () => {
+    // One artifact, two different answers to the same question about the index: the counts were
+    // said for `handWrittenThing` and withheld for `init`.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], omitted: 5, omittedGeneratorWritten: 7 },
+    }));
+
+    for (const name of ['handWrittenThing', 'init']) {
+      const note = await skippedSourceNote(root, [name], nextNow()) ?? '';
+      expect(note).toContain('5 records of a source file git tracks were not kept');
+      expect(note).toContain('7 further files git tracks whose name');
+      // Not the lookup's words: no lookup ever held these records, and no path is known to pass
+      // to `--include`.
+      expect(note).not.toContain('5 source files git tracks that this answer did not examine');
+    }
+  });
+
+  it('says it of one record in the singular', async () => {
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], collisionsNotExamined: 1 },
+    }));
+
+    expect(await skippedSourceNote(root, ['init'], nextNow()))
+      .toContain('was not examined, so this answer says nothing about it.');
+  });
+
+  it('sends the agent to the index, not to HEAD', async () => {
+    // The collision is read from the index, so the path this record exists for — force-added and
+    // not yet committed — is not in `HEAD`, where the advised command exits 128.
+    expect(describeSkipReason('case-collides-in-index').action).toContain('git show :<path>');
+    expect(describeSkipReason('case-collides-in-index').action).not.toContain('HEAD');
+  });
+});
+
+describe('a name inside a longer identifier', () => {
+  it('is not a whole-identifier hit beside a non-ASCII neighbour', async () => {
+    // The boundary test was ASCII-only while the lookup admits Unicode names, so a name whose
+    // neighbour is outside ASCII was reported as a whole-identifier hit and the agent was sent to
+    // a line where the name is not.
+    await writeFile(join(root, 'a.ts'), 'const x = \u65e5\u672chandWrittenThing;\n');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'a.ts', reason: 'gitignore' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['handWrittenThing'], nextNow()) ?? '';
+
+    expect(note).not.toContain('`a.ts:1`');
+  });
+});

@@ -439,9 +439,6 @@ function isRepositoryRelativePath(path: string): boolean {
  * the path, and it re-analyzes in the same command. A record does not carry whether its path is
  * gitignored, so the flag is the only remedy true of every one of them. The old `setting` field
  * is gone with it: a remedy an operator can follow to no effect is worse than none.
- * tested before the ignore files and the built-in rules, so it lifts those — but `filePolicies`
- * and `protectedExcludePatterns` are enforced ahead of it, and nothing includes a file the parser
- * reads as binary. Offering a setting that would not work is worse than offering none.
  */
 export function describeSkipReason(reason: string): { why: string; action?: string } {
   switch (reason) {
@@ -545,9 +542,12 @@ export function describeSkipReason(reason: string): { why: string; action?: stri
   if (reason === 'case-collides-in-index') {
     return {
       why: 'git tracks another path that differs from this one only in case, and this filesystem'
-        + ' holds one file for both names, so what is committed under this spelling is in no file'
+        + ' holds one file for both names, so what git tracks under this spelling is in no file'
         + ' the walk could open',
-      action: 'Read it with `git show HEAD:<path>`, and give the two files names that differ by'
+      // `:<path>`, the INDEX, not `HEAD:<path>`: the collision is read from the index, so a path
+      // force-added and not yet committed — this feature's headline shape — is in it and not in
+      // `HEAD`, where the advised command exits 128.
+      action: 'Read it with `git show :<path>`, and give the two files names that differ by'
         + ' more than case (`git mv`), then re-run `openlore analyze`.',
     };
   }
@@ -666,8 +666,13 @@ function isUnreadableByDesign(reason: string): boolean {
     || reason.startsWith('symlink:');
 }
 
-/** Identifier characters, so a name is only matched whole. */
-const IDENTIFIER = /[\w$]/;
+/**
+ * Identifier characters, so a name is only matched whole. `\p{L}\p{N}`, not `\w`: the lookup
+ * admits Unicode names, and an ASCII-only boundary test is vacuous beside a non-ASCII neighbour —
+ * `café` inside `日本café` was reported as a whole-identifier hit, sending the agent to a line
+ * where the name is not.
+ */
+const IDENTIFIER = /[\p{L}\p{N}_$]/u;
 
 /** Does `text` hold `name` as a whole identifier? Returns the 1-based line, or 0. */
 function lineOfName(text: string, pattern: RegExp): number {
@@ -765,6 +770,7 @@ async function wholeIndexNote(absDir: string, now: number): Promise<string | und
   const clauses = unreadableFilesClause(report)
     + refusedRecordsClause(refusedRecords)
     + collisionsNotExaminedClause(report)
+    + walkDroppedClause(report)
     + truncatedCorpusClause(report);
   // Not the count of records held and never opened. That one is a property of the QUESTION — the
   // name cannot be searched for — not of the index, so it is the same sentence on every reply in
@@ -803,7 +809,7 @@ function unreadableFilesClause(report: SkippedSourceReport): string {
     const named = `${shown.map(path => `\`${forCodeSpan(path)}\``).join(', ')}`
       + `${more > 0 ? `, and ${more} more` : ''}`;
     // `of each` when the group names more than one path: every `why` is written about one file
-    // ("differs from this one", "its first bytes"), so a bare list of three paths followed by a
+    // ("differs from this one only in case"), so a bare list of three paths followed by a
     // singular sentence reads as a fact about the last one named.
     return `${named} (${paths.length === 1 ? '' : 'of each: '}${why}; ${
       (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
@@ -833,7 +839,32 @@ function collisionsNotExaminedClause(report: SkippedSourceReport): string {
   if (n === 0) return '';
   return ` ${n} further path${n === 1 ? '' : 's'} git tracks collide${n === 1 ? 's' : ''} by case`
     + ` with a file the index holds and ${n === 1 ? 'was' : 'were'} not examined, so this answer`
-    + ' says nothing about them.';
+    + ` says nothing about ${n === 1 ? 'it' : 'them'}.`;
+}
+
+/**
+ * Records the WALK did not keep, at its own budgets. A property of the index, so it is said
+ * whatever was asked: folded into the lookup's count it carried that count's words — "the lookup
+ * is bounded", and `--include <path>` for a path nobody holds — about records no lookup ever had,
+ * and it was said only when an askable name was given, so one artifact answered the same question
+ * about the index two different ways.
+ */
+function walkDroppedClause(report: SkippedSourceReport): string {
+  const source = report.omitted ?? 0;
+  const generated = report.omittedGeneratorWritten ?? 0;
+  let out = '';
+  if (source > 0) {
+    out += ` ${source} record${source === 1 ? '' : 's'} of a source file git tracks`
+      + ` ${source === 1 ? 'was' : 'were'} not kept (the walk's record is bounded), so this answer`
+      + ` says nothing about ${source === 1 ? 'it' : 'them'}.`;
+  }
+  if (generated > 0) {
+    out += ` ${generated} further file${generated === 1 ? '' : 's'} git tracks whose name, or a`
+      + ' folder above it, matches a built-in generated-output rule'
+      + ` ${generated === 1 ? 'was' : 'were'} not looked at, so this answer says nothing about`
+      + ` ${generated === 1 ? 'it' : 'them'}.`;
+  }
+  return out;
 }
 
 /** The cap, in the words each of its two causes earns. */
@@ -896,10 +927,9 @@ async function buildNote(
    * entirely turned a false advisory into a silent bound. A repository whose only skipped records
    * are under `dist/` then answered a symbol that really is in record 351 with nothing at all.
    */
-  let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length
-    + (report.omittedGeneratorWritten ?? 0);
+  let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length;
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
-  let notLookedAt = aggregated.filter(f => !scanned.has(f)).length + (report.omitted ?? 0);
+  let notLookedAt = aggregated.filter(f => !scanned.has(f)).length;
   /** Did the scan actually open and read a file? "The ones it read" is false when it did not. */
   let read = 0;
   if (report.files.length > 0) {
@@ -980,7 +1010,13 @@ async function buildNote(
   // Evidence about the WHOLE index, so it rides beside every shape, hit or no hit: the graph is a
   // prefix of the repository and an answer drawn from it cannot be complete about anything past
   // the cap. The only value interpolated is an integer the reader validated.
-  const truncatedCorpus = truncatedCorpusClause(report)
+  // Every fact about the INDEX itself, from the same three builders the no-name path uses: a
+  // collision never examined, a record the walk could not keep, and the cap. Said on this path
+  // too — the collision count reached no sentence here at all, so the one artifact shape the
+  // collision cap produces answered a real name with nothing.
+  const indexWide = collisionsNotExaminedClause(report)
+    + walkDroppedClause(report)
+    + truncatedCorpusClause(report)
 
   if (hits.length === 0) {
     // Fixed sentences with nothing interpolated into them. The code is the only thing the
@@ -992,7 +1028,7 @@ async function buildNote(
       // folder whose name it could have overruled", which is false in a repository that holds no
       // such folder, on every answer it gives.
       return NO_TRACKED_LISTING_NOTE
-        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
+        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${indexWide}`
         + TRACKED_LISTING_ACTION;
     }
     if (report.trackedListingUnavailable === 'partial') {
@@ -1001,7 +1037,7 @@ async function buildNote(
       // about a decision that was never made there. "May have been" hedges the skipping, not the
       // existence of the folder.
       return PARTIAL_TRACKED_LISTING_NOTE
-        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
+        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${indexWide}`
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
@@ -1015,7 +1051,7 @@ async function buildNote(
     // call graph or any node list — and at one caller it was simply false, because that caller
     // reaches here when the symbol IS indexed under a different file than the one asked about.
     if (notLookedAt === 0) {
-      const only = `${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`.trim();
+      const only = `${unreadableRecords}${unlookedGenerated}${onDiskClause}${indexWide}`.trim();
       return only === '' ? undefined : only;
     }
     // "The ones it read" only when it read some. With none read there is no negative result at
@@ -1027,7 +1063,7 @@ async function buildNote(
     // action at all — the defect rounds 11 and 13 each named.
     if (read === 0) {
       return refusedRecordsNote(notLookedAt) + unreadableRecords + unlookedGenerated + onDiskClause
-        + truncatedCorpus + BOUNDED_LOOKUP_ACTION;
+        + indexWide + BOUNDED_LOOKUP_ACTION;
     }
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
@@ -1037,7 +1073,7 @@ async function buildNote(
       + unreadableRecords
       + unlookedGenerated
       + onDiskClause
-      + truncatedCorpus
+      + indexWide
       + (notLookedAt > 0 ? BOUNDED_LOOKUP_ACTION : '');
   }
 
@@ -1079,7 +1115,7 @@ async function buildNote(
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}${shortRecord}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${indexWide}${shortRecord}`;
 }
 
 /**

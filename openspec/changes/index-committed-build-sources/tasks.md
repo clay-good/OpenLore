@@ -635,3 +635,23 @@ the walk, which is its own change with its own blast radius.
 Considered and deliberately NOT changed: the `omitted` count stays out of `wholeIndexNote` (it is
 a property of the question asked, not of the index), while `collisionsNotExamined` goes in (it is
 a property of the repository).
+
+### Round 25 — the disclosure half
+
+- **The collision count reached no sentence when a name WAS asked.** The clause was wired only
+  into the no-name path, so the one artifact shape the collision cap produces answered a real
+  symbol with nothing at all — the silence the reader's own guard had just been fixed to prevent.
+- **The mirror image: the walk's own dropped records were said only when a name was asked.** They
+  are a property of the index, not of the question, so one artifact answered the same question
+  about the index two different ways. They now have a shared clause both paths call.
+- **Those records carried the lookup's words.** "The lookup is bounded" and
+  `openlore analyze --include <path>` were said of records no lookup ever held and no path is
+  known for. Their own sentence says the walk's record is bounded and advises nothing.
+- **`git show HEAD:<path>` fails for the path this feature exists for.** The collision is read
+  from the INDEX, so a force-added, not-yet-committed path is in it and not in `HEAD`, where the
+  command exits 128. Now `git show :<path>`, and the `why` says "what git tracks" rather than
+  "what is committed".
+- **The whole-identifier boundary test was ASCII-only** (`/[\w$]/`) while the lookup admits
+  Unicode names, so a name whose neighbour is outside ASCII was reported as a whole-identifier
+  hit and the agent was sent to a line where the name is not.
+- A singular count said "nothing about them".
