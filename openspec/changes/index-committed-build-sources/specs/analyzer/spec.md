@@ -171,9 +171,19 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **THEN** the answer names `build/Hand.ts` and says the two spellings disagree
 
 #### Scenario: A walk that stopped at its cap
-- **GIVEN** the walk stopped at the `maxFiles` cap
+- **GIVEN** the walk stopped at the `maxFiles` cap with a file it could not add
 - **WHEN** a tool reports a symbol as absent
 - **THEN** the answer says the index holds part of the repository and says nothing about the rest
+
+#### Scenario: A cap no file was denied at
+- **GIVEN** the walk filled the cap and gave up scanning before meeting another indexable file
+- **WHEN** a tool reports a symbol as absent
+- **THEN** the answer says it did not assess whether any file lies past that point
+
+#### Scenario: A name the lookup declines
+- **GIVEN** the index is partial and the name asked about is too short or too common to scan for
+- **WHEN** a tool reports it as absent
+- **THEN** the answer still says what is true of the whole index
 
 #### Scenario: A tracked directory that is a pipe on disk
 - **GIVEN** git tracks `src/widget/alpha.ts`, and `src/widget` is a pipe on disk

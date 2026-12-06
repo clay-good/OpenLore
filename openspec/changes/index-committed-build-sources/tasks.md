@@ -507,3 +507,39 @@ filesystem a `.gitignore` pattern whose case differs from a real path (`a/X.TS` 
 the record then says an ignore file excludes it. That is the ignore matcher disagreeing with git,
 not this change's lanes; fixing it means honouring `core.ignorecase` across every ignore lane in
 the walk, which is its own change with its own blast radius.
+
+## Round 21: an answer only when the answer is certain
+
+- **The probe gave up on paths that were not there.** It tried the first 32 tracked paths and
+  stopped. A sparse checkout has tracked paths that are not in the work tree with a clean
+  `git status`; 32 of those at the head of the list spent the whole budget, the probe said "does
+  not fold", and every fold lane went quiet on a filesystem that folds — this change's headline
+  shape back in neither lane. A path that is not on disk now answers nothing instead of answering
+  wrongly, and `.git` is asked first, so the question is usually settled in three syscalls with no
+  tracked file at all.
+- **One inode under two names is not only what folding looks like.** A hard link, or a
+  bind-mounted alias, gives the same equality with no folding, and reading it as folding ran three
+  lanes whose shape cannot exist there. Folding also means the flipped spelling is not an entry of
+  its own in the parent, which a hard link is, so the parent is read before the answer is given.
+  Not covered by a test: with `.git` answering first, the shape needs a linked worktree whose
+  `.git` FILE is hard-linked under the flipped name, and even then the wrong verdict produced no
+  wrong record in any layout tried — so a test would pin the verdict through no observable
+  behaviour. The guard stays because every fold lane rests on that inference being sound.
+- **`corpusTruncated` called a COMPLETE corpus partial.** Two of the three sites that mark
+  truncation are budgets running out past a full corpus — the post-cap probe and the entry budget
+  — where no admissible file was ever denied: 10,600 empty directories after a filled 2-file cap
+  reach it with every file in the repository indexed, and the sentence said "the index holds only
+  part of this repository". The two causes have their own sentences now; the second says it did not
+  assess whether anything lies past that point. (`markTruncated`'s docstring claimed one call
+  site. It has three.)
+- **The whole-index disclosure was suppressed by the name.** `skippedSourceNote` returned before
+  reading the artifact whenever every name asked was too short or too common to scan for — `init`,
+  `index`, `map`, `get`, `error`. A provably partial index then answered a bare "not found" for an
+  ordinary function name. The facts that do not depend on the name — the cap, git's unreadable or
+  partial list, an unreadable record — now have their own path, sharing the same sentences.
+- **Round 20's fold-twin sweep is removed.** It named the second spelling git's index holds of a
+  file whose content IS indexed and whose symbol IS in the graph, so "a source file git tracks that
+  the index does not hold" was false of it — and because the artifact persists, that sentence rode
+  on every not-found answer in the repository, which "nothing new means nothing said" forbids.
+  This change's own rule already settles it: content already indexed under another path is not
+  named as skipped. The invariant is not breached by a path whose content is in the graph.

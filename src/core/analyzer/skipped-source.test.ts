@@ -958,3 +958,50 @@ describe('a corpus the walk cut short', () => {
     expect(await loadSkippedSourceReport(root, nextNow())).toBeNull();
   });
 });
+
+describe('what is true of the whole index, with nothing askable', () => {
+  it('says the walk stopped at its cap for a name the lookup declines', async () => {
+    // `init`, `index`, `map`, `get` are ordinary declared names the lookup refuses to scan for,
+    // because the text of almost every file contains them. Returning nothing for them answered a
+    // provably partial index with a bare "not found".
+    await writeReport(buildSkippedSourceReport({ truncated: { limit: 4, atPath: 'src' } }));
+
+    expect(await skippedSourceNote(root, ['init'], nextNow())).toContain('stopped at its 4-file cap');
+    expect(await skippedSourceNote(root, ['x'], nextNow())).toContain('stopped at its 4-file cap');
+  });
+
+  it('says git\'s list could not be read for such a name too', async () => {
+    await writeReport(buildSkippedSourceReport({ trackedListingUnavailable: 'unavailable' }));
+
+    const note = await skippedSourceNote(root, ['index'], nextNow());
+
+    expect(note).toContain('could not read git\'s list of tracked files');
+    expect(note).toContain('--include');
+  });
+
+  it('still says nothing when there is nothing to say', async () => {
+    expect(await skippedSourceNote(root, ['init'], nextNow())).toBeUndefined();
+  });
+});
+
+describe('a cap no file was denied at', () => {
+  it('does not call a complete corpus partial', async () => {
+    // A trailing run of empty directories spends the post-cap probe budget with every file in the
+    // repository indexed. "The index holds only part of this repository" is false there.
+    await writeReport(buildSkippedSourceReport({
+      truncated: { limit: 2, atPath: 'zz', assessed: false },
+    }));
+
+    const note = await skippedSourceNote(root, ['someName'], nextNow());
+
+    expect(note).toContain('filled its 2-file cap and stopped scanning');
+    expect(note).not.toContain('holds only part of this repository');
+  });
+
+  it('keeps the partial claim when a file really was denied', async () => {
+    await writeReport(buildSkippedSourceReport({ truncated: { limit: 2, atPath: 'zz' } }));
+
+    expect(await skippedSourceNote(root, ['someName'], nextNow()))
+      .toContain('holds only part of this repository');
+  });
+});

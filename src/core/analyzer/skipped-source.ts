@@ -140,7 +140,7 @@ export interface SkippedSourceReport {
    * say the corpus is partial — the index simply looked complete and small. Absent means the walk
    * finished within the cap.
    */
-  corpusTruncated?: { limit: number };
+  corpusTruncated?: { limit: number; assessed?: false };
 }
 
 /** One build-named folder git opened, and how many files the walk admitted from it. */
@@ -157,7 +157,7 @@ interface WalkSkipSummary {
   skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number; omittedGeneratorWritten?: number };
   trackedListingUnavailable?: string;
   trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
-  truncated?: { limit: number; atPath: string };
+  truncated?: { limit: number; atPath: string; assessed?: false };
 }
 
 /**
@@ -184,7 +184,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
   // stopped early and skipped no tracked file would otherwise leave nothing on disk saying so.
   const limit = summary.truncated?.limit;
   const truncated = typeof limit === 'number' && Number.isInteger(limit) && limit > 0
-    ? { limit }
+    ? { limit, ...(summary.truncated?.assessed === false ? { assessed: false as const } : {}) }
     : undefined;
   if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined) {
     return undefined;
@@ -327,7 +327,10 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ? parsed.admittedDirectoriesOmitted
         : 0);
     const cap = (parsed.corpusTruncated as { limit?: unknown } | undefined)?.limit;
-    const truncated = typeof cap === 'number' && Number.isInteger(cap) && cap > 0 ? { limit: cap } : undefined;
+    const assessed = (parsed.corpusTruncated as { assessed?: unknown } | undefined)?.assessed;
+    const truncated = typeof cap === 'number' && Number.isInteger(cap) && cap > 0
+      ? { limit: cap, ...(assessed === false ? { assessed: false as const } : {}) }
+      : undefined;
     if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0
       && truncated === undefined) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
@@ -666,9 +669,10 @@ export async function skippedSourceNote(
   now: number = Date.now(),
 ): Promise<string | undefined> {
   const wanted = [...new Set(names.map(lastSegment).filter(isLookupWorthy))];
-  // Nothing was asked that could be looked up — a selector, an address, an empty name. Said
-  // before the artifact is read, because a note about a lookup that never happened is noise.
-  if (wanted.length === 0) return undefined;
+  // Nothing was asked that could be looked up — a selector, an address, or an ordinary short or
+  // common name the lookup declines. No record is scanned and nothing is said about files, but
+  // what is true of the whole index does not depend on the name.
+  if (wanted.length === 0) return wholeIndexNote(absDir, now);
 
   const memoKey = `${absDir}\u0000${[...wanted].sort().join(',')}`;
   const cached = noteMemo.get(memoKey);
@@ -689,6 +693,51 @@ export async function skippedSourceNote(
  */
 const noteMemo = new Map<string, { at: number; value: string | undefined }>();
 
+/** Said when the record of what was skipped is itself unreadable, whatever was asked. */
+const ARTIFACT_UNREADABLE_NOTE =
+  'OpenLore\'s record of the source files it skipped (`.openlore/analysis/skipped-source.json`)'
+  + ' could not be read, so this answer cannot say whether the name is in a file the index does'
+  + ' not hold. Re-run `openlore analyze` to rewrite it.';
+
+/**
+ * What is true of the WHOLE index, with no name to look up: the record unreadable, git's file list
+ * missing or partial, or a walk that stopped at its cap.
+ *
+ * Its own path because the lookup is skipped when nothing askable was requested — a selector, an
+ * address, or an ordinary short name like `init`, `index` or `map`, which the lookup declines
+ * because scanning for it would match everywhere. None of these facts depends on the name, and
+ * returning nothing for them answered a provably partial index with a bare "not found": the
+ * silence this change exists to remove, reachable with any common name.
+ */
+async function wholeIndexNote(absDir: string, now: number): Promise<string | undefined> {
+  const { report, artifactUnreadable } = await loadSkippedSource(absDir, now);
+  if (artifactUnreadable) return ARTIFACT_UNREADABLE_NOTE;
+  if (!report) return undefined;
+  const truncated = truncatedCorpusClause(report).trim();
+  if (report.trackedListingUnavailable === 'unavailable') {
+    return NO_TRACKED_LISTING_NOTE + (truncated === '' ? '' : ` ${truncated}`) + TRACKED_LISTING_ACTION;
+  }
+  if (report.trackedListingUnavailable === 'partial') {
+    return PARTIAL_TRACKED_LISTING_NOTE + (truncated === '' ? '' : ` ${truncated}`) + TRACKED_LISTING_ACTION;
+  }
+  return truncated === '' ? undefined : truncated;
+}
+
+/** The cap, in the words each of its two causes earns. */
+function truncatedCorpusClause(report: SkippedSourceReport): string {
+  if (report.corpusTruncated === undefined) return '';
+  // Two different facts. A file that passed every check and could not be added is a repository
+  // the index genuinely holds part of. A probe or entry budget that ran out first denied nothing:
+  // a trailing run of empty directories is enough to reach it with every file in the repository
+  // indexed, and "the index holds only part of this repository" is then false.
+  return report.corpusTruncated.assessed === false
+    ? ` The walk filled its ${report.corpusTruncated.limit}-file cap and stopped scanning before`
+      + ' it could tell whether any further source file lies past that point, so this answer says'
+      + ' nothing about them.'
+    : ` The walk stopped at its ${report.corpusTruncated.limit}-file cap, so the index holds only`
+      + ' part of this repository and this answer says nothing about the files past it.';
+}
+
 async function buildNote(
   absDir: string,
   wanted: readonly string[],
@@ -698,9 +747,7 @@ async function buildNote(
   if (artifactUnreadable) {
     // The record of what was hidden is itself unreadable, so "nothing was hidden" is a claim
     // OpenLore cannot make. No file is named, because none is known.
-    return 'OpenLore\'s record of the source files it skipped (`.openlore/analysis/skipped-source.json`)'
-      + ' could not be read, so this answer cannot say whether the name is in a file the index does'
-      + ' not hold. Re-run `openlore analyze` to rewrite it.';
+    return ARTIFACT_UNREADABLE_NOTE;
   }
   // No `refusedRecords` branch here: every path that returns a null report returns 0 with it, and
   // the reader's own "nothing to say" return is gated on there being none. The branch that stood
@@ -835,10 +882,7 @@ async function buildNote(
   // Evidence about the WHOLE index, so it rides beside every shape, hit or no hit: the graph is a
   // prefix of the repository and an answer drawn from it cannot be complete about anything past
   // the cap. The only value interpolated is an integer the reader validated.
-  const truncatedCorpus = report.corpusTruncated !== undefined
-    ? ` The walk stopped at its ${report.corpusTruncated.limit}-file cap, so the index holds only`
-      + ' part of this repository and this answer says nothing about the files past it.'
-    : '';
+  const truncatedCorpus = truncatedCorpusClause(report)
 
   if (hits.length === 0) {
     // Fixed sentences with nothing interpolated into them. The code is the only thing the
@@ -849,26 +893,21 @@ async function buildNote(
       // is missing, so nothing can be named — and the old sentence asserted "skipped at least one
       // folder whose name it could have overruled", which is false in a repository that holds no
       // such folder, on every answer it gives.
-      return 'OpenLore could not read git\'s list of tracked files for this repository, so a file'
-        + ' committed under a folder the walk skips by name is not in the index and cannot be'
-        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
-        + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
-        + ' in it.';
+      return NO_TRACKED_LISTING_NOTE
+        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
+        + TRACKED_LISTING_ACTION;
     }
     if (report.trackedListingUnavailable === 'partial') {
       // No folder named, for the reason the sibling branch above no longer names one: a
       // repository holding no `build/`, `out/` or `android/` got those three names in an answer
       // about a decision that was never made there. "May have been" hedges the skipping, not the
       // existence of the folder.
-      return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
-        + ' submodule\'s contents, or a name it could not decode), so a file committed under a'
-        + ' folder the walk skips by name may have been skipped without being'
-        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
+      return PARTIAL_TRACKED_LISTING_NOTE
+        + `${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
-        + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
-        + ' in it.';
+        + TRACKED_LISTING_ACTION;
     }
     // The scan read every record it holds and none contains the name: there is nothing to say —
     // unless there are generated-output records it never opened, which is a gap, not silence.
@@ -951,6 +990,21 @@ async function buildNote(
  * index is whole.
  */
 /** Said wherever the answer rests on a bounded lookup: one action, in one place, for both shapes. */
+/**
+ * No claim about a folder. The disclosure is unconditional — with no list every name is missing,
+ * so nothing can be named — and the sentence that asserted "skipped at least one folder whose
+ * name it could have overruled" is false in a repository that holds no such folder.
+ */
+const NO_TRACKED_LISTING_NOTE =
+  'OpenLore could not read git\'s list of tracked files for this repository, so a file committed'
+  + ' under a folder the walk skips by name is not in the index and cannot be named here.';
+/** "May have been" hedges the skipping, not the existence of the folder. */
+const PARTIAL_TRACKED_LISTING_NOTE =
+  'OpenLore read an incomplete list of the files git tracks for this repository (a submodule\'s'
+  + ' contents, or a name it could not decode), so a file committed under a folder the walk skips'
+  + ' by name may have been skipped without being named here.';
+const TRACKED_LISTING_ACTION =
+  ' Open such a folder with `openlore analyze --include <path>` to index what git tracks in it.';
 const BOUNDED_LOOKUP_ACTION = ' Index those files with `openlore analyze --include <path>` so this'
   + ' answer does not depend on a bounded lookup.';
 

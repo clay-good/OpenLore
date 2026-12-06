@@ -799,11 +799,14 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'build/Hand.ts', reason: 'case-differs-on-disk' }]);
     });
 
-    it('names a tracked path git holds twice, where the disk holds one file', async () => {
+    it('says nothing about a path git holds twice whose content is indexed', async () => {
       // A case-only rename committed on a case-sensitive machine leaves BOTH index entries, and a
-      // case-folding checkout then has one file with a clean work tree. The walk indexes the
-      // spelling on disk; the other tracked path is never met, so no skip fires for it and no
-      // lane reaches it. Asked of the finished corpus instead.
+      // case-folding checkout then has one file with a clean work tree. Naming the spelling the
+      // walk did not meet looked like closing a gap, but there is none: the content is indexed
+      // and the symbol is in the graph, so "a source file git tracks that the index does not
+      // hold" is false of it — and because the artifact persists, that sentence rode on every
+      // not-found answer in the repository. This change's own rule is that content already
+      // indexed under another path is not named as skipped.
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
       await writeFile(join(testDir, 'src', 'hand.ts'), 'export function foldTwin() { return 1; }');
@@ -818,8 +821,40 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).toContain('src/hand.ts');
+      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('answers the fold question with a path that is on disk, not the first tracked one', async () => {
+      // The probe used to try the first 32 tracked paths and give up. A sparse checkout has
+      // tracked paths that are not in the work tree with a clean `git status`; 32 of those at the
+      // head of the list spent the whole budget, the probe said "does not fold", and every fold
+      // lane went quiet on a filesystem that does — putting this change's headline shape back in
+      // neither lane. A path that is not there now answers nothing instead of answering wrongly.
+      await initRepo(testDir);
+      // Dot-prefixed, so these sort ahead of every other tracked path and the probe meets them
+      // first — which is the whole shape: the paths it tries are the ones that are not there.
+      await mkdir(join(testDir, '.aa'), { recursive: true });
+      await mkdir(join(testDir, 'Build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'Build/\n');
+      for (let i = 0; i < 40; i++) {
+        await writeFile(join(testDir, '.aa', `f${String(i).padStart(2, '0')}.ts`), 'export const a = 1;');
+      }
+      await writeFile(join(testDir, 'Build', 'hand.ts'), 'export function sparseHidden() { return 1; }');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'add', '-f', 'Build/hand.ts');
+      await git(testDir, 'commit', '-m', 'baseline');
+      await rename(join(testDir, 'Build'), join(testDir, '_t'));
+      await rename(join(testDir, '_t'), join(testDir, 'build'));
+      const caseInsensitive = await stat(join(testDir, 'Build')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      // Still tracked, no longer in the work tree: what a sparse checkout looks like on disk.
+      await rm(join(testDir, '.aa'), { recursive: true });
+
+      const result = await walkDirectory(testDir);
+
       expect(result.summary.skippedTrackedSource?.files)
-        .toEqual([{ path: 'src/Hand.ts', reason: 'case-differs-on-disk' }]);
+        .toContainEqual({ path: 'Build/hand.ts', reason: 'case-differs-on-disk' });
     });
 
     it('does not read an untracked twin at the flipped name as case folding', async () => {

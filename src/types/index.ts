@@ -420,7 +420,7 @@ export interface FileWalkerResult {
      * stopped — so a partial corpus is never presented as complete. Absent means the walk
      * completed within the cap.
      */
-    truncated?: { limit: number; atPath: string };
+    truncated?: { limit: number; atPath: string; assessed?: false };
     /**
      * Source files git tracks that the walk did NOT index, each with the skip reason
      * (change: index-committed-build-sources). A "not found" answer reads these to name the file

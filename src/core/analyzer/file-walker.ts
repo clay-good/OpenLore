@@ -534,49 +534,65 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
  * hand-written Android source this feature exists to add.
  */
 /**
- * Does this filesystem fold case? Asked with a file the repository really has: its basename is
- * written in the other case, and BOTH names are `stat`ed and compared by device and inode. Equal
- * means one file under two names — the filesystem folds. Different means two files, which only a
- * case-SENSITIVE filesystem can hold, so it is the opposite answer.
+ * Does this filesystem fold case? Asked of one real path at a time, and answered only when the
+ * answer is certain:
  *
- * Success alone was not evidence: an UNTRACKED file at the flipped name is exactly what a
- * case-sensitive filesystem allows, and reading it as folding turned this gate on where the shape
- * it guards cannot exist. Two walked paths then folded to one key, the fold lane recorded a file
- * the index DOES hold, and it won the per-path race — replacing a true reason, and its working
- * `--include` remedy, with a false one whose action is a no-op.
+ * - the path itself is not on disk — no answer, try another (a sparse checkout, a deleted-but-
+ *   tracked file and a dangling link all say nothing about the filesystem, and must not spend the
+ *   budget either: 32 absent paths at the head of the list once turned every fold lane off on a
+ *   folding filesystem, which put this change's headline shape back in neither lane);
+ * - the flipped spelling is NOT on disk while the path is — it does not fold;
+ * - both resolve to one inode AND the flipped spelling is not its own entry in the parent — it
+ *   folds. The second half matters: a hard link, or a bind-mounted alias, gives one inode under
+ *   two names with no folding at all, and reading that as folding ran three lanes whose shape
+ *   cannot exist there;
+ * - two different inodes — two files, so it does not fold.
  *
- * A candidate whose `stat` fails is passed over, not answered with: a tracked file deleted from
- * the work tree or a dangling symlink says nothing about the filesystem. With nothing to probe
- * with, the answer is no — the retry it gates is for a shape that needs a tracked file to exist.
+ * `.git` is asked first: every repository has it (a file in a linked worktree, a directory
+ * otherwise), so the question is usually settled in three syscalls and needs no tracked file.
  */
 async function foldsCase(root: string, trackedSource: readonly string[]): Promise<boolean> {
-  const tracked = new Set(trackedSource);
-  for (const file of trackedSource.slice(0, PROBE_CANDIDATES)) {
-    const at = file.lastIndexOf('/');
-    const name = file.slice(at + 1);
-    const flipped = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
-    if (flipped === name) continue;
-    const other = `${file.slice(0, at + 1)}${flipped}`;
-    if (tracked.has(other)) continue;
-    try {
-      const [self, twin] = await Promise.all([stat(join(root, file)), stat(join(root, other))]);
-      if (self.dev === twin.dev && self.ino === twin.ino) return true;
-      // Two distinct files at two spellings: the filesystem is case-sensitive, and that is the
-      // answer, not a reason to keep looking.
-      return false;
-    } catch {
-      // The NEXT candidate, not an answer. A `stat` can fail for reasons that say nothing about
-      // case folding: a tracked file deleted from the work tree, a dangling tracked symlink,
-      // EACCES. Answering `false` on the first such error turned the retry this gates off for
-      // the whole repository — one stale tracked path at the head of the sorted list put a
-      // committed source file back in NEITHER lane. On a genuinely case-sensitive filesystem
-      // this costs at most `PROBE_CANDIDATES` failed stats, once per walk.
-      continue;
-    }
+  const direct = await foldsAt(root, '.git');
+  if (direct !== null) return direct;
+  let tried = 0;
+  for (const file of trackedSource) {
+    if (tried >= PROBE_CANDIDATES) break;
+    const answer = await foldsAt(root, file);
+    if (answer !== null) return answer;
+    tried++;
   }
   return false;
 }
-/** Tracked paths tried before giving up on the probe: a name with no letters tells us nothing. */
+
+/** The question asked of one path: true folds, false does not, null says nothing. */
+async function foldsAt(root: string, repositoryPath: string): Promise<boolean | null> {
+  const at = repositoryPath.lastIndexOf('/');
+  const name = repositoryPath.slice(at + 1);
+  const flipped = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
+  // A name with no letters answers nothing, and costs nothing to pass over.
+  if (flipped === name) return null;
+  const dir = repositoryPath.slice(0, at + 1);
+  let self: Awaited<ReturnType<typeof stat>>;
+  try {
+    self = await stat(join(root, repositoryPath));
+  } catch {
+    return null;
+  }
+  let twin: Awaited<ReturnType<typeof stat>>;
+  try {
+    twin = await stat(join(root, `${dir}${flipped}`));
+  } catch {
+    // The path is there and the other spelling is not: that IS the answer, not a gap.
+    return false;
+  }
+  if (self.dev !== twin.dev || self.ino !== twin.ino) return false;
+  try {
+    return !(await readdir(join(root, dir))).includes(flipped);
+  } catch {
+    return null;
+  }
+}
+/** Paths whose own absence left the question open before the probe gives up. */
 const PROBE_CANDIDATES = 32;
 
 function deepestOpenedFolder(repositoryPath: string, opened: ReadonlySet<string>): string | null {
@@ -1319,32 +1335,6 @@ export class FileWalker {
   }
 
   /**
-   * The spelling difference git's INDEX can hold on its own: two tracked paths that fold to one
-   * name, with a clean work tree. A case-only rename committed on a case-sensitive machine leaves
-   * both entries, and a case-folding checkout then has one file: the walk indexes it under the
-   * spelling on disk, the other tracked path is never met, and no skip fires for it — so no lane
-   * reaches it. Harm is usually small (the blob is the same, so the symbol is findable under the
-   * other spelling), but "indexed or nameable" admits no exceptions.
-   *
-   * Asked of the finished corpus, because the file that settles it may be indexed after the twin
-   * would have been met. On a case-sensitive filesystem the two paths are two real files, each
-   * with its own reason, so the gate keeps this from inventing records there.
-   */
-  private recordFoldTwinsOfIndexed(): void {
-    if (!this.caseInsensitiveFs || this.trackedFiles === null) return;
-    const indexedByFold = new Map<string, string>();
-    for (const file of this.files) {
-      const key = normalizeRepositoryKey(file.path);
-      indexedByFold.set(key.toLowerCase(), key);
-    }
-    for (const tracked of this.trackedSourceSorted) {
-      const indexed = indexedByFold.get(tracked.toLowerCase());
-      if (indexed === undefined || indexed === tracked) continue;
-      this.recordSkippedTrackedSource(tracked, 'case-differs-on-disk');
-    }
-  }
-
-  /**
    * The same spelling difference as the pruned-folder retry, one level down: the case differs in
    * the FILE's own basename, inside a folder the walk OPENED. There is no lane for it at all —
    * the walk builds `build/hand.ts` from the disk, git tracks `build/Hand.ts`, so the tracked
@@ -1422,11 +1412,21 @@ export class FileWalker {
   /**
    * Record where the walk hit the `maxFiles` cap. Only the first stop location wins.
    *
-   * Called from exactly one site — the point where a file that passed every skip check cannot be
-   * added because the corpus is full — so a non-null value means at least one genuinely
-   * analyzable file was dropped. A complete corpus (even one that exactly fills the cap) is never
-   * marked, because no admissible file is ever denied in that case.
+   * Three sites reach it, and they do not mean the same thing. One is the point where a file that
+   * passed every skip check cannot be added because the corpus is full: there an analyzable file
+   * really was dropped. The other two are budgets running out past a full corpus — the post-cap
+   * probe and the entry budget — where nothing was denied and nothing past that point was looked
+   * at. Those two set `truncatedUnassessed`, because a complete corpus can reach them (a trailing
+   * run of empty directories is enough) and must not be called partial.
    */
+  /**
+   * The cap was reached, but no admissible file was ever DENIED: a probe or entry budget ran out
+   * first. Whether anything lies past that point was not assessed, and the two must not share one
+   * sentence — "the index holds only part of this repository" is false of a repository whose every
+   * file is indexed, which a trailing run of empty directories is enough to produce.
+   */
+  private truncatedUnassessed = false;
+
   private markTruncated(atPath: string): void {
     if (this.truncatedAtPath === null) {
       this.truncatedAtPath = atPath.length > 0 ? toRepositoryPath(atPath) : '.';
@@ -1444,6 +1444,7 @@ export class FileWalker {
     if (this.files.length < this.options.maxFiles) return false;
     this.postCapEntriesExamined++;
     if (this.postCapEntriesExamined > POST_CAP_PROBE_LIMIT) {
+      if (this.truncatedAtPath === null) this.truncatedUnassessed = true;
       this.markTruncated(atPath);
       this.stopWalk = true;
       return true;
@@ -1717,6 +1718,8 @@ export class FileWalker {
         this.entriesExamined++;
         if (this.entriesExamined > this.options.maxEntries) {
           if (this.files.length >= this.options.maxFiles) {
+            // The entry budget, not a denied file: same unassessed answer as the probe's.
+            if (this.truncatedAtPath === null) this.truncatedUnassessed = true;
             this.markTruncated(relativeDirPath);
           } else {
             this.fatalBudgetError = new Error(`Repository walk entry budget exceeded (${this.options.maxEntries})`);
@@ -2286,7 +2289,6 @@ export class FileWalker {
       if (unmatched.length > 0) includePatternsUnmatched = unmatched;
     }
 
-    this.recordFoldTwinsOfIndexed();
     // Order must not decide what the answer says. The lane-local checks ask whether a file is
     // indexed YET, and directory entries are walked in collation order, so a record could be
     // written before the file it names was admitted — the answer then told an agent a file in the
@@ -2351,7 +2353,13 @@ export class FileWalker {
             }
           : {}),
         ...(this.truncatedAtPath !== null
-          ? { truncated: { limit: this.options.maxFiles, atPath: this.truncatedAtPath } }
+          ? {
+            truncated: {
+              limit: this.options.maxFiles,
+              atPath: this.truncatedAtPath,
+              ...(this.truncatedUnassessed ? { assessed: false as const } : {}),
+            },
+          }
           : {}),
       },
       rootPath: this.rootPath,
