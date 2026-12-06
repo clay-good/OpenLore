@@ -666,6 +666,33 @@ describe('FileWalker', () => {
         .toContainEqual({ path: 'build/a.ts', reason: 'file-policy' });
     });
 
+    it('names a committed file the generator signed with a MINIFIED name', async () => {
+      // Half the signal was unnameable. `.min.js` is in `SKIP_EXTENSIONS`, so the source-path
+      // screen in the recorder dropped it: `out/bundle.js` beside a committed map was named and
+      // `out/vendor.min.js` could be named by nothing — one signal, two outcomes, and a hole in
+      // "a committed file the walk refused is nameable". The map itself is still never named: it
+      // is the signal, not a file an agent asks about.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'hand.ts'), 'export const h = 1;');
+      await writeFile(join(testDir, 'out', 'vendor.min.js'), 'function minifiedThing(){return 1}');
+      await writeFile(join(testDir, 'out', 'bundle.js'), 'function bundledThing(){return 1}');
+      await writeFile(join(testDir, 'out', 'bundle.js.map'), '{"version":3}');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'both halves of the generator signal');
+
+      const result = await walkDirectory(testDir);
+      const named = result.summary.skippedTrackedSource?.files ?? [];
+
+      expect(result.files.map(f => f.path)).toContain('out/hand.ts');
+      // `generated`, not `generator-signal`: for this file a built-in rule really does match its
+      // own name, which is what that sentence says. The other half has no rule matching it — the
+      // cause is the map tracked beside it — and says so.
+      expect(named).toContainEqual({ path: 'out/vendor.min.js', reason: 'generated' });
+      expect(named).toContainEqual({ path: 'out/bundle.js', reason: 'generator-signal' });
+      expect(named.map(f => f.path)).not.toContain('out/bundle.js.map');
+    });
+
     it('does not open an ambiguous folder that holds only generated tracked files', async () => {
       await initRepo(testDir);
       await mkdir(join(testDir, 'out'), { recursive: true });

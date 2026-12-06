@@ -184,6 +184,11 @@ const SKIP_DIRECTORIES_NOT_ROOT = new Set([
 /**
  * File extensions to always skip (binary/generated files)
  */
+/**
+ * The generated-file extensions a declaration can still be read out of: a bundle is code, so a
+ * committed one the walk refused is nameable, unlike a lock file or an image.
+ */
+const MINIFIED_EXTENSIONS: readonly string[] = ['.min.js', '.min.css', '.bundle.js', '.chunk.js'];
 const SKIP_EXTENSIONS = new Set([
   // Lock files
   '.lock',
@@ -1079,7 +1084,16 @@ export class FileWalker {
     if (this.trackedFiles === null) return;
     const key = normalizeRepositoryKey(posixPath);
     if (!this.trackedFiles.has(key)) return;
-    if (!isIndexableSourcePath(key)) return;
+    // A MINIFIED name is allowed past this screen. `.min.js` and its siblings are in
+    // `SKIP_EXTENSIONS`, so a committed `out/vendor.min.js` kept out of an opened folder could be
+    // named by nothing, while `out/bundle.js` beside a committed map was named: one generator
+    // signal, two outcomes, and a hole in "a committed file the walk refused is nameable".
+    //
+    // Only these four. A lock file, an archive, an image or a source map is also kept out by name,
+    // and naming one would answer an agent with a file no declaration lives in — the map in
+    // particular is the SIGNAL, not a file anyone asked about. The lookup still only names a file
+    // whose text holds the symbol, so a bundle that does not mention it is never cited.
+    if (!isIndexableSourcePath(key) && !MINIFIED_EXTENSIONS.some(e => key.endsWith(e))) return;
     // A file with no extension that turned out to hold NUL bytes is a committed executable, not a
     // source file the operator would want indexed — `bin/tool`, a shipped `gradlew` wrapper
     // binary. Only a file whose name carries an extension can be named as source skipped for

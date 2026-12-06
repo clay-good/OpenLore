@@ -311,3 +311,52 @@ an edge, each proven with the real CLI.
 - The stale `generator-signal` comment still said `includePatterns` lifts it, and `const tail = ''`
   was dead. Both gone.
 
+## What round 16 changed (dogfood verification on real repository shapes)
+
+A second reviewer built the CLI at this branch and at the change's own parent and ran both over
+OpenLore itself and over Gradle/Android, Rust, monorepo, React-Native, Rails and submodule shapes.
+No regression: no file that used to be indexed is missing anywhere, every count moved up or stayed
+equal, OpenLore's own digests are byte-identical, and timing is not slower (19.4 s vs 19.8 s on the
+controlled pair; a 12,177-file corpus indexed in less wall time than the baseline's smaller one).
+The artifact is valid, bounded, survives a second analyze, a `--reanalyze` and a cache hit, and a
+stale record is dropped. What the runs DID find:
+
+- **Advice on provenance, wrong where it fires most.** The opened-folder receipt ended in "exclude
+  the folder if its contents are output" — on every `analyze` and every `orient` answer. `bin/` is
+  tracked in every Rails repository and `android/` and `ios/` hold all the native source of a
+  React Native or Flutter app, so an agent was told, on every single answer, to consider dropping
+  the repository's own hand-written code. The line is provenance; a finding carries exactly one
+  action and provenance carries none. The advice is gone and the fact stays.
+- **One half of the generator signal was unnameable.** `out/bundle.js` beside a committed map was
+  named as skipped; `out/vendor.min.js` could be named by nothing, because `.min.js` is in
+  `SKIP_EXTENSIONS` and the recorder screens on the source-path rule. One signal, two outcomes,
+  and a hole in "a committed file the walk refused is nameable". The four minified/bundled
+  extensions are allowed past that screen now — a bundle is code a declaration can be read out
+  of. A lock file, an archive, an image and a source map still are not: naming one would answer
+  an agent with a file no declaration lives in, and the map is the signal, not the file.
+- **A refused record was reported as a bounded one.** A record the READER refused — a reason code
+  the walk does not write — was added to the "not looked at (the lookup is bounded)" count. Two
+  different facts with two different remedies in one number, so a hand-edited artifact made the
+  answer claim the lookup was bounded when it was not. Each has its own clause now, and
+  `refusedRecordsNote` no longer offers to rewrite a record for a file that is merely too big.
+- The `partial` branch still named `build/`, `out/` and `android/` — the claim round 15 deleted
+  from its sibling, hedged with "may have been". "May" hedges the skipping, not the existence of
+  the folder. Gone.
+
+Considered and deliberately NOT changed:
+
+- **The generated-output clause on every answer in a repository that commits over 300 files under
+  `dist/`.** It is exact ("N further files git tracks under a generated-output folder were not
+  looked at, so this answer says nothing about them") and it names a real bound. Both suggested
+  fixes make it worse: suppressing it when no real-source record went unread restores exactly the
+  silence round 12 closed, and giving the lane its own budget doubles the lookup ceiling the bound
+  exists to hold. A standing true disclosure of a bound is what the north star asks for.
+- **A rejected `admittedDirectories` entry still counts toward "N more this answer did not list".**
+  A rejected entry is unparseable input rather than evidence a folder exists, so an edited artifact
+  can move that number. Kept, because the walk's own writer never emits one — in the field only
+  the cap fires — and a corrupted record of a real folder is a gap worth counting. No path from a
+  rejected entry reaches the sentence, which is the part that must hold, and a test now pins it.
+- The CLI `search` surface does not cite the record, while every MCP tool does. Out of scope: this
+  change wires the record into the not-found answers the spec delta names, and `search` has no
+  not-found answer of that shape.
+

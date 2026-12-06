@@ -276,9 +276,12 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
   return {
     trackedSourceAdmitted: `Some indexed files come from folders named like build output, opened`
       + ` because git tracks source in them: ${named}`
-      + `${omitted > 0 ? `, and ${omitted} more this answer did not list` : ''}.`
-      + ` A committed build artifact there is indexed too; exclude the folder if its contents`
-      + ` are output.`,
+      + `${omitted > 0 ? `, and ${omitted} more this answer did not list` : ''}.`,
+    // No advice. "Exclude the folder if its contents are output" is a recommendation, and this
+    // line is provenance — a finding carries exactly one action, provenance carries none. It was
+    // also wrong where it fires most often: `bin/` is tracked in every Rails repository, and
+    // `android/` and `ios/` hold all the native source of a React Native or Flutter app, so an
+    // agent was told on every single answer to consider excluding the repository's own code.
   };
 }
 

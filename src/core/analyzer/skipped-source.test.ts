@@ -377,8 +377,12 @@ describe('skippedSourceNote', () => {
 
     const note = await skippedSourceNote(root, ['httpGet'], nextNow());
 
-    expect(note).toContain('could not examine');
-    expect(note).toContain('1 source file');
+    // Its own words, not the bounded-lookup ones: a record the READER refused is a different
+    // fact from a file the lookup ran out of budget for, and the two shared one number until a
+    // hand-edited artifact made the answer claim the lookup was bounded when it was not.
+    expect(note).toContain('1 record of a skipped file could not be read');
+    expect(note).not.toContain('the lookup is bounded');
+    expect(note).toContain('openlore analyze');
   });
 
   it('reads back every record the walk can write, so it never refuses its own', async () => {
@@ -701,7 +705,7 @@ describe('skippedSourceNote', () => {
 
     // Counted, so the answer exists at all: with nothing read there is no negative result, only
     // the file it could not examine.
-    expect(note).toContain('could not examine');
+    expect(note).toContain('did not examine');
     expect(note).toContain('1 source file');
   });
 
@@ -827,7 +831,7 @@ describe('skippedSourceNote', () => {
 
     expect(note).not.toContain('rm -rf');
     expect(note).not.toContain('example.test');
-    expect(note).toContain('could not examine');
+    expect(note).toContain('could not be read');
   });
 
   it('is silent with no artifact at all', async () => {

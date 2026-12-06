@@ -222,6 +222,32 @@ describe('handleOrient', () => {
     }));
     const named = await handleOrient(root, 'auth handler', 2) as Record<string, unknown>;
     expect(named.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
+    // Provenance, and provenance carries no action: a finding carries exactly one. The advice
+    // this line used to end in — "exclude the folder if its contents are output" — rode on EVERY
+    // orient answer in a Rails repository (tracked `bin/`) and in every React Native or Flutter
+    // app (`android/`, `ios/`), telling the agent to consider dropping the repository's own
+    // hand-written source, where nothing about the walk was interesting at all.
+    expect(String(named.trackedSourceAdmitted)).not.toContain('exclude');
+    expect(String(named.trackedSourceAdmitted)).not.toContain('output;');
+
+    // A rejected entry never reaches the sentence. It is still COUNTED, by a decision an earlier
+    // round made for a corrupted record of a real folder — so the number may move, but no
+    // repository-authored path does, and that is the part that must hold.
+    const planted = await mkdtemp(join(tmpdir(), 'ol-orient-planted-'));
+    await mkdir(join(planted, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(planted, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: [
+        { path: 'pkg/build/', files: 2 },
+        { path: '/etc/passwd', files: 9 },
+        { path: '../../outside/', files: 9 },
+      ],
+    }));
+    const screened = await handleOrient(planted, 'auth handler', 2) as Record<string, unknown>;
+    expect(screened.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
+    expect(String(screened.trackedSourceAdmitted)).not.toContain('passwd');
+    expect(String(screened.trackedSourceAdmitted)).not.toContain('outside');
+    expect(screened.trackedSourceAdmitted).toContain('2 more this answer did not list');
 
     // A bounded list says it is bounded. A monorepo of 70 packages each committing a `bin/` read
     // as a complete list of 64 folders, with nothing anywhere saying six more exist.

@@ -284,6 +284,11 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     const admitted = listedAdmitted.filter(isAdmittedDirectory).slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
     // Dropped by the filter, plus any past the cap, plus what the writer already dropped: all of
     // them are folders this answer holds no information about, and the sentence says how many.
+    // Deliberately INCLUDING the entries the shape filter rejected, which a later review
+    // questioned: a rejected entry is unparseable input rather than evidence a folder exists, so
+    // it does let a hand-edited artifact move the number. Kept anyway, because the walk's own
+    // writer never emits one — in the field only the cap fires — and a corrupted record of a real
+    // folder is a gap worth counting. No path from a rejected entry ever reaches the sentence.
     const admittedOmitted = (listedAdmitted.length - admitted.length)
       + (typeof parsed.admittedDirectoriesOmitted === 'number'
         && Number.isInteger(parsed.admittedDirectoriesOmitted)
@@ -684,9 +689,7 @@ async function buildNote(
    */
   let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length;
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
-  let notLookedAt = aggregated.filter(f => !scanned.has(f)).length
-    + (report.omitted ?? 0)
-    + refusedRecords;
+  let notLookedAt = aggregated.filter(f => !scanned.has(f)).length + (report.omitted ?? 0);
   /** Did the scan actually open and read a file? "The ones it read" is false when it did not. */
   let read = 0;
   if (report.files.length > 0) {
@@ -764,6 +767,16 @@ async function buildNote(
     ? ` ${notLookedAt} further ${notLookedAt === 1 ? 'such file was' : 'such files were'} not`
       + ' looked at (the lookup is bounded), so this is not a complete answer about them.'
     : '';
+  // Its own clause. Folded into the bounded count, a record the reader REFUSED — a reason code
+  // the walk does not write, a path shape it will not interpolate — was reported as a file the
+  // lookup ran out of budget for, which is a different fact with a different remedy. The two were
+  // one number, so a hand-edited artifact made the answer say the lookup was bounded when it was
+  // not.
+  const unreadableRecords = refusedRecords > 0
+    ? ` ${refusedRecords} record${refusedRecords === 1 ? '' : 's'} of a skipped file could not be`
+      + ' read, so this answer says nothing about'
+      + ` ${refusedRecords === 1 ? 'it' : 'them'}; re-run \`openlore analyze\` to rewrite the record.`
+    : '';
 
   if (hits.length === 0) {
     // Fixed sentences with nothing interpolated into them. The code is the only thing the
@@ -776,15 +789,19 @@ async function buildNote(
       // such folder, on every answer it gives.
       return 'OpenLore could not read git\'s list of tracked files for this repository, so a file'
         + ' committed under a folder the walk skips by name is not in the index and cannot be'
-        + ` named here.${unlooked}${unlookedGenerated}${onDiskClause}`
+        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}`
         + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
         + ' in it.';
     }
     if (report.trackedListingUnavailable === 'partial') {
+      // No folder named, for the reason the sibling branch above no longer names one: a
+      // repository holding no `build/`, `out/` or `android/` got those three names in an answer
+      // about a decision that was never made there. "May have been" hedges the skipping, not the
+      // existence of the folder.
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
-        + ' submodule\'s contents, or a name it could not decode), so source committed under'
-        + ' `build/`, `out/`, `android/` or another such folder may have been skipped without being'
-        + ` named here.${unlooked}${unlookedGenerated}${onDiskClause}`
+        + ' submodule\'s contents, or a name it could not decode), so a file committed under a'
+        + ' folder the walk skips by name may have been skipped without being'
+        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}`
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
@@ -799,18 +816,19 @@ async function buildNote(
     // call graph or any node list — and at one caller it was simply false, because that caller
     // reaches here when the symbol IS indexed under a different file than the one asked about.
     if (notLookedAt === 0) {
-      const only = `${unlookedGenerated}${onDiskClause}`.trim();
+      const only = `${unreadableRecords}${unlookedGenerated}${onDiskClause}`.trim();
       return only === '' ? undefined : only;
     }
     // "The ones it read" only when it read some. With none read there is no negative result at
     // all, just files it could not look at — plus any generated-output records it never opened,
     // which is the same silent bound one branch over.
-    if (read === 0) return refusedRecordsNote(notLookedAt) + unlookedGenerated + onDiskClause;
+    if (read === 0) return refusedRecordsNote(notLookedAt) + unreadableRecords + unlookedGenerated + onDiskClause;
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
       + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`
       // The one shape that carried no action at all, and a reachable one: over 300 records, or
       // any one of them unreadable, on a repository whose git list was whole.
+      + unreadableRecords
       + unlookedGenerated
       + onDiskClause
       + (notLookedAt > 0 ? ' Index those files with `openlore analyze --include <path>` so this answer does not depend on a bounded lookup.' : '');
@@ -854,7 +872,7 @@ async function buildNote(
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${onDiskClause}${shortRecord}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${shortRecord}`;
 }
 
 /**
@@ -863,10 +881,12 @@ async function buildNote(
  * index is whole.
  */
 function refusedRecordsNote(count: number): string {
+  // "Past the lookup's bounds" only. A record the reader REFUSED has its own clause now, with its
+  // own remedy; naming both causes here said one of them of files for which it was false, and
+  // "re-run `openlore analyze`" rewrote the identical bytes for a file that is merely too big.
   return `OpenLore skipped ${count} source ${count === 1 ? 'file' : 'files'} git tracks that this`
-    + ' answer could not examine (its record was unreadable, or past the lookup\'s bounds), so it'
-    + ' cannot say whether the name is in one of them. Re-run `openlore analyze` to rewrite the'
-    + ' record.';
+    + ' answer did not examine (the lookup is bounded), so it cannot say whether the name is in'
+    + ` ${count === 1 ? 'it' : 'one of them'}.`;
 }
 
 /**
