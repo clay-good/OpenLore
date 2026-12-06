@@ -221,12 +221,6 @@ interface InlineSpec {
 // HANDLER
 // ============================================================================
 
-/**
- * How many spec domains the corpus holds, for the one question `specDomains: []` cannot answer on
- * its own: is this repository ungoverned, or is the link index simply not built? A depth-bounded
- * scan through the OpenSpec adapter; a folder it cannot read adds nothing, and every other failure
- * is "no disclosure" rather than a broken orient (change: fix-governance-face-dark).
- */
 /*
  * Why `orient` does NOT carry the skipped-source note.
  *
@@ -288,6 +282,12 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
   };
 }
 
+/**
+ * How many spec domains the corpus holds, for the one question `specDomains: []` cannot answer on
+ * its own: is this repository ungoverned, or is the link index simply not built? A depth-bounded
+ * scan through the OpenSpec adapter; a folder it cannot read adds nothing, and every other failure
+ * is "no disclosure" rather than a broken orient (change: fix-governance-face-dark).
+ */
 async function countSpecDomains(absDir: string, openspecPath?: string): Promise<number> {
   try {
     const { findNestedSpecFiles } = await import('../../spec-sources/openspec.js');

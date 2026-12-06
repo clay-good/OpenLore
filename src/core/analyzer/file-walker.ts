@@ -188,9 +188,6 @@ const SKIP_DIRECTORIES_NOT_ROOT = new Set([
 ]);
 
 /**
- * File extensions to always skip (binary/generated files)
- */
-/**
  * May this tracked path be NAMED as skipped source? Wider than `isIndexableSourcePath`, which
  * answers "would the walk index it": a committed bundle is not indexed and is still code a
  * declaration can be read out of.
@@ -204,6 +201,9 @@ const SKIP_DIRECTORIES_NOT_ROOT = new Set([
 function isNameableTrackedSource(key: string): boolean {
   return isIndexableSourcePath(key) || GENERATOR_WRITTEN_EXTENSIONS.some(e => key.endsWith(e));
 }
+/**
+ * File extensions to always skip (binary/generated files)
+ */
 const SKIP_EXTENSIONS = new Set([
   // Lock files
   '.lock',
@@ -540,15 +540,6 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
 }
 
 /**
- * The DEEPEST build-named folder a repository path sits under and that git opened, or null.
- *
- * Deepest, because that is the folder an operator would act on, and the one whose count is about
- * this file. The ordinary Android layout has two:
- * `android/app/src/main/java/Main.java` is hand-written and `android/build/generated/R.java` is
- * output. Naming only the outermost told the operator to `--exclude android`, which deletes the
- * hand-written Android source this feature exists to add.
- */
-/**
  * Does this filesystem fold case? Asked of one real path at a time, and answered only when the
  * answer is certain:
  *
@@ -714,6 +705,15 @@ const MAX_FOLD_COLLISIONS = 1_000;
 /** Paths whose own absence left the question open before the probe gives up. */
 const PROBE_CANDIDATES = 32;
 
+/**
+ * The DEEPEST build-named folder a repository path sits under and that git opened, or null.
+ *
+ * Deepest, because that is the folder an operator would act on, and the one whose count is about
+ * this file. The ordinary Android layout has two:
+ * `android/app/src/main/java/Main.java` is hand-written and `android/build/generated/R.java` is
+ * output. Naming only the outermost told the operator to `--exclude android`, which deletes the
+ * hand-written Android source this feature exists to add.
+ */
 function deepestOpenedFolder(repositoryPath: string, opened: ReadonlySet<string>): string | null {
   const segments = repositoryPath.split('/');
   let found: string | null = null;
@@ -1614,6 +1614,14 @@ export class FileWalker {
   }
 
   /**
+   * The cap was reached, but no admissible file was ever DENIED: a probe or entry budget ran out
+   * first. Whether anything lies past that point was not assessed, and the two must not share one
+   * sentence — "the index holds only part of this repository" is false of a repository whose every
+   * file is indexed, which a trailing run of empty directories is enough to produce.
+   */
+  private truncatedUnassessed = false;
+
+  /**
    * Record where the walk hit the `maxFiles` cap. Only the first stop location wins.
    *
    * Three sites reach it, and they do not mean the same thing. One is the point where a file that
@@ -1623,14 +1631,6 @@ export class FileWalker {
    * at. Those two set `truncatedUnassessed`, because a complete corpus can reach them (a trailing
    * run of empty directories is enough) and must not be called partial.
    */
-  /**
-   * The cap was reached, but no admissible file was ever DENIED: a probe or entry budget ran out
-   * first. Whether anything lies past that point was not assessed, and the two must not share one
-   * sentence — "the index holds only part of this repository" is false of a repository whose every
-   * file is indexed, which a trailing run of empty directories is enough to produce.
-   */
-  private truncatedUnassessed = false;
-
   private markTruncated(atPath: string): void {
     if (this.truncatedAtPath === null) {
       this.truncatedAtPath = atPath.length > 0 ? toRepositoryPath(atPath) : '.';
@@ -2567,9 +2567,6 @@ export class FileWalker {
         ...(this.trackedListingReason === 'partial' || this.trackedListingReason === 'unavailable'
           ? { trackedListingUnavailable: this.trackedListingReason }
           : {}),
-        // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated
-        // prefix of the repository, which every downstream tool would otherwise present as the
-        // whole repo. Absent means the walk completed within the cap.
         ...(this.admittedDirectories.size > 0
           ? {
               trackedSourceAdmitted: {
@@ -2579,6 +2576,9 @@ export class FileWalker {
               },
             }
           : {}),
+        // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated
+        // prefix of the repository, which every downstream tool would otherwise present as the
+        // whole repo. Absent means the walk completed within the cap.
         ...(this.truncatedAtPath !== null
           ? {
             truncated: {
