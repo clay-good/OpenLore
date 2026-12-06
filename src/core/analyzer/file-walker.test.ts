@@ -584,11 +584,14 @@ describe('FileWalker', () => {
       const result = await walkDirectory(testDir);
 
       expect(result.files.map(f => f.path)).not.toContain('node_modules/dep/index.ts');
-      // Not named in the disclosure either: a committed dependency tree is another project's
-      // source, so naming it would answer a colliding symbol with `vendor/...:42` and advise the
-      // operator to index their vendored dependencies. A Go repository that commits `vendor/`
-      // would otherwise fill the whole artifact with them.
-      expect(result.summary.skippedTrackedSource).toBeUndefined();
+      // Not NAMED in the disclosure: a committed dependency tree is another project's source, so
+      // naming it would answer a colliding symbol with `vendor/...:42` and advise the operator to
+      // index their vendored dependencies. A Go repository that commits `vendor/` would otherwise
+      // fill the whole artifact with them.
+      expect(result.summary.skippedTrackedSource?.files).toEqual([]);
+      // Counted, though. Dropped outright, a repository that commits one wrote no artifact at all
+      // and every not-found answer in it read as a whole index.
+      expect(result.summary.skippedTrackedSource?.dependencyTreeNotNamed).toBe(1);
     });
 
     it('honours excludePatterns over the git file list', async () => {

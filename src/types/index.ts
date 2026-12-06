@@ -433,6 +433,7 @@ export interface FileWalkerResult {
       omitted?: number;
       omittedGeneratorWritten?: number;
       collisionsNotExamined?: number;
+      dependencyTreeNotNamed?: number;
     };
     /**
      * Present when the walk could not read git's file list (no repository, a timeout) AND pruned a

@@ -679,3 +679,47 @@ literal compare), the `hash-object` filter claim (a CRLF work tree hashes to the
 intent-to-add (`diff-files` reports it), paths with newlines (every parse is `-z`), and an empty
 `paths` list (no pathspec-less `ls-files` is reachable). A tracked file deleted from the work tree
 is in neither lane by design: the reader drops `ENOENT` records as stale rather than standing.
+
+### Round 26 — the product, and the rest of the diff
+
+- **The analyze cache key ignored git's tracked list.** Which tracked source paths the index does
+  not hold is computed from that list, and the key was source content plus config, so
+  `git add -f dist/helper.ts` or `git rm --cached` changed the answer while every file's bytes
+  stayed the same. `analyze` replied "up to date — source unchanged" over it: either a record
+  naming a path git no longer tracks (advising the operator to index a build artifact), or no
+  record at all where a tracked source file holds the only declaration of a symbol — the very
+  silence this change exists to remove, surviving every later `analyze`. The fingerprint now hashes
+  the tracked list. Hashed, not stat'd: `.git/index` is rewritten by an ordinary `git status`.
+- **`search_code` was the one absent-answer surface the record was never wired into** — the
+  highest-traffic one. A bare identifier query returned "Nothing in the index matched this query"
+  with `moreMayExist: false` while the artifact named a tracked file whose text holds that name.
+  The note now rides on that answer and the CLI prints it. `orient` stays as the earlier round
+  decided (a task is a phrase, and name-mining prose produced false leads).
+- **Tracked source under a committed dependency tree was dropped, not counted.** A repository
+  tracking `vendor/`, `node_modules/`, `coverage/` or a virtualenv wrote no artifact at all, so
+  every not-found answer in it read as a whole index. Counted now, and still never named: the path
+  is another project's code and "index it" is the wrong remedy for a dependency tree. The other
+  never-source groups stay out of the count — `.git` is not walked, OpenLore's own folder is its
+  output, and a spec corpus is prose about the code.
+- **The `maxFiles` cap was a finding with no action.** `--max-files <n>` is the remedy and was
+  never offered, because the bounded-lookup action is appended only when the lookup ran short.
+- **The watcher's git vouch was undone one clause later.** It was applied around
+  `isGitignoredPath`, and then `ConfigurationWatchPolicy.admitted` re-read the same `.gitignore`
+  for the root and every ancestor and refused — so in the one case the vouch exists for, a
+  committed build folder the repository gitignores, `analyze` indexed the file and every later
+  edit to it was dropped by the live lane. The vouch now reaches the policy, and skips only the
+  ignore-file loop: the operator's `excludePatterns` and the file policies still decide.
+- Smaller: a dead `INCLUDE_SETTING` export removed; `RepositoryMapSummary` now derives the two
+  forwarded walker shapes instead of restating them (it had already drifted from both);
+  `skipDirectorySegmentPattern([])` matched an absolute path and any doubled slash; and the
+  env-extractor's comment named two folders that are not in its skip set.
+
+Considered and NOT changed, with the reason:
+- **`includePatterns` does not reach the watcher.** The walk re-admits a skipped folder for it; the
+  watcher reads the setting nowhere, so such a file is indexed by `analyze` and not live-updated.
+  True of `build`, `target` and `obj` before this change, and closing the other four ambiguous
+  names widened it to them. Teaching the watcher the walk's include matcher, lineage prefixes
+  included, is its own change; the comment at the site now says so rather than claiming parity.
+- **A non-git checkout gets no disclosure.** Nothing is tracked there, so the invariant is
+  vacuous, and the honest sentence would need the tracked list it does not have to avoid standing
+  in every flat directory.

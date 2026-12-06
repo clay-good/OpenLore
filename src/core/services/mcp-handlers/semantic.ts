@@ -31,6 +31,7 @@ import {
   type AnalysisContentProvenance,
 } from '../served-content.js';
 import { computeIndexStaleness, withIndexStaleness } from './index-staleness.js';
+import { notFoundMessage } from '../../analyzer/skipped-source.js';
 import { dirtySourcePaths, overlayResults } from './overlay-results.js';
 import {
   coverageDisclosure,
@@ -509,6 +510,14 @@ export async function handleSearchCode(
     } catch { /* text index unavailable: return the symbol answer below */ }
   }
   if (verdict === 'uncovered') {
+    // The record of what the walk skipped, as every other absent-answer surface carries it. This
+    // is the highest-traffic one and it was unwired: a bare identifier query returned
+    // "Nothing in the index matched this query" with `moreMayExist: false` while the artifact
+    // named a tracked source file whose text holds that very name. A phrase query cannot produce
+    // a false lead here — `lastSegment` drops anything holding whitespace, a slash or a colon, and
+    // a short or common word is declined — so a task-shaped query degrades to what is true of the
+    // whole index.
+    const skipped = await notFoundMessage(absDir, [query], '');
     return withIndexStaleness(absDir, {
       query,
       searchMode,
@@ -526,6 +535,7 @@ export async function handleSearchCode(
       ...(overlaid.removed.length > 0 ? { removedInWorkingTree: overlaid.removed } : {}),
       nextStep: 'explain_retrieval_miss(directory, query, target) names why an expected symbol did not come back.',
       ...(indexDegraded ? { indexDegraded } : {}),
+      ...(skipped.length > 0 ? { notFoundMessage: skipped } : {}),
     }, llmCtx);
   }
 

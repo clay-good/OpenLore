@@ -16,6 +16,13 @@ only where that setting would include it.
 - **WHEN** `explain_retrieval_miss` answers `not-indexed` for it
 - **THEN** the answer names the file, the reason and the setting
 
+#### Scenario: The search that found nothing
+
+- **GIVEN** a symbol declared only in a tracked file the walk skipped
+- **WHEN** `search_code` matches nothing for that name
+- **THEN** the empty answer carries the record of what was skipped, rather than reading as a
+  finished one
+
 #### Scenario: There is no retrieval index at all
 
 - **GIVEN** a repository whose retrieval index has not been built

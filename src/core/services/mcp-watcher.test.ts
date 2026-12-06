@@ -1046,6 +1046,24 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       expect(isIgnoredRelPath('pkg/build/app.js', tracked)).toBe(true);
       // …and an untracked file in the opened folder is still build output.
       expect(isIgnoredRelPath('pkg/build/later.js', tracked)).toBe(true);
+
+      // The whole decision, not one clause of it. `isIgnoredRelPath` admitting the file proved
+      // nothing on its own: the watcher's predicate also asks the watch policy, which re-read the
+      // same `.gitignore` and refused — so the vouch changed nothing in the one case it exists
+      // for, and every edit to a file `analyze` had indexed was dropped by the live lane.
+      const { ConfigurationWatchPolicy } = await import('../configuration/watch-policy.js');
+      const { FilePolicyResolver } = await import('../configuration/policy.js');
+      const policy = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      const { vouchedByGitForTesting } = await import('./mcp-watcher.js');
+      for (const path of ['pkg/build', 'pkg/build/http.ts']) {
+        const vouched = vouchedByGitForTesting(path, tracked);
+        expect(vouched).toBe(true);
+        expect(policy.admitted(path, path === 'pkg/build', vouched)).toBe(true);
+      }
+      // The operator's own exclusion still decides: the vouch lifts the repository's ignore
+      // files, nothing else.
+      const excluded = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), ['pkg/build/**']);
+      expect(excluded.admitted('pkg/build/http.ts', false, true)).toBe(false);
     });
 
     it('is passed to every decision the live lane makes', async () => {

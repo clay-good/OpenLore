@@ -155,6 +155,14 @@ describe('the shared skip rule', () => {
     expect(pattern.test('cdkXout/a.ts')).toBe(false);
   });
 
+  it('matches nothing when the set is empty', () => {
+    // An empty alternation makes `(?:^|/)(?:)/`, which matches an absolute path and any path
+    // holding a doubled slash — so a scan handed an empty set excluded files instead of none.
+    const pattern = skipDirectorySegmentPattern([]);
+    expect(pattern.test('/abs/a.ts')).toBe(false);
+    expect(pattern.test('pkg//a.ts')).toBe(false);
+  });
+
   it('composes one set out of several groups', () => {
     expect([...composeSkipDirectories(['a', 'b'], new Set(['b', 'c']))].sort()).toEqual(['a', 'b', 'c']);
   });

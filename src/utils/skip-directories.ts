@@ -88,9 +88,6 @@ export function isAmbiguousSourceDirectory(name: string): boolean {
 }
 const AMBIGUOUS_DIRECTORY_SET = new Set(AMBIGUOUS_SOURCE_DIRECTORIES);
 
-/** The setting that forces a skipped path back into the index, whatever skipped it. */
-export const INCLUDE_SETTING = 'includePatterns';
-
 /**
  * One skip set from the groups a scan needs. Returns a plain `Set` so a scan can keep adding the
  * few names only it knows about (a sizing scan's own output folder, say) without reaching for a
@@ -112,6 +109,9 @@ export function skipDirectorySegmentPattern(names: Iterable<string>): RegExp {
     .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
     .join('|');
+  // An EMPTY set matches nothing. Without this, `(?:^|/)(?:)/` matches an absolute path and any
+  // path holding a doubled slash, so a scan handed an empty set excluded files rather than none.
+  if (alternation.length === 0) return /(?!)/;
   return new RegExp(`(?:^|/)(?:${alternation})/`);
 }
 
@@ -216,6 +216,20 @@ export const NEVER_SOURCE_DIRECTORIES: ReadonlySet<string> = composeSkipDirector
   TOOL_DIRECTORIES,
   SPEC_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
+  CACHE_DIRECTORIES,
+  FRAMEWORK_CACHE_DIRECTORIES,
+  VIRTUALENV_DIRECTORIES,
+);
+
+/**
+ * A committed dependency tree, cache or virtualenv: never this repository's own source, but a
+ * place a source FILE really can be, so a tracked path under one is counted in the disclosure
+ * even though it is never named. The other never-source groups are left out of that count on
+ * purpose: `.git` is not walked, OpenLore's own folder is its output, and a spec corpus is prose
+ * about the code, so a count of those would be a standing number that stands for nothing.
+ */
+export const DEPENDENCY_TREE_DIRECTORIES: ReadonlySet<string> = composeSkipDirectories(
+  DEPENDENCY_DIRECTORIES,
   CACHE_DIRECTORIES,
   FRAMEWORK_CACHE_DIRECTORIES,
   VIRTUALENV_DIRECTORIES,

@@ -470,6 +470,13 @@ export function isIgnoredRelPath(relPath: string, tracked?: AmbiguousTrackedSour
   // while the walk pruned it as untracked — the two lanes disagreeing about one file, which this
   // change forbids. With no list at all every such folder is closed, exactly as the walk closes
   // it.
+  //
+  // Parity with the walk's GIT rule only. The walk also re-admits a skipped folder for a
+  // configured `includePatterns`, and the watcher reads that setting nowhere, so an operator who
+  // widens the corpus that way gets the file indexed by `analyze` and not live-updated. For
+  // `build`, `target` and `obj` that was already true before this change; closing the other four
+  // names here widened it to them. Fixing it means teaching the watcher the walk's include
+  // matcher (lineage prefixes included), which is its own change.
   if (
     segments.slice(0, -1).some(isAmbiguousSourceDirectory)
     && !(tracked && (tracked.files.has(posix) || tracked.openDirs.has(posix)))
@@ -492,6 +499,9 @@ function vouchedByGit(relPath: string, tracked?: AmbiguousTrackedSource): boolea
   const posix = normalizeRepositoryKey(relPath.replace(/\\/g, '/').replace(/\/+$/, ''));
   return tracked.files.has(posix) || tracked.openDirs.has(posix);
 }
+
+/** Exported for the test that asserts the whole decision, not one clause of it. */
+export const vouchedByGitForTesting = vouchedByGit;
 
 /**
  * What git tracks under the ambiguous folder names, or empty sets when it could not be asked.
@@ -723,7 +733,11 @@ export class McpWatcher {
           return isIgnoredRelPath(rel, trackedAmbiguous)
             || (!vouched && isGitignoredPath(rel, gitignoreScopes, stats?.isDirectory()))
             || extraIgnore.some((p) => rel.includes(p))
-            || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory()) : false);
+            // The vouch goes INTO the policy as well. Applied only around `isGitignoredPath`, it
+            // was undone one clause later: `admitted` re-reads the same `.gitignore` for the root
+            // and every ancestor, so the one case the vouch exists for — a committed build folder
+            // the repository gitignores — stayed unwatched while `analyze` indexed it.
+            || (this.watchPolicy ? !this.watchPolicy.admitted(repositoryPath(rel),stats?.isDirectory(),vouched) : false);
         },
         persistent: true,
         ignoreInitial: true,
@@ -3412,8 +3426,9 @@ export class McpWatcher {
         const abs = join(dir, entry.name);
         const rel = relative(this.rootPath, abs);
         if (entry.isDirectory()) {
-          if (!isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes, true)) && (this.watchPolicy?.admitted(repositoryPath(rel),true) ?? true)) await walk(abs);
-        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes)) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
+          const vouchedDir = vouchedByGit(rel, this.trackedAmbiguous);
+          if (!isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedDir || !isGitignoredPath(rel, gitignoreScopes, true)) && (this.watchPolicy?.admitted(repositoryPath(rel),true,vouchedDir) ?? true)) await walk(abs);
+        } else if (entry.isFile() && SOURCE_EXTENSIONS.test(entry.name) && !isIgnoredRelPath(rel, this.trackedAmbiguous) && (vouchedByGit(rel, this.trackedAmbiguous) || !isGitignoredPath(rel, gitignoreScopes)) && (this.watchPolicy ? this.watchPolicy.admitted(repositoryPath(rel),false,vouchedByGit(rel, this.trackedAmbiguous)) && this.filePolicy.admitted(repositoryPath(rel),'index',true) : true)) {
           count++;
         }
       }

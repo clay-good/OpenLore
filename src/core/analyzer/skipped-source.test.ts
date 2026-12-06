@@ -1174,6 +1174,21 @@ describe('a fact about the index, whatever was asked', () => {
     }
   });
 
+  it('says how many files it left under a committed dependency tree', async () => {
+    // Dropped outright, a repository that commits `vendor/`, `node_modules/` or a `coverage/`
+    // tree wrote no artifact at all, and every not-found answer in it read as a whole index. A
+    // number, and no path: the path is another project's code, and the remedy every other record
+    // offers — index it — is wrong for a dependency tree.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [], dependencyTreeNotNamed: 4 },
+    }));
+
+    for (const name of ['handWrittenThing', 'init']) {
+      expect(await skippedSourceNote(root, [name], nextNow()))
+        .toContain('4 files git tracks under a committed dependency tree, cache or virtualenv');
+    }
+  });
+
   it('says it of one record in the singular', async () => {
     await writeReport(buildSkippedSourceReport({
       skippedTrackedSource: { files: [], collisionsNotExamined: 1 },

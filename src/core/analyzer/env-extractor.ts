@@ -174,7 +174,7 @@ const SOURCE_EXTENSIONS = ENV_SOURCE_EXTENSIONS;
  * rule, which states why `build/` is no longer in the set.
  *
  * Tested against the path RELATIVE to the repository root, never the absolute path: a repository
- * checked out under `~/vendor/app` or `~/.cache/clones/app` has one of these names as an
+ * checked out under `~/dist/app` or `~/coverage/clones/app` has one of these names as an
  * ANCESTOR, and matching there reported zero environment variables for the whole repository.
  */
 const SKIP_DIRS = skipDirectorySegmentPattern(ENV_EXTRACTION_SKIP_DIRECTORIES);

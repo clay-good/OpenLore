@@ -29,6 +29,8 @@ interface SearchResultView {
 
 interface SearchResponseView {
   error?: string;
+  /** The record of what the walk skipped, when an empty answer has one to carry. */
+  notFoundMessage?: string;
   hint?: string;
   query?: string;
   retrievalMode?: string;
@@ -99,6 +101,9 @@ export function renderSearchHuman(result: SearchResponseView, specs: boolean): s
     if (result.coverage.reason) lines.push(`     ${result.coverage.reason}`);
   }
   if (result.parseHealth) lines.push(`   ${result.parseHealth}`);
+  // What the index does not hold. Printed for the same reason the coverage verdict is: an empty
+  // answer that does not say what was never indexed reads as a finished one.
+  if (result.notFoundMessage) lines.push(`   ${result.notFoundMessage}`);
 
   for (const hit of result.results ?? []) {
     const label = hit.name ?? hit.title ?? '(unnamed result)';

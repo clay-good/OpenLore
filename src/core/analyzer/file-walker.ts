@@ -20,6 +20,7 @@ import { isConfinedPath } from '../../utils/path-confinement.js';
 import { DEFAULT_MAX_FILES } from '../../constants.js';
 import {
   NEVER_SOURCE_DIRECTORIES,
+  DEPENDENCY_TREE_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
   GENERATOR_WRITTEN_EXTENSIONS,
   isGeneratorWrittenPath,
@@ -1188,6 +1189,8 @@ export class FileWalker {
    * that the answer did not examine.
    */
   private foldCollisionsNotExamined = 0;
+  /** Tracked source under a committed dependency tree, cache or virtualenv: counted, never named. */
+  private dependencyTreeNotNamed = 0;
   /**
    * Does this filesystem fold case? Probed once per walk, because the one shape the case retry
    * exists for — git's spelling of a folder differing from the disk's, with a clean `git status` —
@@ -1349,7 +1352,15 @@ export class FileWalker {
     // the only declaration of a symbol with a bare "no such symbol" — the silence, one folder
     // name over. The sentence it gets is true and its remedy works.
     for (const seg of key.split('/').slice(0, -1)) {
-      if (NEVER_SOURCE_DIRECTORIES.has(seg) && !GENERATED_OUTPUT_NAMES.has(seg)) return;
+      if (NEVER_SOURCE_DIRECTORIES.has(seg) && !GENERATED_OUTPUT_NAMES.has(seg)) {
+        // COUNTED, though never named. Dropped outright, a repository that commits `vendor/`,
+        // `node_modules/` or a `coverage/` tree wrote no artifact at all, and every not-found
+        // answer in it then read as a whole index. The count says the index is not whole without
+        // interpolating a path, which is what naming these would get wrong: the remedy for a
+        // dependency tree is not to index it.
+        if (DEPENDENCY_TREE_DIRECTORIES.has(seg)) this.dependencyTreeNotNamed++;
+        return;
+      }
     }
     // One record per path. Two lanes can reach one file — a case-only folder mismatch records it
     // from the pruned folder while its own rules record it again — and the artifact then counted
@@ -2388,6 +2399,7 @@ export class FileWalker {
     this.skippedTrackedSource = [];
     this.skippedTrackedSourceOmitted = 0;
     this.foldCollisionsNotExamined = 0;
+    this.dependencyTreeNotNamed = 0;
     this.skippedTrackedSourceSeen.clear();
     this.skippedOwnSource = 0;
     this.skippedGeneratorWritten = 0;
@@ -2530,12 +2542,16 @@ export class FileWalker {
           || this.skippedTrackedSourceOmitted > 0
           || this.skippedGeneratorWrittenOmitted > 0
           || this.foldCollisionsNotExamined > 0
+          || this.dependencyTreeNotNamed > 0
           ? {
             skippedTrackedSource: {
               files: [...skippedTrackedSourceFiles].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
               ...(this.skippedTrackedSourceOmitted > 0 ? { omitted: this.skippedTrackedSourceOmitted } : {}),
               ...(this.foldCollisionsNotExamined > 0
                 ? { collisionsNotExamined: this.foldCollisionsNotExamined }
+                : {}),
+              ...(this.dependencyTreeNotNamed > 0
+                ? { dependencyTreeNotNamed: this.dependencyTreeNotNamed }
                 : {}),
               ...(this.skippedGeneratorWrittenOmitted > 0
                 ? { omittedGeneratorWritten: this.skippedGeneratorWrittenOmitted }

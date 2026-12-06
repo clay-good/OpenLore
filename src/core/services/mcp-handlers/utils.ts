@@ -1167,6 +1167,15 @@ export async function computeProjectFingerprint(rootDir: string, limits: Fingerp
   const hash = createHash('sha256');
   hash.update(`configuration:${fingerprintHashOfConfiguration(limits.configuration)}\n`);
   hash.update(`corpus:${JSON.stringify(walk.summary.truncated ?? null)}\n`);
+  // Git's tracked list is an INPUT to the analysis, not a derivative of the files on disk: which
+  // tracked source paths the index does not hold — the whole skipped-source disclosure — is
+  // computed from it. Keyed on content alone, `git add -f dist/helper.ts` or
+  // `git rm --cached` changed that answer while every file's bytes stayed the same, and `analyze`
+  // replied "up to date — source unchanged" over it: either a record naming a path git no longer
+  // tracks (with a remedy that indexes a build artifact), or no record at all where a tracked
+  // source file holds the only declaration of a symbol. Hashed rather than stat'd, because
+  // `.git/index` is rewritten by an ordinary `git status`.
+  hash.update(`tracked:${await trackedListingDigest(canonicalRoot)}\n`);
   let bytes = 0;
   for (const file of [...walk.files].sort((left, right) => left.path.localeCompare(right.path))) {
     let handle: FileHandle | undefined;
@@ -1203,6 +1212,24 @@ export async function computeProjectFingerprint(rootDir: string, limits: Fingerp
     }
   }
   return hash.digest('hex');
+}
+
+/**
+ * A digest of git's tracked-file list, or `none` where there is no answer (not a repository, git
+ * missing, a listing too large). An unavailable listing is one value, so a repository without git
+ * is not re-analyzed on every run.
+ */
+async function trackedListingDigest(root: string): Promise<string> {
+  try {
+    const { listTrackedFiles } = await import('../../analyzer/file-walker.js');
+    const listed = await listTrackedFiles(root, new AbortController().signal);
+    if ('reason' in listed) return `none:${listed.reason}`;
+    const hash = createHash('sha256');
+    for (const file of [...listed.files].sort()) hash.update(`${file}\n`);
+    return `${listed.partial ? 'partial:' : ''}${hash.digest('hex')}`;
+  } catch {
+    return 'none:error';
+  }
 }
 
 export function fingerprintHashOfConfiguration(configuration: unknown): string {

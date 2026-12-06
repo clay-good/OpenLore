@@ -411,6 +411,33 @@ describe('isCacheFresh', () => {
     expect(result).toBe(false);
   });
 
+  it('changes when git\'s tracked list changes and no file does', async () => {
+    // Git's tracked list is an INPUT to the analysis: which tracked source paths the index does
+    // not hold is computed from it. Keyed on content alone, `git add -f dist/helper.ts` changed
+    // that answer while every file's bytes stayed the same, and `analyze` answered "up to date —
+    // source unchanged" over it, leaving no record of a tracked source file holding the only
+    // declaration of a symbol — or a record naming a path git no longer tracks.
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const run = promisify(execFile);
+    const git = async (...args: string[]): Promise<void> => { await run('git', args, { cwd: tmpDir }); };
+    await git('init', '-q', '.');
+    await git('config', 'user.email', 'a@b.c');
+    await git('config', 'user.name', 'tester');
+    await mkdir(join(tmpDir, 'src'), { recursive: true });
+    await mkdir(join(tmpDir, 'dist'), { recursive: true });
+    await writeFile(join(tmpDir, '.gitignore'), 'dist/\n', 'utf-8');
+    await writeFile(join(tmpDir, 'src', 'app.ts'), 'export const x = 1;\n', 'utf-8');
+    await writeFile(join(tmpDir, 'dist', 'helper.ts'), 'export function helper() { return 1; }\n', 'utf-8');
+    await git('add', '-A');
+    await git('commit', '-qm', 'one');
+
+    const before = await computeProjectFingerprint(tmpDir);
+    await git('add', '-f', 'dist/helper.ts');
+
+    expect(await computeProjectFingerprint(tmpDir)).not.toBe(before);
+  });
+
   it('stays fresh when only OpenLore-managed dirs (.openlore-live-cache) churn', async () => {
     // Regression: the fingerprint must exclude OpenLore's own scratch/fixture
     // caches. Refreshing a cloned fixture must not flap the content hash, or

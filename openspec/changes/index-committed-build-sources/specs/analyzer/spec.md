@@ -180,6 +180,23 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **THEN** it reads the bytes on disk rather than git's record of them, and names the path when
   they differ
 
+#### Scenario: Git's tracked list changes and no file does
+- **GIVEN** a repository whose source files are unchanged since the last analysis
+- **WHEN** git's tracked list changes — a path force-added under a skipped folder, or untracked
+- **THEN** the next `analyze` re-analyzes rather than reporting the source unchanged, so the
+  disclosure is neither stale nor absent
+
+#### Scenario: Tracked source under a committed dependency tree
+- **GIVEN** source files git tracks under `node_modules/`, `vendor/`, a cache or a virtualenv
+- **WHEN** a tool answers a name it cannot find
+- **THEN** the answer says how many such files were not indexed, and names none of them
+
+#### Scenario: A folder the live lane must watch
+- **GIVEN** a folder the repository gitignores with source git tracks inside it
+- **WHEN** the watcher decides whether to watch that folder and file
+- **THEN** it watches them, so a file `analyze` indexes is not dropped by the live lane
+- **AND** an exclusion the operator configured still keeps it out
+
 #### Scenario: The one file on disk is itself skipped
 - **GIVEN** two spellings of one path, where the single file on disk is excluded, ignored, or past
   the walk's cap

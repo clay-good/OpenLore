@@ -150,6 +150,13 @@ export interface SkippedSourceReport {
    * established, so counting them as skipped source files asserted a skip that did not happen.
    */
   collisionsNotExamined?: number;
+  /**
+   * Tracked source under a committed dependency tree, cache or virtualenv. Counted, never named:
+   * the path is another project's code, so naming it is a false lead and the remedy every other
+   * record offers — index it — is wrong for it. Dropped entirely, a repository that commits one
+   * wrote no artifact at all and every answer in it read as a whole index.
+   */
+  dependencyTreeNotNamed?: number;
 }
 
 /** One build-named folder git opened, and how many files the walk admitted from it. */
@@ -168,6 +175,7 @@ interface WalkSkipSummary {
     omitted?: number;
     omittedGeneratorWritten?: number;
     collisionsNotExamined?: number;
+    dependencyTreeNotNamed?: number;
   };
   trackedListingUnavailable?: string;
   trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
@@ -192,6 +200,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
       : summary.trackedListingUnavailable === 'partial' ? 'partial'
         : undefined;
   const collisions = summary.skippedTrackedSource?.collisionsNotExamined ?? 0;
+  const dependencyTrees = summary.skippedTrackedSource?.dependencyTreeNotNamed ?? 0;
   const usable = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
   const admitted = usable.slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
   const admittedOmitted = usable.length - admitted.length;
@@ -202,7 +211,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ? { limit, ...(summary.truncated?.assessed === false ? { assessed: false as const } : {}) }
     : undefined;
   if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined
-    && omitted === 0 && omittedGenerated === 0 && collisions === 0) {
+    && omitted === 0 && omittedGenerated === 0 && collisions === 0 && dependencyTrees === 0) {
     return undefined;
   }
   return {
@@ -215,6 +224,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
     ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
     ...(collisions > 0 ? { collisionsNotExamined: collisions } : {}),
+    ...(dependencyTrees > 0 ? { dependencyTreeNotNamed: dependencyTrees } : {}),
   };
 }
 
@@ -348,6 +358,11 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     const truncated = typeof cap === 'number' && Number.isInteger(cap) && cap > 0
       ? { limit: cap, ...(assessed === false ? { assessed: false as const } : {}) }
       : undefined;
+    const claimedTrees = parsed.dependencyTreeNotNamed;
+    const dependencyTrees = typeof claimedTrees === 'number' && Number.isInteger(claimedTrees)
+      && claimedTrees > 0
+      ? claimedTrees
+      : undefined;
     const claimed = parsed.collisionsNotExamined;
     const collisions = typeof claimed === 'number' && Number.isInteger(claimed) && claimed > 0
       ? claimed
@@ -357,7 +372,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     // read as "nothing to disclose" and every answer went back to silence.
     if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0
       && truncated === undefined && omitted === undefined && omittedGenerated === undefined
-      && collisions === undefined) {
+      && collisions === undefined && dependencyTrees === undefined) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
     return {
@@ -371,6 +386,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
         ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
         ...(collisions !== undefined ? { collisionsNotExamined: collisions } : {}),
+        ...(dependencyTrees !== undefined ? { dependencyTreeNotNamed: dependencyTrees } : {}),
       },
       artifactUnreadable: false,
       refusedRecords,
@@ -770,6 +786,7 @@ async function wholeIndexNote(absDir: string, now: number): Promise<string | und
   const clauses = unreadableFilesClause(report)
     + refusedRecordsClause(refusedRecords)
     + collisionsNotExaminedClause(report)
+    + dependencyTreeClause(report)
     + walkDroppedClause(report)
     + truncatedCorpusClause(report);
   // Not the count of records held and never opened. That one is a property of the QUESTION — the
@@ -831,6 +848,22 @@ function refusedRecordsClause(refusedRecords: number): string {
 }
 
 /**
+ * Tracked source under a committed dependency tree. A number and no path: the path is another
+ * project's code, so naming it is a false lead, and the remedy every other record offers — index
+ * it — is wrong for a dependency tree. Counted all the same, because an index that does not hold
+ * it is not whole, and dropping the record outright meant a repository committing one wrote no
+ * artifact at all, so every not-found answer in it read as a whole index.
+ */
+function dependencyTreeClause(report: SkippedSourceReport): string {
+  const n = report.dependencyTreeNotNamed ?? 0;
+  if (n === 0) return '';
+  return ` ${n} file${n === 1 ? '' : 's'} git tracks under a committed dependency tree, cache or`
+    + ' virtualenv (`node_modules/`, `vendor/`, `coverage/`, `__pycache__/`, `.venv/` and the'
+    + ` like) ${n === 1 ? 'was' : 'were'} not indexed and ${n === 1 ? 'is' : 'are'} not named`
+    + ` here, so this answer says nothing about ${n === 1 ? 'it' : 'them'}.`;
+}
+
+/**
  * Collisions the walk did not examine. Not "skipped source files": whether anything is missing
  * under them was never established, and saying it was would assert a skip that did not happen.
  */
@@ -874,12 +907,17 @@ function truncatedCorpusClause(report: SkippedSourceReport): string {
   // the index genuinely holds part of. A probe or entry budget that ran out first denied nothing:
   // a trailing run of empty directories is enough to reach it with every file in the repository
   // indexed, and "the index holds only part of this repository" is then false.
-  return report.corpusTruncated.assessed === false
+  // With the remedy. The cap was the one finding here that named its proof and offered no
+  // action at all: `BOUNDED_LOOKUP_ACTION` is appended only when the LOOKUP ran short, so a
+  // repository whose only gap is the cap got a fact and a dead end. Not the `analysis.maxFiles`
+  // config key, which `analyze` does not read.
+  const action = ` Raise it with \`openlore analyze --max-files <n>\` to index the rest.`;
+  return (report.corpusTruncated.assessed === false
     ? ` The walk filled its ${report.corpusTruncated.limit}-file cap and stopped scanning before`
       + ' it could tell whether any further source file lies past that point, so this answer says'
       + ' nothing about them.'
     : ` The walk stopped at its ${report.corpusTruncated.limit}-file cap, so the index holds only`
-      + ' part of this repository and this answer says nothing about the files past it.';
+      + ' part of this repository and this answer says nothing about the files past it.') + action;
 }
 
 async function buildNote(
@@ -1015,6 +1053,7 @@ async function buildNote(
   // too — the collision count reached no sentence here at all, so the one artifact shape the
   // collision cap produces answered a real name with nothing.
   const indexWide = collisionsNotExaminedClause(report)
+    + dependencyTreeClause(report)
     + walkDroppedClause(report)
     + truncatedCorpusClause(report)
 
