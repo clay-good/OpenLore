@@ -365,15 +365,15 @@ describe('skippedSourceNote', () => {
     await mkdir(join(root, 'build'), { recursive: true });
     await writeFile(join(root, 'build', 'a.ts'), 'export function httpGetThing() { return 1; }');
 
+    // The remedy rides WITH the file, inside its own parenthesis, so it cannot be read as
+    // advice about another file named beside it.
     const cases: [string, string][] = [
-      ['binary', 'Read that file directly'],
+      ['binary', 'read that file directly'],
       ['symlink:outside', 'its real path'],
-      ['error:permission', 'Grant read access'],
-      ['file-policy', 'Change that `filePolicies` rule'],
+      ['error:permission', 'grant read access'],
+      ['file-policy', 'change that `filePolicies` rule'],
       ['gitignore', 'openlore analyze --include'],
-      // WITH the flag: a newly added `includePatterns` entry does not invalidate the analysis
-      // cache, so the advice without it sent the agent round a loop on a plain re-analyze.
-      ['pattern', 'Add it to `includePatterns` and re-run `openlore analyze --reanalyze`.'],
+      ['pattern', 'add it to `includePatterns`'],
     ];
     for (const [reason, expected] of cases) {
       await writeReport(buildSkippedSourceReport({
@@ -381,8 +381,21 @@ describe('skippedSourceNote', () => {
       }));
       const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
       expect(note, reason).toContain(expected);
-      expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g) ?? [], reason).toHaveLength(1);
+      // One remedy for the one file named, and no second one loose in the sentence.
+      expect((note ?? '').match(/; /g) ?? [], reason).toHaveLength(1);
     }
+    // A newly added include does not invalidate the analysis cache, so the answer says what makes
+    // it take effect — once, and only where a setting was actually offered.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'pattern' }] },
+    }));
+    expect(await skippedSourceNote(root, ['httpGetThing'], nextNow()))
+      .toContain('applies on the next `openlore analyze --reanalyze`');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/a.ts', reason: 'binary' }] },
+    }));
+    expect(await skippedSourceNote(root, ['httpGetThing'], nextNow()))
+      .not.toContain('--reanalyze');
   });
 
   it('carries exactly one action, whatever the reason and the state of the list', async () => {
@@ -400,9 +413,8 @@ describe('skippedSourceNote', () => {
     const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
 
     expect(note).toBeDefined();
-    // One imperative sentence, and no second one.
-    const actions = (note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g) ?? [];
-    expect(actions).toHaveLength(1);
+    // One remedy for the one file named, and nothing loose beside it.
+    expect((note ?? '').match(/; /g) ?? []).toHaveLength(1);
     expect(note).not.toContain('submodule initialized');
   });
 
@@ -427,11 +439,18 @@ describe('skippedSourceNote', () => {
 
     const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
 
-    expect(note).toContain('build/a.ts');
-    expect(note).toContain('build/b.ts');
-    // The remedy of EACH, and no setting asserted of the file that setting cannot lift.
-    expect(note).toContain('`includePatterns`');
-    expect(note).toContain('--include');
+    // Each file's remedy is INSIDE its own parenthesis, so neither can be read as advice about
+    // the other: three named files once produced three bare "it"s with no referent.
+    // Asserted by POSITION, because a `why` may itself hold a parenthesis: each remedy must fall
+    // between its own file's path and the next file's.
+    const between = (from: string, to: string, needle: string): boolean => {
+      const start = (note ?? '').indexOf(from);
+      const end = to === '' ? (note ?? '').length : (note ?? '').indexOf(to);
+      const at = (note ?? '').indexOf(needle);
+      return start >= 0 && at > start && at < end;
+    };
+    expect(between('`build/a.ts:1`', '`build/b.ts:1`', 'add it to `includePatterns`')).toBe(true);
+    expect(between('`build/b.ts:1`', '', 'openlore analyze --include')).toBe(true);
     expect(note).not.toContain('the reason beside each file');
 
     // The hard pair: one cause a setting lifts, one no setting can. The answer must still name a
@@ -448,9 +467,16 @@ describe('skippedSourceNote', () => {
 
     const hard = await skippedSourceNote(root, ['httpGetThing'], nextNow());
 
-    expect(hard).toContain('--include');
-    expect(hard).toContain('Read that file directly');
-    expect(hard).not.toContain('the reason beside each file');
+    const hardBetween = (from: string, to: string, needle: string): boolean => {
+      const start = (hard ?? '').indexOf(from);
+      const end = to === '' ? (hard ?? '').length : (hard ?? '').indexOf(to);
+      const at = (hard ?? '').indexOf(needle);
+      return start >= 0 && at > start && at < end;
+    };
+    expect(hardBetween('`build/b.ts:1`', '`build/nul.ts`', 'openlore analyze --include')).toBe(true);
+    expect(hardBetween('`build/nul.ts`', '', 'read that file directly')).toBe(true);
+    // No include is offered for the NUL-bearing file, so the cache fact is not said either.
+    expect(hard).not.toContain('--reanalyze');
   });
 
   it('counts no committed build output in the aggregate, but still names it on a hit', async () => {
@@ -475,10 +501,14 @@ describe('skippedSourceNote', () => {
       },
     }));
 
-    // A name in neither file: the aggregate sentence counts the one record that is this
-    // repository's source, not the committed chunk beside it.
+    // A name in neither file: the aggregate counts the one record that is this repository's
+    // source, not the 310 committed chunks beside it — and the chunks it could not open get
+    // their own clause, because dropping them entirely traded a false advisory for a silent
+    // bound: a symbol really declared in record 351 was answered with nothing at all.
     const quiet = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
-    expect(quiet).toBeUndefined();
+    expect(quiet).toContain('under a generated-output folder were not looked at');
+    expect(quiet).not.toContain('source files git tracks');
+    expect(quiet).not.toContain('`includePatterns`');
 
     // And the chunk is still named when its text holds the name, which is why it is recorded.
     const hit = await skippedSourceNote(root, ['builtThing7'], nextNow());

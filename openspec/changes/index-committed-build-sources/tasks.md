@@ -163,3 +163,29 @@ Left as it stands, with reasons: the `maxFiles` truncation names no file on the 
 operator is told at analyze time, the default cap is 100,000, and it predates this change), and
 `processFile`'s read-error catch records no name (reachable only through a race or `EIO`).
 
+## What round 12 changed (adversarial review)
+
+Round 11's own two fixes each left a false statement, in the same places.
+
+- Listing the remedies pooled them without attribution: three named files produced three bare
+  "it"s with no referent, the first true of the first file and false of the other two, and the
+  deleted guard's string ("Add it to `includePatterns`" beside a `.gitignore` hit) was back
+  verbatim. Each remedy now rides INSIDE its own file's parenthesis, so it cannot be read as
+  advice about another file. What is left in the tail is the one fact a setting's name does not
+  carry: a newly added include applies on the next `--reanalyze`.
+- Leaving generated-output records out of the aggregate traded a false advisory for a silent
+  bound. A repository whose only skipped records are under `dist/`, with the symbol really in
+  record 351, answered with nothing at all. Those records now get their own clause, in words that
+  are true of them, and the no-hit early return is not taken while any is unopened.
+- `symlink:unresolvable` and `symlink:not-a-regular-file` are written by the entry CLASSIFIER, not
+  by the file loop: a symlink dirent reports `DT_LNK`, so a dangling link is decided by the `stat`
+  above and never reaches the branches round 11 fixed. Round 11's line was dead for the very case
+  it documented. Both classifier branches now record.
+- One path-separator rule for the generated-output test, as the module screens the artifact as
+  hostile everywhere else.
+
+Left as it stands, deliberately: `report.omitted` and `refusedRecords` carry no paths, so
+generated-output records inside them are still counted in the aggregate. Reachable only above the
+writer's 10,000-record cap. Recorded rather than fixed, because fixing it means putting a second
+counter in the artifact for a case no repository in the benchmark reaches.
+

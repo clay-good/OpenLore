@@ -1475,6 +1475,9 @@ export class FileWalker {
         // Resolve the link and classify it by its TARGET. Escapes and loops are handled below;
         // neither was previously possible only because nothing was followed.
         const isSymlink = entry.isSymbolicLink();
+        /** This entry's repository-relative path, for a record written before the loops below. */
+        const entryRepositoryPath = (): string =>
+          toRepositoryPath(join(relativeDirPath, entry.name));
         let isDirectory = entry.isDirectory();
         let isFile = entry.isFile();
         if (!isDirectory && !isFile && isSymlink) {
@@ -1484,12 +1487,21 @@ export class FileWalker {
             isFile = target.isFile();
           } catch {
             // Broken link, or a target we may not stat. Disclosed, not silently dropped.
+            //
+            // NAMED here, which is where a link to a FILE really lands: a symlink dirent reports
+            // `DT_LNK`, so `entry.isFile()` is false and this `stat` decides. A dangling link
+            // therefore never reaches the file loop's own symlink branches, which is why the
+            // record added for them was dead for the very case it documented.
             this.recordSkip('symlink:unresolvable');
+            this.recordSkippedTrackedSource(entryRepositoryPath(), 'symlink:unresolvable');
             continue;
           }
           if (!isDirectory && !isFile) {
-            // A link to a FIFO, socket, or device. Nothing to analyze, but say so.
+            // A link to a FIFO, socket, or device. Nothing to analyze, but say so — and name it,
+            // for the same reason: tracked source replaced on disk by a pipe is a committed file
+            // an agent cannot find, and the sentence tells them to read its real path.
             this.recordSkip('symlink:not-a-regular-file');
+            this.recordSkippedTrackedSource(entryRepositoryPath(), 'symlink:not-a-regular-file');
             continue;
           }
         }

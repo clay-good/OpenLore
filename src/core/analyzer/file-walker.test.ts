@@ -1006,6 +1006,25 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'src/linked.ts', reason: 'symlink:outside-root' }]);
     });
 
+    it('names a tracked symbolic link that leads nowhere, or to a pipe', async () => {
+      // Where a link to a FILE really lands. A symlink dirent reports `DT_LNK`, so
+      // `entry.isFile()` is false and the walk `stat`s the target to classify it — a DANGLING
+      // link therefore never reaches the file loop's own symlink branches, and the record added
+      // for them was dead for the very case it documented. Both of these were in neither lane.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await symlink(join(testDir, 'src', 'nowhere.ts'), join(testDir, 'src', 'dangling.ts'));
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a link that leads nowhere');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('src/dangling.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/dangling.ts', reason: 'symlink:unresolvable' }]);
+    });
+
     it('names a tracked file under `dist/`, a folder it does not open', async () => {
       // `dist/` is the most common layout for committed build output in a JavaScript repository,
       // and `dist` is not a name git may overrule, so the walk is right not to open it. But it

@@ -123,6 +123,12 @@ not evidence that the record is whole.
 - **WHEN** a tool reports `string`, `export` or another such name as absent
 - **THEN** the answer names no file
 
+#### Scenario: Committed build output is not called this repository's source
+- **GIVEN** more records under a folder named for build output than the lookup opens
+- **WHEN** a tool reports a symbol absent from the code graph and no record's text holds the name
+- **THEN** the answer does not count them as source files, does not advise indexing them, and
+  says how many it did not look at
+
 #### Scenario: A folder the walk does not open
 - **GIVEN** a hand-written source file git tracks under a folder named for build output that git
   may not overrule, such as `dist/`

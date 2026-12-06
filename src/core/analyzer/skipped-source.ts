@@ -469,7 +469,7 @@ const LOOKUP_FILES_SHOWN = 3;
  * aggregate sentence, which would otherwise call 500 compiled chunks "source files git tracks".
  */
 function isUnderGeneratedOutput(path: string): boolean {
-  return path.split('/').slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
+  return path.split(/[/\\]/).slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
 }
 
 /** The generated-output folder names, as a set. */
@@ -570,10 +570,16 @@ async function buildNote(
   // is still named on a hit — but this repository's OWN source is read FIRST. In the other order
   // 310 committed `dist/chunk-*.js` filled the 300-file lookup and crowded out the one record
   // that was real source, so the answer could not say whether the name was in it.
-  const scanned = new Set([
-    ...aggregated,
-    ...report.files.filter(f => isUnderGeneratedOutput(f.path)),
-  ].slice(0, LOOKUP_MAX_FILES));
+  const generated = report.files.filter(f => isUnderGeneratedOutput(f.path));
+  const scanned = new Set([...aggregated, ...generated].slice(0, LOOKUP_MAX_FILES));
+  /**
+   * Generated-output records the lookup never opened. Counted apart, and SAID apart: leaving them
+   * out of the aggregate was right — calling 500 committed chunks "source files git tracks" and
+   * advising the operator to index them is the compiled-twin inversion — but dropping them
+   * entirely turned a false advisory into a silent bound. A repository whose only skipped records
+   * are under `dist/` then answered a symbol that really is in record 351 with nothing at all.
+   */
+  let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length;
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
   let notLookedAt = aggregated.filter(f => !scanned.has(f)).length
     + (report.omitted ?? 0)
@@ -591,7 +597,9 @@ async function buildNote(
     const candidates = [...scanned];
     for (let i = 0; i < candidates.length; i++) {
       if (Date.now() > deadline) {
-        notLookedAt += candidates.slice(i).filter(f => !isUnderGeneratedOutput(f.path)).length;
+        const left = candidates.slice(i);
+        notLookedAt += left.filter(f => !isUnderGeneratedOutput(f.path)).length;
+        generatedNotLookedAt += left.length - left.filter(f => !isUnderGeneratedOutput(f.path)).length;
         break;
       }
       const file = candidates[i];
@@ -616,7 +624,10 @@ async function buildNote(
         // confinement and byte-bound checks throw a plain `Error`, and an un-coded failure is
         // exactly a case to count, so the list to DROP is the closed one.
         const code = (e as { code?: string } | null)?.code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && !isUnderGeneratedOutput(file.path)) notLookedAt++;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          if (isUnderGeneratedOutput(file.path)) generatedNotLookedAt++;
+          else notLookedAt++;
+        }
         continue;
       }
       if (!isUnderGeneratedOutput(file.path)) read++;
@@ -625,6 +636,14 @@ async function buildNote(
     }
   }
 
+  // Its own clause, in the words that are true of it: these are files under a folder whose
+  // contents are generated output, so they are not called this repository's source and no setting
+  // is advised for all of them — but the answer says it did not look.
+  const unlookedGenerated = generatedNotLookedAt > 0
+    ? ` ${generatedNotLookedAt} further file${generatedNotLookedAt === 1 ? '' : 's'} git tracks`
+      + ' under a generated-output folder were not looked at, so this answer says nothing about'
+      + ' them.'
+    : '';
   const unlooked = notLookedAt > 0
     ? ` ${notLookedAt} further ${notLookedAt === 1 ? 'such file was' : 'such files were'} not`
       + ' looked at (the lookup is bounded), so this is not a complete answer about them.'
@@ -653,8 +672,11 @@ async function buildNote(
         // say which. An action that fits one of three is a cycle spent on a no-op.
         + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
     }
-    // The scan read every record it holds and none contains the name: there is nothing to say.
-    if (notLookedAt === 0) return undefined;
+    // The scan read every record it holds and none contains the name: there is nothing to say —
+    // unless there are generated-output records it never opened, which is a gap, not silence.
+    if (notLookedAt === 0) {
+      return generatedNotLookedAt > 0 ? `No file in the index declares it.${unlookedGenerated}` : undefined;
+    }
     // "The ones it read" only when it read some. With none read there is no negative result at
     // all, just files it could not look at.
     if (read === 0) return refusedRecordsNote(notLookedAt);
@@ -663,6 +685,7 @@ async function buildNote(
       + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`
       // The one shape that carried no action at all, and a reachable one: over 300 records, or
       // any one of them unreadable, on a repository whose git list was whole.
+      + unlookedGenerated
       + (notLookedAt > 0 ? ` Add those files to the index with \`${INCLUDE_SETTING}\` so this answer does not depend on a bounded lookup.` : '');
   }
 
@@ -678,12 +701,21 @@ async function buildNote(
       + ' named here.'
     : '';
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
-  const settings = new Set<string>();
-  const actions = new Set<string>();
+  let anySetting = false;
   const parts = shown.map(({ file, line }) => {
     const { why, setting, action } = describeSkipReason(file.reason);
-    if (setting) settings.add(setting);
-    else if (action) actions.add(action);
+    if (setting) anySetting = true;
+    // The remedy rides WITH the file it is true of. Collected into one tail it was false of
+    // every other file named beside it, in both shapes that were tried: picking one file's
+    // setting asserted it of the rest, and listing all of them produced three bare "it"s with
+    // no referent, the first true of the first file and false of the other two.
+    const remedy = setting
+      ? `add it to \`${setting}\``
+      : action
+        // Lowercased and stripped of its full stop, so one vocabulary serves both the standalone
+        // sentence other callers use and this clause; a parallel set of short phrases drifted.
+        ? action.replace(/\.$/, '').replace(/^./, c => c.toLowerCase())
+        : 'read it directly';
     // Screened HERE, not only at the dispatch boundary: the path is a repository-authored value,
     // POSIX filenames allow a newline or an ESC in them, and the outer screen deliberately keeps
     // newlines in an assembled message. The sibling disclosure readers sanitize in-module for the
@@ -691,48 +723,21 @@ async function buildNote(
     // No line number for a file skipped as binary: the clause beside it says the file is not
     // parsed as source, and a line in a NUL-bearing blob is not a place to send anyone.
     const at = file.reason === 'binary' ? '' : `:${line}`;
-    return `\`${forCodeSpan(file.path)}${at}\` (${why})`;
+    return `\`${forCodeSpan(file.path)}${at}\` (${why}; ${remedy})`;
   });
   const more = hits.length - shown.length;
-  // ONE action, chosen once and appended once. Each sentence used to carry its own, so a note
-  // could end in two ("add the folder, or re-run analyze with every submodule initialized" — a
-  // no-op for the undecodable-filename cause that sets the same flag) or in none at all (a hit
-  // whose reason no setting lifts, beside an incomplete list).
-  // The reason's OWN action, never a generic one. "Change the rule named above to index it" was
-  // appended to a file skipped for holding a NUL byte, to one behind a symlink and to one whose
-  // directory could not be listed — no rule was named above in any of them.
-  // Settings and actions in ONE pool, because the tail is a single sentence about EVERY file
-  // named. Preferring a setting whenever any hit contributed one undid the gitignore fix the
-  // moment a second file was named: a `.gitignore` hit beside an `excludePatterns` hit ended in
-  // "Add it to the index with `includePatterns`", which does not lift a `.gitignore` match — the
-  // advice-that-does-not-work this module exists to stop. Several settings still collapse into
-  // one sentence; several DIFFERENT remedies cannot, so the answer points at the reason instead
-  // of picking one file's remedy and asserting it of the rest.
-  const remedies = new Set<string>([
-    ...(settings.size > 0
-      ? [`Add ${settings.size === 1 ? 'it' : 'them'} to \`${[...settings].join('`, `')}\``
-        // WITH the flag. A newly added `includePatterns` entry does not invalidate the analysis
-        // cache, so an agent that followed this advice and re-ran `openlore analyze` was told
-        // "Files analyzed: 2" and got the identical answer back — a loop. Adding an exclusion
-        // does take effect on a plain run, which is what made this asymmetry so easy to miss.
-        + ' and re-run `openlore analyze --reanalyze`.']
-      : []),
-    ...actions,
-  ]);
-  // Several different remedies are LISTED, not pointed at. "Read the reason beside each file: it
-  // names what would include that one" was false twice over: the `why` names the CAUSE, and the
-  // remedy sits in the field this pool just collected, while `binary` has no includer at all. In
-  // that shape the answer carried none of the three actions a finding may lead to.
-  const tail = remedies.size === 0
-    // Unreachable through the reader, which drops a record whose reason has neither a setting nor
-    // an action. Kept so a direct caller still gets an action rather than a dead end.
-    ? ' Read those files directly to decide whether one holds the declaration.'
-    : ` ${[...remedies].join(' ')}`;
+  // No pooled remedy any more: each file carries its own above. What is left is the one fact an
+  // agent cannot see from the setting's name — a newly ADDED include does not invalidate the
+  // analysis cache, so a plain re-run returns this same answer. Said once, and only where a
+  // setting was actually offered.
+  const tail = anySetting
+    ? ' A newly added include applies on the next `openlore analyze --reanalyze`.'
+    : '';
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${shortRecord}${tail}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${shortRecord}${tail}`;
 }
 
 /**
