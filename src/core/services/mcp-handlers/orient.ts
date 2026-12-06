@@ -261,10 +261,16 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
   const directories = report?.admittedDirectories ?? [];
   if (directories.length === 0) return {};
   const named = directories.map(d => `\`${sanitizeForTerminal(d.path).replaceAll('`', '')}\` (${d.files})`).join(', ');
+  // The cap SAID. A monorepo of 70 packages each committing a `bin/` read as a complete list of
+  // 64 folders with nothing anywhere saying six more exist — a bounded answer asserted as whole,
+  // which is the one thing this project's disclosure rule does not allow.
+  const omitted = report?.admittedDirectoriesOmitted ?? 0;
   return {
     trackedSourceAdmitted: `Some indexed files come from folders named like build output, opened`
-      + ` because git tracks source in them: ${named}. A committed build artifact there is`
-      + ` indexed too; exclude the folder if its contents are output.`,
+      + ` because git tracks source in them: ${named}`
+      + `${omitted > 0 ? `, and ${omitted} more this answer did not list` : ''}.`
+      + ` A committed build artifact there is indexed too; exclude the folder if its contents`
+      + ` are output.`,
   };
 }
 

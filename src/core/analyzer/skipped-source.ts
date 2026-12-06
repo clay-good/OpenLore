@@ -59,6 +59,9 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   // own freshly-written record and tell every answer to re-run `analyze`, which rewrote the
   // identical bytes.
   'generated',
+  // Written by BOTH ambiguous-folder lanes: the file branch for a file the generator signed, the
+  // directory branch for a subtree whose only tracked source is signed that way.
+  'generator-signal',
 ]);
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
@@ -106,6 +109,12 @@ export interface SkippedSourceReport {
    * was against a hand-written file.
    */
   admittedDirectories?: AdmittedDirectory[];
+  /**
+   * How many more folders were opened past the cap. Absent means none. The files lane has always
+   * carried this; without it the reader showed 64 of a monorepo's 100 opened folders and nothing
+   * said the rest existed — a count stated as whole that is not.
+   */
+  admittedDirectoriesOmitted?: number;
 }
 
 /** One build-named folder git opened, and how many files the walk admitted from it. */
@@ -140,7 +149,9 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     summary.trackedListingUnavailable === 'unavailable' ? 'unavailable'
       : summary.trackedListingUnavailable === 'partial' ? 'partial'
         : undefined;
-  const admitted = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
+  const usable = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
+  const admitted = usable.slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
+  const admittedOmitted = usable.length - admitted.length;
   if (files.length === 0 && state === undefined && admitted.length === 0) return undefined;
   return {
     version: SKIPPED_SOURCE_SCHEMA_VERSION,
@@ -148,6 +159,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ...(omitted > 0 ? { omitted } : {}),
     ...(state !== undefined ? { trackedListingUnavailable: state } : {}),
     ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
+    ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
   };
 }
 
@@ -159,7 +171,11 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
 const SKIPPED_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
 /** Records kept from one artifact, the walk's own cap: the reader does not accept more than the writer emits. */
 const SKIPPED_SOURCE_MAX_RECORDS = 10_000;
-/** Opened folders kept. A repository has a handful; a hostile artifact may claim thousands. */
+/**
+ * Opened folders kept — the SAME cap on both sides, as the files lane has. A repository has a
+ * handful; a monorepo of 100 packages each committing a `bin/` has more than this, and a hostile
+ * artifact may claim thousands.
+ */
 const ADMITTED_DIRECTORY_MAX_RECORDS = 64;
 const REPORT_TTL_MS = 5_000;
 /** Directories remembered. Bounded: this map lives for the life of a `serve` daemon. */
@@ -253,9 +269,16 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
       parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable'
         : parsed.trackedListingUnavailable === 'partial' ? 'partial'
           : undefined;
-    const admitted = (Array.isArray(parsed.admittedDirectories) ? parsed.admittedDirectories : [])
-      .filter(isAdmittedDirectory)
-      .slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
+    const listedAdmitted = Array.isArray(parsed.admittedDirectories) ? parsed.admittedDirectories : [];
+    const admitted = listedAdmitted.filter(isAdmittedDirectory).slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
+    // Dropped by the filter, plus any past the cap, plus what the writer already dropped: all of
+    // them are folders this answer holds no information about, and the sentence says how many.
+    const admittedOmitted = (listedAdmitted.length - admitted.length)
+      + (typeof parsed.admittedDirectoriesOmitted === 'number'
+        && Number.isInteger(parsed.admittedDirectoriesOmitted)
+        && parsed.admittedDirectoriesOmitted > 0
+        ? parsed.admittedDirectoriesOmitted
+        : 0);
     if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
@@ -266,6 +289,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ...(omitted !== undefined ? { omitted } : {}),
         ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
         ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
+        ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
       },
       artifactUnreadable: false,
       refusedRecords,
@@ -283,10 +307,11 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
 function isAdmittedDirectory(value: unknown): value is AdmittedDirectory {
   if (!value || typeof value !== 'object') return false;
   const { path, files } = value as { path?: unknown; files?: unknown };
+  // The SAME path shape the files lane enforces. This one accepted an absolute path and a `..`
+  // climb, so a hand-edited artifact could have `orient` assert `/etc/passwd` as a folder git
+  // opened in this repository. The trailing `/` the walk writes is allowed, nothing else is.
   return typeof path === 'string'
-    && path.length > 0
-    && path.length <= 4096
-    && !path.includes('\0')
+    && isRepositoryRelativePath(path.endsWith('/') ? path.slice(0, -1) : path)
     && typeof files === 'number'
     && Number.isInteger(files)
     && files >= 0;
@@ -301,12 +326,22 @@ function isSkippedFile(value: unknown): value is SkippedSourceFile {
   if (!value || typeof value !== 'object') return false;
   const record = value as Partial<SkippedSourceFile>;
   if (typeof record.path !== 'string' || typeof record.reason !== 'string') return false;
-  // git's own path limit, not a round number: a shorter cap refuses a record the walk writes.
-  if (record.path.length === 0 || record.path.length > 4096) return false;
-  if (record.path.startsWith('/') || /^[A-Za-z]:/.test(record.path)) return false;
-  if (record.path.split(/[/\\]/).some(segment => segment === '..')) return false;
+  if (!isRepositoryRelativePath(record.path)) return false;
 
   return EXPLAINED_REASONS.has(record.reason) || PREFIXED_REASON.test(record.reason);
+}
+
+/**
+ * Is this a path inside this repository? One rule, shared by both record shapes: a path here is
+ * handed to a confined read or interpolated into a sentence about this repository, and an
+ * absolute path or a `..` climb has no business in either, whoever wrote the artifact.
+ */
+function isRepositoryRelativePath(path: string): boolean {
+  // git's own path limit, not a round number: a shorter cap refuses a record the walk writes.
+  if (path.length === 0 || path.length > 4096) return false;
+  if (path.includes('\0')) return false;
+  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false;
+  return !path.split(/[/\\]/).some(segment => segment === '..');
 }
 
 /**
@@ -326,7 +361,7 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // No rule to change: a NUL byte is not a setting. The action is the agent's own decision,
       // which is one of the three a finding may lead to.
       return {
-        why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source',
+        why: 'it was skipped as binary: the bytes OpenLore sampled contain a NUL, so it is not parsed as source',
         action: 'Read that file directly to decide whether it holds the declaration.',
       };
     case 'generated':
@@ -337,6 +372,14 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       // minified bundle, an archive or a binary — told not to edit the very file it wanted,
       // which is the inversion this whole change exists to prevent.
       return { why: 'a built-in generated-file rule matches its name or the name of a folder above it (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
+    case 'generator-signal':
+      // Its own sentence, because the cause is a DIFFERENT file: naming a built-in rule here told
+      // the agent a rule matched `levels.ts` when none does, and sent them to look for it.
+      // `includePatterns` does lift it — the rule is OpenLore's own, not the repository's.
+      return {
+        why: 'a generator signed it as output: a source map is committed beside it, or its name is minified',
+        setting: INCLUDE_SETTING,
+      };
     case 'gitignore':
       // NOT `includePatterns`. A repository-authored include lands in the restricted lane, which
       // is gated on the repository's own ignore files, so it cannot lift a `.gitignore` on either
@@ -349,7 +392,14 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     case 'openlore-ignore':
       return { why: '`.openlore-ignore` excludes it', setting: INCLUDE_SETTING };
     case 'pattern':
-      return { why: 'a configured exclusion (`excludePatterns`) excludes it', setting: INCLUDE_SETTING };
+      // "configured" alone was false for `--exclude`, which writes nothing: the operator read
+      // "a configured exclusion (`excludePatterns`)", grepped their config and found an empty
+      // array. The walk is not told which of the two put the pattern there, so the answer names
+      // both rather than asserting one.
+      return {
+        why: 'an exclusion pattern excludes it (`excludePatterns`, or `--exclude` on the last run)',
+        setting: INCLUDE_SETTING,
+      };
     case 'protected-pattern':
       // Tested before `includePatterns`, so no setting lifts it: the exclusion is the answer.
       return {
@@ -623,11 +673,29 @@ async function buildNote(
   // The reason's OWN action, never a generic one. "Change the rule named above to index it" was
   // appended to a file skipped for holding a NUL byte, to one behind a symlink and to one whose
   // directory could not be listed — no rule was named above in any of them.
-  const tail = settings.size > 0
-    ? ` Add ${settings.size === 1 ? 'it' : 'them'} to the index with \`${[...settings].join('`, `')}\`.`
-    : actions.size === 1
-    ? ` ${[...actions][0]}`
-    : ' Read those files directly to decide whether one holds the declaration.';
+  // Settings and actions in ONE pool, because the tail is a single sentence about EVERY file
+  // named. Preferring a setting whenever any hit contributed one undid the gitignore fix the
+  // moment a second file was named: a `.gitignore` hit beside an `excludePatterns` hit ended in
+  // "Add it to the index with `includePatterns`", which does not lift a `.gitignore` match — the
+  // advice-that-does-not-work this module exists to stop. Several settings still collapse into
+  // one sentence; several DIFFERENT remedies cannot, so the answer points at the reason instead
+  // of picking one file's remedy and asserting it of the rest.
+  const remedies = new Set<string>([
+    ...(settings.size > 0
+      ? [`Add ${settings.size === 1 ? 'it' : 'them'} to \`${[...settings].join('`, `')}\``
+        // WITH the flag. A newly added `includePatterns` entry does not invalidate the analysis
+        // cache, so an agent that followed this advice and re-ran `openlore analyze` was told
+        // "Files analyzed: 2" and got the identical answer back — a loop. Adding an exclusion
+        // does take effect on a plain run, which is what made this asymmetry so easy to miss.
+        + ' and re-run `openlore analyze --reanalyze`.']
+      : []),
+    ...actions,
+  ]);
+  const tail = remedies.size === 1
+    ? ` ${[...remedies][0]}`
+    : remedies.size === 0
+    ? ' Read those files directly to decide whether one holds the declaration.'
+    : ' Read the reason beside each file: it names what would include that one.';
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`

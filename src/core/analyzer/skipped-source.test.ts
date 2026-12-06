@@ -88,6 +88,18 @@ describe('buildSkippedSourceReport', () => {
     })?.admittedDirectories).toEqual([{ path: 'fine/', files: 3 }]);
   });
 
+  it('caps the opened folders on the write side and says how many it dropped', () => {
+    // The files lane has always held writer and reader to the same cap and disclosed the
+    // remainder. This field had a reader cap only, so a monorepo of 100 packages each committing
+    // a `bin/` wrote 100 records and the reader showed 64 with nothing saying the rest existed —
+    // a count stated as whole that is not.
+    const many = Array.from({ length: 100 }, (_, i) => ({ path: `packages/p${i}/bin/`, files: 1 }));
+    const report = buildSkippedSourceReport({ trackedSourceAdmitted: { directories: many } });
+
+    expect(report?.admittedDirectories).toHaveLength(64);
+    expect(report?.admittedDirectoriesOmitted).toBe(36);
+  });
+
   it('writes neither a sentence nor an unknown code for the listing state', () => {
     // Validated on the WRITE side as well as the read side. A caller that passed git's stderr
     // here would put repository-authored text into an artifact that agent-facing answers read,
@@ -126,6 +138,28 @@ describe('loadSkippedSourceReport', () => {
     await writeFile(join(root, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_SKIPPED_SOURCE), '{not json');
 
     expect(await loadSkippedSourceReport(root, nextNow())).toBeNull();
+  });
+
+  it('drops a folder whose path is not inside this repository', async () => {
+    // One rule for both record shapes. The folder check bounded length and rejected NUL but
+    // accepted an absolute path and a `..` climb, so a hand-edited artifact could have `orient`
+    // assert `/etc/passwd` as a folder git opened in this repository.
+    await writeReport({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [],
+      admittedDirectories: [
+        { path: '/etc/', files: 9 },
+        { path: 'C:/windows/', files: 9 },
+        { path: '../../elsewhere/build/', files: 9 },
+        { path: 'pkg/build/', files: 2 },
+      ],
+    } as never);
+
+    const report = await loadSkippedSourceReport(root, nextNow());
+
+    expect(report?.admittedDirectories).toEqual([{ path: 'pkg/build/', files: 2 }]);
+    // The three it refused are folders this answer holds no information about, so it says so.
+    expect(report?.admittedDirectoriesOmitted).toBe(3);
   });
 
   it('drops a record whose path could climb out of the repository', async () => {
@@ -178,6 +212,18 @@ describe('describeSkipReason', () => {
     // is what the reason denies — so it gets no sentence and no setting, and the reader drops a
     // record carrying it rather than restating it.
     expect(describeSkipReason('untracked').setting).toBeUndefined();
+  });
+
+  it('says a generator signed the file, not that a rule matched its name', () => {
+    // These files are kept out because a DIFFERENT file is tracked beside them — a committed
+    // source map, or a minified name. Reported as `generated` the agent was told a built-in rule
+    // matches `levels.ts` or a folder above it. No rule does, so the agent went looking for one
+    // that is not there: the same falsehood as calling a `.gitignore` match an `excludePatterns`
+    // match, which this vocabulary exists to stop.
+    const described = describeSkipReason('generator-signal');
+    expect(described.why).toContain('source map');
+    expect(described.why).not.toContain('generated-file rule');
+    expect(described.setting).toBe('includePatterns');
   });
 
   it('names the layer that actually rejected the file, not a setting it says nothing about', () => {
@@ -325,7 +371,9 @@ describe('skippedSourceNote', () => {
       ['error:permission', 'Grant read access'],
       ['file-policy', 'Change that `filePolicies` rule'],
       ['gitignore', 'openlore analyze --include'],
-      ['pattern', 'Add it to the index with `includePatterns`'],
+      // WITH the flag: a newly added `includePatterns` entry does not invalidate the analysis
+      // cache, so the advice without it sent the agent round a loop on a plain re-analyze.
+      ['pattern', 'Add it to `includePatterns` and re-run `openlore analyze --reanalyze`.'],
     ];
     for (const [reason, expected] of cases) {
       await writeReport(buildSkippedSourceReport({
@@ -356,6 +404,36 @@ describe('skippedSourceNote', () => {
     const actions = (note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g) ?? [];
     expect(actions).toHaveLength(1);
     expect(note).not.toContain('submodule initialized');
+  });
+
+  it('never asserts one file\'s remedy of a file it does not lift', async () => {
+    // The one action was chosen by preferring a SETTING whenever any named hit contributed one,
+    // and the gitignore hit's action was discarded. So the moment a second file was named the
+    // answer read "Add it to the index with `includePatterns`" beside a `.gitignore` hit —
+    // advice that does not work, which is what this module exists to stop. One file per report
+    // was all the earlier test ever built, which is how this survived nine rounds.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'a.ts'), 'export function httpGetThing() { return 1; }');
+    await writeFile(join(root, 'build', 'b.ts'), 'export function httpGetThing() { return 2; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: {
+        files: [
+          { path: 'build/a.ts', reason: 'pattern' },
+          { path: 'build/b.ts', reason: 'gitignore' },
+        ],
+      },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(note).toContain('build/a.ts');
+    expect(note).toContain('build/b.ts');
+    // Still exactly one action…
+    expect((note ?? '').match(/(?:Add|Name|Change|Read|Grant|Index|Re-run) /g)).toHaveLength(1);
+    // …and it is not a setting asserted of a file that setting cannot lift.
+    expect(note).not.toContain('Add them to `includePatterns`');
+    expect(note).not.toContain('Add it to `includePatterns`');
+    expect(note).toContain('the reason beside each file');
   });
 
   it('describes a folder-level generated rule as one, not as a lock file', async () => {

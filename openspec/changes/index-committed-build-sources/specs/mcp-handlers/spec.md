@@ -80,6 +80,11 @@ allows: a setting only where that setting lifts it, and otherwise what the cause
 reading the file, changing the rule that denied it, or granting the access it needs.
 
 
+#### Scenario: The action says what makes it take effect
+- **GIVEN** a named file a setting would include
+- **WHEN** a tool reports a symbol declared there as absent
+- **THEN** the action names the setting AND what makes a re-run apply it
+
 #### Scenario: A gap with nothing to do about it
 
 - **GIVEN** a named file whose skip reason no setting lifts, beside an incomplete git file list
@@ -117,6 +122,12 @@ not evidence that the record is whole.
 - **GIVEN** a repository with skipped tracked source
 - **WHEN** a tool reports `string`, `export` or another such name as absent
 - **THEN** the answer names no file
+
+#### Scenario: A folder the walk does not open
+- **GIVEN** a hand-written source file git tracks under a folder named for build output that git
+  may not overrule, such as `dist/`
+- **WHEN** a tool reports a symbol declared only there as absent
+- **THEN** the answer names the file and the folder, rather than reading as "no such symbol"
 
 #### Scenario: A folder pruned under a generated-file rule
 

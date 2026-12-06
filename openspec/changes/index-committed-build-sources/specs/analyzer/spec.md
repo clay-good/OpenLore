@@ -40,6 +40,11 @@ resembles another file's. A file kept out this way SHALL be nameable as skipped 
 because a signal with no safety net hides a committed file. Committed output carrying no generator
 signal SHALL be indexed.
 
+#### Scenario: The reason names the real cause
+- **GIVEN** a tracked `out/bundle.js` beside a committed `out/bundle.js.map`
+- **WHEN** a tool names it as skipped tracked source
+- **THEN** the reason says a generator signed it, not that a rule matched its name
+
 #### Scenario: A file a generator signal keeps out
 - **GIVEN** git tracks a hand-written `target/levels.ts` beside a hand-written `target/levels.ts.map`
 - **WHEN** a tool reports a symbol declared only in `target/levels.ts` as absent
@@ -70,18 +75,23 @@ signal SHALL be indexed.
 A walk that opened a build-named folder SHALL state each folder git opened and how many files
 came from it, naming the deepest such folder each file sits under and counting only files that
 folder admitted. A walk that opened none SHALL state nothing. The statement SHALL be persisted in the walk's
-own record, and a briefing SHALL carry it, so the cost of indexing committed output is visible to
-the agent as well as the operator, and one exclusion reverses it.
+own record, and every surface of a briefing a caller asked for SHALL carry it. A moment the agent
+did not ask for SHALL NOT: it is provenance, not a finding, and it is not new each time.
 
 #### Scenario: The admit direction has a receipt
 - **GIVEN** git tracks two source files under `pkg/build`
 - **WHEN** the repository is analyzed
 - **THEN** the walk reports `pkg/build/` with two files admitted, and the analyze output says so
 
+#### Scenario: More folders than the statement lists
+- **GIVEN** more opened folders than one statement carries
+- **WHEN** a briefing carries the statement
+- **THEN** it says how many it did not list
+
 #### Scenario: A briefing names them
 - **GIVEN** an analyzed repository in which git opened `pkg/build/`
-- **WHEN** `orient` answers a task
-- **THEN** it names that folder and its count, read from the record the walk wrote
+- **WHEN** `orient` answers a task, as JSON or on the terminal
+- **THEN** both name that folder and its count, read from the record the walk wrote
 
 #### Scenario: Two build-named folders, one nested
 - **GIVEN** git tracks a hand-written `android/app/src/main/java/Main.java` and a generated

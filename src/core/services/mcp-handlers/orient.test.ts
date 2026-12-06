@@ -223,6 +223,19 @@ describe('handleOrient', () => {
     const named = await handleOrient(root, 'auth handler', 2) as Record<string, unknown>;
     expect(named.trackedSourceAdmitted).toContain('`pkg/build/` (2)');
 
+    // A bounded list says it is bounded. A monorepo of 70 packages each committing a `bin/` read
+    // as a complete list of 64 folders, with nothing anywhere saying six more exist.
+    const capped = await mkdtemp(join(tmpdir(), 'ol-orient-capped-'));
+    await mkdir(join(capped, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(capped, '.openlore', 'analysis', 'skipped-source.json'), JSON.stringify({
+      version: 1, files: [],
+      admittedDirectories: [{ path: 'pkg/build/', files: 2 }],
+      admittedDirectoriesOmitted: 6,
+    }));
+    const bounded = await handleOrient(capped, 'auth handler', 2) as Record<string, unknown>;
+    expect(bounded.trackedSourceAdmitted).toContain('6 more');
+    await rm(capped, { recursive: true, force: true });
+
     // Nothing new means nothing said: a walk that opened no such folder leaves no field behind.
     const plain = await mkdtemp(join(tmpdir(), 'ol-orient-plain-'));
     await mkdir(join(plain, '.openlore', 'analysis'), { recursive: true });

@@ -91,3 +91,42 @@
   declaration, and never offers a name that source holds as syntax or a built-in type.
 - `.git` is a skipped filename: a linked worktree's `.git` pointer file was being indexed as
   source.
+
+## What round 10 changed (adversarial review and dogfooding)
+
+A read of the round-9 commit and a run of the real CLI on fixture repositories, in parallel.
+
+- A generator signal ONE DIRECTORY deeper still put a file in neither lane. The round-9 net was
+  in the file branch; the directory branch prunes a subtree of an opened folder that leads to no
+  admissible tracked file, and its comment "nothing is hidden by this" stopped being true the day
+  the generator-signal rule was written.
+- `generated` was a false reason for those files: no built-in rule matches `levels.ts` or any
+  folder above it — a DIFFERENT file beside it is the cause. They have their own code,
+  `generator-signal`, and a sentence that names the committed source map.
+- The one action was chosen by preferring a SETTING whenever any named file contributed one, so a
+  `.gitignore` hit beside an `excludePatterns` hit ended in "Add it to the index with
+  `includePatterns`" — undoing the round-9 fix the moment a second file was named.
+- A newly added `includePatterns` entry does not invalidate the analysis cache, so an agent that
+  followed the advice and re-ran `openlore analyze` was told "Files analyzed: 2" and got the
+  identical answer back. The action now names `--reanalyze`. Adding an EXCLUSION does take effect
+  on a plain run, which is what made the asymmetry so easy to miss.
+- A tracked file under `dist/` was neither indexed nor nameable: `dist` is not a name git may
+  overrule, so the walk is right not to open it, but it was also on the never-NAMED list. It is
+  the most common committed-build-output layout in a JavaScript repository. The generated-output
+  names are now the one never-source group a disclosure may name; a dependency tree and the spec
+  corpus stay silent.
+- The receipt's 64-folder cap was reader-side only and silent. The writer caps too, both sides
+  count what they dropped, and the statement says how many it did not list.
+- `--exclude` was reported as "a configured exclusion (`excludePatterns`)" — the operator grepped
+  their config and found an empty array. The answer names both sources.
+- The folder record's path shape was weaker than the file record's: it accepted an absolute path
+  and a `..` climb, so a hand-edited artifact could have `orient` assert `/etc/passwd` as a folder
+  git opened. One rule now, shared.
+- `orient` on the terminal dropped the receipt the JSON caller gets — in the one case where it
+  matters most, a compiled copy ranked above `src/`. The hook moment deliberately does NOT carry
+  it: it is provenance, not a finding, and it is not new on every prompt.
+- Found and left out of scope, each real: a deleted `skipped-source.json` is not restored by a
+  cache-hit `analyze` (the index keeps serving admitted content while the disclosure is gone), and
+  one FIFO anywhere in the tree hangs `openlore search` indefinitely — reproduced in `src/` on a
+  repository with no build folders, so it predates this change.
+

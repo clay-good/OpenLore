@@ -259,7 +259,12 @@ export async function runAnalysisCore(
     // Per folder, and the DEEPEST one each file sits under. A single total under the outermost
     // name told an operator with the ordinary Android layout to `--exclude android`, which
     // deletes the hand-written Android source this feature exists to add.
-    const named = admitted.directories.map(d => `${d.path} (${d.files})`).join(', ');
+    // Bounded like every other inventory line: a monorepo of 100 packages each committing a
+    // `bin/` wrote one unbounded line across the operator's terminal.
+    const named = joinCapped(
+      admitted.directories.map(d => `${d.path} (${d.files})`),
+      INVENTORY_ITEMS_SHOWN, ', ', 'folder',
+    );
     emit({
       stage: 'mapping',
       status: 'info',

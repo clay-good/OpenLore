@@ -20,6 +20,7 @@ import { isConfinedPath } from '../../utils/path-confinement.js';
 import { DEFAULT_MAX_FILES } from '../../constants.js';
 import {
   NEVER_SOURCE_DIRECTORIES,
+  GENERATED_OUTPUT_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
   deriveAmbiguousTrackedSource,
   hasAmbiguousSourceSegment,
@@ -104,6 +105,9 @@ function directorySkipReason(e: unknown): SkipReason {
   const code = (e as { code?: string } | null)?.code;
   return code === 'EACCES' || code === 'EPERM' ? 'error:permission' : 'error:read';
 }
+
+/** The generated-output names, as a set: the one never-source group a disclosure may still name. */
+const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIRECTORIES);
 
 /** A `.gitignore` found in a subdirectory, scoped (git semantics) to its own subtree. */
 interface NestedIgnore {
@@ -407,6 +411,14 @@ export type SkipReason =
   | 'openlore-ignore'
   | 'gitignore'
   | 'generated'
+  /**
+   * Kept out on a signal the GENERATOR wrote: a source map committed beside the file, or a
+   * minified name. Its own code, because `generated` says a built-in rule matched the file's own
+   * name or a folder above it, and for these files no such rule matched — the cause is a
+   * DIFFERENT file tracked beside this one. Reported as `generated` the agent was told a rule
+   * matched `levels.ts`, which is the kind of falsehood this vocabulary exists to stop.
+   */
+  | 'generator-signal'
   | 'file-policy'
   | 'binary'
   | 'untracked'
@@ -1033,7 +1045,9 @@ export class FileWalker {
     // committed file an agent cannot find and cannot be told about.
     const derived = deriveAmbiguousTrackedSource(
       files,
-      (key: string) => isIndexableSourcePath(key) && !isGeneratorWritten(key, files),
+      // The EXPORTED predicate, not a copy of its body: the watcher calls the same function, and
+      // an inlined twin here is how the two lanes came to disagree about one file three times.
+      (key: string) => isAdmissibleTrackedSource(key, files),
     );
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;
@@ -1074,8 +1088,14 @@ export class FileWalker {
     // suppressing the class reopened exactly the silent hole this change exists to close. The
     // lookup only names a file whose text contains the symbol, so a `settings.json` that does
     // not mention it is never cited anyway.
+    // The generated-output names are the one group NOT suppressed here. `dist/` is the most
+    // common layout for committed build output in a JavaScript repository, and a hand-written
+    // file in one is exactly the case this change exists for: the walk does not OPEN `dist/`
+    // (its name is not one git may overrule), but refusing to name it left an agent asking about
+    // the only declaration of a symbol with a bare "no such symbol" — the silence, one folder
+    // name over. The sentence it gets is true and its remedy works.
     for (const seg of key.split('/').slice(0, -1)) {
-      if (NEVER_SOURCE_DIRECTORIES.has(seg)) return;
+      if (NEVER_SOURCE_DIRECTORIES.has(seg) && !GENERATED_OUTPUT_NAMES.has(seg)) return;
     }
     if (this.skippedTrackedSource.length >= MAX_SKIPPED_TRACKED_SOURCE) {
       this.skippedTrackedSourceOmitted++;
@@ -1547,6 +1567,13 @@ export class FileWalker {
             // "untracked output" is false about a directory whose contents git tracks, and the
             // file-level branch below already draws exactly this distinction.
             this.recordSkip(this.tracksAnythingUnder(posixSubPath) ? 'generated' : 'untracked');
+            // "Nothing is hidden by this" was true only before the generator-signal rule existed.
+            // A subtree whose ONLY tracked source carries a generator signal is never opened, so
+            // without this line its files are named nowhere and the answer about one of them is
+            // the bare "no such symbol" this change exists to remove — one directory deeper than
+            // the file branch above, which is why nine rounds did not see it. Only files the walk
+            // indexes elsewhere are in `trackedSourceSorted`, so nothing else is named.
+            this.recordSkippedTrackedSourceUnder(posixSubPath, 'generator-signal');
             continue;
           }
 
@@ -1666,7 +1693,15 @@ export class FileWalker {
           // A rule that keeps a committed file out needs a safety net here too. Only the CLOSED
           // folder path writes a record, so without this line a generator signal inside an OPEN
           // folder put the file in neither lane: out of the index and unnameable in the answer.
-          if (tracked) this.recordSkippedTrackedSource(posixPath, 'generated');
+          if (tracked) {
+            // `generator-signal` only when the file IS one the walk indexes elsewhere: that is
+            // the generator-signal rule rejecting it. A tracked lock file or archive here was
+            // never source anywhere, and `recordSkippedTrackedSource` drops it in any case.
+            this.recordSkippedTrackedSource(
+              posixPath,
+              isIndexableSourcePath(normalizeRepositoryKey(posixPath)) ? 'generator-signal' : 'generated',
+            );
+          }
           continue;
         }
 

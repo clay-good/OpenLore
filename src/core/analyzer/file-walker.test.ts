@@ -980,7 +980,50 @@ describe('FileWalker', () => {
       expect(result.files.map(f => f.path)).toContain('target/keep.ts');
       expect(result.files.map(f => f.path)).not.toContain('target/levels.ts');
       expect(result.summary.skippedTrackedSource?.files)
-        .toEqual(expect.arrayContaining([{ path: 'target/levels.ts', reason: 'generated' }]));
+        .toEqual(expect.arrayContaining([{ path: 'target/levels.ts', reason: 'generator-signal' }]));
+    });
+
+    it('names a tracked file under `dist/`, a folder it does not open', async () => {
+      // `dist/` is the most common layout for committed build output in a JavaScript repository,
+      // and `dist` is not a name git may overrule, so the walk is right not to open it. But it
+      // was also on the never-NAMED list, so an agent asking about the only declaration of a
+      // symbol in a hand-written `dist/*.ts` got a bare "no such symbol" — the silence this
+      // change exists to remove, one folder name over from the ones it fixed.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'dist'), { recursive: true });
+      await writeFile(join(testDir, 'dist', 'handy.ts'), 'export function distOnlyThing() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a hand-written file in dist');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('dist/handy.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'dist/handy.ts', reason: 'directory:dist' }]);
+      // Still silent about a dependency tree: naming one advises indexing another project's code.
+      expect(result.summary.trackedSourceAdmitted).toBeUndefined();
+    });
+
+    it('names a file a generator signal kept out one directory deeper, too', async () => {
+      // One directory down from the case above, and nine rounds did not see it. A subtree whose
+      // ONLY tracked source carries a generator signal is never opened, so the DIRECTORY branch
+      // pruned it with one aggregate count and no path — the bare "no such symbol" again, at
+      // depth 2. Its comment said "nothing is hidden by this", which stopped being true the day
+      // the generator-signal rule was written.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build', 'levels'), { recursive: true });
+      await writeFile(join(testDir, 'build', 'tool.ts'), 'export function handTool() { return 1; }');
+      await writeFile(join(testDir, 'build', 'levels', 'app.js'), 'export function levelApp() { return 2; }');
+      await writeFile(join(testDir, 'build', 'levels', 'app.js.map'), '{"version":3}');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a signed file in a subtree');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('build/tool.ts');
+      expect(result.files.map(f => f.path)).not.toContain('build/levels/app.js');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual(expect.arrayContaining([{ path: 'build/levels/app.js', reason: 'generator-signal' }]));
     });
 
     it('names the deepest opened folder a file sits under, with its own count', async () => {

@@ -117,6 +117,29 @@ describe('orient command', () => {
       expect(out).not.toContain('architectural memory is active'); // …NOT the no-task primer
     });
 
+    it('says on the terminal which build-named folders git opened, as the JSON caller is told', async () => {
+      // Without this the JSON caller learns that some of the files below come from a folder named
+      // like build output and the terminal caller does not — and an insertion point in one of
+      // them is a file the next build overwrites. The sibling disclosures are carried on both
+      // faces for exactly this reason.
+      mockHandleOrient.mockResolvedValue({
+        coverage: { verdict: 'covered', questionKind: 'where-is' },
+        task: 'add an entry point',
+        searchMode: 'keyword',
+        relevantFiles: ['bin/cli.js'],
+        relevantFunctions: [{ name: 'handCraftedEntry', filePath: 'bin/cli.js', score: 0.9, fanIn: 0 }],
+        specDomains: [],
+        callPaths: [],
+        suggestedTools: ['orient'],
+        trackedSourceAdmitted: 'Some indexed files come from folders named like build output,'
+          + ' opened because git tracks source in them: `bin/` (1).',
+      });
+
+      await orientCommand.parseAsync(['add an entry point'], { from: 'user' });
+
+      expect(output()).toContain('`bin/` (1)');
+    });
+
     it('with NO task still prints the session-start primer (install hook unaffected)', async () => {
       await orientCommand.parseAsync([], { from: 'user' });
       // Both primer variants (analysis present / absent) guide to `orient --task`,
