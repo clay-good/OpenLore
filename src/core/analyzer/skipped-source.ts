@@ -62,6 +62,10 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
   // Written by BOTH ambiguous-folder lanes: the file branch for a file the generator signed, the
   // directory branch for a subtree whose only tracked source is signed that way.
   'generator-signal',
+  // Both written for a path git tracks that is not a readable regular file now. Their own codes,
+  // because "reached through a symbolic link the walk does not follow" is false of each: the walk
+  // followed the first one, and the second has no file at the end of it to read.
+  'not-a-regular-file',
 ]);
 /**
  * `directory:<name>`, `symlink:<why>` and `error:<why>`, with the tail held to one path segment.
@@ -426,6 +430,21 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
       setting: INCLUDE_SETTING,
     };
   }
+  if (reason === 'symlink:unresolvable') {
+    // The walk DID follow it — the `stat` that failed is what decided this — so "a link the walk
+    // does not follow" was false, and "index its real path instead" names a path that is not
+    // there. There is nothing to read and nothing to include.
+    return {
+      why: 'it is a symbolic link whose target could not be read: the link is broken, or its target cannot be examined',
+      action: 'Repoint the link, or commit the file itself.',
+    };
+  }
+  if (reason === 'not-a-regular-file' || reason === 'symlink:not-a-regular-file') {
+    return {
+      why: 'it is not a regular file on disk now: a pipe, a socket or a device',
+      action: 'Restore the file at that path, then re-run `openlore analyze`.',
+    };
+  }
   if (reason.startsWith('symlink:')) {
     // No setting includes it: the link target is either outside the repository or already walked
     // under its real name, and `includePatterns` does not change either.
@@ -469,11 +488,24 @@ const LOOKUP_FILES_SHOWN = 3;
  * aggregate sentence, which would otherwise call 500 compiled chunks "source files git tracks".
  */
 function isUnderGeneratedOutput(path: string): boolean {
-  return path.split(/[/\\]/).slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
+  // POSIX separators only: `toRepositoryPath` is the only writer of these paths. Splitting on `\`
+  // too reclassified a file literally named `dist\\a.ts` — a legal POSIX filename — as build
+  // output, which counted it in no lane at all.
+  return path.split('/').slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
 }
 
 /** The generated-output folder names, as a set. */
 const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIRECTORIES);
+
+/**
+ * Can the lookup never read this record, whatever the repository does? A pipe, socket or device,
+ * or a symbolic link — `readFileConfined` opens with `O_NOFOLLOW`, so a link always fails. Such a
+ * record is NAMED with its reason rather than counted as "could not examine", which invited a
+ * re-run that rewrote the identical record.
+ */
+function isUnreadableByDesign(reason: string): boolean {
+  return reason === 'not-a-regular-file' || reason.startsWith('symlink:');
+}
 
 /** Identifier characters, so a name is only matched whole. */
 const IDENTIFIER = /[\w$]/;
@@ -565,12 +597,20 @@ async function buildNote(
   // identical each time, calling compiled output "source files git tracks" and advising the
   // operator to index all 500 — the compiled-twin inversion this change exists to prevent, and a
   // standing finding where the rule is to say nothing unless something is new.
-  const aggregated = report.files.filter(f => !isUnderGeneratedOutput(f.path));
+  // A record the lookup can NEVER read, because of what the path is rather than where it is: a
+  // pipe, socket or device, or a symbolic link (`readFileConfined` opens with `O_NOFOLLOW`).
+  // Held apart from both counts: folded into "could not examine … Re-run `openlore analyze`"
+  // these produced a standing finding on every answer in the repository whose one action rewrote
+  // the identical record. The reason IS the finding, so they are named with it instead.
+  const unreadable = report.files.filter(f => isUnreadableByDesign(f.reason));
+  const aggregated = report.files
+    .filter(f => !isUnderGeneratedOutput(f.path) && !isUnreadableByDesign(f.reason));
   // The scan still READS generated-output records, so a hand-written file in a committed `dist/`
   // is still named on a hit — but this repository's OWN source is read FIRST. In the other order
   // 310 committed `dist/chunk-*.js` filled the 300-file lookup and crowded out the one record
   // that was real source, so the answer could not say whether the name was in it.
-  const generated = report.files.filter(f => isUnderGeneratedOutput(f.path));
+  const generated = report.files
+    .filter(f => isUnderGeneratedOutput(f.path) && !isUnreadableByDesign(f.reason));
   const scanned = new Set([...aggregated, ...generated].slice(0, LOOKUP_MAX_FILES));
   /**
    * Generated-output records the lookup never opened. Counted apart, and SAID apart: leaving them
@@ -644,6 +684,19 @@ async function buildNote(
       + ' under a generated-output folder were not looked at, so this answer says nothing about'
       + ' them.'
     : '';
+  // Named, not counted: what is wrong with the path is the whole answer about it.
+  const shownUnreadable = unreadable.slice(0, LOOKUP_FILES_SHOWN);
+  const moreUnreadable = unreadable.length - shownUnreadable.length;
+  const onDisk = unreadable.length === 0
+    ? ''
+    : `${shownUnreadable.map((f) => {
+      const { why, action } = describeSkipReason(f.reason);
+      return `\`${forCodeSpan(f.path)}\` (${why}; ${
+        (action ?? 'Read it directly.').replace(/\.$/, '').replace(/^./, c => c.toLowerCase())})`;
+    }).join(', ')}${moreUnreadable > 0 ? `, and ${moreUnreadable} more` : ''}`;
+  const onDiskClause = onDisk === ''
+    ? ''
+    : ` OpenLore could not read ${unreadable.length === 1 ? 'a file' : 'files'} git tracks: ${onDisk}.`;
   const unlooked = notLookedAt > 0
     ? ` ${notLookedAt} further ${notLookedAt === 1 ? 'such file was' : 'such files were'} not`
       + ' looked at (the lookup is bounded), so this is not a complete answer about them.'
@@ -657,7 +710,7 @@ async function buildNote(
       return 'OpenLore could not read git\'s list of tracked files for this repository, and skipped'
         + ' at least one folder whose name it could have overruled, so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
-        + ` named here.${unlooked}`
+        + ` named here.${unlooked}${onDiskClause}`
         // One action, as every pushed finding must carry, and one that is true for every cause
         // that reaches here: an include forces the folder open whether git can be read or not.
         + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
@@ -666,7 +719,7 @@ async function buildNote(
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
         + ' submodule\'s contents, or a name it could not decode), so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder may have been skipped without being'
-        + ` named here.${unlooked}`
+        + ` named here.${unlooked}${unlookedGenerated}${onDiskClause}`
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
@@ -674,18 +727,26 @@ async function buildNote(
     }
     // The scan read every record it holds and none contains the name: there is nothing to say —
     // unless there are generated-output records it never opened, which is a gap, not silence.
+    //
+    // The clause ALONE, with no sentence before it. "No file in the index declares it" was a
+    // claim this function cannot make: it has read one artifact and never opened the index, the
+    // call graph or any node list — and at one caller it was simply false, because that caller
+    // reaches here when the symbol IS indexed under a different file than the one asked about.
     if (notLookedAt === 0) {
-      return generatedNotLookedAt > 0 ? `No file in the index declares it.${unlookedGenerated}` : undefined;
+      const only = `${unlookedGenerated}${onDiskClause}`.trim();
+      return only === '' ? undefined : only;
     }
     // "The ones it read" only when it read some. With none read there is no negative result at
-    // all, just files it could not look at.
-    if (read === 0) return refusedRecordsNote(notLookedAt);
+    // all, just files it could not look at — plus any generated-output records it never opened,
+    // which is the same silent bound one branch over.
+    if (read === 0) return refusedRecordsNote(notLookedAt) + unlookedGenerated + onDiskClause;
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
       + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`
       // The one shape that carried no action at all, and a reachable one: over 300 records, or
       // any one of them unreadable, on a repository whose git list was whole.
       + unlookedGenerated
+      + onDiskClause
       + (notLookedAt > 0 ? ` Add those files to the index with \`${INCLUDE_SETTING}\` so this answer does not depend on a bounded lookup.` : '');
   }
 
@@ -737,7 +798,7 @@ async function buildNote(
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${shortRecord}${tail}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unlookedGenerated}${onDiskClause}${shortRecord}${tail}`;
 }
 
 /**

@@ -123,6 +123,12 @@ not evidence that the record is whole.
 - **WHEN** a tool reports `string`, `export` or another such name as absent
 - **THEN** the answer names no file
 
+#### Scenario: A path OpenLore can never read
+- **GIVEN** git tracks a path that is a pipe, a socket, a device or a symbolic link
+- **WHEN** a tool reports a symbol as absent from the code graph
+- **THEN** the answer names that path and what is wrong with it, rather than counting it among
+  the files it could not examine and asking for a re-run that rewrites the same record
+
 #### Scenario: Committed build output is not called this repository's source
 - **GIVEN** more records under a folder named for build output than the lookup opens
 - **WHEN** a tool reports a symbol absent from the code graph and no record's text holds the name

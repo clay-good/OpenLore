@@ -1006,6 +1006,27 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'src/linked.ts', reason: 'symlink:outside-root' }]);
     });
 
+    it('names a tracked file that is a pipe on disk, reached directly', async () => {
+      // Under the `isSymlink` gate this covered only a LINK to a pipe, so a tracked `src/pipe.ts`
+      // replaced on disk by a FIFO fell past both of the walk's lists and was dropped with no
+      // record of any kind: not indexed, not disclosed, not even in the per-reason skip counts.
+      // `orient` then gave the bare "no such symbol" the whole change exists to remove.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'pipe.ts'), 'export function pipedThing() { return 1; }');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'a file later replaced by a pipe');
+      await rm(join(testDir, 'src', 'pipe.ts'));
+      await execFileAsync('mkfifo', [join(testDir, 'src', 'pipe.ts')]);
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('src/pipe.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/pipe.ts', reason: 'not-a-regular-file' }]);
+    });
+
     it('names a tracked symbolic link that leads nowhere, or to a pipe', async () => {
       // Where a link to a FILE really lands. A symlink dirent reports `DT_LNK`, so
       // `entry.isFile()` is false and the walk `stat`s the target to classify it — a DANGLING

@@ -412,6 +412,12 @@ export type SkipReason =
   | 'gitignore'
   | 'generated'
   /**
+   * git tracks a path that is not a readable regular file on disk now: a pipe, a socket or a
+   * device, reached directly or through a symbolic link. Its own code, because the `symlink:`
+   * sentence ("reached through a symbolic link the walk does not follow") is false of it.
+   */
+  | 'not-a-regular-file'
+  /**
    * Kept out on a signal the GENERATOR wrote: a source map committed beside the file, or a
    * minified name. Its own code, because `generated` says a built-in rule matched the file's own
    * name or a folder above it, and for these files no such rule matched — the cause is a
@@ -1496,14 +1502,17 @@ export class FileWalker {
             this.recordSkippedTrackedSource(entryRepositoryPath(), 'symlink:unresolvable');
             continue;
           }
-          if (!isDirectory && !isFile) {
-            // A link to a FIFO, socket, or device. Nothing to analyze, but say so — and name it,
-            // for the same reason: tracked source replaced on disk by a pipe is a committed file
-            // an agent cannot find, and the sentence tells them to read its real path.
-            this.recordSkip('symlink:not-a-regular-file');
-            this.recordSkippedTrackedSource(entryRepositoryPath(), 'symlink:not-a-regular-file');
-            continue;
-          }
+        }
+        // A pipe, socket or device — reached DIRECTLY as well as through a link. Under the
+        // `isSymlink` gate this covered only the link case, so a tracked `src/pipe.ts` replaced
+        // on disk by a FIFO fell past both lists below and was dropped with no record of any
+        // kind: not in the index, not in the disclosure, not even in the per-reason skip counts.
+        // Tracked source replaced on disk by a pipe is a committed file an agent cannot find,
+        // which is the silence this change exists to remove.
+        if (!isDirectory && !isFile) {
+          this.recordSkip('not-a-regular-file');
+          this.recordSkippedTrackedSource(entryRepositoryPath(), 'not-a-regular-file');
+          continue;
         }
         if (isFile && entry.name === '.gitignore') hasGitignore = true;
         entries.push({ name: entry.name, isDirectory, isFile, isSymlink });

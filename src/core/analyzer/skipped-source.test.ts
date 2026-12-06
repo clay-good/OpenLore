@@ -415,6 +415,18 @@ describe('skippedSourceNote', () => {
     expect(note).toBeDefined();
     // One remedy for the one file named, and nothing loose beside it.
     expect((note ?? '').match(/; /g) ?? []).toHaveLength(1);
+    // And the tail is one of exactly two shapes — nothing, or the cache fact. A loose imperative
+    // appended here ("Change the rule named above to index it", beside a file where no rule was
+    // named above) is the class this replaced, and a separator count cannot see it.
+    const afterLastFile = (note ?? '').slice((note ?? '').lastIndexOf(')') + 1)
+      // The declared clauses this shape may also carry, each a disclosure rather than an action.
+      .replace(/\s*\d+ further[^.]*\./g, '')
+      .replace(/\s*The list of tracked files[^.]*\./g, '')
+      // The full stop that closes the named-files sentence itself.
+      .replace(/^\./, '')
+      .trim();
+    expect(['', 'A newly added include applies on the next `openlore analyze --reanalyze`.'])
+      .toContain(afterLastFile);
     expect(note).not.toContain('submodule initialized');
   });
 
@@ -513,6 +525,68 @@ describe('skippedSourceNote', () => {
     // And the chunk is still named when its text holds the name, which is why it is recorded.
     const hit = await skippedSourceNote(root, ['builtThing7'], nextNow());
     expect(hit).toContain('dist/chunk-7.js');
+  });
+
+  it('says what it did not read on every no-hit shape, and claims nothing about the index', async () => {
+    // Three no-hit branches, and only one of them carried the clause. "No file in the index
+    // declares it" was also a claim this module cannot make: it reads one artifact and never
+    // opens the index, and at one caller it is reached while the symbol IS indexed under another
+    // file than the one asked about.
+    await mkdir(join(root, 'dist'), { recursive: true });
+    const chunks = Array.from({ length: 310 }, (_, i) => `dist/chunk-${i}.js`);
+    await Promise.all(chunks.map((p, i) =>
+      writeFile(join(root, p), `export function builtThing${i}() { return ${i}; }`)));
+
+    // (a) nothing but unopened generated records: the clause alone, no claim before it.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: chunks.map(path => ({ path, reason: 'directory:dist' as const })) },
+    }));
+    const alone = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
+    expect(alone).toContain('under a generated-output folder were not looked at');
+    expect(alone).not.toContain('No file in the index');
+
+    // (b) beside an incomplete git list, which the walk can set while records exist.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: chunks.map(path => ({ path, reason: 'directory:dist' as const })) },
+      trackedListingUnavailable: 'partial',
+    }));
+    expect(await skippedSourceNote(root, ['totallyAbsentThing'], nextNow()))
+      .toContain('under a generated-output folder were not looked at');
+
+    // (c) beside a real-source record the lookup could not read at all.
+    await writeFile(join(root, 'dist', 'unreadable.ts'), 'x');
+    await writeReport({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [
+        { path: 'build/gone-from-disk.ts', reason: 'binary' },
+        ...chunks.map(path => ({ path, reason: 'directory:dist' as const })),
+      ],
+      omitted: 4,
+    } as never);
+    const refused = await skippedSourceNote(root, ['totallyAbsentThing'], nextNow());
+    expect(refused).toContain('under a generated-output folder were not looked at');
+  });
+
+  it('names a path it can never read, instead of asking for a re-run that changes nothing', async () => {
+    // `readFileConfined` opens with `O_NOFOLLOW` and a pipe is not a regular file, so these
+    // records can never be read whatever the repository does. Counted as "could not examine (its
+    // record was unreadable…) Re-run `openlore analyze`" they produced a standing finding on
+    // every answer in the repository, whose one action rewrote the identical record. The reason
+    // is the whole answer about such a path, so it is named with it.
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'src', 'ok.ts'), 'export const o = 1;');
+    await writeReport({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [{ path: 'src/pipe.ts', reason: 'not-a-regular-file' }],
+    } as never);
+
+    const note = await skippedSourceNote(root, ['pipedThing'], nextNow());
+
+    expect(note).toContain('src/pipe.ts');
+    expect(note).toContain('not a regular file on disk');
+    expect(note).toContain('restore the file at that path');
+    expect(note).not.toContain('could not examine');
+    expect(note).not.toContain('to rewrite the record');
   });
 
   it('describes a folder-level generated rule as one, not as a lock file', async () => {

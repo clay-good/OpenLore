@@ -189,3 +189,32 @@ generated-output records inside them are still counted in the aggregate. Reachab
 writer's 10,000-record cap. Recorded rather than fixed, because fixing it means putting a second
 counter in the artifact for a case no repository in the benchmark reaches.
 
+## What round 13 changed (adversarial review)
+
+The clause round 12 added rode on one no-hit branch of three, and the sentence in front of it was
+a claim the module cannot make.
+
+- `No file in the index declares it.` is a declaration-level negative over the whole index, from a
+  function that has read ONE artifact and never opened the index, the call graph or a node list —
+  and at one caller it is reached while the symbol IS indexed, under a different file than the one
+  asked about. The clause now stands alone.
+- The `read === 0` and `partial` returns dropped the generated-output clause, so the silent bound
+  round 12 closed was still there one branch over, reachable from a real walk.
+- A tracked path that is a pipe, socket or device reached DIRECTLY was in neither lane: the branch
+  for it sat under the `isSymlink` gate, so a `src/pipe.ts` replaced on disk by a FIFO fell past
+  both of the walk's lists with no record of any kind — not even a per-reason count. It has its
+  own reason code now, and the branch is outside the gate.
+- A record the lookup can never read — a pipe, or any symbolic link, since `readFileConfined`
+  opens with `O_NOFOLLOW` — was counted as "could not examine … Re-run `openlore analyze`", a
+  standing finding on every answer in the repository whose one action rewrote the identical
+  record. Such a path is NAMED with what is wrong with it instead, because that is the whole
+  answer about it.
+- The two symlink reasons rendered a `why` that was false of each ("a link the walk does not
+  follow" — the walk followed it, and that is what failed) and an action that cannot work ("index
+  its real path" — there is no file at the end of it). Each has its own sentence.
+- `isUnderGeneratedOutput` split on `\` as well as `/`, so a file literally named `dist\a.ts` — a
+  legal POSIX filename — was reclassified as build output and counted in no lane. One separator,
+  the one `toRepositoryPath` writes.
+- The replaced test guard counted the per-file separator, which cannot see loose prose appended to
+  the tail — the class it replaced. The tail is now asserted to be one of exactly two shapes.
+
