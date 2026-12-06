@@ -15,8 +15,6 @@ import {
   GENERATED_OUTPUT_DIRECTORIES,
   SKIP_DIRECTORY_NAMES,
   NEVER_SOURCE_DIRECTORIES,
-  SPEC_DIRECTORIES,
-  TOOL_DIRECTORIES,
   TEST_SCAN_SKIP_DIRECTORIES,
   VCS_DIRECTORIES,
   VIRTUALENV_DIRECTORIES,
@@ -67,8 +65,8 @@ const NOT_A_SKIP_RULE: Record<string, { why: string; times: number }> = {
     why: 'path segments that may not become a DOMAIN name; the files are still indexed',
     times: 1,
   },
-  'src/core/analyzer/iac/deploy-binding.ts: build, dist, out': {
-    why: 'wording of an unresolved-handler reason, after the lookup already failed; it skips nothing',
+  'src/core/analyzer/entry-point-adapters.ts: build, coverage': {
+    why: "Deno's own subcommand names, matched against a task script: `deno coverage` is a command",
     times: 1,
   },
 };
@@ -170,18 +168,25 @@ describe('the shared skip rule', () => {
   // The claim `NEVER_SOURCE_DIRECTORIES` makes in its own docstring. Checked, because it was
   // false: the spec corpus was in neither set, so every tracked `openspec/specs/*.md` was named
   // to agents as source the index was missing, with `includePatterns` offered as the fix.
-  it('is every named group split into the ambiguous names and the rest', () => {
-    const groups = [...DEPENDENCY_DIRECTORIES, ...VCS_DIRECTORIES, ...TOOL_DIRECTORIES,
-      ...SPEC_DIRECTORIES, ...GENERATED_OUTPUT_DIRECTORIES, ...CACHE_DIRECTORIES,
-      ...FRAMEWORK_CACHE_DIRECTORIES, ...VIRTUALENV_DIRECTORIES,
-      ...AMBIGUOUS_SOURCE_DIRECTORIES];
-    const union = new Set([...NEVER_SOURCE_DIRECTORIES, ...AMBIGUOUS_SOURCE_DIRECTORIES]);
-    expect([...union].sort()).toEqual([...new Set(groups)].sort());
+  it('never calls a name both ambiguous and never-source', () => {
+    // `NEVER_SOURCE_DIRECTORIES` is COMPOSED from the groups, so "their union is every group" is
+    // true by construction and proves nothing (adding `src` to a group passes it). What carries
+    // information is disjointness, the names that must be on each side, and that no group holds
+    // an ordinary source folder name — the mistake that composition cannot catch.
     for (const name of AMBIGUOUS_SOURCE_DIRECTORIES) {
       expect(NEVER_SOURCE_DIRECTORIES.has(name)).toBe(false);
+      expect(isAmbiguousSourceDirectory(name)).toBe(true);
     }
-    // The one the omission hid: a spec corpus is prose about the code, never the code.
-    expect(NEVER_SOURCE_DIRECTORIES.has('openspec')).toBe(true);
+    // The one the docstring's false complement claim hid: a spec corpus is prose about the code.
+    for (const name of ['openspec', 'node_modules', 'vendor', '.git', 'dist', '.openlore']) {
+      expect(NEVER_SOURCE_DIRECTORIES.has(name), `${name} must never count as source`).toBe(true);
+    }
+    // A name no skip list may ever hold, in any group: these ARE where source lives.
+    for (const name of ['src', 'lib', 'app', 'source', 'sources', 'main']) {
+      expect(NEVER_SOURCE_DIRECTORIES.has(name), `${name} must not be skipped`).toBe(false);
+      expect(SKIP_DIRECTORY_NAMES.has(name), `${name} must not be skipped`).toBe(false);
+      expect(WATCHER_IGNORED_DIRECTORIES.has(name), `${name} must not be skipped`).toBe(false);
+    }
   });
 
   // ── the guard: no scan may spell a skip list of its own ───────────────────
@@ -201,7 +206,7 @@ describe('the shared skip rule', () => {
       // run from anywhere, and a claim key built from the wrong base matches nothing.
       const file = relative(root, resolve(root, absolute)).replace(/\\/g, '/');
       if (file.endsWith('.test.ts') || file === 'src/utils/skip-directories.ts') continue;
-      const text = await readFile(resolve(root, absolute), 'utf-8');
+      const text = stripComments(await readFile(resolve(root, absolute), 'utf-8'));
       for (const group of collections(text)) {
         const named = new Set(group.filter(token => CANONICAL.has(token)));
         if (named.size < 2) continue;
@@ -230,6 +235,23 @@ describe('the shared skip rule', () => {
 });
 
 /**
+ * The source with its comments removed. A comment that writes `` `build/` `` in prose is not a
+ * skip rule, and this file's own explanations of the rule would otherwise be read as one. Crude
+ * but safe for this purpose: a `//` inside a string becomes a truncated string, which can only
+ * lose a token, never invent one.
+ */
+function stripComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split('\n')
+    .map(line => {
+      const at = line.indexOf('//');
+      return at < 0 ? line : line.slice(0, at);
+    })
+    .join('\n');
+}
+
+/**
  * The directory names each array literal and each regular-expression alternation in the text
  * names: the two shapes a scan uses when it decides on its own which directories to skip. Tokens
  * are compared WHOLE and with any surrounding slashes removed, so an ordinary `out` or `target`
@@ -237,8 +259,32 @@ describe('the shared skip rule', () => {
  */
 function collections(text: string): string[][] {
   const out: string[][] = [];
-  for (const match of text.matchAll(/\[[^[\]]{0,800}\]/g)) {
-    const tokens = [...match[0].matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)]
+  // A BALANCED scan rather than a bracket-to-bracket regex: the regex it replaces
+  // (`/\[[^[\]]{0,800}\]/`) could see neither a NESTED array (`[['dist'], ['build']]`) nor a list
+  // longer than its 800-character window, and both are genuine skip rules it admitted. Capped at
+  // 8000 characters so a whole file is never one collection.
+  //
+  // Arrays only. Extending it to `{` object literals was tried and reverted: a function body is
+  // an object-brace region too, so it flagged a path join of `node_modules/npm/bin`, a list of
+  // Deno subcommands and this module's own prose, and a registry of noise is worse than a guard
+  // with a stated blind spot.
+  for (let i = 0; i < text.length; i++) {
+    const open = text[i];
+    if (open !== '[') continue;
+    const close = ']';
+    let depth = 0;
+    let end = -1;
+    for (let j = i; j < text.length && j - i < 8000; j++) {
+      if (text[j] === open) depth++;
+      else if (text[j] === close && --depth === 0) { end = j; break; }
+    }
+    if (end < 0) continue;
+    const region = text.slice(i, end + 1);
+    // Non-overlapping, outermost first: an array nested in an object literal would otherwise be
+    // counted twice — once in its own region and once in the enclosing one — and the occurrence
+    // count below would be wrong about a list that appears only once.
+    i = end;
+    const tokens = [...region.matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)]
       .map(m => m[1] ?? m[2] ?? m[3] ?? '');
     if (tokens.length > 0) out.push(tokens.map(trimSlashes));
   }

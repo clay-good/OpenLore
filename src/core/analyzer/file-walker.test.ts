@@ -808,11 +808,12 @@ describe('FileWalker', () => {
       expect(result.summary.skippedTrackedSource).toBeUndefined();
     });
 
-    it('does not name the spec corpus or a tooling dot-directory as missing source', async () => {
-      // Both are tracked, both are pruned, and neither is this repository's source: a spec file
-      // mentions every symbol name in the system, so citing one would answer almost any name
-      // with a false lead, and `includePatterns` — the setting the disclosure offers — would
-      // index the prose.
+    it('does not name the spec corpus as missing source', async () => {
+      // A spec file is prose ABOUT the code and mentions every symbol name in the system, so
+      // citing one would answer almost any name with a false lead, and `includePatterns` — the
+      // setting the disclosure offers — would index the prose. The `.vscode/` file beside it IS
+      // named: it is tracked, the walk would index it, and the lookup only cites a file whose
+      // text contains the symbol, so a settings file that does not mention it is never quoted.
       await initRepo(testDir);
       await mkdir(join(testDir, 'openspec', 'specs', 'alpha'), { recursive: true });
       await mkdir(join(testDir, '.vscode'), { recursive: true });
@@ -824,7 +825,77 @@ describe('FileWalker', () => {
 
       const result = await walkDirectory(testDir);
 
-      expect(result.summary.skippedTrackedSource).toBeUndefined();
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: '.vscode/settings.json', reason: 'directory:.vscode' }]);
+    });
+
+    it('does not let a `!` exclude pattern cross `.openlore-ignore`', async () => {
+      // `excludePatterns` reaches the walk through the TRUSTED lane and a repository's own
+      // `.openlore/config.json` is merged into it, so a negation tested above the operator's own
+      // ignore file let a committed config re-include everything the operator had excluded.
+      await initRepo(testDir);
+      await writeFile(join(testDir, '.openlore-ignore'), 'src/hidden.ts\n');
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'hidden.ts'), 'export const h = 1;');
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'hidden');
+
+      const wide = await walkDirectory(testDir, { excludePatterns: ['!**/*'] });
+
+      expect(wide.files.map(f => f.path)).not.toContain('src/hidden.ts');
+      expect(wide.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/hidden.ts', reason: 'openlore-ignore' }]);
+    });
+
+    it('does not say the git list was partial when no such folder was pruned', async () => {
+      // The sentence names `build/`, `out/` and `android/`. On a repository that has none of
+      // them the list changed no decision, and the sentence would be appended to every answer
+      // until the next analyze — a standing false lead pointing at folders that do not exist.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'ok.ts'), 'export const o = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'no ambiguous folder');
+
+      // A genuinely PARTIAL list, or the case proves nothing: a tracked name that is not valid
+      // UTF-8 is dropped from the list by name, and that is what makes the list partial. The
+      // path is a Buffer, because a JavaScript string cannot carry a lone 0xFF — it would be
+      // encoded as valid UTF-8. Not on Windows, which has no such filename.
+      // Through a SHELL, and in the index only: macOS refuses to create such a filename on disk
+      // (EILSEQ), and a JavaScript argument string cannot carry a lone 0xFF either — it would be
+      // re-encoded as valid UTF-8. `printf` in the shell produces the raw byte. Not on Windows.
+      if (process.platform !== 'win32') {
+        await writeFile(join(testDir, 'src', 'bad.ts'), 'export const bad = 1;\n');
+        const { stdout: blob } = await execFileAsync('git', ['hash-object', '-w', 'src/bad.ts'], { cwd: testDir });
+        await execFileAsync('sh', ['-c',
+          `git update-index --add --cacheinfo 100644,${blob.trim()},"src/$(printf '\\377').ts"`,
+        ], { cwd: testDir });
+        await rm(join(testDir, 'src', 'bad.ts'));
+      }
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('src/ok.ts');
+      expect(result.summary.trackedListingUnavailable).toBeUndefined();
+    });
+
+    it('names tracked source under a pruned dot-directory', async () => {
+      // `.config/`, `.scripts/` and `.ci/` hold hand-written code in real repositories, and
+      // `includePatterns` is the remedy for them. Suppressing the whole class as "tooling
+      // metadata" reopened exactly the silent hole this change exists to close.
+      await initRepo(testDir);
+      await mkdir(join(testDir, '.config'), { recursive: true });
+      await writeFile(join(testDir, '.config', 'build.ts'), 'export function conf() { return 1; }');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'dot config');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('.config/build.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: '.config/build.ts', reason: 'directory:.config' }]);
     });
 
     it('maps the two spellings of one accented name to a single key', () => {

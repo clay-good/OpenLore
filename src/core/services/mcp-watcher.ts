@@ -73,7 +73,12 @@ import {
 } from '../analyzer/sfc-script-extractor.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
-import { isIndexableSourcePath, listTrackedFiles, normalizeRepositoryKey } from '../analyzer/file-walker.js';
+import {
+  isIndexableSourcePath,
+  listTrackedFiles,
+  normalizeRepositoryKey,
+  WATCHER_LISTING_MAX_BYTES,
+} from '../analyzer/file-walker.js';
 import {
   WATCHER_IGNORED_DIRECTORIES,
   deriveAmbiguousTrackedSource,
@@ -489,7 +494,10 @@ async function loadTrackedAmbiguousSource(root: string): Promise<AmbiguousTracke
   // never watched), drops one undecodable name instead of refusing the whole list (so a single
   // such file turned the feature off for the repository), and passes `--recurse-submodules` (so a
   // committed `mod/build/s.ts` was indexed and never watched). One function, one answer.
-  const listed = await listTrackedFiles(root, new AbortController().signal);
+  // The walk's own byte ceiling is sized to a repository it can analyze within its other budgets;
+  // this lane has no such budget and no way to disclose a degradation, so it keeps the larger
+  // ceiling it had before it shared this function.
+  const listed = await listTrackedFiles(root, new AbortController().signal, WATCHER_LISTING_MAX_BYTES);
   if ('reason' in listed) return undefined;
   const derived = deriveAmbiguousTrackedSource(listed.files, isIndexableSourcePath);
   return derived.files.size > 0 ? derived : undefined;

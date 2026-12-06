@@ -173,10 +173,15 @@ describe('doc-claim sync: package metadata matches the recorded north star', () 
     // the code no longer skips) — the page would then over-claim, with every test green. The
     // sentence is read back and compared as a set, rather than scanned for substrings, so an
     // unrelated mention of `dist` elsewhere on the page cannot satisfy it.
-    const sentence = docs.slice(docs.indexOf('Discovery excludes'));
-    const published = new Set(
-      [...sentence.slice(0, sentence.indexOf('\n')).matchAll(/`([^`/]+)\/`/g)].map(m => m[1]),
-    );
+    const leadIn = docs.indexOf('Discovery excludes');
+    // Asserted, so a REWORDED lead-in fails saying the lead-in is gone. Without this the
+    // `indexOf` returns -1, the published set comes out empty, and the diagnosis points at the
+    // code — the wrong half of the pair.
+    expect(leadIn, 'docs/contracts.md must still say "Discovery excludes"').toBeGreaterThanOrEqual(0);
+    // To the end of the PARAGRAPH, not the end of the line: reflowing the sentence changes
+    // neither its meaning nor the code, and must not fail this.
+    const paragraph = docs.slice(leadIn, docs.indexOf('\n\n', leadIn));
+    const published = new Set([...paragraph.matchAll(/`([^`/\n]+)\/`/g)].map(m => m[1]));
     expect([...published].sort()).toEqual([...CONTRACT_SKIP_DIRECTORIES].sort());
 
     // And the one exception applied to tracked files too.

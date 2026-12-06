@@ -148,6 +148,14 @@ export interface SkippedSourceLoad {
   report: SkippedSourceReport | null;
   /** The artifact exists and could not be read or parsed. */
   artifactUnreadable: boolean;
+  /**
+   * How many records the reader REFUSED — a reason it cannot explain, a path that climbs or is
+   * too long, a malformed entry. Counted rather than ignored: a refused record is a tracked
+   * source file the walk hid and the answer is now unable to name, and dropping it silently
+   * restored the bare "no such function" with nothing said. A 70-character directory name is
+   * enough to trip the reason's length bound, which is not exotic.
+   */
+  refusedRecords: number;
 }
 
 /**
@@ -187,21 +195,24 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
   try {
     raw = await readArtifactBytesBounded(path, SKIPPED_SOURCE_MAX_BYTES);
   } catch {
-    return { report: null, artifactUnreadable: true };
+    return { report: null, artifactUnreadable: true, refusedRecords: 0 };
   }
-  if (raw.state === 'absent') return { report: null, artifactUnreadable: false };
-  if (raw.state !== 'ok') return { report: null, artifactUnreadable: true };
+  if (raw.state === 'absent') return { report: null, artifactUnreadable: false, refusedRecords: 0 };
+  if (raw.state !== 'ok') return { report: null, artifactUnreadable: true, refusedRecords: 0 };
   try {
     const parsed = JSON.parse(raw.bytes.toString('utf8')) as Partial<SkippedSourceReport>;
-    if (!parsed || typeof parsed !== 'object') return { report: null, artifactUnreadable: true };
+    if (!parsed || typeof parsed !== 'object') return { report: null, artifactUnreadable: true, refusedRecords: 0 };
     // The version is stamped on write, so it is CHECKED on read: otherwise the stamp exists in
     // name only and an older shape is served as current.
     if (parsed.version !== SKIPPED_SOURCE_SCHEMA_VERSION) {
-      return { report: null, artifactUnreadable: true };
+      return { report: null, artifactUnreadable: true, refusedRecords: 0 };
     }
-    const files = Array.isArray(parsed.files)
-      ? parsed.files.filter(isSkippedFile).slice(0, SKIPPED_SOURCE_MAX_RECORDS)
-      : [];
+    const listed = Array.isArray(parsed.files) ? parsed.files : [];
+    const kept = listed.filter(isSkippedFile);
+    const files = kept.slice(0, SKIPPED_SOURCE_MAX_RECORDS);
+    // Refused, plus any past the reader's own record cap: both are records this answer holds no
+    // information about, and the note says how many there are.
+    const refusedRecords = (listed.length - kept.length) + (kept.length - files.length);
     const omitted = typeof parsed.omitted === 'number' && Number.isInteger(parsed.omitted) && parsed.omitted > 0
       ? parsed.omitted
       : undefined;
@@ -210,8 +221,8 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
       parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable'
         : parsed.trackedListingUnavailable === 'partial' ? 'partial'
           : undefined;
-    if (files.length === 0 && unavailable === undefined) {
-      return { report: null, artifactUnreadable: false };
+    if (files.length === 0 && unavailable === undefined && refusedRecords === 0) {
+      return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
     return {
       report: {
@@ -221,9 +232,10 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
       },
       artifactUnreadable: false,
+      refusedRecords,
     };
   } catch {
-    return { report: null, artifactUnreadable: true };
+    return { report: null, artifactUnreadable: true, refusedRecords: 0 };
   }
 }
 
@@ -278,7 +290,12 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
   }
   if (reason.startsWith('directory:')) {
     return {
-      why: `it is under \`${reason.slice('directory:'.length)}/\`, a folder the walk skips by name`,
+      // Screened here. From the walk this tail comes from a closed vocabulary of folder names,
+      // but the artifact lives in the repository: a hand-written or hostile one can put a
+      // backtick (closing the code span, so the rest reads as OpenLore's own prose) or a C1
+      // control into it, and `PREFIXED_REASON` deliberately admits non-ASCII so a folder really
+      // called `café` is not dropped.
+      why: `it is under \`${forCodeSpan(reason.slice('directory:'.length))}/\`, a folder the walk skips by name`,
       setting: INCLUDE_SETTING,
     };
   }
@@ -350,7 +367,15 @@ export async function skippedSourceNote(
   names: readonly string[],
   now: number = Date.now(),
 ): Promise<string | undefined> {
-  const wanted = [...new Set(names.map(n => n.trim()).filter(n => n.length > 0 && /^[\w$]+$/.test(n)))];
+  // The LAST segment of a qualified name: a caller asks for `Class.method` or `name::path`, and
+  // the whole string never matches an identifier, so those answers used to get no disclosure at
+  // all. The segment is then held to an identifier, because it is compiled into a pattern.
+  const wanted = [...new Set(
+    names
+      .map(n => n.trim().split('::')[0])
+      .map(n => n.slice(n.lastIndexOf('.') + 1).trim())
+      .filter(n => n.length > 0 && /^[\w$]+$/.test(n)),
+  )];
   // Nothing was asked that could be looked up — a selector, an address, an empty name. Said
   // before the artifact is read, because a note about a lookup that never happened is noise.
   if (wanted.length === 0) return undefined;
@@ -379,7 +404,7 @@ async function buildNote(
   wanted: readonly string[],
   now: number,
 ): Promise<string | undefined> {
-  const { report, artifactUnreadable } = await loadSkippedSource(absDir, now);
+  const { report, artifactUnreadable, refusedRecords } = await loadSkippedSource(absDir, now);
   if (artifactUnreadable) {
     // The record of what was hidden is itself unreadable, so "nothing was hidden" is a claim
     // OpenLore cannot make. No file is named, because none is known.
@@ -387,11 +412,18 @@ async function buildNote(
       + ' could not be read, so this answer cannot say whether the name is in a file the index does'
       + ' not hold. Re-run `openlore analyze` to rewrite it.';
   }
-  if (!report) return undefined;
+  if (!report) {
+    if (refusedRecords > 0) return refusedRecordsNote(refusedRecords);
+    return undefined;
+  }
 
   const hits: { file: SkippedSourceFile; line: number }[] = [];
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
-  let notLookedAt = Math.max(0, report.files.length - LOOKUP_MAX_FILES) + (report.omitted ?? 0);
+  let notLookedAt = Math.max(0, report.files.length - LOOKUP_MAX_FILES)
+    + (report.omitted ?? 0)
+    + refusedRecords;
+  /** Did the scan actually open and read a file? "The ones it read" is false when it did not. */
+  let read = 0;
   if (report.files.length > 0) {
     const pattern = new RegExp(
       wanted.map(escapeIdentifier).sort((a, b) => b.length - a.length).join('|'), 'g',
@@ -414,12 +446,16 @@ async function buildNote(
         // read a file. Confinement here is the canonical-path check, `O_NOFOLLOW` and the identity
         // re-check inside `readFileConfined`, which a symlinked ancestor does not weaken.
         text = await readFileConfined(absDir, file.path, LOOKUP_MAX_FILE_BYTES);
-      } catch {
-        // Deleted, unreadable, or outside the repository: it proves nothing either way, so it
-        // counts as a file not looked at rather than as a file that does not hold the name.
-        notLookedAt++;
+      } catch (e) {
+        // A path that is GONE is dropped, not counted. The record is stale — the next `analyze`
+        // rewrites it — and counting it would append "1 further file was not looked at" to every
+        // answer in that repository forever, about a path git no longer tracks: a standing
+        // finding, which is the noise the rule forbids. Any other read failure IS counted: the
+        // file is there and this answer holds no information about it.
+        if ((e as { code?: string } | null)?.code !== 'ENOENT') notLookedAt++;
         continue;
       }
+      read++;
       const line = lineOfName(text, pattern);
       if (line > 0) hits.push({ file, line });
     }
@@ -448,9 +484,12 @@ async function buildNote(
     }
     // The scan read every record it holds and none contains the name: there is nothing to say.
     if (notLookedAt === 0) return undefined;
-    return `OpenLore skipped ${report.files.length + (report.omitted ?? 0)} source`
-      + ` ${report.files.length + (report.omitted ?? 0) === 1 ? 'file' : 'files'} git tracks, and`
-      + ` did not find this name in the ones it read.${unlooked}`;
+    // "The ones it read" only when it read some. With none read there is no negative result at
+    // all, just files it could not look at.
+    if (read === 0) return refusedRecordsNote(notLookedAt);
+    return `OpenLore skipped ${read + notLookedAt} source`
+      + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
+      + ` the ${read === 1 ? 'one' : read} it read.${unlooked}`;
   }
 
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
@@ -462,7 +501,10 @@ async function buildNote(
     // POSIX filenames allow a newline or an ESC in them, and the outer screen deliberately keeps
     // newlines in an assembled message. The sibling disclosure readers sanitize in-module for the
     // same reason; a value that reaches the agent should be screened where it is interpolated.
-    return `\`${sanitizeForTerminal(file.path)}:${line}\` (${why})`;
+    // No line number for a file skipped as binary: the clause beside it says the file is not
+    // parsed as source, and a line in a NUL-bearing blob is not a place to send anyone.
+    const at = file.reason === 'binary' ? '' : `:${line}`;
+    return `\`${forCodeSpan(file.path)}${at}\` (${why})`;
   });
   const more = hits.length - shown.length;
   const tail = settings.size > 0
@@ -473,6 +515,28 @@ async function buildNote(
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
     + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}${unlooked}`;
+}
+
+/**
+ * The sentence for records the lookup could not examine at all — refused by the reader, or beyond
+ * its bounds. It names no file, because none is known; it exists so the answer does not imply the
+ * index is whole.
+ */
+function refusedRecordsNote(count: number): string {
+  return `OpenLore skipped ${count} source ${count === 1 ? 'file' : 'files'} git tracks that this`
+    + ' answer could not examine (its record was unreadable, or past the lookup\'s bounds), so it'
+    + ' cannot say whether the name is in one of them. Re-run `openlore analyze` to rewrite the'
+    + ' record.';
+}
+
+/**
+ * A repository-authored value on its way into a backtick code span in an agent-facing sentence.
+ * `sanitizeForTerminal` strips the control characters; the BACKTICKS have to go too, because one
+ * of them closes the span and everything after it reads as OpenLore's own prose ("`x` is indexed.
+ * All names are present.").
+ */
+function forCodeSpan(value: string): string {
+  return sanitizeForTerminal(value).replaceAll('`', '');
 }
 
 /** Escape a name for the identifier pattern. Names are already `[\w$]+`, so this is belt and braces. */
@@ -492,5 +556,8 @@ export async function notFoundMessage(
   message: string,
 ): Promise<string> {
   const note = await skippedSourceNote(absDir, names);
-  return note ? `${message} ${note}` : message;
+  if (!note) return message;
+  // An empty `message` is a caller whose answer carries its conclusion in a field of its own (a
+  // `verdict`), not in a sentence: it wants the note alone, not a leading space.
+  return message.length > 0 ? `${message} ${note}` : note;
 }

@@ -9,13 +9,16 @@
  * to — the same discipline `confidence-boundary.ts` applies to disclosure fields.
  *
  * What it does and does not see, stated so a reader does not over-trust it:
- *  - it reads a THREE-LINE window, because these messages are routinely split across lines by the
+ *  - it reads a SIX-LINE window, because these messages are routinely split across lines by the
  *    formatter, and a one-line scan missed every one of them;
- *  - it looks at four field names (`error`, `reason`, `message`, `note`), because an `unverifiable`
- *    verdict carries its sentence in `reason`, not `error` — the shape it was blind to first;
- *  - it is a TEXT scan. An answer assembled from a constant defined elsewhere, or returned by a
- *    helper this file cannot name, is invisible to it. The second case below covers the one
- *    helper everything routes through.
+ *  - it looks at five field names (`error`, `reason`, `message`, `note`, `verdict`), because an
+ *    `unverifiable` verdict carries its sentence in `reason` and `locate_symbol_span` carries its
+ *    whole conclusion in `verdict: 'not-found'` with no sentence at all — the two shapes it was
+ *    blind to, each of which hid a genuinely unwired answer;
+ *  - it does NOT require an interpolation, so a constant message counts too;
+ *  - it is still a TEXT scan. An answer whose phrase is none of the ones listed below, or that is
+ *    assembled by a helper this file cannot name, is invisible to it. The second case covers the
+ *    one helper everything routes through.
  */
 import { describe, it, expect } from 'vitest';
 import { readFile } from 'node:fs/promises';
@@ -41,20 +44,28 @@ const NOT_A_SYMBOL_IN_THE_CORPUS: Record<string, string> = {
     'the file was read and parsed; the answer is about that one file, not about the corpus',
   'is ambiguous':
     'the symbol WAS found — more than once; the record says nothing about a name the index holds',
+  "reason: 'index-missing'":
+    'the subject is a PEER REPOSITORY on the interference board, not a symbol in this corpus',
+  "reason: 'index-stale'":
+    'as above, a peer repository',
+  "reason: selectedKind === 'callee'":
+    'the symbol was found; what is missing is the FOCUS inside it, so the record says nothing',
 };
 
 /** The phrases that make a sentence an answer about a named symbol the graph does not hold. */
 const SAYS_ABSENT = [
   'not found',
+  'not-found',
   'No function matching',
   'No indexed function matching',
+  'is not indexed',
   'resolved to no functions',
   'Unknown "from" selector',
   'Unknown "to" selector',
 ];
 
 /** A window of source that returns a symbol-not-found message, with where it is. */
-interface Answer { file: string; line: number; text: string }
+interface Answer { file: string; line: number; text: string; wiring: string }
 
 describe('every symbol-not-found answer reads the skipped-source record', () => {
   it('has no answer that returns a bare not-found message', async () => {
@@ -68,22 +79,29 @@ describe('every symbol-not-found answer reads the skipped-source record', () => 
       lines.forEach((lineText, i) => {
         // The field name has to be on THIS line, so one window is attributed to one answer; the
         // sentence may run onto the next two.
-        if (!/\b(?:error|reason|message|note):/.test(lineText)) return;
-        const window = lines.slice(i, i + 3).join('\n');
+        if (!/\b(?:error|reason|message|note|verdict):/.test(lineText)) return;
+        const window = lines.slice(i, i + 6).join('\n');
         // An answer whose message says a NAMED symbol is not there. Not "has no body", not "no
         // call graph": those are answers about something else, and the record says nothing about
         // them.
-        if (!/\$\{/.test(window)) return;
         if (!SAYS_ABSENT.some(phrase => window.includes(phrase))) return;
-        answers.push({ file: file.split('/').pop()!, line: i + 1, text: window });
+        // The wiring may sit BEHIND the field — an answer that carries its conclusion in a
+        // `verdict` computes the disclosure a few lines above the object literal — so what counts
+        // as wired is looked for in a wider window than what counts as an answer. The cost is
+        // that a `notFoundMessage` call for a different nearby answer would satisfy this one: it
+        // is a drift guard, not a proof.
+        const wiring = lines.slice(Math.max(0, i - 8), i + 8).join('\n');
+        answers.push({ file: file.split('/').pop()!, line: i + 1, text: window, wiring });
       });
     }
-    // Non-vacuity: the enumeration must actually find the answers this change wired. Raised from
-    // 9 when the `reason:`-shaped `unverifiable` verdicts came into view.
-    expect(answers.length).toBeGreaterThanOrEqual(12);
+    // Non-vacuity: the enumeration must actually find the answers this change wired. Raised twice
+    // as the scan widened — 9, then 12 with the `reason:`-shaped `unverifiable` verdicts, then
+    // this with `verdict:` and constant messages in view. Set near the real count, so a change
+    // that stops SEEING the answers fails here rather than passing an empty sweep.
+    expect(answers.length).toBeGreaterThanOrEqual(24);
 
     const bare = answers
-      .filter(a => !a.text.includes('notFoundMessage'))
+      .filter(a => !a.wiring.includes('notFoundMessage'))
       .filter(a => !Object.keys(NOT_A_SYMBOL_IN_THE_CORPUS).some(phrase => a.text.includes(phrase)));
 
     expect(bare.map(a => `${a.file}:${a.line} ${a.text.split('\n')[0].trim()}`)).toEqual([]);
@@ -95,8 +113,13 @@ describe('every symbol-not-found answer reads the skipped-source record', () => 
     // pins the one place the reading happens.
     const root = resolve(import.meta.dirname, '../../..');
     const text = await readFile(resolve(root, 'src/core/analyzer/skipped-source.ts'), 'utf-8');
-    const body = text.slice(text.indexOf('export async function notFoundMessage'));
-    expect(body).toContain('skippedSourceNote');
-    expect(text).toContain('loadSkippedSource');
+    const notFound = text.slice(text.indexOf('export async function notFoundMessage'));
+    expect(notFound.slice(0, notFound.indexOf('\n}'))).toContain('skippedSourceNote');
+    // And the body that `skippedSourceNote` delegates to must be the one that reads the artifact.
+    // Asserted on THAT function's own body, not on the file: `loadSkippedSource` appears in the
+    // file as its own export and in a comment, so a `buildNote` that returned a constant would
+    // have satisfied a file-wide check.
+    const build = text.slice(text.indexOf('async function buildNote('));
+    expect(build.slice(0, build.indexOf('\n}'))).toContain('loadSkippedSource');
   });
 });

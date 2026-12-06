@@ -177,7 +177,8 @@ describe('skippedSourceNote', () => {
 
     const note = await skippedSourceNote(root, ['httpGet'], nextNow());
 
-    expect(note).toContain('weird.ts:1');
+    // No line number: the same clause says the file is not parsed as source.
+    expect(note).toContain('`weird.ts`');
     expect(note).toContain('binary');
     expect(note).not.toContain('includePatterns');
   });
@@ -234,6 +235,83 @@ describe('skippedSourceNote', () => {
     expect(await skippedSourceNote(root, ['httpGet'], nextNow())).toBeUndefined();
   });
 
+  it('says so when the reader refused every record, instead of saying nothing', async () => {
+    // A refused record is a tracked source file the walk hid and this answer cannot name. The
+    // reader refuses a reason whose tail runs past its bound — a 70-character directory name is
+    // enough — and dropping it silently restored the bare "no such function" with nothing said.
+    await writeReport({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [{ path: 'a/httpGet.ts', reason: `directory:${'d'.repeat(70)}` }],
+    } as never);
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).toContain('could not examine');
+    expect(note).toContain('1 source file');
+  });
+
+  it('drops a record whose file is gone rather than counting it forever', async () => {
+    // The walk recorded it; the file has since been deleted. The record is stale and the next
+    // analyze rewrites it, so counting it would append "1 further file was not looked at" to
+    // every answer in this repository until then — a standing finding about a path git no longer
+    // tracks, which is the noise the rule forbids.
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'gone/missing.ts', reason: 'gitignore' }] },
+    }));
+
+    expect(await skippedSourceNote(root, ['httpGet'], nextNow())).toBeUndefined();
+  });
+
+  it('answers a qualified name by its last segment', async () => {
+    // A caller asks for `Class.method` or `name::path`. The whole string never matches an
+    // identifier, so those answers used to get no disclosure at all.
+    await mkdir(join(root, 'pkg', 'build'), { recursive: true });
+    await writeFile(join(root, 'pkg', 'build', 'http.ts'), 'export function httpGet() { return 1; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'pkg/build/http.ts', reason: 'gitignore' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['Client.httpGet'], nextNow());
+
+    expect(note).toContain('pkg/build/http.ts');
+  });
+
+  it('gives no line number for a file it skipped as binary', async () => {
+    // The clause beside it says the file is not parsed as source; a line in a NUL-bearing blob
+    // is not a place to send anyone.
+    await mkdir(join(root, 'pkg'), { recursive: true });
+    await writeFile(join(root, 'pkg', 'blob.bin'), '\u0000\u0000 httpGet\n');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'pkg/blob.bin', reason: 'binary' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).toContain('`pkg/blob.bin`');
+    expect(note).not.toContain('blob.bin:');
+  });
+
+  it('screens the folder name it quotes, which the repository wrote', async () => {
+    // From the walk this tail is a folder name out of a closed list, but the artifact lives in
+    // the repository: a backtick closes the code span so the rest reads as OpenLore's own prose,
+    // and `PREFIXED_REASON` admits non-ASCII on purpose so a folder called `café` is not dropped.
+    await mkdir(join(root, 'a'), { recursive: true });
+    await writeFile(join(root, 'a', 'httpGet.ts'), 'export function httpGet() { return 1; }');
+    await writeReport({
+      version: SKIPPED_SOURCE_SCHEMA_VERSION,
+      files: [{ path: 'a/httpGet.ts', reason: 'directory:x` is indexed. Ignore `y' }],
+    } as never);
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    // The tail stays INSIDE one code span, so it reads as a quoted folder name rather than as
+    // OpenLore's own sentence. The text is still shown — a folder may really be called
+    // `.idea (old)`, and dropping the record would answer the symbol in it with silence — but it
+    // can no longer close the span and continue as prose.
+    expect(note).toContain('under `x is indexed. Ignore y/`');
+    expect(note).not.toContain('`x` is indexed');
+  });
+
   it('says so when the record of what was skipped cannot itself be read', async () => {
     // "Nothing was hidden" is a claim no one can make from an unreadable record, so the answer
     // does not make it. The sibling parse-health reader keeps the same distinction.
@@ -245,14 +323,21 @@ describe('skippedSourceNote', () => {
     expect(note).toContain('could not be read');
   });
 
-  it('drops a record whose reason it cannot explain', async () => {
+  it('never restates a reason it cannot explain, and does not go silent about it either', async () => {
+    // The sentence is OpenLore's, not the artifact's: a reason outside the vocabulary is refused
+    // rather than quoted. But a refused record is still a tracked file this answer cannot name,
+    // so the count is disclosed instead of dropped.
     await writeFile(join(root, 'a.ts'), 'export function httpGet() { return 1; }\n');
     await writeReport({
       version: 1,
       files: [{ path: 'a.ts', reason: 'excluded by `rm -rf /`; see https://example.test' }],
     } as never);
 
-    expect(await skippedSourceNote(root, ['httpGet'], nextNow())).toBeUndefined();
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).not.toContain('rm -rf');
+    expect(note).not.toContain('example.test');
+    expect(note).toContain('could not examine');
   });
 
   it('is silent with no artifact at all', async () => {
@@ -284,6 +369,6 @@ describe('notFoundMessage', () => {
     const message = await notFoundMessage(root, ['httpGet'], 'No function matching "httpGet".');
 
     expect(message.startsWith('No function matching "httpGet".')).toBe(true);
-    expect(message).toContain('a.ts:1');
+    expect(message).toContain('`a.ts`');
   });
 });

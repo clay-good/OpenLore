@@ -1022,6 +1022,28 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       expect(isIgnoredRelPath('pkg/build/later.js', tracked)).toBe(true);
     });
 
+    it('is passed to every decision the live lane makes', async () => {
+      // A STRUCTURAL guard, because the two real call sites cannot be reached from a unit test:
+      // one is inside the chokidar `ignored` predicate, the other inside `countSourceFiles`'s
+      // recursive walk. Dropping the tracked set from both deletes the whole feature from the
+      // live lane — a committed `build/*.ts` is neither watched nor counted — and every test in
+      // this file stayed green, because they all call `isIgnoredRelPath` directly.
+      //
+      // So the claim this pins is narrow and checkable: no call that decides what to WATCH may
+      // ask the question without the git list. The one call deliberately without it is the
+      // nested-gitignore scope loader, which runs before the list is read.
+      const root = resolve(import.meta.dirname, '../..');
+      const text = await readFile(resolve(root, 'core/services/mcp-watcher.ts'), 'utf-8');
+      const calls = [...text.matchAll(/isIgnoredRelPath\(([^)]*)\)/g)]
+        .map(m => m[1].trim())
+        .filter(args => !args.startsWith('relPath')); // the definition's own signature
+      expect(calls.length).toBeGreaterThanOrEqual(3);
+      const withoutList = calls.filter(args => !/,\s*(?:this\.)?tracked/.test(args));
+      // `loadGitignoreScopes`' own walk: it runs before the git list exists, and it only decides
+      // which nested `.gitignore` files to LOAD, never what is watched.
+      expect(withoutList).toEqual(['rel']);
+    });
+
     it('gives nothing when the directory is not a git work tree', async () => {
       const root = await mkdtemp(join(tmpdir(), 'ol-watch-nogit-'));
       const { loadTrackedAmbiguousSourceForTesting } = await import('./mcp-watcher.js');

@@ -240,8 +240,6 @@ const SKIP_EXTENSIONS = new Set([
   '.car',
   '.nib',
   '.dylib',
-  '.lib',
-  '.pdb',
   '.wasm',
   '.jks',
   '.keystore',
@@ -384,7 +382,16 @@ const TRACKED_LISTING_TIMEOUT_MS = 20_000;
  * degradation; the point of the ceiling is that the buffer, its string copy and the derived sets
  * cannot grow without one.
  */
-const TRACKED_LISTING_MAX_BYTES = 16 * 1024 * 1024;
+export const TRACKED_LISTING_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The same ceiling for the WATCHER, which reads this list once at startup and holds it for the
+ * session. Larger because the walk's number is sized to a repository it can analyze within its
+ * other budgets, and the watcher has no such budget: past its ceiling it watches none of the
+ * ambiguous folders, and it has no channel to say so. Sixteen times the walk's, so the watcher
+ * never loses the feature on a repository the walk can still index.
+ */
+export const WATCHER_LISTING_MAX_BYTES = 256 * 1024 * 1024;
 
 /**
  * How many skipped tracked source files the walk keeps, with the count it dropped. A path and a
@@ -446,6 +453,7 @@ export type TrackedListingFailure = 'unavailable' | 'partial';
 export async function listTrackedFiles(
   root: string,
   signal: AbortSignal,
+  maxBytes: number = TRACKED_LISTING_MAX_BYTES,
 ): Promise<{ files: Set<string>; partial: boolean } | { reason: TrackedListingFailure }> {
   // Checked before spawning: an already-cancelled walk should not start a process and then wait
   // out its timeout.
@@ -463,7 +471,7 @@ export async function listTrackedFiles(
     const { stdout } = await execFileGit('git', args, {
       cwd: root,
       encoding: 'buffer',
-      maxBuffer: TRACKED_LISTING_MAX_BYTES,
+      maxBuffer: maxBytes,
       timeout: TRACKED_LISTING_TIMEOUT_MS,
     });
     const files = new Set<string>();
@@ -895,17 +903,20 @@ export class FileWalker {
     // naming it would advise the operator to index someone else's code: a Go repository that
     // commits `vendor/` or a repository that commits `node_modules/` would otherwise fill the
     // whole disclosure, and a name that merely collides would be answered with its path.
-    // Folders whose contents are never this repository's own source. Three groups, each a false
+    // Folders whose contents are never this repository's own source. Two groups, each a false
     // claim if named: a committed dependency tree or cache (naming it advises the operator to
     // index someone else's code, and a Go repository that commits `vendor/` would fill the whole
-    // disclosure); the spec corpus, whose prose mentions every symbol name in the system, so a
-    // not-found answer would cite `openspec/specs/x/spec.md` for almost any name; and a
-    // dot-directory the walk prunes (`.vscode/`, `.changeset/`, `.husky/`), which holds editor
-    // and tooling metadata and no source, and for which `includePatterns` is the wrong advice.
-    const parents = key.split('/').slice(0, -1);
-    for (const seg of parents) {
+    // disclosure), and the spec corpus, whose prose mentions every symbol name in the system, so
+    // a not-found answer would cite `openspec/specs/x/spec.md` for almost any name.
+    //
+    // A pruned DOT-directory is deliberately not a third group. It looks like noise (`.vscode/`,
+    // `.changeset/`), and suppressing it was tried — but `.config/`, `.scripts/` and `.ci/` hold
+    // hand-written code in real repositories, `includePatterns` IS the remedy for them, and
+    // suppressing the class reopened exactly the silent hole this change exists to close. The
+    // lookup only names a file whose text contains the symbol, so a `settings.json` that does
+    // not mention it is never cited anyway.
+    for (const seg of key.split('/').slice(0, -1)) {
       if (NEVER_SOURCE_DIRECTORIES.has(seg)) return;
-      if (seg.startsWith('.') && !ALLOW_DOT_DIRECTORIES.has(seg)) return;
     }
     if (this.skippedTrackedSource.length >= MAX_SKIPPED_TRACKED_SOURCE) {
       this.skippedTrackedSourceOmitted++;
@@ -1147,15 +1158,6 @@ export class FileWalker {
       return null;
     }
 
-    // A `!`-prefixed `excludePatterns` entry. The layers below are independent matchers, where
-    // the old single ordered `ignore` instance let a later negation re-include what an earlier
-    // pattern had rejected — so `excludePatterns: ['!keep.log']` beside a `*.log` line in
-    // `.gitignore` admitted `keep.log`, and without this it no longer would. The operator's own
-    // setting is the one negation that must keep winning; a repository's `.gitignore` negation no
-    // longer overrides OpenLore's built-in deny lists, which is deliberate (a `.gitignore` that
-    // re-includes `src/**` should not make OpenLore index the fonts in it).
-    if (this.igOperatorNegation?.ignores(posixPath)) return null;
-
     // The operator's own rule first: it is the honest answer whenever it applies, and the only
     // one of these layers an operator reading the answer can act on directly.
     if (this.igOperatorExclude?.ignores(posixPath)) return 'pattern';
@@ -1169,6 +1171,21 @@ export class FileWalker {
     // The operator's boundary, which a repository author cannot cross — so not lifted for a
     // tracked file either.
     if (this.igOpenloreIgnore?.ignores(posixPath)) return 'openlore-ignore';
+
+    // A `!`-prefixed `excludePatterns` entry. The layers below are independent matchers, where
+    // the old single ordered `ignore` instance let a later negation re-include what an earlier
+    // pattern had rejected — so `excludePatterns: ['!keep.log']` beside a `*.log` line in
+    // `.gitignore` admitted `keep.log`, and without this it no longer would.
+    //
+    // BELOW `.openlore-ignore`, not above it, and that is the whole point of where it sits:
+    // `excludePatterns` reaches the walk through the TRUSTED lane, and a repository's own
+    // `.openlore/config.json` is merged into it, so a negation tested before that boundary let a
+    // committed config re-include everything the operator had excluded (`['!**/*']`). It lifts
+    // the built-in deny lists and the repository's own `.gitignore`, and nothing the operator
+    // wrote. It is also a FILE-level rule only: a `.gitignore`d directory is pruned before any
+    // file inside it is tested, so `['!gen/**']` does not reach `gen/keep.ts` — the same
+    // asymmetry the single ordered matcher had.
+    if (this.igOperatorNegation?.ignores(posixPath)) return null;
 
     // A built-in skipped folder somewhere above the file. Load-bearing: `includePatterns` force
     // the DIRECTORY open, so without this test every other file in a pruned tree walks in behind
@@ -1762,8 +1779,11 @@ export class FileWalker {
         // No git file list AND a folder it could have overruled was pruned: committed source
         // under that folder may be missing and the walk cannot say which file. Never silently
         // "nothing tracked" — and never said when no such folder was there.
-        ...(this.trackedListingReason === 'partial'
-          || (this.trackedListingReason !== null && this.prunedAmbiguousDirectory)
+        // Gated on a folder having actually been pruned by one of the names the list overrules,
+        // for BOTH codes: on a repository with no `build/` or `android/` at all, the list changed
+        // no decision, and a sentence naming folders that do not exist is a standing false lead
+        // on every answer until the next analyze.
+        ...(this.trackedListingReason !== null && this.prunedAmbiguousDirectory
           ? { trackedListingUnavailable: this.trackedListingReason }
           : {}),
         // A partial corpus must announce itself: hitting `maxFiles` leaves the graph a truncated

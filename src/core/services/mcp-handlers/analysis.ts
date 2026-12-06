@@ -790,11 +790,18 @@ async function handleGetFunctionBodyFocused(
     return node.name === functionName && indexedFile === requestedSuffix;
   });
   if (candidates.length !== 1) {
+    // A symbol the index does not hold, in a file the caller named. The record of what the walk
+    // skipped is exactly the answer here — the caller may be asking about a function in a
+    // committed `build/` folder the walk never opened (change: index-committed-build-sources).
+    const skipped = candidates.length === 0
+      ? await notFoundMessage(absDir, [functionName], '')
+      : '';
     return {
       verdict: candidates.length === 0 ? 'not-found' : 'ambiguous',
       functionName,
       filePath: normalizedFile,
       focus,
+      ...(skipped.length > 0 ? { notFoundMessage: skipped } : {}),
       sliceUnavailable: {
         reason: candidates.length === 0 ? 'symbol-not-indexed' : 'ambiguous-symbol',
         candidates: candidates.slice(0, 10).map(node => ({
