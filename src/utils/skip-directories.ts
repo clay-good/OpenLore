@@ -36,6 +36,27 @@ export const SPEC_DIRECTORIES: readonly string[] = [OPENSPEC_DIR];
 /** Generated output whose directory name is never used for committed source. */
 export const GENERATED_OUTPUT_DIRECTORIES: readonly string[] = ['dist', 'storybook-static', 'cdk.out'];
 
+/**
+ * Extensions that say a generator wrote the file, wherever it sits: a committed bundle. Code a
+ * declaration can be read out of, unlike a lock file or an image — so such a file is NAMEABLE as
+ * skipped — but output all the same, so it is read last and kept out of any aggregate that calls
+ * records "source files git tracks".
+ *
+ * Here, not in the walker, because the reader needs the same list: keyed on the folder name alone,
+ * 350 committed `static/js/*.min.js` crowded the one hand-written file out of a bounded lookup and
+ * were then described to the agent as its own source.
+ */
+export const GENERATOR_WRITTEN_EXTENSIONS: readonly string[] = [
+  '.min.js', '.min.css', '.bundle.js', '.chunk.js',
+];
+
+/** Did a generator write this file, by its own name or by the folder it sits in? */
+export function isGeneratorWrittenPath(path: string): boolean {
+  if (GENERATOR_WRITTEN_EXTENSIONS.some(e => path.endsWith(e))) return true;
+  const names = new Set(GENERATED_OUTPUT_DIRECTORIES);
+  return path.split('/').slice(0, -1).some(seg => names.has(seg));
+}
+
 /** Caches a tool rewrites. */
 export const CACHE_DIRECTORIES: readonly string[] = ['__pycache__', 'coverage'];
 

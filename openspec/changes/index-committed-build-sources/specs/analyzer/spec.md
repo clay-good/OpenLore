@@ -209,6 +209,23 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **WHEN** the repository is analyzed
 - **THEN** `bin/keep.ts` is indexed and `bin/tool` is not named as skipped source
 
+### Requirement: GeneratedOutputNeverCrowdsOutTheRepositorysOwnSource
+
+A file a generator wrote SHALL be recognised by its own name as well as by the folder it sits in.
+Such records SHALL hold only a share of the record budget, SHALL be read last, and SHALL be counted
+apart from the repository's own source — whether they were read, dropped at the budget, or left by
+a bounded lookup. One file SHALL have one record.
+
+#### Scenario: A repository that commits its build
+- **GIVEN** thousands of committed bundles and one force-added hand-written file
+- **WHEN** a tool reports the symbol declared in that file as absent
+- **THEN** the answer names that file, and the bundles are counted in their own clause
+
+#### Scenario: A bundle outside a generated-output folder
+- **GIVEN** committed minified bundles under a folder with an ordinary name
+- **WHEN** an answer counts the records it did not read
+- **THEN** they are counted as files a generator wrote, not as source files git tracks
+
 ### Requirement: EveryRemedyOfferedIsOneThatWorks
 
 A remedy named beside a skipped tracked file SHALL be one that lifts THAT file. The

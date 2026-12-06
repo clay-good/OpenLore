@@ -21,6 +21,8 @@ import { DEFAULT_MAX_FILES } from '../../constants.js';
 import {
   NEVER_SOURCE_DIRECTORIES,
   GENERATED_OUTPUT_DIRECTORIES,
+  GENERATOR_WRITTEN_EXTENSIONS,
+  isGeneratorWrittenPath,
   SKIP_DIRECTORY_NAMES,
   deriveAmbiguousTrackedSource,
   hasAmbiguousSourceSegment,
@@ -185,12 +187,6 @@ const SKIP_DIRECTORIES_NOT_ROOT = new Set([
  * File extensions to always skip (binary/generated files)
  */
 /**
- * The generated-file extensions a declaration can still be read out of: a bundle is code, so a
- * committed one the walk refused is nameable, unlike a lock file or an image.
- */
-const MINIFIED_EXTENSIONS: readonly string[] = ['.min.js', '.min.css', '.bundle.js', '.chunk.js'];
-
-/**
  * May this tracked path be NAMED as skipped source? Wider than `isIndexableSourcePath`, which
  * answers "would the walk index it": a committed bundle is not indexed and is still code a
  * declaration can be read out of.
@@ -202,7 +198,7 @@ const MINIFIED_EXTENSIONS: readonly string[] = ['.min.js', '.min.css', '.bundle.
  * disagreeing about one file is how this change's bugs have arrived four times now.
  */
 function isNameableTrackedSource(key: string): boolean {
-  return isIndexableSourcePath(key) || MINIFIED_EXTENSIONS.some(e => key.endsWith(e));
+  return isIndexableSourcePath(key) || GENERATOR_WRITTEN_EXTENSIONS.some(e => key.endsWith(e));
 }
 const SKIP_EXTENSIONS = new Set([
   // Lock files
@@ -419,6 +415,11 @@ export const TRACKED_LISTING_MAX_BYTES = 16 * 1024 * 1024;
  * name the folder for any realistic repository, bounded for the one that commits a dependency tree.
  */
 const MAX_SKIPPED_TRACKED_SOURCE = 10_000;
+/**
+ * The share of those records a GENERATOR may hold. Committed bundles are unbounded in a repository
+ * that ships its build, and they must not spend the budget the repository's own source needs.
+ */
+const MAX_SKIPPED_GENERATOR_WRITTEN = 2_000;
 
 /**
  * Why the walk did not index a file. A CLOSED vocabulary: the disclosure reader turns each of
@@ -532,6 +533,34 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
  * output. Naming only the outermost told the operator to `--exclude android`, which deletes the
  * hand-written Android source this feature exists to add.
  */
+/**
+ * Does this filesystem fold case? Asked with a file the repository really has: its basename is
+ * written in the other case and `stat`ed, which succeeds only where the filesystem folds. A path
+ * git tracks under the flipped name is excluded, so a genuine sibling pair is not mistaken for one
+ * file. With nothing to probe with, the answer is no — the retry it gates is for a shape that
+ * needs a tracked file to exist at all.
+ */
+async function foldsCase(root: string, trackedSource: readonly string[]): Promise<boolean> {
+  const tracked = new Set(trackedSource);
+  for (const file of trackedSource.slice(0, PROBE_CANDIDATES)) {
+    const at = file.lastIndexOf('/');
+    const name = file.slice(at + 1);
+    const flipped = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase();
+    if (flipped === name) continue;
+    const other = `${file.slice(0, at + 1)}${flipped}`;
+    if (tracked.has(other)) continue;
+    try {
+      await stat(join(root, other));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+/** Tracked paths tried before giving up on the probe: a name with no letters tells us nothing. */
+const PROBE_CANDIDATES = 32;
+
 function deepestOpenedFolder(repositoryPath: string, opened: ReadonlySet<string>): string | null {
   const segments = repositoryPath.split('/');
   let found: string | null = null;
@@ -1001,6 +1030,21 @@ export class FileWalker {
   private ambiguousOpenDirs: ReadonlySet<string> = new Set();
   private skippedTrackedSource: SkippedTrackedSourceFile[] = [];
   private skippedTrackedSourceOmitted = 0;
+  /**
+   * Does this filesystem fold case? Probed once per walk, because the one shape the case retry
+   * exists for — git's spelling of a folder differing from the disk's, with a clean `git status` —
+   * can only happen where it does.
+   */
+  private caseInsensitiveFs = false;
+  /** `trackedSourceSorted`, lowercased and sorted by the lowercased key, for the case retry. */
+  private trackedSourceLowerSorted: [string, string][] = [];
+  /** Paths already recorded: one file, one record, whichever lane reaches it first. */
+  private skippedTrackedSourceSeen = new Set<string>();
+  /** Records held by the repository's own source, and by a generator: separate budgets. */
+  private skippedOwnSource = 0;
+  private skippedGeneratorWritten = 0;
+  /** Generator-written records past their budget, said apart from the repository's own. */
+  private skippedGeneratorWrittenOmitted = 0;
   private skippedCount = 0;
   private skippedReasons: Record<string, number> = {};
   private directoriesScanned = 0;
@@ -1096,6 +1140,9 @@ export class FileWalker {
     this.ambiguousOpenDirs = derived.openDirs;
     const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
     this.trackedSourceSorted = [...files].filter(isNameableTrackedSource).sort(byPath);
+    this.trackedSourceLowerSorted = this.trackedSourceSorted
+      .map((f): [string, string] => [f.toLowerCase(), f])
+      .sort((a, b) => byPath(a[0], b[0]));
     this.trackedAllSorted = [...files].sort(byPath);
   }
 
@@ -1142,10 +1189,30 @@ export class FileWalker {
     for (const seg of key.split('/').slice(0, -1)) {
       if (NEVER_SOURCE_DIRECTORIES.has(seg) && !GENERATED_OUTPUT_NAMES.has(seg)) return;
     }
-    if (this.skippedTrackedSource.length >= MAX_SKIPPED_TRACKED_SOURCE) {
-      this.skippedTrackedSourceOmitted++;
+    // One record per path. Two lanes can reach one file — a case-only folder mismatch records it
+    // from the pruned folder while its own rules record it again — and the artifact then counted
+    // one file twice in every aggregate built from it.
+    if (this.skippedTrackedSourceSeen.has(key)) return;
+    // Two budgets, not one. A repository that commits a built `dist/` has thousands of bundles and
+    // one hand-written file, and with a single cap the bundles filled all 10,000 records while the
+    // file the whole change exists to name got none: measured at 10,050 committed bundles, the
+    // force-added source file was absent from the record and the answer about it was an aggregate.
+    // A generator-written record is output; it may not displace the repository's own source.
+    const generatorWritten = isGeneratorWrittenPath(key);
+    const used = generatorWritten ? this.skippedGeneratorWritten : this.skippedOwnSource;
+    const budget = generatorWritten
+      ? MAX_SKIPPED_GENERATOR_WRITTEN
+      : MAX_SKIPPED_TRACKED_SOURCE - MAX_SKIPPED_GENERATOR_WRITTEN;
+    if (used >= budget) {
+      // Counted in its OWN lane. One counter said "1,000 further source files git tracks were not
+      // looked at" of a thousand committed bundles — the inversion the two budgets exist to stop,
+      // moved from the records into the sentence about them.
+      if (generatorWritten) this.skippedGeneratorWrittenOmitted++;
+      else this.skippedTrackedSourceOmitted++;
       return;
     }
+    if (generatorWritten) this.skippedGeneratorWritten++; else this.skippedOwnSource++;
+    this.skippedTrackedSourceSeen.add(key);
     // One normal form in the artifact, git's: a path recorded from the file loop came from the
     // disk and a path recorded from a pruned subtree came from git's index, and the two spellings
     // of one accented name would otherwise both appear.
@@ -1186,6 +1253,11 @@ export class FileWalker {
       named++;
     }
     if (named > 0 || prefix === '') return;
+    // Only where the shape can exist. Without this probe the retry ran for EVERY pruned directory
+    // that holds no tracked source — `node_modules/`, `coverage/`, an untracked `dist/` — and each
+    // firing was an O(n) scan with an allocation per tracked path. Measured on a 1,500-package
+    // monorepo shape: 42 s with it, 2.7 s without, and it found nothing in any of them.
+    if (!this.caseInsensitiveFs) return;
     // Case, which `normalizeRepositoryKey` does not touch — it normalizes Unicode form only. On a
     // case-insensitive filesystem the index may spell a directory `Build/` while the disk spells
     // it `build/`, with `git status` clean, because git sees the file as present. The disk name is
@@ -1200,11 +1272,25 @@ export class FileWalker {
     // `--include Build/hand.ts` — the path this record names, and the only one git tracks —
     // matches no files, while `--include build/hand.ts` indexes it. A record whose one action is
     // a no-op is the defect rounds 9, 10 and 14 each closed somewhere else.
+    // Binary search, on an array lowercased once per walk: the same shape as the exact lane above,
+    // because a scan of every tracked path per pruned directory was 95% of the walk.
     const lowerPrefix = prefix.toLowerCase();
-    for (const file of this.trackedSourceSorted) {
-      if (file.toLowerCase().startsWith(lowerPrefix)) {
-        this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
-      }
+    let lo = 0;
+    let hi = this.trackedSourceLowerSorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.trackedSourceLowerSorted[mid][0] < lowerPrefix) lo = mid + 1; else hi = mid;
+    }
+    for (let i = lo; i < this.trackedSourceLowerSorted.length; i++) {
+      const [lower, file] = this.trackedSourceLowerSorted[i];
+      if (!lower.startsWith(lowerPrefix)) break;
+      // Not a file the walk already indexed. On a case-SENSITIVE filesystem two sibling folders
+      // differing only in case coexist, so a lowercase prefix match may be a file under the OTHER
+      // folder — indexed, with git and the disk agreeing about it — and naming it said OpenLore
+      // could not find a file that is in the graph, with an action that is a no-op. The probe
+      // above makes that unreachable; this is the second lock on the same door.
+      if (this.files.some(f => normalizeRepositoryKey(f.path) === file)) continue;
+      this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
     }
   }
 
@@ -2000,6 +2086,10 @@ export class FileWalker {
     this.ambiguousOpenDirs = new Set();
     this.skippedTrackedSource = [];
     this.skippedTrackedSourceOmitted = 0;
+    this.skippedTrackedSourceSeen.clear();
+    this.skippedOwnSource = 0;
+    this.skippedGeneratorWritten = 0;
+    this.skippedGeneratorWrittenOmitted = 0;
 
     // One `git ls-files` per walk, before any directory is pruned. Without it the ambiguous folder
     // names decide alone — the behaviour before this change — and the summary says so.
@@ -2013,6 +2103,7 @@ export class FileWalker {
       if (listed.partial) this.trackedListingReason = 'partial';
       this.indexTrackedSource(listed.files);
     }
+    this.caseInsensitiveFs = await foldsCase(this.rootPath, this.trackedSourceSorted);
 
     // Only when rules exist. Protected patterns are enforced by the checks above, which match
     // case-sensitively; the rule matcher is veto-only and must not re-interpret them.
@@ -2127,6 +2218,9 @@ export class FileWalker {
             skippedTrackedSource: {
               files: [...this.skippedTrackedSource].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
               ...(this.skippedTrackedSourceOmitted > 0 ? { omitted: this.skippedTrackedSourceOmitted } : {}),
+              ...(this.skippedGeneratorWrittenOmitted > 0
+                ? { omittedGeneratorWritten: this.skippedGeneratorWrittenOmitted }
+                : {}),
             },
           }
           : {}),

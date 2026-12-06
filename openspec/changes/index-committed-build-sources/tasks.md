@@ -398,3 +398,43 @@ Considered and deliberately NOT changed:
   refused one the lookup ran out of budget for — the conflation this round's sibling split apart.
   Deleted. And `deepestOpenedFolder`'s docstring justified itself by advice this change deleted.
 
+## What round 18 changed (convergence review of round 17)
+
+Round 17's headline fix works; both of the things it did BESIDES that were defects, each proven by
+reverting the exact rule.
+
+- **The widening silenced this feature's own headline case.** Sharing the naming rule with the
+  pruned-subtree lane made every committed `.min.js` a record, and in a repository that commits a
+  built `dist/` those bundles filled the whole 10,000-record cap: measured at 10,050 committed
+  bundles, the one force-added hand-written file had NO record and the answer about it was an
+  aggregate. Reverting the one-line widening restored it. Generator-written records now hold a
+  share of the budget (2,000 of 10,000) and may not displace the repository's own source.
+- The same crowd-out happened at the 300-file lookup bound, without reaching the record cap, when
+  the bundles sat OUTSIDE a generated-output folder: the reader keyed that lane on the folder name
+  alone. 350 committed `static/js/*.min.js` spent the whole budget, pushed the hand-written file
+  out of the records the answer reads, and were then counted as "source files git tracks" with
+  advice to index them — the compiled-twin inversion and the standing false advisory round 11
+  removed for `dist/`, back one folder name over. A generator signs a file by its own name too,
+  and the two halves now live in one function both the walk and the reader call.
+- Records the WALK could not keep were counted in the wrong lane as well: one counter reported a
+  thousand bundles past their budget as "further such files" — further source files git tracks.
+  Its own count now, in its own clause.
+- **The case retry cost 20× the walk time on every repository.** It was gated on the exact prefix
+  scan naming nothing, which is the NORMAL case for a pruned directory, so it ran for every
+  `node_modules/`, `coverage/` and untracked `dist/` — an O(n) scan with an allocation per tracked
+  path, finding nothing. Measured on a 1,500-package monorepo shape: 42 s against 2.7 s with it
+  disabled, ~95% of the walk. It is gated on a one-time filesystem case-fold probe now, and uses a
+  binary search over an array lowercased once per walk, as the exact lane does.
+- **And it named a file the index DOES hold.** Round 17's comment claimed the shape cannot arise on
+  a case-sensitive filesystem; that is exactly where two sibling folders differing only in case
+  coexist, so the lowercase prefix matched a file under the OTHER folder — in the graph, with git
+  and the disk agreeing — and the answer said OpenLore could not find it, with a no-op action.
+  On a case-sensitive volume the same file was also recorded TWICE. The probe makes the shape
+  unreachable; an already-indexed check and one-record-per-path are the second and third locks.
+
+Not guarded by a test, deliberately: the probe gate and the per-path dedupe cannot be made to fail
+on a case-insensitive filesystem, which is the only kind CI runs on — the gate's value is the
+measured walk time above, and the dedupe is defence for a shape the gate now blocks. A test that
+passes with its rule removed pins nothing, so two such tests were written, proven vacuous, and
+deleted rather than left to look like cover.
+

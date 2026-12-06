@@ -29,7 +29,7 @@ import {
 } from '../../constants.js';
 import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
-import { GENERATED_OUTPUT_DIRECTORIES } from '../../utils/skip-directories.js';
+import { isGeneratorWrittenPath } from '../../utils/skip-directories.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { EXTENSION_TO_LANGUAGE } from './language-detection.js';
 import type { SkipReason } from './file-walker.js';
@@ -106,6 +106,11 @@ export interface SkippedSourceReport {
   /** How many more the walk dropped at its cap. Absent means none. */
   omitted?: number;
   /**
+   * Records a GENERATOR wrote that the walk could not keep, counted apart: a thousand committed
+   * bundles are not a thousand of this repository's source files, and one counter said they were.
+   */
+  omittedGeneratorWritten?: number;
+  /**
    * Present when git's file list was not whole. `unavailable`: the walk could not read it at all,
    * so it could not tell committed source under `build/`, `android/` and the other ambiguous
    * folder names from build output. `partial`: it read a list that is missing names — an old git
@@ -141,7 +146,7 @@ export type TrackedListingState = 'unavailable' | 'partial';
 
 /** The walk summary fields this module reads. */
 interface WalkSkipSummary {
-  skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number };
+  skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number; omittedGeneratorWritten?: number };
   trackedListingUnavailable?: string;
   trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
 }
@@ -154,6 +159,7 @@ interface WalkSkipSummary {
 export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourceReport | undefined {
   const files = summary.skippedTrackedSource?.files ?? [];
   const omitted = summary.skippedTrackedSource?.omitted ?? 0;
+  const omittedGenerated = summary.skippedTrackedSource?.omittedGeneratorWritten ?? 0;
   // Validated on the WRITE side too, not only on the read side: this field is interpolated into
   // nothing, but a caller that passed git's stderr here would put repository-authored text into
   // an artifact that agent-facing answers read, and the reader would then drop it silently —
@@ -170,6 +176,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     version: SKIPPED_SOURCE_SCHEMA_VERSION,
     files,
     ...(omitted > 0 ? { omitted } : {}),
+    ...(omittedGenerated > 0 ? { omittedGeneratorWritten: omittedGenerated } : {}),
     ...(state !== undefined ? { trackedListingUnavailable: state } : {}),
     ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
     ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
@@ -277,6 +284,10 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
     const omitted = typeof parsed.omitted === 'number' && Number.isInteger(parsed.omitted) && parsed.omitted > 0
       ? parsed.omitted
       : undefined;
+    const omittedGenerated = typeof parsed.omittedGeneratorWritten === 'number'
+      && Number.isInteger(parsed.omittedGeneratorWritten) && parsed.omittedGeneratorWritten > 0
+      ? parsed.omittedGeneratorWritten
+      : undefined;
     // A code, never a sentence: the only values this field may hold are the ones the walk writes.
     const unavailable: TrackedListingState | undefined =
       parsed.trackedListingUnavailable === 'unavailable' ? 'unavailable'
@@ -305,6 +316,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         version: SKIPPED_SOURCE_SCHEMA_VERSION,
         files,
         ...(omitted !== undefined ? { omitted } : {}),
+        ...(omittedGenerated !== undefined ? { omittedGeneratorWritten: omittedGenerated } : {}),
         ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
         ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
         ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
@@ -555,20 +567,24 @@ const LOOKUP_TIME_LIMIT_MS = 1_500;
 const LOOKUP_FILES_SHOWN = 3;
 
 /**
- * Is this path under a folder whose contents are generated output (`dist/`, `storybook-static/`,
- * `cdk.out/`)? Such a file IS named when its text holds the symbol — a hand-written file in a
- * committed `dist/` is the case that naming them was added for — but it is never counted in the
- * aggregate sentence, which would otherwise call 500 compiled chunks "source files git tracks".
+ * Did a generator write this file — by the folder it sits in (`dist/`, `storybook-static/`,
+ * `cdk.out/`) or by its own name (a committed `.min.js` or bundle, wherever it sits)? Such a file
+ * IS named when its text holds the symbol — a hand-written file in a committed `dist/` is the case
+ * that naming them was added for — but it is read LAST and never counted in the aggregate
+ * sentence, which would otherwise call 500 compiled chunks "source files git tracks".
+ *
+ * The NAME half matters as much as the folder half. Keyed on the folder alone, 350 committed
+ * `static/js/*.min.js` spent the whole 300-file lookup budget, crowded the one hand-written file
+ * out of the records this answer reads, and were then described to the agent as its own source
+ * with advice to index them — the compiled-twin inversion, one folder name over.
+ *
+ * POSIX separators only: `toRepositoryPath` is the only writer of these paths. Splitting on `\`
+ * too reclassified a file literally named `dist\\a.ts` — a legal POSIX filename — as build
+ * output, which counted it in no lane at all.
  */
 function isUnderGeneratedOutput(path: string): boolean {
-  // POSIX separators only: `toRepositoryPath` is the only writer of these paths. Splitting on `\`
-  // too reclassified a file literally named `dist\\a.ts` — a legal POSIX filename — as build
-  // output, which counted it in no lane at all.
-  return path.split('/').slice(0, -1).some(seg => GENERATED_OUTPUT_NAMES.has(seg));
+  return isGeneratorWrittenPath(path);
 }
-
-/** The generated-output folder names, as a set. */
-const GENERATED_OUTPUT_NAMES: ReadonlySet<string> = new Set(GENERATED_OUTPUT_DIRECTORIES);
 
 /**
  * Can the lookup never read this record, whatever the repository does? A pipe, socket or device,
@@ -699,7 +715,8 @@ async function buildNote(
    * entirely turned a false advisory into a silent bound. A repository whose only skipped records
    * are under `dist/` then answered a symbol that really is in record 351 with nothing at all.
    */
-  let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length;
+  let generatedNotLookedAt = generated.filter(f => !scanned.has(f)).length
+    + (report.omittedGeneratorWritten ?? 0);
   /** Files the scan never opened: past the cap, past the deadline, or unreadable just now. */
   let notLookedAt = aggregated.filter(f => !scanned.has(f)).length + (report.omitted ?? 0);
   /** Did the scan actually open and read a file? "The ones it read" is false when it did not. */
@@ -759,8 +776,9 @@ async function buildNote(
   // is advised for all of them — but the answer says it did not look.
   const unlookedGenerated = generatedNotLookedAt > 0
     ? ` ${generatedNotLookedAt} further file${generatedNotLookedAt === 1 ? '' : 's'} git tracks`
-      + ' under a generated-output folder were not looked at, so this answer says nothing about'
-      + ' them.'
+      + ' that a generator wrote (a committed bundle, or a file under a generated-output folder)'
+      + ` ${generatedNotLookedAt === 1 ? 'was' : 'were'} not looked at, so this answer says nothing`
+      + ' about them.'
     : '';
   // Named, not counted: what is wrong with the path is the whole answer about it.
   const shownUnreadable = unreadable.slice(0, LOOKUP_FILES_SHOWN);
