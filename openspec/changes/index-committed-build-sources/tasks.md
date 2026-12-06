@@ -472,3 +472,38 @@ deleted rather than left to look like cover.
   type did not declare `omittedGeneratorWritten`, which survived only because the object is passed
   by reference; and a path reaching the recorder twice while over budget raised the omitted count
   twice, making the sentence about unexamined files larger than the number of files it stood for.
+
+## Round 20: a probe that read the opposite of the evidence, and a cap nothing recorded
+
+- **The case-fold probe treated proof of case SENSITIVITY as proof of folding.** It stated a
+  tracked file's basename in the other case and read a successful `stat` as "this filesystem
+  folds". But an untracked file at the flipped name is a thing only a case-SENSITIVE filesystem
+  can hold, so the one piece of positive evidence for case sensitivity switched the fold lane on
+  where the shape it guards cannot exist. Two sibling folders one fold apart then let the
+  lowercase prefix scan name files under the OTHER folder: a committed file whose spelling git and
+  the disk agree on was reported as a file the index does not hold, and the fold lane won the
+  per-path race — replacing the true `gitignore` reason, whose `--include` remedy works, with one
+  whose `git mv` action does nothing. Both names are `stat`ed now and compared by device and
+  inode: equal is one file under two names, different is two files and the opposite answer.
+- **A record could name a file the index holds**, because each lane asked whether a file was
+  indexed YET and entries are walked in collation order. Asked once now, of the finished corpus:
+  a path the index holds is never a path the index does not hold. With the probe fixed the shape
+  is unreachable, so this carries no test of its own — it is the invariant stated where it cannot
+  be out of order, not cover.
+- **git's INDEX can hold two paths that fold to one name**, with a clean work tree: a case-only
+  rename committed on a case-sensitive machine leaves both entries, and a case-folding checkout
+  then has one file. The walk indexes the spelling on disk, never meets the other, and no skip
+  fires for it — neither lane. A sweep of the finished corpus names it.
+- **The `maxFiles` cap was disclosed only as live CLI output.** Nothing in `.openlore/analysis/`
+  recorded it, so a later not-found answer could neither name the files past the cap nor say the
+  corpus is partial: a truncated graph was presented as a small, complete repository. The receipt
+  rides in this change's own artifact now (`corpusTruncated`), which every not-found path already
+  reads, and the answer says the index holds only part of the repository.
+
+Found in the same round and NOT fixed here, as it belongs to a different rule: the walk's ignore
+matcher is built with the `ignore` package default `ignorecase: true`, so on a case-sensitive
+filesystem a `.gitignore` pattern whose case differs from a real path (`a/X.TS` against a tracked
+`a/x.ts`) removes committed source from the index that `git check-ignore` does not ignore — and
+the record then says an ignore file excludes it. That is the ignore matcher disagreeing with git,
+not this change's lanes; fixing it means honouring `core.ignorecase` across every ignore lane in
+the walk, which is its own change with its own blast radius.

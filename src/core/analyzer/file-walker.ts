@@ -535,11 +535,19 @@ export function isAdmissibleTrackedSource(key: string, tracked: ReadonlySet<stri
  */
 /**
  * Does this filesystem fold case? Asked with a file the repository really has: its basename is
- * written in the other case and `stat`ed, which succeeds only where the filesystem folds. A path
- * git tracks under the flipped name is excluded, so a genuine sibling pair is not mistaken for one
- * file. A candidate whose `stat` fails for any other reason is passed over, not answered with:
- * it says nothing about the filesystem. With nothing to probe with, the answer is no — the retry it gates is for a shape that
- * needs a tracked file to exist at all.
+ * written in the other case, and BOTH names are `stat`ed and compared by device and inode. Equal
+ * means one file under two names — the filesystem folds. Different means two files, which only a
+ * case-SENSITIVE filesystem can hold, so it is the opposite answer.
+ *
+ * Success alone was not evidence: an UNTRACKED file at the flipped name is exactly what a
+ * case-sensitive filesystem allows, and reading it as folding turned this gate on where the shape
+ * it guards cannot exist. Two walked paths then folded to one key, the fold lane recorded a file
+ * the index DOES hold, and it won the per-path race — replacing a true reason, and its working
+ * `--include` remedy, with a false one whose action is a no-op.
+ *
+ * A candidate whose `stat` fails is passed over, not answered with: a tracked file deleted from
+ * the work tree or a dangling symlink says nothing about the filesystem. With nothing to probe
+ * with, the answer is no — the retry it gates is for a shape that needs a tracked file to exist.
  */
 async function foldsCase(root: string, trackedSource: readonly string[]): Promise<boolean> {
   const tracked = new Set(trackedSource);
@@ -551,8 +559,11 @@ async function foldsCase(root: string, trackedSource: readonly string[]): Promis
     const other = `${file.slice(0, at + 1)}${flipped}`;
     if (tracked.has(other)) continue;
     try {
-      await stat(join(root, other));
-      return true;
+      const [self, twin] = await Promise.all([stat(join(root, file)), stat(join(root, other))]);
+      if (self.dev === twin.dev && self.ino === twin.ino) return true;
+      // Two distinct files at two spellings: the filesystem is case-sensitive, and that is the
+      // answer, not a reason to keep looking.
+      return false;
     } catch {
       // The NEXT candidate, not an answer. A `stat` can fail for reasons that say nothing about
       // case folding: a tracked file deleted from the work tree, a dangling tracked symlink,
@@ -1304,6 +1315,32 @@ export class FileWalker {
       // above makes that unreachable; this is the second lock on the same door.
       if (this.files.some(f => normalizeRepositoryKey(f.path) === file)) continue;
       this.recordSkippedTrackedSource(file, 'case-differs-on-disk');
+    }
+  }
+
+  /**
+   * The spelling difference git's INDEX can hold on its own: two tracked paths that fold to one
+   * name, with a clean work tree. A case-only rename committed on a case-sensitive machine leaves
+   * both entries, and a case-folding checkout then has one file: the walk indexes it under the
+   * spelling on disk, the other tracked path is never met, and no skip fires for it — so no lane
+   * reaches it. Harm is usually small (the blob is the same, so the symbol is findable under the
+   * other spelling), but "indexed or nameable" admits no exceptions.
+   *
+   * Asked of the finished corpus, because the file that settles it may be indexed after the twin
+   * would have been met. On a case-sensitive filesystem the two paths are two real files, each
+   * with its own reason, so the gate keeps this from inventing records there.
+   */
+  private recordFoldTwinsOfIndexed(): void {
+    if (!this.caseInsensitiveFs || this.trackedFiles === null) return;
+    const indexedByFold = new Map<string, string>();
+    for (const file of this.files) {
+      const key = normalizeRepositoryKey(file.path);
+      indexedByFold.set(key.toLowerCase(), key);
+    }
+    for (const tracked of this.trackedSourceSorted) {
+      const indexed = indexedByFold.get(tracked.toLowerCase());
+      if (indexed === undefined || indexed === tracked) continue;
+      this.recordSkippedTrackedSource(tracked, 'case-differs-on-disk');
     }
   }
 
@@ -2249,6 +2286,14 @@ export class FileWalker {
       if (unmatched.length > 0) includePatternsUnmatched = unmatched;
     }
 
+    this.recordFoldTwinsOfIndexed();
+    // Order must not decide what the answer says. The lane-local checks ask whether a file is
+    // indexed YET, and directory entries are walked in collation order, so a record could be
+    // written before the file it names was admitted — the answer then told an agent a file in the
+    // graph was missing, with an action that does nothing. Asked once, at the end, against the
+    // corpus the walk actually built: a path the index holds is never a path the index does not.
+    const indexedKeys = new Set(this.files.map(f => normalizeRepositoryKey(f.path)));
+    const skippedTrackedSourceFiles = this.skippedTrackedSource.filter(r => !indexedKeys.has(r.path));
     return {
       files: this.files,
       summary: {
@@ -2266,10 +2311,10 @@ export class FileWalker {
         ...(includePatternsUnmatched ? { includePatternsUnmatched } : {}),
         // Tracked source files the walk did not index, so a "not found" answer can name the file
         // and the reason instead of reading as "no such symbol". Absent means none were skipped.
-        ...(this.skippedTrackedSource.length > 0
+        ...(skippedTrackedSourceFiles.length > 0
           ? {
             skippedTrackedSource: {
-              files: [...this.skippedTrackedSource].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+              files: [...skippedTrackedSourceFiles].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
               ...(this.skippedTrackedSourceOmitted > 0 ? { omitted: this.skippedTrackedSourceOmitted } : {}),
               ...(this.skippedGeneratorWrittenOmitted > 0
                 ? { omittedGeneratorWritten: this.skippedGeneratorWrittenOmitted }

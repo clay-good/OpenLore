@@ -133,6 +133,14 @@ export interface SkippedSourceReport {
    * said the rest existed — a count stated as whole that is not.
    */
   admittedDirectoriesOmitted?: number;
+  /**
+   * The walk stopped at its `maxFiles` cap, so the index is a PREFIX of the repository. Carried
+   * here because this artifact is the one every not-found answer already reads: the cap was
+   * disclosed only as live CLI output, so a later answer could neither name the files past it nor
+   * say the corpus is partial — the index simply looked complete and small. Absent means the walk
+   * finished within the cap.
+   */
+  corpusTruncated?: { limit: number };
 }
 
 /** One build-named folder git opened, and how many files the walk admitted from it. */
@@ -149,6 +157,7 @@ interface WalkSkipSummary {
   skippedTrackedSource?: { files: SkippedSourceFile[]; omitted?: number; omittedGeneratorWritten?: number };
   trackedListingUnavailable?: string;
   trackedSourceAdmitted?: { directories: AdmittedDirectory[] };
+  truncated?: { limit: number; atPath: string };
 }
 
 /**
@@ -171,7 +180,15 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
   const usable = (summary.trackedSourceAdmitted?.directories ?? []).filter(isAdmittedDirectory);
   const admitted = usable.slice(0, ADMITTED_DIRECTORY_MAX_RECORDS);
   const admittedOmitted = usable.length - admitted.length;
-  if (files.length === 0 && state === undefined && admitted.length === 0) return undefined;
+  // The cap is a gap of its own, so it alone is reason enough to write the artifact: a walk that
+  // stopped early and skipped no tracked file would otherwise leave nothing on disk saying so.
+  const limit = summary.truncated?.limit;
+  const truncated = typeof limit === 'number' && Number.isInteger(limit) && limit > 0
+    ? { limit }
+    : undefined;
+  if (files.length === 0 && state === undefined && admitted.length === 0 && truncated === undefined) {
+    return undefined;
+  }
   return {
     version: SKIPPED_SOURCE_SCHEMA_VERSION,
     files,
@@ -180,6 +197,7 @@ export function buildSkippedSourceReport(summary: WalkSkipSummary): SkippedSourc
     ...(state !== undefined ? { trackedListingUnavailable: state } : {}),
     ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
     ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
+    ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
   };
 }
 
@@ -308,7 +326,10 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         && parsed.admittedDirectoriesOmitted > 0
         ? parsed.admittedDirectoriesOmitted
         : 0);
-    if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0) {
+    const cap = (parsed.corpusTruncated as { limit?: unknown } | undefined)?.limit;
+    const truncated = typeof cap === 'number' && Number.isInteger(cap) && cap > 0 ? { limit: cap } : undefined;
+    if (files.length === 0 && unavailable === undefined && refusedRecords === 0 && admitted.length === 0
+      && truncated === undefined) {
       return { report: null, artifactUnreadable: false, refusedRecords: 0 };
     }
     return {
@@ -320,6 +341,7 @@ async function readSkippedSourceReport(absDir: string): Promise<SkippedSourceLoa
         ...(unavailable !== undefined ? { trackedListingUnavailable: unavailable } : {}),
         ...(admitted.length > 0 ? { admittedDirectories: admitted } : {}),
         ...(admittedOmitted > 0 ? { admittedDirectoriesOmitted: admittedOmitted } : {}),
+        ...(truncated !== undefined ? { corpusTruncated: truncated } : {}),
       },
       artifactUnreadable: false,
       refusedRecords,
@@ -810,6 +832,14 @@ async function buildNote(
       + ` ${refusedRecords === 1 ? 'it' : 'them'}; re-run \`openlore analyze\` to rewrite the record.`
     : '';
 
+  // Evidence about the WHOLE index, so it rides beside every shape, hit or no hit: the graph is a
+  // prefix of the repository and an answer drawn from it cannot be complete about anything past
+  // the cap. The only value interpolated is an integer the reader validated.
+  const truncatedCorpus = report.corpusTruncated !== undefined
+    ? ` The walk stopped at its ${report.corpusTruncated.limit}-file cap, so the index holds only`
+      + ' part of this repository and this answer says nothing about the files past it.'
+    : '';
+
   if (hits.length === 0) {
     // Fixed sentences with nothing interpolated into them. The code is the only thing the
     // artifact may carry for this: git's stderr, or a filename from the repository, would put
@@ -821,7 +851,7 @@ async function buildNote(
       // such folder, on every answer it gives.
       return 'OpenLore could not read git\'s list of tracked files for this repository, so a file'
         + ' committed under a folder the walk skips by name is not in the index and cannot be'
-        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}`
+        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
         + ' Open such a folder with `openlore analyze --include <path>` to index what git tracks'
         + ' in it.';
     }
@@ -833,7 +863,7 @@ async function buildNote(
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
         + ' submodule\'s contents, or a name it could not decode), so a file committed under a'
         + ' folder the walk skips by name may have been skipped without being'
-        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}`
+        + ` named here.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`
         // Not "initialize your submodules": `partial` is set by three disjoint causes — an
         // undecodable filename, a missing submodule subtree, an old git — and the walk does not
         // say which. An action that fits one of three is a cycle spent on a no-op.
@@ -848,7 +878,7 @@ async function buildNote(
     // call graph or any node list — and at one caller it was simply false, because that caller
     // reaches here when the symbol IS indexed under a different file than the one asked about.
     if (notLookedAt === 0) {
-      const only = `${unreadableRecords}${unlookedGenerated}${onDiskClause}`.trim();
+      const only = `${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}`.trim();
       return only === '' ? undefined : only;
     }
     // "The ones it read" only when it read some. With none read there is no negative result at
@@ -860,7 +890,7 @@ async function buildNote(
     // action at all — the defect rounds 11 and 13 each named.
     if (read === 0) {
       return refusedRecordsNote(notLookedAt) + unreadableRecords + unlookedGenerated + onDiskClause
-        + BOUNDED_LOOKUP_ACTION;
+        + truncatedCorpus + BOUNDED_LOOKUP_ACTION;
     }
     return `OpenLore skipped ${read + notLookedAt} source`
       + ` ${read + notLookedAt === 1 ? 'file' : 'files'} git tracks, and did not find this name in`
@@ -870,6 +900,7 @@ async function buildNote(
       + unreadableRecords
       + unlookedGenerated
       + onDiskClause
+      + truncatedCorpus
       + (notLookedAt > 0 ? BOUNDED_LOOKUP_ACTION : '');
   }
 
@@ -911,7 +942,7 @@ async function buildNote(
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${shortRecord}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${unreadableRecords}${unlookedGenerated}${onDiskClause}${truncatedCorpus}${shortRecord}`;
 }
 
 /**

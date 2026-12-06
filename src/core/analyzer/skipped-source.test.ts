@@ -919,3 +919,42 @@ describe('notFoundMessage', () => {
     expect(message).toContain('`a.ts`');
   });
 });
+
+describe('a corpus the walk cut short', () => {
+  it('writes the cap even when no tracked file was skipped', () => {
+    // The cap was disclosed only as live CLI output. Nothing on disk said the index is a prefix
+    // of the repository, so a later not-found answer presented a truncated graph as the whole one.
+    const report = buildSkippedSourceReport({ truncated: { limit: 1, atPath: 'src' } });
+
+    expect(report?.files).toEqual([]);
+    expect(report?.corpusTruncated).toEqual({ limit: 1 });
+  });
+
+  it('says the index is partial, with no record to go on', async () => {
+    await writeReport(buildSkippedSourceReport({ truncated: { limit: 12, atPath: 'src' } }));
+
+    const note = await skippedSourceNote(root, ['capFn'], nextNow());
+
+    expect(note).toContain('stopped at its 12-file cap');
+    expect(note).toContain('says nothing about the files past it');
+  });
+
+  it('says it beside a named file too', async () => {
+    await writeFile(join(root, 'a.ts'), 'export function httpGet() { return 1; }\n');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'a.ts', reason: 'binary' }] },
+      truncated: { limit: 7, atPath: 'src' },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGet'], nextNow());
+
+    expect(note).toContain('`a.ts`');
+    expect(note).toContain('stopped at its 7-file cap');
+  });
+
+  it('refuses a cap that is not a positive integer', async () => {
+    await writeReport({ version: 1, files: [], corpusTruncated: { limit: 'lots' } });
+
+    expect(await loadSkippedSourceReport(root, nextNow())).toBeNull();
+  });
+});

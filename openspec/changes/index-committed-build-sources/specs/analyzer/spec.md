@@ -165,6 +165,16 @@ no longer a directory on disk SHALL make its whole tracked subtree nameable, not
 Content already indexed under another path SHALL NOT be named as skipped. The file cap,
 `filePolicies` and the protected exclusions SHALL still apply inside a folder git opened.
 
+#### Scenario: A spelling only git holds
+- **GIVEN** git tracks `build/Hand.ts` and the disk spells that file `build/hand.ts`
+- **WHEN** a tool reports a symbol declared only there as absent
+- **THEN** the answer names `build/Hand.ts` and says the two spellings disagree
+
+#### Scenario: A walk that stopped at its cap
+- **GIVEN** the walk stopped at the `maxFiles` cap
+- **WHEN** a tool reports a symbol as absent
+- **THEN** the answer says the index holds part of the repository and says nothing about the rest
+
 #### Scenario: A tracked directory that is a pipe on disk
 - **GIVEN** git tracks `src/widget/alpha.ts`, and `src/widget` is a pipe on disk
 - **WHEN** a tool reports a symbol declared only there as absent

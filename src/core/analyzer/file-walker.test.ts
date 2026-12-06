@@ -799,6 +799,63 @@ describe('FileWalker', () => {
         .toEqual([{ path: 'build/Hand.ts', reason: 'case-differs-on-disk' }]);
     });
 
+    it('names a tracked path git holds twice, where the disk holds one file', async () => {
+      // A case-only rename committed on a case-sensitive machine leaves BOTH index entries, and a
+      // case-folding checkout then has one file with a clean work tree. The walk indexes the
+      // spelling on disk; the other tracked path is never met, so no skip fires for it and no
+      // lane reaches it. Asked of the finished corpus instead.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'hand.ts'), 'export function foldTwin() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'one spelling');
+      const caseInsensitive = await stat(join(testDir, 'src', 'HAND.ts')).then(() => true, () => false);
+      if (!caseInsensitive) return;
+      const { stdout } = await execFileAsync('git', ['hash-object', '-w', 'src/hand.ts'], { cwd: testDir });
+      await git(testDir, 'update-index', '--add', '--cacheinfo', `100644,${stdout.trim()},src/Hand.ts`);
+      await git(testDir, 'commit', '-m', 'the same file under two names');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).toContain('src/hand.ts');
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'src/Hand.ts', reason: 'case-differs-on-disk' }]);
+    });
+
+    it('does not read an untracked twin at the flipped name as case folding', async () => {
+      // The probe stats a tracked file's basename in the other case. SUCCESS was taken for
+      // folding — but an untracked file at the flipped name is exactly what a case-SENSITIVE
+      // filesystem allows, so the one piece of positive evidence for case sensitivity switched
+      // the fold lane ON where the shape it guards cannot exist. The lowercase prefix scan then
+      // matched files under a differently-cased sibling folder and replaced their true reason,
+      // whose `--include` remedy works, with one whose `git mv` action does nothing.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'Src'), { recursive: true });
+      const folds = await stat(join(testDir, 'src')).then(() => true, () => false);
+      if (folds) return;
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'Src/\nsrc/\n');
+      await writeFile(join(testDir, 'Src', 'Foo.ts'), 'export function twinReason() { return 1; }');
+      await writeFile(join(testDir, 'src', 'foo.ts'), 'export const untracked = 1;');
+      await writeFile(join(testDir, 'index.ts'), 'export const x = 1;');
+      // What fools the probe: a tracked file with an UNTRACKED file beside it whose name differs
+      // only in case. Two such files can exist only here, so their existence is evidence of case
+      // SENSITIVITY — and the probe read the successful `stat` of the second as folding.
+      await mkdir(join(testDir, 'a'), { recursive: true });
+      await writeFile(join(testDir, 'a', 'probe.ts'), 'export const p = 1;');
+      await writeFile(join(testDir, 'a', 'PROBE.TS'), 'export const q = 1;');
+      await git(testDir, 'add', '.gitignore', 'index.ts', 'a/probe.ts');
+      await git(testDir, 'add', '-f', 'Src/Foo.ts');
+      await git(testDir, 'commit', '-m', 'two sibling folders one fold apart');
+
+      const result = await walkDirectory(testDir);
+
+      // git and the disk spell this file identically, so the reason must be the one that is true
+      // of it — and the one whose remedy lifts it.
+      expect(result.summary.skippedTrackedSource?.files)
+        .toEqual([{ path: 'Src/Foo.ts', reason: 'gitignore' }]);
+    });
+
     it('names neither tracked path when two of them fold to the file on disk', async () => {
       // git's index can hold `build/Hand.ts` AND `build/HAND.ts` while a case-folding checkout has
       // one file. Either could be the file the walk met, so naming one would be a sentence about
