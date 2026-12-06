@@ -25,7 +25,8 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import * as childProcess from 'node:child_process';
 import {
   execFileGit, execFileGitSync, spawnGit, spawnGitSync,
-  GIT_UNTRUSTED_CONFIG_OFF, GIT_GLOBAL_OPTIONS_WITH_VALUE,
+  GIT_UNTRUSTED_CONFIG_OFF, GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_GLOBAL_OPTIONS_WITHOUT_VALUE,
+  DIFF_DRIVER_SUBCOMMANDS,
 } from './git-exec.js';
 import { gitPathArgs } from './git-args.js';
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs';
@@ -323,13 +324,51 @@ describe('the subcommand is found, not assumed to lead', () => {
     },
   );
 
-  it('does not mistake a global option value for the subcommand', () => {
-    // `-c log=1` would make a position-blind scan read `log=1` as the subcommand; stepping over
-    // the value lands on `rev-parse`, which does not accept the driver flags.
-    execFileGitSync('git', ['-c', 'log.date=iso', 'rev-parse', '--verify', 'HEAD'], { cwd: process.cwd() });
+  it.each([
+    [['--namespace', 'diff'], 'rev-parse'],
+    [['-C', 'log'], 'rev-parse'],
+    [['--shallow-file', 'show'], 'rev-parse'],
+  ] as const)('does not mistake the value after %s for the subcommand', (prefix, verb) => {
+    // The value must itself BE a subcommand name, or the test cannot fail: a scan with no
+    // step-over would read `log.date=iso` as the subcommand, find it in neither verb set and
+    // inject nothing — passing for the wrong reason. `--namespace diff` lands on `diff`.
+    try {
+      execFileGitSync('git', [...prefix, verb, '--verify', 'HEAD'], {
+        cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch { /* `-C log` has no such directory; the argv is the assertion */ }
     const argv = argvOfFirstCall(childProcess.execFileSync);
     expect(argv).not.toContain('--no-ext-diff');
+    expect(argv).not.toContain('--no-textconv');
     expect(argv).not.toContain('core.hooksPath=');
+  });
+
+  it.each(['--help', '-h', '--version', '-v'] as const)(
+    'treats the command name after %s as git\'s operand, not a subcommand',
+    (option) => {
+      // `git --help diff` runs `help diff`. Injecting the driver flags after `diff` there took a
+      // working invocation to exit 129 ("unknown option: no-ext-diff"), so the scan stops.
+      const argv = [option, 'diff'];
+      execFileGitSync('git', argv, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+      const spawned = argvOfFirstCall(childProcess.execFileSync);
+      expect(spawned).toEqual([...GIT_UNTRUSTED_CONFIG_OFF, ...argv]);
+      // Oracle: real git accepts it. Unwrapped and wrapped must agree.
+      expect(() => childProcess.execFileSync('git', argv, {
+        cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
+      })).not.toThrow();
+    },
+  );
+
+  it('still hardens the subcommand after `--exec-path=<path>`, which does not end the argv', () => {
+    // Only the BARE spelling prints and exits; the `=` form sets the path and runs the verb.
+    try {
+      execFileGitSync('git', ['--exec-path=/usr/bin', 'diff', '--stat'], {
+        cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch { /* argv is the assertion */ }
+    const argv = argvOfFirstCall(childProcess.execFileSync);
+    expect(argv.slice(argv.indexOf('diff'), argv.indexOf('diff') + 3))
+      .toEqual(['diff', '--no-ext-diff', '--no-textconv']);
   });
 
   it('disables the hook directory for a hook-running verb behind a global option', () => {
@@ -339,7 +378,20 @@ describe('the subcommand is found, not assumed to lead', () => {
         cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'],
       });
     } catch { /* argv is the assertion */ }
-    expect(argvOfFirstCall(childProcess.execFileSync).join(' ')).toContain('core.hooksPath=');
+    const argv = argvOfFirstCall(childProcess.execFileSync);
+    const hooksOff = argv.indexOf('core.hooksPath=');
+    expect(hooksOff).toBeGreaterThanOrEqual(0);
+    // POSITION, not mere presence: `core.hooksPath=` is a `-c` value and must precede the verb.
+    // Appended instead, git reads `-c` as commit's "reuse message from commit" and dies with
+    // `could not lookup commit 'core.hooksPath='` — a break every presence-only assertion passes.
+    expect(hooksOff).toBeLessThan(argv.indexOf('commit'));
+    expect(argv[hooksOff - 1]).toBe('-c');
+    // Oracle: real git accepts the argv we built. Exit 1 on a clean tree is fine; a usage or
+    // fatal error (128/129) is not.
+    const probe = childProcess.spawnSync('git', argv, {
+      cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8',
+    });
+    expect(probe.status).toBeLessThan(2);
   });
 
   it('adds nothing when no token can be a subcommand', () => {
@@ -369,6 +421,94 @@ describe('the subcommand is found, not assumed to lead', () => {
     },
   );
 
+
+  /**
+   * A valid invocation of each diff-driver verb against THIS repository, so the flags can be
+   * spliced in after the verb and the result handed to real git. Keyed by the exported set, so a
+   * verb added to `DIFF_DRIVER_SUBCOMMANDS` without an entry fails the membership check below
+   * rather than silently going unchecked.
+   */
+  const VALID_INVOCATION: Record<string, readonly string[] | null> = {
+    diff: [],
+    log: ['-1'],
+    show: ['HEAD'],
+    'diff-tree': ['-r', 'HEAD'],
+    'diff-index': ['HEAD'],
+    'diff-files': [],
+    'format-patch': ['-1', '--stdout'],
+    'range-diff': ['HEAD~1...HEAD'],
+    // `git whatchanged` is refused outright on git 2.54 ("nominated for removal"), with and
+    // without the flags, so there is nothing for an acceptance check to distinguish.
+    whatchanged: null,
+  };
+
+  it('covers every verb in DIFF_DRIVER_SUBCOMMANDS', () => {
+    // Without this, adding a verb to the set would leave it untested by the table above.
+    expect([...DIFF_DRIVER_SUBCOMMANDS].sort()).toEqual(Object.keys(VALID_INVOCATION).sort());
+  });
+
+  it.each(Object.entries(VALID_INVOCATION).filter(([, a]) => a !== null))(
+    'real git accepts %s with the driver flags spliced in after it',
+    (verb, args) => {
+      // The placement assertions above check WHERE the flags land, not that git tolerates them
+      // there: they swallow the exit status. This runs the argv for real.
+      const probe = childProcess.spawnSync('git', [verb, '--no-ext-diff', '--no-textconv', ...args!], {
+        cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf-8',
+      });
+      expect({ verb, status: probe.status, stderr: probe.stderr }).toMatchObject({ status: 0 });
+    },
+  );
+
+  it('pins the membership of both global-option registries', () => {
+    // `it.each([...SET])` registers nothing when the set is empty, and vitest reports no error —
+    // emptying `GIT_GLOBAL_OPTIONS_WITH_VALUE` silently deleted the oracle's cases instead of
+    // failing. These assertions are what make that a red build.
+    expect([...GIT_GLOBAL_OPTIONS_WITH_VALUE].sort()).toEqual([
+      '-C', '-c', '--attr-source', '--config-env', '--git-dir', '--namespace', '--shallow-file',
+      '--work-tree',
+    ].sort());
+    expect(GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.size).toBeGreaterThan(0);
+    // The two registries must stay disjoint: an option in both would be classified by whichever
+    // check the scan reaches first.
+    for (const option of GIT_GLOBAL_OPTIONS_WITH_VALUE) {
+      expect(GIT_GLOBAL_OPTIONS_WITHOUT_VALUE.has(option)).toBe(false);
+    }
+  });
+
+  it('classifies every leading git option the tree actually passes', async () => {
+    // The guard for the direction no oracle over the sets can see: a separate-value global the
+    // scan does not know (`--shallow-file` was one) makes it read that option's VALUE as the
+    // subcommand and inject nothing. git's global options cannot be enumerated at runtime, so the
+    // bound is placed here instead — a new leading option at a call site must be classified in
+    // `git-exec.ts` or CI fails.
+    //
+    // Literal leading tokens only: an argv assembled from variables is invisible to a source scan,
+    // which is the disclosed limit of this guard.
+    const { readFile } = await import('node:fs/promises');
+    const { execFileSync } = childProcess;
+    const files = execFileSync('git', ['ls-files', '-z', 'src'], { cwd: process.cwd(), encoding: 'utf-8' })
+      .split('\0')
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+
+    const known = new Set([
+      ...GIT_GLOBAL_OPTIONS_WITH_VALUE,
+      ...GIT_GLOBAL_OPTIONS_WITHOUT_VALUE,
+      '-h', '--help', '-v', '--version', '--exec-path', '--html-path', '--man-path', '--info-path',
+    ]);
+    const unclassified: string[] = [];
+    const leading = /(?:gitPathArgs\(|(?:execFileGit|execFileGitSync|spawnGit|spawnGitSync)\([^,()]+,\s*\[)\s*'(-[^']*)'/g;
+    for (const file of files) {
+      const text = await readFile(file, 'utf-8');
+      for (const match of text.matchAll(leading)) {
+        const option = match[1];
+        // An `--opt=value` token carries its value, so it needs no classification.
+        if (option.includes('=')) continue;
+        if (!known.has(option)) unclassified.push(`${file}: ${option}`);
+      }
+    }
+    expect(unclassified).toEqual([]);
+  });
+
   it('does not execute diff.external when the subcommand sits behind a global option', async () => {
     // The end-to-end proof. Identical to the `['diff', ...]` case above except that the
     // subcommand sits behind `gitPathArgs`' `-c core.quotepath=false`, the spelling all 33
@@ -395,7 +535,8 @@ describe('the subcommand is found, not assumed to lead', () => {
       const { stdout } = await execFileGit('git', gitPathArgs('diff', '-U0'), { cwd: dir });
 
       expect(existsSync(marker)).toBe(false);
-      // Non-vacuous: the real internal diff still ran, and quotepath-off still applied.
+      // Non-vacuous: the real internal diff still ran. (It says nothing about quotepath-off —
+      // `a.txt` is ASCII, for which that flag is byte-identical either way.)
       expect(stdout).toContain('a.txt');
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

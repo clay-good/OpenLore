@@ -127,8 +127,14 @@ const HOOK_RUNNING_SUBCOMMANDS = new Set([
   'cherry-pick', 'revert', 'stash', 'clone', 'worktree', 'gc',
 ]);
 
-/** Subcommands that accept {@link DIFF_DRIVER_OFF}. Verified against git 2.50. */
-const DIFF_DRIVER_SUBCOMMANDS = new Set([
+/**
+ * Subcommands that accept {@link DIFF_DRIVER_OFF}. Verified against git 2.50.
+ *
+ * Exported so the acceptance test can iterate the real set: a member added here without a valid
+ * invocation to check it against fails CI, rather than being a verb git rejects once the flags
+ * are spliced in after it.
+ */
+export const DIFF_DRIVER_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'diff', 'log', 'show', 'whatchanged', 'diff-tree', 'diff-index', 'diff-files', 'format-patch', 'range-diff',
 ]);
 
@@ -137,8 +143,7 @@ const DIFF_DRIVER_SUBCOMMANDS = new Set([
  * a value and can never be the subcommand.
  *
  * Only the separate-value spellings need an entry: `--git-dir=<path>` carries both halves in one
- * token, and a no-value global (`--literal-pathspecs`, `--no-pager`, `--bare`, `--no-optional-locks`,
- * …) is skipped by the leading-dash test alone.
+ * token, and a no-value global is covered by {@link GIT_GLOBAL_OPTIONS_WITHOUT_VALUE} below.
  *
  * Membership is the half that MUST be right: listing an option that takes no separate value would
  * step over the real subcommand and silently drop the driver flags again. So this is not read off
@@ -146,9 +151,52 @@ const DIFF_DRIVER_SUBCOMMANDS = new Set([
  * `git <option> <value> --version` for each entry — a no-value option consumes `--version` as its
  * subcommand instead and fails. That test is how `--exec-path` (bare: prints the path and exits)
  * and `--super-prefix` (gone in git 2.46+) were kept out.
+ *
+ * `--shallow-file` is here and is the reason the opposite direction needs a guard too: it is a
+ * separate-value global that appears in NEITHER git's SYNOPSIS nor its OPTIONS list, so reading the
+ * man page misses it, and missing it drops the hardening silently. An omission cannot be caught by
+ * an oracle over this set's own members, so {@link GIT_GLOBAL_OPTIONS_WITHOUT_VALUE} carries the
+ * complementary registry and a source guard fails CI on an unclassified one.
  */
 export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   '-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace', '--attr-source',
+  '--shallow-file',
+]);
+
+/**
+ * Git globals that take no separate value, so the token after one may be the subcommand.
+ *
+ * A registry rather than a fallthrough. The scan's unsafe direction is a separate-value option it
+ * does not know: it reads the option's VALUE as the subcommand, finds it in neither verb set, and
+ * injects nothing — the exact silent gap this module just closed. No test over
+ * {@link GIT_GLOBAL_OPTIONS_WITH_VALUE} can see such an omission, and git's global option list is
+ * not something we can enumerate at runtime.
+ *
+ * So the bound is put where it can be enforced: `git-exec.test.ts` scans `src/` for every git argv
+ * that leads with an option literal and fails CI unless it appears in one of the three sets here.
+ * Adding `--shallow-file` to a call site is then a build error that asks the author to classify it,
+ * instead of a protection that stops applying. Only the options the tree actually passes need an
+ * entry; this is not a mirror of git's manual.
+ */
+export const GIT_GLOBAL_OPTIONS_WITHOUT_VALUE: ReadonlySet<string> = new Set([
+  '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+  '--no-optional-locks', '--no-pager', '-P', '--paginate', '-p', '--bare',
+  '--no-replace-objects', '--no-lazy-fetch', '--no-advice',
+]);
+
+/**
+ * Globals after which git runs nothing this module can harden.
+ *
+ * Two kinds, both of which break the "first non-dash token is the subcommand" rule:
+ * `--help`/`-h`/`--version`/`-v` take a COMMAND NAME as their operand (git rewrites the argv into
+ * `help <cmd>` / `version`), and the bare path queries print and exit. Treating the operand as a
+ * subcommand put `--no-ext-diff` where git rejects it — `git --help diff` went from exit 0 to 129.
+ *
+ * Exact tokens only: `--exec-path=<path>` SETS the path and the subcommand still follows, so it
+ * must not match.
+ */
+const GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV: ReadonlySet<string> = new Set([
+  '-h', '--help', '-v', '--version', '--exec-path', '--html-path', '--man-path', '--info-path',
 ]);
 
 /**
@@ -170,12 +218,20 @@ export const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
  *
  * This scans instead: the first token that does not start with `-` and is not the value of a
  * preceding global option.
+ *
+ * RESIDUAL, disclosed: a git ALIAS name is the effective subcommand and is in neither verb set, so
+ * `git -c alias.d='diff -U0' d` is left unhardened. `GIT_UNTRUSTED_CONFIG_OFF` cannot neutralize
+ * `alias.*` either — the name is the repository's choice and `-c` has no wildcard. Nothing here
+ * invokes an alias, and a caller that took its verb from repo config or user input would be the
+ * bug.
  */
 function subcommandIndex(args: readonly string[]): number {
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
     if (!token.startsWith('-')) return i;
-    // Its value may itself look like a subcommand (`-c log=1`), so step over it.
+    // `git --help diff` runs `help`, not `diff`; the path queries exit before any subcommand.
+    if (GIT_GLOBAL_OPTIONS_ENDING_THE_ARGV.has(token)) return -1;
+    // Its value may itself look like a subcommand (`--namespace diff`), so step over it.
     if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) i++;
   }
   return -1;
