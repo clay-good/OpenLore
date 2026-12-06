@@ -16,10 +16,11 @@ import {
   reviewedFileContentProvenance,
   screenServedText,
   specCorpusContentProvenance,
-  withProvenanceRequestScope,
   WITHHELD_SERVED_TEXT,
   type ServedContentMetadata,
 } from './served-content.js';
+import { noteRepoContentWritten, withProvenanceRequestScope } from './provenance-request.js';
+import { atomicWriteFile } from '../decisions/atomic-store.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -550,7 +551,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('spends two git processes on a batch, whatever the number of paths', async () => {
+  it.skipIf(process.platform === 'win32')('spends a fixed number of git processes on a batch, whatever the number of paths', async () => {
     for (const fileCount of [20, 200]) {
       const root = await mkdtemp(join(tmpdir(), `openlore-provenance-budget-${fileCount}-`));
       try {
@@ -580,7 +581,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('resolves the git frame once for a whole request, then spawns nothing more', async () => {
+  it.skipIf(process.platform === 'win32')('resolves the git frame once for a whole request, and reads at most twice', async () => {
     const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-request-'));
     try {
       await initRepo(root);
@@ -611,8 +612,10 @@ describe('batched provenance (bound-orient-git-work)', () => {
       }
       const work = gitWork(await readFile(shim.log, 'utf8'));
       expect(labels).toEqual(['reviewed-corpus']);
-      expect(work.status, 'status processes for the whole request').toBe(1);
-      expect(work.diffNames, 'diff processes for the whole request').toBe(1);
+      // Two reads: one as narrow as the first batch, one widening for the paths outside it. Both
+      // share the one git frame, and nothing after the widening spawns anything.
+      expect(work.status, 'status processes for the whole request').toBe(2);
+      expect(work.diffNames, 'diff processes for the whole request').toBe(2);
       expect(work.showPrefix, 'prefix lookups for the whole request').toBe(1);
       // Base resolution is one `rev-parse --verify` chain: `main` resolves first, so one call.
       expect(work.revParse, 'base resolutions for the whole request').toBe(1);
@@ -652,12 +655,164 @@ describe('batched provenance (bound-orient-git-work)', () => {
           process.env.PATH = originalPath;
         }
         const work = gitWork(await readFile(shim.log, 'utf8'));
-        expect(work.status, `status processes for ${fileCount} decisions`).toBeLessThanOrEqual(1);
-        expect(work.diffNames, `diff processes for ${fileCount} decisions`).toBeLessThanOrEqual(1);
-        expect(work.showPrefix, `prefix lookups for ${fileCount} decisions`).toBeLessThanOrEqual(1);
+        expect(work.status, `status processes for ${fileCount} decisions`).toBeLessThanOrEqual(2);
+        expect(work.diffNames, `diff processes for ${fileCount} decisions`).toBeLessThanOrEqual(2);
+        expect(work.showPrefix, `prefix lookups for ${fileCount} decisions`).toBe(1);
+        expect(work.revParse, `base resolutions for ${fileCount} decisions`).toBe(1);
       } finally {
         await rm(root, { recursive: true, force: true });
       }
+    }
+  });
+
+  // `git diff` honors `diff.relative`, and `git status --porcelain` does not. Below a repository
+  // root, that setting made every diff-derived path land under a doubled frame, match nothing,
+  // and report a file changed in a branch commit as human-reviewed.
+  it('reads the diff in the repository frame even when the repository configures diff.relative', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-relative-'));
+    try {
+      await initRepo(root);
+      const analyzed = join(root, 'packages', 'app');
+      await mkdir(join(analyzed, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(analyzed, 'openspec/decisions/adr.md'), '# ADR\n', 'utf8');
+      await writeFile(join(root, 'sibling.md'), 'sibling\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      // Committed on the branch, so the worktree is clean and only the diff half can see it.
+      await execFileAsync('git', ['checkout', '-b', 'feature'], { cwd: root });
+      await writeFile(join(analyzed, 'openspec/decisions/adr.md'), '# ADR\nedited\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'edit'], { cwd: root });
+      await execFileAsync('git', ['config', 'diff.relative', 'true'], { cwd: root });
+
+      const paths = ['openspec/decisions/adr.md', 'openspec/decisions', 'openspec', '.'];
+      const batched = await reviewedContentProvenanceBatch(analyzed, paths);
+      for (const path of paths) {
+        expect(batched.get(path), `label for ${JSON.stringify(path)}`).toBe('local-unreviewed');
+        expect(await perPathProvenance(analyzed, path)).toBe('local-unreviewed'); // the oracle agrees
+      }
+      // Non-vacuity: dirt in a SIBLING package is still not this analyzed root's dirt.
+      await writeFile(join(root, 'sibling.md'), 'sibling edited\n', 'utf8');
+      await execFileAsync('git', ['checkout', '--', 'packages'], { cwd: root }).catch(() => undefined);
+      const clean = await mkdtemp(join(tmpdir(), 'openlore-provenance-relative-clean-'));
+      try {
+        await initRepo(clean);
+        const sub = join(clean, 'packages', 'app');
+        await mkdir(join(sub, 'specs'), { recursive: true });
+        await writeFile(join(sub, 'specs/a.md'), 'a\n', 'utf8');
+        await writeFile(join(clean, 'other.md'), 'other\n', 'utf8');
+        await execFileAsync('git', ['add', '-A'], { cwd: clean });
+        await execFileAsync('git', ['commit', '-m', 'init'], { cwd: clean });
+        await execFileAsync('git', ['config', 'diff.relative', 'true'], { cwd: clean });
+        await writeFile(join(clean, 'other.md'), 'other edited\n', 'utf8');
+        const outside = await reviewedContentProvenanceBatch(sub, ['specs/a.md', 'specs', '.']);
+        expect([...outside.values()]).toEqual(['reviewed-corpus', 'reviewed-corpus', 'reviewed-corpus']);
+      } finally {
+        await rm(clean, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The request snapshot is one instant. A write OpenLore itself makes inside the request has to
+  // drop it, or the request reports its own fresh bytes as human-reviewed.
+  it('never reports bytes written inside the request as reviewed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-midwrite-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/committed.md'), '# committed\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/later.md'), '# later\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+
+      const labels = await withProvenanceRequestScope(async () => {
+        const before = await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+        // Without the funnel's invalidation these two come back `reviewed-corpus` from the
+        // snapshot taken by the call above.
+        await atomicWriteFile(join(root, 'openspec/decisions/later.md'), '# later, edited\n');
+        await atomicWriteFile(join(root, 'openspec/decisions/created.md'), '# created\n');
+        return {
+          before,
+          modified: await reviewedFileContentProvenance(root, 'openspec/decisions/later.md'),
+          created: await reviewedFileContentProvenance(root, 'openspec/decisions/created.md'),
+        };
+      });
+      expect(labels).toEqual({
+        before: 'reviewed-corpus',
+        modified: 'local-unreviewed',
+        created: 'local-unreviewed',
+      });
+      // The invalidation is what does it, not the batch-of-one: with the snapshot kept, the
+      // reader would answer from it.
+      const stale = await withProvenanceRequestScope(async () => {
+        await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+        await writeFile(join(root, 'openspec/decisions/committed.md'), '# raw edit\n', 'utf8');
+        const kept = await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
+        noteRepoContentWritten();
+        return { kept, afterNote: await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md') };
+      });
+      expect(stale).toEqual({ kept: 'reviewed-corpus', afterNote: 'local-unreviewed' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The first read in a scope must be as narrow as the batch that asked for it: a tool with one
+  // provenance question should not pay for a repository-wide walk.
+  it.skipIf(process.platform === 'win32')('reads narrowly for a single question and widens only once', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-narrow-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await mkdir(join(root, 'elsewhere'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/adr.md'), '# ADR\n', 'utf8');
+      await writeFile(join(root, 'elsewhere/other.md'), 'other\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      const shim = await gitCountingShim(root);
+      const originalPath = process.env.PATH;
+
+      // One question, one scope: the pathspec names the asked-about folder, never the subtree.
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      try {
+        await withProvenanceRequestScope(() =>
+          reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'));
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      let argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
+      expect(argv.filter((l) => l.includes(' status ')).length).toBe(1);
+      expect(argv.some((l) => l.includes('-- openspec/decisions'))).toBe(true);
+      expect(argv.some((l) => / -- \.$/.test(l))).toBe(false);
+      // The two argv protections the per-path form carried, and the frame pin.
+      const diffLine = argv.find((l) => l.includes('--name-only'))!;
+      expect(diffLine).toContain('diff.relative=false');
+      expect(diffLine).toContain('--no-ext-diff');
+      expect(diffLine).toContain('--no-textconv');
+      expect(diffLine).toContain('--no-renames');
+
+      // A second question outside that pathspec widens once; a third is answered from the wide read.
+      await writeFile(shim.log, '', 'utf8');
+      process.env.PATH = `${shim.dir}:${originalPath ?? ''}`;
+      try {
+        await withProvenanceRequestScope(async () => {
+          await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md');
+          await reviewedFileContentProvenance(root, 'elsewhere/other.md');
+          await reviewedFileContentProvenance(root, 'elsewhere/other.md');
+          await specCorpusContentProvenance(root);
+        });
+      } finally {
+        process.env.PATH = originalPath;
+      }
+      argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
+      expect(argv.filter((l) => l.includes(' status ')).length).toBe(2);
+      expect(argv.filter((l) => l.includes('--name-only')).length).toBe(2);
+      expect(argv.filter((l) => l.includes('--show-prefix')).length).toBe(1);
+      expect(argv.filter((l) => l.includes('--verify')).length).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

@@ -1,9 +1,9 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, posix, resolve } from 'node:path';
 import { ARTIFACT_ANALYSIS_ORIGIN, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import type { PendingDecision } from '../../types/index.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { provenanceRootState } from './provenance-request.js';
 
 /** Factual origin labels for content OpenLore serves to an agent or reviewer. */
 export const SERVED_CONTENT_PROVENANCES = [
@@ -60,13 +60,13 @@ export type ReviewedContentProvenance = Extract<
 >;
 
 /**
- * One batched provenance read per request, in place of up to three git processes per file
+ * One batched provenance read, in place of up to three git processes per file
  * (change: bound-orient-git-work).
  *
  * `openlore orient` on OpenLore's own source ran this check 198 times — 160 from the decision
  * corpus loader, 35 from the architecture-invariant loader, the rest from the spec corpus and the
- * spec handlers — each spawning up to three git processes, for 595 in all and 14.4-14.9 s of
- * mostly process start-up. The same question for every path is answered by two commands: one
+ * spec handlers — each spawning up to three git processes, for 610 in all and about 6 s of mostly
+ * process start-up. The same question for every path is answered by two commands: one
  * `git status`, one `git diff --name-only` against the base.
  *
  * `git status` and `git diff` accept no `--pathspec-from-file` (git 2.54 exits 129), so the
@@ -75,68 +75,70 @@ export type ReviewedContentProvenance = Extract<
  * `-z` is what makes in-memory matching sound — git neither quotes nor escapes a path under it,
  * so a path holding a space, a quote, a newline or a non-ASCII byte comes back verbatim.
  *
- * `--no-renames` on the diff is load-bearing: with rename detection on, a renamed file is listed
- * only under its NEW name, while `git diff --quiet <base> -- <old>` per path saw the deletion and
- * answered `local-unreviewed`. Turning detection off restores that, as its own delete and add.
+ * Three argv details are load-bearing, and each was a wrong label before it was added:
+ * - `--no-renames`. With rename detection on, a renamed file is listed only under its NEW name,
+ *   while `git diff --quiet <base> -- <old>` per path saw the deletion and answered
+ *   `local-unreviewed`. Turning detection off restores that, as its own delete and add.
+ * - `-c diff.relative=false`. `git diff` honors `diff.relative`, and with it set `--name-only`
+ *   emits CWD-relative paths. Below a repository root every diff path then landed under a doubled
+ *   frame (`packages/app/packages/app/a.md`), matched nothing, and a file changed in a branch
+ *   commit came back `reviewed-corpus`. The per-path `--quiet` form was immune because an exit
+ *   code carries no path frame. `-c` rather than `--no-relative` so an older git cannot fail the
+ *   whole read on an unknown option.
+ * - `--no-ext-diff --no-textconv`. `git-exec.ts` injects these for a diff subcommand by testing
+ *   `argv[0]`, and `gitPathArgs` puts `-c` there, so the injection does not fire. They are passed
+ *   explicitly rather than lost, because the per-path form did carry them.
  *
- * Labels are unchanged. A path is `local-unreviewed` when git reports it as changed in the index
- * or worktree, or as differing from the base; `reviewed-corpus` otherwise; `local-unreviewed`
- * whenever the batch itself cannot answer. A directory (the spec corpus root) is matched by path
- * prefix and a file by exact path — exactly what the per-path pair of commands did before.
+ * Labels equal the single-path answer. A path is `local-unreviewed` when git reports it as changed
+ * in the index or worktree, or as differing from the base; `reviewed-corpus` otherwise;
+ * `local-unreviewed` whenever the read itself cannot answer. A directory (the spec corpus root) is
+ * matched by path prefix and a file by exact path — exactly what the per-path commands did.
  */
+interface GitFrame {
+  /** The repository-root → analyzed-root prefix, without a trailing slash (`''` at the root). */
+  prefix: string;
+  /** The base ref the diff compares against, resolved once for the request. */
+  baseRef: string;
+}
+
 interface RepoChangeSnapshot {
   /**
-   * Every repository-relative path git reported as changed, plus every ancestor directory of
-   * one. Pre-expanding the ancestors turns "is any changed path under this directory?" into one
-   * `Set` lookup, so 200 paths against a large diff stay O(1) each.
+   * Every repository-relative path git reported as changed, plus every ancestor directory of one.
+   * Pre-expanding the ancestors turns "is any changed path under this directory?" into one `Set`
+   * lookup, so 200 paths against a large diff stay O(1) each.
    */
   changedOrUnder: Set<string>;
   /** True when git reported nothing changed anywhere the read looked. */
   empty: boolean;
-  /** The repository-root → analyzed-root prefix, without a trailing slash (`''` at the root). */
+  /** The frame the paths in {@link changedOrUnder} are named in. */
   prefix: string;
 }
 
-interface ProvenanceRequestScope {
-  /** At most one snapshot per analyzed root for the whole request. */
-  snapshots: Map<string, Promise<RepoChangeSnapshot | null>>;
-}
-
-const provenanceRequestScope = new AsyncLocalStorage<ProvenanceRequestScope>();
-
 /**
- * Run one request with a single shared provenance read.
- *
- * Wired at `dispatchTool`, the one point the stdio MCP server, the serve daemon and every CLI
- * wrapper funnel through: inside it, the whole request resolves its git frame (repo prefix and
- * base ref) once and then classifies every path — the decision corpus, the architecture
- * invariants, the spec corpus, each served spec file — from two git processes in all.
- *
- * `AsyncLocalStorage` rather than a time-windowed module cache, for the reason
- * `partial-request.ts` gives: a daemon serves requests concurrently, and any window wide enough
- * to cover a slow handler is also wide enough to label a file from a state it no longer has.
- * Nesting reuses the outer scope, so a handler may open one without knowing whether its caller
- * already did. Outside a scope every batch reads for itself, which is what keeps this safe to
- * call from `openlore analyze`, the watcher and the test suite.
+ * The read is bounded in the repository's shape, not only in the number of paths:
+ * `--untracked-files=all` over a subtree scales with the untracked tree. A timeout fails the read,
+ * and a failed read is `local-unreviewed`, which is the safe direction.
  */
-export function withProvenanceRequestScope<T>(fn: () => Promise<T>): Promise<T> {
-  if (provenanceRequestScope.getStore()) return fn();
-  return provenanceRequestScope.run({ snapshots: new Map() }, fn);
-}
+const GIT_READ_TIMEOUT_MS = 10_000;
 
 /**
- * A path as git would name it, or `null` when this batch must not ask git about it.
+ * A path as git would name it, or `null` when this read must not ask git about it.
  *
  * `null` is the fail-closed answer (`local-unreviewed`), and it is the answer for every shape a
  * pathspec must never carry: an absolute path, one that climbs out of the analyzed root, an
  * embedded NUL, and a leading `:` or `-`. Pathspec MAGIC (`:(exclude)`, `:/`) is still honored
  * after `--`, so a leading `:` is not inert just because the argv is terminated.
  *
- * ONE DISCLOSED NARROWING against the per-path commands this replaces: git accepts an ABSOLUTE
- * pathspec inside the work tree, so the old code could answer `reviewed-corpus` for one. Here it
- * is `local-unreviewed`. Every caller passes a path relative to the analyzed root — that is the
- * frame git's own output comes back in — and an absolute path has no sound reading in it, so the
- * narrowing goes in the only safe direction: it can never call unreviewed bytes reviewed.
+ * TWO DISCLOSED NARROWINGS against the per-path commands this replaces, both away from
+ * `reviewed-corpus`:
+ * - An ABSOLUTE pathspec. Git accepts one inside the work tree, so the old code could answer
+ *   `reviewed-corpus` for it. Every caller passes a path relative to the analyzed root — the frame
+ *   git's own output comes back in — and an absolute path has no sound reading there. One visible
+ *   consequence: an operator who configures `openspecPath` as an absolute path gets
+ *   `local-unreviewed` for every decision file, rather than a label read in the wrong frame.
+ * - PATHSPEC MAGIC. `:(exclude)openspec` made the old code look everywhere BUT `openspec`, find
+ *   that clean, and answer `reviewed-corpus` for a corpus with local edits. A path that can
+ *   exclude the very path it asks about has no sound reading either.
  */
 function gitRelativePath(relativePath: string): string | null {
   if (relativePath.length === 0 || relativePath.includes('\0')) return null;
@@ -158,9 +160,9 @@ function gitRelativePath(relativePath: string): string | null {
  * `node:path`'s own `join` produces `openspec\decisions\x.md` on Windows — `rules.ts` builds the
  * decision path that way — so on Windows the `/` spelling has to be checked too, because that is
  * the one git prints. The extra spelling is added ONLY there, which is exactly where git's own
- * pathspec matching accepted the backslash form: adding it everywhere would change the label of
- * a POSIX file whose name really does contain a backslash, and the labels of this batch must
- * equal the per-path commands it replaces on every platform.
+ * pathspec matching accepted the backslash form: adding it everywhere would change the label of a
+ * POSIX file whose name really does contain a backslash, and the labels of this read must equal
+ * the per-path commands it replaces on every platform.
  *
  * Both spellings are checked rather than one replacing the other, so a Windows repository whose
  * file name contains a literal backslash keeps its own answer as well.
@@ -173,26 +175,53 @@ function pathSpellings(relativePath: string): string[] {
   return slashed === null || slashed === direct ? [direct] : [direct, slashed];
 }
 
-/** The smallest set of folders that holds every path, as a `git status`/`git diff` pathspec. */
+/** The most folders worth naming before one `.` is the shorter, and the safer, argv. */
+const MAX_PATHSPEC_ENTRIES = 64;
+
+/**
+ * The smallest pathspec that holds every path, as a `git status`/`git diff` argument.
+ *
+ * A path contributes its PARENT folder, which is what collapses 200 decision files into one
+ * entry. A TOP-LEVEL path contributes ITSELF: its parent is the whole analyzed subtree, and
+ * reading that to answer one question about `openspec` is the cost this pathspec exists to avoid.
+ * Either way the entry contains the whole subtree the path's own answer depends on, so the
+ * pathspec can never be narrower than the set of paths it is then used to answer for.
+ *
+ * Past {@link MAX_PATHSPEC_ENTRIES} entries the set is rolled up a level at a time rather than
+ * dropped for `.`, so a monorepo with many spec domains loses one level of narrowing and not all
+ * of it.
+ */
 function enclosingFolders(paths: readonly string[]): string[] {
-  const folders = new Set<string>();
+  let entries = new Set<string>();
   for (const path of paths) {
+    // The analyzed root itself: nothing narrower than the whole subtree answers for it.
+    if (path === '') return ['.'];
     const cut = path.lastIndexOf('/');
-    // A requested path that is itself a directory (the spec corpus root) has no folder narrower
-    // than its parent that still contains everything under it, so its parent is what we pass.
-    if (cut <= 0) return ['.'];
-    folders.add(path.slice(0, cut));
+    entries.add(cut < 0 ? path : path.slice(0, cut));
   }
-  if (folders.size === 0) return ['.'];
-  // Past this many folders the argv is the cost the folder set was meant to avoid, so read the
-  // whole analyzed subtree in one pathspec instead.
-  if (folders.size > 64) return ['.'];
+  if (entries.size === 0) return ['.'];
+  for (let guard = 0; entries.size > MAX_PATHSPEC_ENTRIES && guard < 64; guard++) {
+    const rolled = new Set<string>();
+    for (const entry of entries) {
+      const cut = entry.lastIndexOf('/');
+      if (cut < 0) return ['.'];
+      rolled.add(entry.slice(0, cut));
+    }
+    entries = rolled;
+  }
   const kept: string[] = [];
-  for (const folder of [...folders].sort()) {
-    if (kept.some((already) => folder === already || folder.startsWith(`${already}/`))) continue;
-    kept.push(folder);
+  for (const entry of [...entries].sort()) {
+    if (kept.some((already) => entry === already || entry.startsWith(`${already}/`))) continue;
+    kept.push(entry);
   }
   return kept;
+}
+
+/** True when every wanted entry lies inside something the read already covered. */
+function coveredBy(wanted: readonly string[], covered: readonly string[]): boolean {
+  if (covered.includes('.')) return true;
+  return wanted.every((entry) =>
+    covered.some((already) => entry === already || entry.startsWith(`${already}/`)));
 }
 
 /** `XY <path>\0` records, with a rename's or copy's source in the NEXT field. Both are changed. */
@@ -212,33 +241,51 @@ function porcelainChangedPaths(stdout: string): string[] {
   return out;
 }
 
+/**
+ * The repository prefix and the base ref: the frame both reads share, resolved once per request.
+ *
+ * Porcelain paths are repository-relative whatever the cwd, while the requested paths are relative
+ * to the analyzed root. Below a repository root the two frames differ, and a read that compared
+ * them would count a dirty sibling package as this one's dirt.
+ */
+async function resolveGitFrame(rootPath: string): Promise<GitFrame | null> {
+  try {
+    const { getRepoPrefix, resolveBaseRef } = await import('../drift/git-diff.js');
+    const prefix = await getRepoPrefix(rootPath);
+    if (prefix === null) return null;
+    return { prefix: prefix.replace(/\/+$/, ''), baseRef: await resolveBaseRef(rootPath, 'auto') };
+  } catch {
+    return null;
+  }
+}
+
 /** The two git reads, parsed into one in-memory snapshot. `null` when git could not answer. */
 async function readRepoChanges(
   rootPath: string,
+  frameOf: () => Promise<GitFrame | null>,
   pathspec: readonly string[],
 ): Promise<RepoChangeSnapshot | null> {
   try {
+    const frame = await frameOf();
+    if (frame === null) return null;
     const { execFileGit } = await import('../../utils/git-exec.js');
     const { gitPathArgs } = await import('../../utils/git-args.js');
-    const { resolveBaseRef, getRepoPrefix } = await import('../drift/git-diff.js');
-    // Porcelain paths are repository-relative whatever the cwd, while the requested paths are
-    // relative to the analyzed root. Below a repository root the two frames differ, and a batch
-    // that compared them would read a dirty sibling package as this one's dirt.
-    const prefix = await getRepoPrefix(rootPath);
-    if (prefix === null) return null;
-    // The whole-repo default output can exceed execFile's 1 MB default, and an overflow KILLS the
+    // The whole-subtree output can exceed execFile's 1 MB default, and an overflow KILLS the
     // child: without this, a large diff would label every path `local-unreviewed`.
-    const options = { cwd: rootPath, maxBuffer: 64 * 1024 * 1024 };
+    const options = { cwd: rootPath, maxBuffer: 64 * 1024 * 1024, timeout: GIT_READ_TIMEOUT_MS };
     const terminated = ['--', ...pathspec];
     const status = await execFileGit(
       'git',
       gitPathArgs('status', '--porcelain=v1', '-z', '--untracked-files=all', ...terminated),
       options,
     );
-    const baseRef = await resolveBaseRef(rootPath, 'auto');
     const diff = await execFileGit(
       'git',
-      gitPathArgs('diff', '--name-only', '--no-renames', '-z', baseRef, ...terminated),
+      gitPathArgs(
+        '-c', 'diff.relative=false',
+        'diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z',
+        frame.baseRef, ...terminated,
+      ),
       options,
     );
     const changed = porcelainChangedPaths(String(status.stdout));
@@ -250,33 +297,49 @@ async function readRepoChanges(
         changedOrUnder.add(path.slice(0, cut));
       }
     }
-    return { changedOrUnder, empty: changed.length === 0, prefix: prefix.replace(/\/+$/, '') };
+    return { changedOrUnder, empty: changed.length === 0, prefix: frame.prefix };
   } catch {
     return null;
   }
 }
 
-/** The snapshot to classify against: the request's shared one, or a read for this batch alone. */
-function snapshotFor(rootPath: string, paths: readonly string[]): Promise<RepoChangeSnapshot | null> {
-  const scope = provenanceRequestScope.getStore();
-  if (!scope) return readRepoChanges(rootPath, enclosingFolders(paths));
-  const shared = scope.snapshots.get(rootPath);
-  if (shared) return shared;
-  // One read for the whole analyzed subtree: a per-batch folder set would answer the first batch
-  // and miss the next, and a request asks about the decision corpus, the spec corpus and
-  // individual spec files in turn.
-  const started = readRepoChanges(rootPath, ['.']);
-  scope.snapshots.set(rootPath, started);
-  return started;
+/**
+ * The snapshot to classify against: the request's shared one, or a read for this batch alone.
+ *
+ * Inside a request the FIRST read is as narrow as the batch that asked for it, so a tool with one
+ * provenance question — `blast_radius`, `get_spec`, the Pi footer — pays what it paid before. A
+ * later question outside that pathspec widens the read to the analyzed subtree, once, and every
+ * question after it is answered from that: a request asks about the decision corpus, the spec
+ * corpus and individual spec files in turn, so widening ends the walking rather than continuing
+ * it. Two reads per request, and the second only when it is needed.
+ *
+ * HONEST ABOUT THE WINDOW: every label in one request describes one instant, the moment of its
+ * read, so an edit another process makes mid-request is not seen. That is why a write OpenLore
+ * itself makes drops the snapshot ({@link noteRepoContentWritten}), which is the case that could
+ * otherwise report a request's own fresh bytes as `reviewed-corpus`. Request scope rather than a
+ * time window because only request scope cannot mis-attribute ACROSS concurrent requests, which a
+ * daemon serves; it does not pretend to be instantaneous WITHIN one.
+ */
+function snapshotFor(rootPath: string, askable: readonly string[]): Promise<RepoChangeSnapshot | null> {
+  const wanted = enclosingFolders(askable);
+  const state = provenanceRootState<GitFrame, RepoChangeSnapshot>(rootPath);
+  if (!state) return readRepoChanges(rootPath, () => resolveGitFrame(rootPath), wanted);
+  const frameOf = (): Promise<GitFrame | null> => (state.frame ??= resolveGitFrame(rootPath));
+  const already = state.read;
+  if (already && coveredBy(wanted, already.pathspec)) return already.snapshot;
+  const pathspec = already ? ['.'] : wanted;
+  const snapshot = readRepoChanges(rootPath, frameOf, pathspec);
+  state.read = { pathspec, snapshot };
+  return snapshot;
 }
 
 /**
  * Classify many paths at once. Every label equals the single-path answer, and the whole batch
- * costs one repo-prefix lookup, one base resolution and two git processes — or none of them when
- * the request already read its snapshot.
+ * costs one git-frame resolution and two git processes — or none of them when the request has
+ * already read a snapshot that covers these paths.
  *
  * The returned map is keyed by the path strings as GIVEN, so a caller can look its own input up
- * without re-normalizing. A path the batch cannot classify is `local-unreviewed`.
+ * without re-normalizing. A path the read cannot classify is `local-unreviewed`.
  */
 export async function reviewedContentProvenanceBatch(
   rootPath: string,
@@ -311,7 +374,7 @@ export async function reviewedContentProvenanceBatch(
  * untracked difference under the path remains local-unreviewed. If Git cannot
  * establish that boundary, fail conservatively to local-unreviewed.
  *
- * A batch of one: inside a request scope it spawns nothing at all.
+ * A batch of one: inside a request whose read already covers the path it spawns nothing at all.
  */
 export async function reviewedFileContentProvenance(
   rootPath: string,

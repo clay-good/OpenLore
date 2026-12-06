@@ -24,6 +24,7 @@
  */
 
 import { open, rename, unlink, mkdir, access, link, stat } from 'node:fs/promises';
+import { noteRepoContentWritten } from '../services/provenance-request.js';
 import { constants, linkSync, unlinkSync, renameSync, existsSync } from 'node:fs';
 import { dirname, basename, join, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -189,6 +190,12 @@ export async function renameWithContentionRetry(tmp: string, path: string): Prom
  * the same single atomic replace.
  */
 export async function atomicWriteFile(path: string, data: string, newFileMode = 0o666): Promise<void> {
+  // Repository content is about to change, so any provenance snapshot this request already read
+  // describes a state the repository no longer has. Dropping it here — at the funnel every file
+  // OpenLore writes passes through — is what stops a request that writes a spec or an ADR and then
+  // asks about it from being told its own fresh, unreviewed bytes are `reviewed-corpus`
+  // (change: bound-orient-git-work). A no-op outside a request scope.
+  noteRepoContentWritten();
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   // Unique temp name per in-flight write (pid + monotonic counter): concurrent

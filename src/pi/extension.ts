@@ -84,6 +84,7 @@ import {
   readAnalysisContentProvenance,
   specCorpusContentProvenance,
 } from '../core/services/served-content.js';
+import { withProvenanceRequestScope } from '../core/services/provenance-request.js';
 import { safeJoin } from '../utils/path-confinement.js';
 import { resolveOpenspecDir } from '../utils/openspec-dir.js';
 import { isOpenloreProject, openloreProjectRoot } from '../utils/project-root.js';
@@ -3034,10 +3035,12 @@ function registerOpenlore(
 
     const blocks: string[] = [];
     if (await piContextMode(projectDir) === 'full') {
-      const [analysisProvenance, specProvenance] = await Promise.all([
+      // One provenance read for this moment (change: bound-orient-git-work): the extension host
+      // calls the readers directly, so no `dispatchTool` scope covers it.
+      const [analysisProvenance, specProvenance] = await withProvenanceRequestScope(() => Promise.all([
         readAnalysisContentProvenance(projectDir),
         specCorpusContentProvenance(projectDir),
-      ]);
+      ]));
       const digest = await readDigest(projectDir);
       if (digest) blocks.push(frameServedContent(
         '# Codebase architecture (openlore)\n\n' + truncate(digest, 8000),

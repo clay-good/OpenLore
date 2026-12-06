@@ -22,7 +22,7 @@ import { resolveCanonicalToolName, enforceConclusionContract } from './mcp-handl
 import { reconcileCompleteness } from './mcp-handlers/confidence-boundary.js';
 import { withFollowupHints } from './mcp-handlers/followup-hints.js';
 import { withPartialReceiptScope, partialReceiptForThisRequest } from './mcp-handlers/partial-request.js';
-import { withProvenanceRequestScope } from './served-content.js';
+import { withProvenanceRequestScope } from './provenance-request.js';
 import {
   PARTIAL_INDEX_ABSENT_FACTS,
   describePartialIndex,

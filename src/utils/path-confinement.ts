@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 const MAX_SYMLINK_HOPS = 64;
 const MAX_RECOVERY_JOURNAL_BYTES = 4 * 1024;
 import { OPENSPEC_DIR } from '../constants.js';
+import { noteRepoContentWritten } from '../core/services/provenance-request.js';
 
 /**
  * The canonical (symlink-resolved) path of `p`, or — when `p` does not exist (a
@@ -357,6 +358,12 @@ export async function confinedAtomicWriteFile(
   } = {},
 ): Promise<void> {
   if (options.removeIfUnchanged && (!options.expectedIdentity || options.expectedContent === undefined || !options.recoveryJournalPath)) throw new Error('Checked removal requires an existing snapshot and lock-bound recovery journal');
+  // Repository content is about to change, so any provenance snapshot this request already read
+  // describes a state the repository no longer has. Dropping it here — at the funnel every file
+  // OpenLore writes passes through — is what stops a request that writes a spec or an ADR and then
+  // asks about it from being told its own fresh, unreviewed bytes are `reviewed-corpus`
+  // (change: bound-orient-git-work). A no-op outside a request scope.
+  noteRepoContentWritten();
   const lexicalRoot = resolve(absRoot);
   const canonicalRoot = await realpath(lexicalRoot);
   const requested = resolve(absPath);

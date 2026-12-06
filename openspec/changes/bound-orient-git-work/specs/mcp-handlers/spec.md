@@ -4,18 +4,55 @@
 
 ### Requirement: ProvenanceChecksAreBatched
 
-One request SHALL resolve its base once, then classify the provenance of all its files and
-directories with at most two git processes, whatever the number of paths. Labels SHALL equal the
-single-file result. A path that cannot be classified SHALL be `local-unreviewed`.
+One request SHALL resolve its git frame — the repository prefix and the base ref — once, and SHALL
+then classify the provenance of all its files and directories with at most two batched reads, each
+one `git status` and one `git diff`, whatever the number of paths. The first read SHALL be no wider
+than the paths that asked for it.
+
+Labels SHALL equal the single-path result, except for a path shape that has no sound reading in the
+analyzed root's frame, which SHALL be `local-unreviewed`. A path that cannot be classified SHALL be
+`local-unreviewed`. A read SHALL compare paths in one frame: the repository's, which is the frame
+`git status` reports in and the frame `git diff` reports in only when asked.
+
+A batched read describes one instant. When the request itself writes repository content, the read
+SHALL be taken again, so no request reports its own fresh bytes as `reviewed-corpus`.
 
 #### Scenario: Many decision files
 
 - **GIVEN** a repository with 200 decision files
 - **WHEN** `orient` runs
-- **THEN** base resolution runs once, provenance then uses at most two git processes, and each file has the same label as before
+- **THEN** the git frame is resolved once, provenance then uses at most two batched reads, and each
+  file has the same label as before
+
+#### Scenario: One question is one narrow read
+
+- **GIVEN** a request that asks for the provenance of a single path
+- **WHEN** provenance is classified
+- **THEN** the read is limited to that path's own folder, not to the whole analyzed root
 
 #### Scenario: The batch fails
 
 - **GIVEN** git cannot read the base
 - **WHEN** provenance is classified
 - **THEN** each affected path is `local-unreviewed`
+
+#### Scenario: A path shape with no sound reading
+
+- **GIVEN** a requested path that is absolute, climbs out of the analyzed root, or carries pathspec
+  magic
+- **WHEN** provenance is classified
+- **THEN** the path is `local-unreviewed`, and no such shape is ever `reviewed-corpus`
+
+#### Scenario: The analyzed root is below the repository root
+
+- **GIVEN** an analyzed root below the repository root, in a repository that configures
+  `diff.relative`
+- **WHEN** a file under the analyzed root differs from the base
+- **THEN** that file is `local-unreviewed`, and content outside the analyzed root does not change
+  its label
+
+#### Scenario: The request writes repository content
+
+- **GIVEN** a request that has already classified a path
+- **WHEN** it writes a file and then asks for that file's provenance
+- **THEN** the answer is `local-unreviewed`
