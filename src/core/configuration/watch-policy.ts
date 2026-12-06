@@ -20,11 +20,22 @@ export class ConfigurationWatchPolicy {
   invalidate(): void {
     this.cache.clear();
   }
-  private scope(dir: string): ReturnType<typeof ignore> {
-    const cached = this.cache.get(dir);
+  /**
+   * @param openloreOnly load `.openlore-ignore` alone, for a path git vouched for. The vouch is
+   * the author saying a `.gitignore` rule does not describe this file; it says nothing about
+   * `.openlore-ignore`, which is the OPERATOR's boundary and outranks `git add -f` in the walk.
+   * Returning early for a vouch dropped that file too, so the watcher would have indexed live a
+   * path the walk refuses with reason `openlore-ignore` — the lane divergence inverted.
+   */
+  private scope(dir: string, openloreOnly = false): ReturnType<typeof ignore> {
+    // A key no directory can collide with.
+    const cacheKey = openloreOnly ? '\u0000openlore-ignore' : dir;
+    const cached = this.cache.get(cacheKey);
     if (cached) return cached;
     const matcher = ignore();
-    for (const name of dir ? ['.gitignore'] : ['.gitignore', '.openlore-ignore']) {
+    for (const name of openloreOnly
+      ? ['.openlore-ignore']
+      : dir ? ['.gitignore'] : ['.gitignore', '.openlore-ignore']) {
       let fd: number | undefined;
       try {
         const path = safeJoin(this.root, join(dir, name));
@@ -47,7 +58,7 @@ export class ConfigurationWatchPolicy {
       }
     }
     // At the budget the matcher is still returned, only not kept.
-    if (this.cache.size < 50_000) this.cache.set(dir, matcher);
+    if (this.cache.size < 50_000) this.cache.set(cacheKey, matcher);
     return matcher;
   }
   private warned = false;
@@ -78,7 +89,7 @@ export class ConfigurationWatchPolicy {
     const key = rel + (directory && !rel.endsWith('/') ? '/' : '');
     if (this.legacy.ignores(key) || !this.resolver.admitted(rel, 'watch', true, directory))
       return false;
-    if (gitVouched) return true;
+    if (gitVouched) return !this.scope('', true).ignores(key);
     const parts = dirname(rel)
       .split('/')
       .filter((p) => p && p !== '.');

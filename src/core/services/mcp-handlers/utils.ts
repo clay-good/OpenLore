@@ -21,7 +21,7 @@ import { atomicWriteFile } from '../../decisions/atomic-store.js';
 import { readAttestation, reconcile, type IndexIntegrity } from '../../analyzer/index-attestation.js';
 import { recordGraphDigest } from './traversal.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
-import { ANALYSIS_AGE_WARNING_HOURS, ANALYSIS_STALE_THRESHOLD_MS, ARTIFACT_CALL_GRAPH_DB, ARTIFACT_FINGERPRINT, ARTIFACT_INDEX_ATTESTATION, ARTIFACT_LLM_CONTEXT, DEFAULT_MAX_FILES, FINGERPRINT_BUDGET_OFFENDER_MIN_SHARE, FINGERPRINT_BUDGET_TOP_OFFENDERS, MAX_QUERY_LENGTH, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, STALE_REGION_REPAIR_THRESHOLD } from '../../../constants.js';
+import { ANALYSIS_AGE_WARNING_HOURS, ANALYSIS_STALE_THRESHOLD_MS, ARTIFACT_CALL_GRAPH_DB, ARTIFACT_FINGERPRINT, ARTIFACT_INDEX_ATTESTATION, ARTIFACT_LLM_CONTEXT, ARTIFACT_SKIPPED_SOURCE, DEFAULT_MAX_FILES, FINGERPRINT_BUDGET_OFFENDER_MIN_SHARE, FINGERPRINT_BUDGET_TOP_OFFENDERS, MAX_QUERY_LENGTH, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, STALE_REGION_REPAIR_THRESHOLD } from '../../../constants.js';
 import { canRepairInBackground, repairInBackground, type RepairReason } from '../cold-start-bootstrap.js';
 import { isConfinedPath } from '../../../utils/path-confinement.js';
 import { sanitizeForTerminal } from '../../../utils/misc.js';
@@ -1225,6 +1225,12 @@ async function trackedListingDigest(root: string): Promise<string> {
     const listed = await listTrackedFiles(root, new AbortController().signal);
     if ('reason' in listed) return `none:${listed.reason}`;
     const hash = createHash('sha256');
+    // The WHOLE listing. Narrowing it to "what the disclosure could name" removes nothing: a
+    // README, a fixture and a JSON file all pass that test, so the subset is the listing again,
+    // and a path the walk can never name can still change which folders it opens. The cost is one
+    // `git ls-files` per freshness check — measured at 10–14 ms for 2,991 tracked files, beside a
+    // fingerprint that already reads every source byte — and one extra re-analysis when a file
+    // that was already re-analyzed as new content is then tracked.
     for (const file of [...listed.files].sort()) hash.update(`${file}\n`);
     return `${listed.partial ? 'partial:' : ''}${hash.digest('hex')}`;
   } catch {
@@ -1260,8 +1266,19 @@ export async function isAnalysisCacheFresh(directory: string, analysisDir: strin
   }
   const raw = read.bytes.toString('utf8');
   try {
-    const stored = JSON.parse(raw) as { hash?: unknown; analysisConfigHash?: unknown };
+    const stored = JSON.parse(raw) as {
+      hash?: unknown; analysisConfigHash?: unknown; skippedSource?: unknown;
+    };
     if (typeof stored.hash !== 'string') return false;
+    // The DISCLOSURE has to still be there. It is what every not-found answer reads, and a run
+    // that skipped tracked source and then lost the record — a partial cleanup, a hand-deleted
+    // artifact, an upgrade — went on answering "no such function" with nothing said, while
+    // `analyze` reported the source unchanged and rewrote nothing. Absent in a run that skipped
+    // nothing is not a gap, so only a run that WROTE one requires it.
+    if (stored.skippedSource === true) {
+      const present = await stat(join(analysisDir, ARTIFACT_SKIPPED_SOURCE)).then(() => true, () => false);
+      if (!present) return false;
+    }
     if (stored.analysisConfigHash === undefined) {
       return await computeProjectFingerprint(directory) === stored.hash;
     }

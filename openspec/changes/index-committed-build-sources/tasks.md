@@ -8,7 +8,7 @@
 ## 2. Answers
 
 - [x] 2.1 Persist the skipped tracked source files (path and reason, at most 10,000, with the omitted count) in the analysis output. Done when the list survives a restart.
-- [x] 2.2 Use it in every not-found answer: `analyze_impact`, `get_subgraph`, `trace_execution_path`, `find_path` and `verify_claim`. Done when a symbol in an excluded tracked folder names the folder and `includePatterns`, a symbol in a file with a NUL byte names the file and "binary", and each answer carries exactly one action that the named reason really allows.
+- [x] 2.2 Use it in every not-found answer: `analyze_impact`, `get_subgraph`, `trace_execution_path`, `find_path` and `verify_claim`. Done when a symbol in an excluded tracked folder names the folder and the `--include` flag, a symbol in a file with a NUL byte names the file and "binary", and each answer carries exactly one action that the named reason really allows.
 
 ## 3. Prove it
 
@@ -723,3 +723,45 @@ Considered and NOT changed, with the reason:
 - **A non-git checkout gets no disclosure.** Nothing is tracked there, so the invariant is
   vacuous, and the honest sentence would need the tracked list it does not have to avoid standing
   in every flat directory.
+
+### Round 27 — the paperwork, and the newest fixes
+
+Paperwork, which a reviewer reads as the record of the change:
+- **Three spec scenarios, one task criterion and three docstrings still demanded `includePatterns`**,
+  which rounds 9–10 stopped offering anywhere — one of them contradicting a SHALL in the same
+  delta. The delta is what gets archived into the corpus agents read.
+- **This change's PR body quoted an answer the code cannot produce**, and claimed "a setting is
+  offered only where that setting would work" after the key stopped being offered at all.
+- **A type doc described a gating condition the code deliberately no longer has**, and named "no
+  repository", which is a different code that stays silent.
+
+The newest fixes, attacked in turn:
+- **The watcher vouch still did not work end to end.** It reached the two watch-decision sites and
+  not `watched()`, the gate every `change` and `add` event passes through — so chokidar delivered
+  the event for a committed `build/*.ts` and it was discarded there. The structural guard now
+  covers every `watchPolicy.admitted` call, not only the `isIgnoredRelPath` ones.
+- **The vouch discarded `.openlore-ignore` with the `.gitignore` it meant to lift.** That file is
+  the operator's boundary and outranks `git add -f` in the walk, so the watcher would have
+  live-indexed a path the walk refuses with reason `openlore-ignore` — the divergence inverted.
+  The vouch now loads that one file and nothing else.
+- **A cache-hit `analyze` could lose the disclosure.** The record every not-found answer reads
+  could be deleted by a partial cleanup or an upgrade, and `analyze` replied "source unchanged"
+  and rewrote nothing. A run that wrote a record now requires it to still be there. (This closes
+  the gap the PR body had disclosed as out of scope.)
+- **`dependencyTreeNotNamed` was a standing sentence with no proof and no action** — the whole
+  note, identical for every name, forever, in any repository that commits a dependency tree: the
+  defect the cap's clause was fixed for one round earlier. It now rides an answer only beside
+  another disclosure, and the count stays in the record either way. Its wording also said "not
+  indexed" where a committed symlink into the tree can put the same bytes in the index under
+  another name; it now says "not indexed under those paths".
+- **`search_code` claimed `moreMayExist: false` beside the new note.** That field is about the
+  served limit, and read beside a note saying a tracked file the index does not hold contains the
+  name it said the opposite in the same payload. The claim is now omitted when the note fires.
+
+Considered and NOT changed, with the evidence:
+- **Narrowing the tracked-list digest to "what the disclosure could name".** A review measured
+  `git add NOTES.md` turning a 1.2 s cache hit into a 12.9 s re-analysis and proposed hashing only
+  the subset the analysis reads. The subset is the listing again — a README, a fixture and a JSON
+  file all pass `isNameableTrackedSource` — and most of that 12.9 s is the new file's own content,
+  which re-analyzes with or without the digest. The `git ls-files` itself measured 10–14 ms for
+  2,991 tracked files. Keeping the whole listing is both correct and the cheaper of the two.

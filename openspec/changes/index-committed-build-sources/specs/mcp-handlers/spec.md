@@ -5,10 +5,10 @@
 ### Requirement: NotFoundNamesSkippedTrackedSource
 
 When a symbol is not found, and its name appears in a git-tracked source file the walker skipped,
-the answer SHALL name the file or folder and the skip reason, and the setting that includes it
-when there is one. Every tool that reports a named symbol as absent from the code graph SHALL do
-this. The skip reason SHALL name the layer that rejected the file, and a setting SHALL be offered
-only where that setting would include it.
+the answer SHALL name the file or folder and the skip reason, and the action that reaches it when
+there is one. Every tool that reports a named symbol as absent from the code graph SHALL do this.
+The skip reason SHALL name the layer that rejected the file, and an action SHALL be offered only
+where it would actually reach the file.
 
 #### Scenario: The tool whose purpose is this question
 
@@ -45,7 +45,7 @@ only where that setting would include it.
 
 - **GIVEN** a function declared only in a tracked folder that `excludePatterns` names
 - **WHEN** `verify_claim` is called for it
-- **THEN** the answer names the folder and `includePatterns`
+- **THEN** the answer names the folder and the `--include` flag
 
 #### Scenario: No setting would lift the exclusion
 
@@ -87,10 +87,11 @@ allows: a setting only where that setting lifts it, and otherwise what the cause
 reading the file, changing the rule that denied it, or granting the access it needs.
 
 
-#### Scenario: The action says what makes it take effect
-- **GIVEN** a named file a setting would include
+#### Scenario: The action takes effect by itself
+- **GIVEN** a named file the `--include` flag would index
 - **WHEN** a tool reports a symbol declared there as absent
-- **THEN** the action names the setting AND what makes a re-run apply it
+- **THEN** the action is one command that both includes the file and re-analyzes, so it names no
+  second step
 
 #### Scenario: A gap with nothing to do about it
 

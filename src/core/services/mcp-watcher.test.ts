@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -1064,6 +1064,18 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       // files, nothing else.
       const excluded = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), ['pkg/build/**']);
       expect(excluded.admitted('pkg/build/http.ts', false, true)).toBe(false);
+
+      // And `.openlore-ignore` still decides. The vouch is the author saying a `.gitignore` rule
+      // does not describe this file; it says nothing about the OPERATOR's own boundary, which
+      // outranks `git add -f` in the walk — so lifting it here would have the watcher live-index
+      // a path the walk refuses with reason `openlore-ignore`, the lane divergence inverted.
+      await writeFile(join(root, '.openlore-ignore'), 'pkg/build/\n');
+      const refused = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      expect(refused.admitted('pkg/build/http.ts', false, true)).toBe(false);
+      // The repository's own ignore file is still lifted by the vouch.
+      await rm(join(root, '.openlore-ignore'));
+      const lifted = new ConfigurationWatchPolicy(root, new FilePolicyResolver({ rules: [] }), []);
+      expect(lifted.admitted('pkg/build/http.ts', false, true)).toBe(true);
     });
 
     it('is passed to every decision the live lane makes', async () => {
@@ -1110,6 +1122,26 @@ describe('isIgnoredRelPath — build/dependency dirs are never watched (EMFILE g
       const scopes = text.slice(text.indexOf('async function loadGitignoreScopes'));
       expect(scopes.slice(0, scopes.indexOf('\nasync function')))
         .toContain(`isIgnoredRelPath(${withoutList[0]})`);
+
+      // The WATCH POLICY has to be asked the same way. The guard above watched one function and
+      // the vouch was threaded into two call sites and not the third — `watched()`, the gate every
+      // `change` and `add` event passes through — so chokidar delivered the event for a committed
+      // build folder and it was discarded there: the file `analyze` indexed, never live-updated.
+      const policyCalls: string[] = [];
+      for (const marker of ['watchPolicy.admitted(', 'watchPolicy?.admitted(']) {
+        for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+          let depth = 0;
+          for (let j = at + marker.length - 1; j < text.length; j++) {
+            if (text[j] === '(') depth++;
+            else if (text[j] === ')' && --depth === 0) {
+              policyCalls.push(text.slice(at + marker.length, j).trim());
+              break;
+            }
+          }
+        }
+      }
+      expect(policyCalls.length).toBeGreaterThanOrEqual(3);
+      expect(policyCalls.filter(args => !/vouched/i.test(args))).toEqual([]);
     });
 
     it('gives nothing when the directory is not a git work tree', async () => {

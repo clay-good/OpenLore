@@ -9,7 +9,7 @@
  *
  * So the walk keeps the paths, this module persists them beside the call graph, and every answer
  * that can report a symbol as not found reads them back and names the file, the reason, and the
- * setting that would include it. Nothing here is a guess: a path is listed only because the walk
+ * action that reaches it. Nothing here is a guess: a path is listed only because the walk
  * skipped it, and a file is only named for a symbol when its text holds that name as a whole
  * identifier.
  *
@@ -442,7 +442,7 @@ function isRepositoryRelativePath(path: string): boolean {
 }
 
 /**
- * The phrase for a skip reason, and the setting that would lift it.
+ * The phrase for a skip reason, and the action that reaches the file past it.
  *
  * Two rules, and both are the point of the function. The phrase names the layer that ACTUALLY
  * rejected the file: reporting a `.gitignore` match, a minified bundle and a `filePolicies` denial
@@ -783,12 +783,12 @@ async function wholeIndexNote(absDir: string, now: number): Promise<string | und
   // record it refused, how many it holds and never looked inside, and the cap. Leaving these to
   // the lookup path meant one artifact produced two different answers — a query for `init` or
   // `index` was told nothing while OpenLore was holding an unreadable tracked file.
-  const clauses = unreadableFilesClause(report)
+  const said = unreadableFilesClause(report)
     + refusedRecordsClause(refusedRecords)
     + collisionsNotExaminedClause(report)
-    + dependencyTreeClause(report)
     + walkDroppedClause(report)
     + truncatedCorpusClause(report);
+  const clauses = said + dependencyTreeClause(report, said);
   // Not the count of records held and never opened. That one is a property of the QUESTION — the
   // name cannot be searched for — not of the index, so it is the same sentence on every reply in
   // any repository that has skipped records, which is the standing noise the north star forbids;
@@ -854,13 +854,20 @@ function refusedRecordsClause(refusedRecords: number): string {
  * it is not whole, and dropping the record outright meant a repository committing one wrote no
  * artifact at all, so every not-found answer in it read as a whole index.
  */
-function dependencyTreeClause(report: SkippedSourceReport): string {
+function dependencyTreeClause(report: SkippedSourceReport, beside: string): string {
   const n = report.dependencyTreeNotNamed ?? 0;
-  if (n === 0) return '';
+  // Only BESIDE something else. Said on its own it was the whole note, identical for every name,
+  // in every repository that commits a dependency tree — forever, with no proof and no action:
+  // the standing noise the north star forbids, and the very defect the cap's clause was fixed for
+  // one round earlier. The count stays in the artifact, where anything reading the record sees
+  // it; it rides an answer only when that answer already had something to disclose.
+  if (n === 0 || beside.trim() === '') return '';
+  // "under those paths", not "not indexed": a committed symlink into the tree can put the same
+  // bytes in the index under another name.
   return ` ${n} file${n === 1 ? '' : 's'} git tracks under a committed dependency tree, cache or`
     + ' virtualenv (`node_modules/`, `vendor/`, `coverage/`, `__pycache__/`, `.venv/` and the'
-    + ` like) ${n === 1 ? 'was' : 'were'} not indexed and ${n === 1 ? 'is' : 'are'} not named`
-    + ` here, so this answer says nothing about ${n === 1 ? 'it' : 'them'}.`;
+    + ` like) ${n === 1 ? 'was' : 'were'} not indexed under those paths and ${n === 1 ? 'is' : 'are'}`
+    + ` not named here, so this answer says nothing about ${n === 1 ? 'it' : 'them'}.`;
 }
 
 /**
@@ -1052,10 +1059,10 @@ async function buildNote(
   // collision never examined, a record the walk could not keep, and the cap. Said on this path
   // too — the collision count reached no sentence here at all, so the one artifact shape the
   // collision cap produces answered a real name with nothing.
-  const indexWide = collisionsNotExaminedClause(report)
-    + dependencyTreeClause(report)
+  const indexWideSaid = collisionsNotExaminedClause(report)
     + walkDroppedClause(report)
-    + truncatedCorpusClause(report)
+    + truncatedCorpusClause(report);
+  const indexWide = indexWideSaid + dependencyTreeClause(report, indexWideSaid)
 
   if (hits.length === 0) {
     // Fixed sentences with nothing interpolated into them. The code is the only thing the

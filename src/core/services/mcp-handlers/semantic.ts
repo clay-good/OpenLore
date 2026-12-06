@@ -268,7 +268,7 @@ export interface SearchComposition {
   /** Present only when the request was clamped — the receipt for the clamp. */
   limitClamped?: string;
   /** The served limit was reached, so matches may exist beyond this page. */
-  moreMayExist: boolean;
+  moreMayExist?: boolean;
 }
 
 export function searchComposition(
@@ -527,7 +527,12 @@ export async function handleSearchCode(
       coverage: resolveCoverage(verdict, questionKind, unreadable),
       ...(parseHealthNote ? { parseHealth: parseHealthNote } : {}),
       count: 0,
-      composition: searchComposition(requestedLimit, limit, 0, 0),
+      // No claim about what else exists when the record says the index does not hold a file whose
+      // text has this name. `moreMayExist: false` is about the served limit, and read beside that
+      // note it says the opposite of it in the same payload.
+      composition: skipped.length > 0
+        ? { ...searchComposition(requestedLimit, limit, 0, 0), moreMayExist: undefined }
+        : searchComposition(requestedLimit, limit, 0, 0),
       // No ranked list: withholding it IS the abstention. `explain_retrieval_miss`
       // answers which field would have had to match.
       results: [],

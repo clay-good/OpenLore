@@ -130,7 +130,8 @@ disagree about one file.
 
 - **GIVEN** git tracks `pkg/build/http.ts` and the operator set `excludePatterns: ["**/build"]`
 - **WHEN** the repository is analyzed
-- **THEN** the folder is not walked, and the answer names `pkg/build/http.ts` and `includePatterns`
+- **THEN** the folder is not walked, and the answer names `pkg/build/http.ts` and the
+  `--include` flag
 
 ### Requirement: AnIncompleteGitFileListIsDisclosed
 
@@ -185,6 +186,12 @@ Content already indexed under another path SHALL NOT be named as skipped. The fi
 - **WHEN** git's tracked list changes — a path force-added under a skipped folder, or untracked
 - **THEN** the next `analyze` re-analyzes rather than reporting the source unchanged, so the
   disclosure is neither stale nor absent
+
+#### Scenario: The record is gone and the source is not
+- **GIVEN** an analysis whose run wrote the skipped-source record, and the record has since been
+  deleted
+- **WHEN** `analyze` runs again with no source change
+- **THEN** it re-analyzes rather than reporting the source unchanged, so the record comes back
 
 #### Scenario: Tracked source under a committed dependency tree
 - **GIVEN** source files git tracks under `node_modules/`, `vendor/`, a cache or a virtualenv

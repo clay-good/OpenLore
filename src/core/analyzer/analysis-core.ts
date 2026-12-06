@@ -17,6 +17,7 @@ import {
   ARTIFACT_FINGERPRINT,
   ARTIFACT_LLM_CONTEXT,
   ARTIFACT_REPO_STRUCTURE,
+  ARTIFACT_SKIPPED_SOURCE,
   DEEP_ANALYSIS_FILE_RATIO,
   MAX_DEEP_ANALYSIS_FILES,
   MAX_VALIDATION_FILES,
@@ -484,8 +485,12 @@ export async function runAnalysisCore(
     });
     await writeFullShardReceipt(outputPath, workspaceShards, rootPath);
     await writeJsonAtomicStreaming(join(outputPath, ARTIFACT_DEPENDENCY_GRAPH), depGraph);
+    // Whether this run wrote the skipped-source disclosure, so a later cache hit can tell a
+    // record that was lost from one that was never needed.
+    const wroteSkippedSource = existsSync(join(outputPath, ARTIFACT_SKIPPED_SOURCE));
     await atomicWriteFile(join(outputPath, ARTIFACT_FINGERPRINT), JSON.stringify({
       hash: fingerprintHash,
+      skippedSource: wroteSkippedSource,
       commit: sourceState.commit,
       sourceTreeState: sourceState.treeState,
       computedAt: new Date().toISOString(),

@@ -436,6 +436,33 @@ describe('isCacheFresh', () => {
     await git('add', '-f', 'dist/helper.ts');
 
     expect(await computeProjectFingerprint(tmpDir)).not.toBe(before);
+
+  });
+
+  it('is stale when the run\'s skipped-source record is gone', async () => {
+    // The disclosure is what every not-found answer reads. A run that skipped tracked source and
+    // then lost the record — a partial cleanup, a hand-deleted artifact, an upgrade — went on
+    // answering "no such function" with nothing said, while `analyze` reported the source
+    // unchanged and rewrote nothing.
+    const analysisDir = join(tmpDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
+    await mkdir(analysisDir, { recursive: true });
+    await mkdir(join(tmpDir, 'src'), { recursive: true });
+    await writeFile(join(tmpDir, 'src', 'app.ts'), 'export const x = 1;\n', 'utf-8');
+    await writeFile(join(analysisDir, ARTIFACT_LLM_CONTEXT), '{}', 'utf-8');
+    await writeFile(join(analysisDir, 'skipped-source.json'), '{"version":1,"files":[]}', 'utf-8');
+    const hash = await computeProjectFingerprint(tmpDir);
+    await writeFile(
+      join(analysisDir, ARTIFACT_FINGERPRINT),
+      JSON.stringify({ hash, skippedSource: true }),
+      'utf-8',
+    );
+
+    expect(await isAnalysisCacheFresh(tmpDir, analysisDir)).toBe(true);
+
+    const { rm } = await import('node:fs/promises');
+    await rm(join(analysisDir, 'skipped-source.json'));
+
+    expect(await isAnalysisCacheFresh(tmpDir, analysisDir)).toBe(false);
   });
 
   it('stays fresh when only OpenLore-managed dirs (.openlore-live-cache) churn', async () => {

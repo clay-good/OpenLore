@@ -426,8 +426,8 @@ const MAX_SKIPPED_GENERATOR_WRITTEN = 2_000;
 
 /**
  * Why the walk did not index a file. A CLOSED vocabulary: the disclosure reader turns each of
- * these into the sentence an agent reads, and the setting that lifts it, so a reason it does not
- * know is a reason it cannot explain. `directory:<name>` carries the folder name.
+ * these into the sentence an agent reads, and the action that reaches the file, so a reason it
+ * does not know is a reason it cannot explain. `directory:<name>` carries the folder name.
  */
 export type SkipReason =
   | 'pattern'

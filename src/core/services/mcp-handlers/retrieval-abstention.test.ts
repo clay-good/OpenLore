@@ -111,6 +111,9 @@ describe('retrieval handlers — coverage verdict and abstention', () => {
 
     expect((result.coverage as Record<string, unknown>).verdict).toBe('uncovered');
     expect(result.notFoundMessage).toContain('dist/helper.ts');
+    // And the payload stops claiming nothing else exists. `moreMayExist: false` is about the
+    // served limit, and read beside that note it said the opposite of it in the same answer.
+    expect((result.composition as Record<string, unknown>).moreMayExist).toBeUndefined();
   });
 
   it('search_code finds a new working-tree symbol when the index has no hits', async () => {

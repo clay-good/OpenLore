@@ -749,7 +749,15 @@ export class McpWatcher {
         const rel = repositoryPath(relative(this.rootPath, p));
         // The rules are checked again here, not only in `ignored`: an ignore file edited after
         // start must apply to files chokidar already watches.
-        if (this.watchPolicy && !this.watchPolicy.admitted(rel)) return false;
+        //
+        // WITH the vouch. This is the gate every `change` and `add` event passes through, and
+        // without it the two watch-decision sites let a committed build folder through, chokidar
+        // delivered the event, and it was discarded here — so the file `analyze` had indexed was
+        // still never live-updated.
+        if (this.watchPolicy
+          && !this.watchPolicy.admitted(rel, false, vouchedByGit(rel, this.trackedAmbiguous))) {
+          return false;
+        }
         return ((SOURCE_EXTENSIONS.test(p) || HTML_EXTENSIONS.test(p)) && this.filePolicy.admitted(rel, 'index', true)) || isIndexedOpenSpecFile(this.openspecRoot, p);
       };
       const ignoreRulesFile = (p: string): boolean => IGNORE_RULE_FILES.has(basename(p));

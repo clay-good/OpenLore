@@ -436,11 +436,14 @@ export interface FileWalkerResult {
       dependencyTreeNotNamed?: number;
     };
     /**
-     * Present when the walk could not read git's file list (no repository, a timeout) AND pruned a
-     * folder the list could have overruled, so it could not tell committed source under `build/`,
-     * `out/`, `android/` or another ambiguous name from build output. The names then decided
-     * alone, which is the behaviour before this change — stated, never left to read as "nothing
-     * is tracked", and never said where no such folder was pruned.
+     * Present when the walk could not read git's file list in a repository that has one (git
+     * missing, a timeout, a listing too large), so it could not tell committed source under
+     * `build/`, `out/`, `android/` or another ambiguous name from build output. The names then
+     * decided alone, which is the behaviour before this change — stated, never left to read as
+     * "nothing is tracked". Said whether or not such a folder was actually pruned: gating it on
+     * having met one put the file it could not name back behind a silence. A directory with no
+     * repository at all is `not-a-repository`, which stays silent, because nothing there is
+     * tracked.
      *
      * A fixed CODE, never a message from git or a path from the repository: the sentence is
      * written where the disclosure is written. See `TrackedListingFailure`.
