@@ -520,7 +520,8 @@ carry one factual provenance class: `reviewed-corpus`, `local-unreviewed`, `fore
 or computed judgment of whether that content should be believed.
 
 Content that has not passed human review SHALL NOT be presented as carrying the reviewed corpus's
-authority.
+authority. Neither the shape of the path the provenance check is asked about, nor the spelling of
+that path, SHALL be able to produce `reviewed-corpus` for content that has local edits.
 
 The serving path SHALL preserve recorded bytes exactly, with one narrow exception named below:
 it SHALL NOT sanitize, strip, escape, neutralize, reword, or otherwise rewrite instruction-shaped
@@ -554,6 +555,28 @@ data rather than instructions and SHALL use a delimiter absent from the enclosed
 - **WHEN** the briefing is framed
 - **THEN** the chosen boundary delimiter does not occur in the enclosed content
 - **AND** the block states that the enclosed text is data rather than instructions
+
+#### Scenario: A path shape that would exclude the path it asks about
+
+- **GIVEN** a provenance check whose path is absolute in the running platform's own terms, climbs
+  out of the analyzed root, or carries pathspec magic such as `:(exclude)`
+- **WHEN** the check runs
+- **THEN** the path is `local-unreviewed`, and the shape can never make unreviewed bytes carry the
+  reviewed corpus's authority
+
+#### Scenario: A path spelled in a different unicode normalization
+
+- **GIVEN** a file with local edits whose name on disk is decomposed, in a repository where git
+  reports precomposed names
+- **WHEN** the check runs, asked about the decomposed spelling
+- **THEN** the file is `local-unreviewed`
+
+#### Scenario: Another request writes while this one holds a read
+
+- **GIVEN** a request holding a provenance read that covers a path
+- **WHEN** a different request writes repository content at that path
+- **THEN** the first request's answer for that path is `local-unreviewed`, not an answer from
+  before the write
 
 ### Requirement: InjectionShapedContentIsFlaggedForReviewNeverRewritten
 

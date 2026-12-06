@@ -26,6 +26,7 @@ import { isWellFormedSlimDigest } from '../../core/analyzer/codebase-digest.js';
 import { readAnalysisContentProvenance } from '../../core/services/served-content.js';
 import { readFileConfined } from '../../utils/path-confinement.js';
 import { handleOrient } from '../../core/services/mcp-handlers/orient.js';
+import { withProvenanceRequestScope } from '../../core/services/provenance-request.js';
 import { presetToolNames, resolveUserScopePreset, resolveWiredPreset } from '../../core/services/wired-preset.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { emit } from '../../core/services/telemetry.js';
@@ -372,7 +373,13 @@ async function buildTaskInjection(
   if (anchors.length === 0) return withhold('no-anchor', ['no-anchor']);
 
   try {
-    const found = (await handleOrient(directory, anchors.join(' '), 8, undefined, true, 'distance', { pushMemories: true, repoWideParseHealth: false })) as LeanOrientResult;
+    // One provenance read for the whole injection (change: bound-orient-git-work). This moment
+    // calls `handleOrient` directly rather than through `dispatchTool`, so it has to open the
+    // scope itself — and it is the moment with the least latency to spare.
+    const found = (await withProvenanceRequestScope(() => handleOrient(
+      directory, anchors.join(' '), 8, undefined, true, 'distance',
+      { pushMemories: true, repoWideParseHealth: false },
+    ))) as LeanOrientResult;
     if (found.error) {
       const evaluation = evaluateRelevanceGate(found, cfg);
       onGateEvaluation?.(evaluation);

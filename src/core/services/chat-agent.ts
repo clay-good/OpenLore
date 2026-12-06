@@ -21,6 +21,7 @@
  */
 
 import { CHAT_TOOLS, toChatToolDefinitions } from './chat-tools.js';
+import { withProvenanceRequestScope } from './provenance-request.js';
 import { llmTlsRelaxed, withRelaxedTls } from './tls-scope.js';
 import { readOpenLoreConfig } from './config-manager.js';
 import {
@@ -371,7 +372,12 @@ async function executeTool(
     // not a model-controlled tool argument. Force it into every call so hostile
     // prompt content cannot redirect a tool to another readable repository.
     const trustedArgs = { ...args, directory };
-    const { result, filePaths } = await tool.execute(directory, trustedArgs);
+    // One provenance read for this tool call (change: bound-orient-git-work). The chat and view
+    // tools call the handlers directly rather than through `dispatchTool`, so the scope the
+    // dispatcher opens never reaches them: `search_specs` classified up to 50 results one git
+    // read each.
+    const { result, filePaths } = await withProvenanceRequestScope(
+      () => tool.execute(directory, trustedArgs));
     let content = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
     if (content.length > MAX_TOOL_RESULT_CHARS) {
       const receipt = result && typeof result === 'object' && !Array.isArray(result)

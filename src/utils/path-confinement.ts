@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 const MAX_SYMLINK_HOPS = 64;
 const MAX_RECOVERY_JOURNAL_BYTES = 4 * 1024;
 import { OPENSPEC_DIR } from '../constants.js';
+import { noteRepoContentWritten } from '../core/services/provenance-request.js';
 
 /**
  * The canonical (symlink-resolved) path of `p`, or — when `p` does not exist (a
@@ -357,6 +358,40 @@ export async function confinedAtomicWriteFile(
   } = {},
 ): Promise<void> {
   if (options.removeIfUnchanged && (!options.expectedIdentity || options.expectedContent === undefined || !options.recoveryJournalPath)) throw new Error('Checked removal requires an existing snapshot and lock-bound recovery journal');
+  // Repository content is about to change, so any provenance snapshot this request already read
+  // describes a state the repository no longer has. Dropping it here — at one of the two atomic-write
+  // funnels, which carry the spec, ADR and index writes a request makes — is what stops a request
+  // that writes a spec or an ADR and then asks about it from being told its own fresh, unreviewed
+  // bytes are `reviewed-corpus` (change: bound-orient-git-work). Writes that bypass both funnels
+  // call this themselves; a write that reaches neither is the disclosed limit. A no-op outside a
+  // request scope.
+  noteRepoContentWritten();
+  try {
+    await confinedAtomicWriteFileBody(absRoot, absPath, data, options);
+  } finally {
+    // AND once the rename has landed: see `atomicWriteFile` for the window the head call alone
+    // leaves open.
+    noteRepoContentWritten();
+  }
+}
+
+async function confinedAtomicWriteFileBody(
+  absRoot: string,
+  absPath: string,
+  data: string,
+  options: {
+    mode?: number;
+    /** Remove the captured existing file instead of publishing data. Requires the target lock and recovery journal. */
+    removeIfUnchanged?: boolean;
+    preserveMode?: boolean;
+    /** Publish only if the target still has this identity; null means it must remain absent. */
+    expectedIdentity?: Pick<Stats, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'ctimeMs' | 'mode'> | null;
+    /** Exact bytes read with expectedIdentity, for the decisive post-rename comparison. */
+    expectedContent?: string;
+    /** Trusted, lock-bound journal used to recover an interrupted guarded publication. */
+    recoveryJournalPath?: string;
+  },
+): Promise<void> {
   const lexicalRoot = resolve(absRoot);
   const canonicalRoot = await realpath(lexicalRoot);
   const requested = resolve(absPath);

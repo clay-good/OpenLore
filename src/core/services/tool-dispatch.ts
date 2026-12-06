@@ -22,6 +22,7 @@ import { resolveCanonicalToolName, enforceConclusionContract } from './mcp-handl
 import { reconcileCompleteness } from './mcp-handlers/confidence-boundary.js';
 import { withFollowupHints } from './mcp-handlers/followup-hints.js';
 import { withPartialReceiptScope, partialReceiptForThisRequest } from './mcp-handlers/partial-request.js';
+import { withProvenanceRequestScope } from './provenance-request.js';
 import {
   PARTIAL_INDEX_ABSENT_FACTS,
   describePartialIndex,
@@ -162,7 +163,13 @@ export async function dispatchTool(
 ): Promise<unknown> {
   const canonical = resolveCanonicalToolName(name);
   if (canonical === 'configure_openlore') return configureOpenLoreMcp(args,directory,signal);
-  return withPartialReceiptScope(async () => {
+  // One provenance read for the whole request (change: bound-orient-git-work). Here, with the
+  // partial-index receipt scope and for the same reason: this is the one point the stdio MCP
+  // server, the serve daemon and every CLI wrapper funnel through, so `orient` asking about the
+  // decision corpus, the architecture invariants, the spec corpus and each served spec file in
+  // turn resolves its git frame once and spawns two reads — four if a later question widens the
+  // pathspec — rather than up to three git processes per path.
+  return withProvenanceRequestScope(() => withPartialReceiptScope(async () => {
     const result = await dispatchToolImpl(canonical, args, directory, signal);
     const checked = enforceConclusionContract(canonical, result, (msg) => logger.warning(msg));
     // Data-dependent next-call receipts (change: add-conclusion-followup-hints).
@@ -178,7 +185,7 @@ export async function dispatchTool(
     // transports and every CLI wrapper funnel through, so a tool — including one that
     // does not exist yet — cannot opt out of the invariant.
     return reconcileCompleteness(received);
-  });
+  }));
 }
 
 /**

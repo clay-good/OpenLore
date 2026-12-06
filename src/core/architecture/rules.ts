@@ -16,7 +16,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { safeJoin } from '../../utils/path-confinement.js';
-import { reviewedFileContentProvenance } from '../services/served-content.js';
+import { reviewedContentProvenanceBatch } from '../services/served-content.js';
 
 /** Where a rule came from — an author's config file, or a recorded decision (spec-16). */
 export type RuleSource = 'config' | 'decision';
@@ -475,6 +475,13 @@ async function loadDecisionInvariants(
   for (const [source, target] of edges) {
     if (!cycleMembers.has(source) && !cycleMembers.has(target)) retiredIds.add(target);
   }
+  // One provenance read for every decision file that can still carry a rule, before the loop.
+  // Per record this spawned up to three git processes — 35 of `orient`'s 198 provenance calls
+  // (change: bound-orient-git-work).
+  const decisionPaths = new Map(records
+    .filter((record) => record.status !== undefined)
+    .map((record) => [record.name, join(openspecPath, 'decisions', record.name)]));
+  const provenanceByPath = await reviewedContentProvenanceBatch(absDir, [...decisionPaths.values()]);
   for (const record of records) {
     const accepted = isLegacyAuthoritative(record.status);
     if (!accepted || retiredIds.has(record.id) || record.hasV1Marker) {
@@ -486,9 +493,10 @@ async function loadDecisionInvariants(
       }
       continue;
     }
-    const provenance = record.status === undefined
+    const decisionPath = decisionPaths.get(record.name);
+    const provenance = decisionPath === undefined
       ? 'local-unreviewed' as const
-      : await reviewedFileContentProvenance(absDir, join(openspecPath, 'decisions', record.name));
+      : provenanceByPath.get(decisionPath) ?? 'local-unreviewed';
     rules.push(...record.parsed.map((rule, index) => ({
       ...rule,
       ruleId: `legacy-${index + 1}`,

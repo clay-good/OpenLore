@@ -12,6 +12,7 @@
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { noteRepoContentWritten } from '../provenance-request.js';
 import { join } from 'node:path';
 import { validateDirectory, safeJoin } from './utils.js';
 import { handleOrient } from './orient.js';
@@ -335,6 +336,11 @@ export async function handleGenerateChangeProposal(
   // ── Write to disk ──────────────────────────────────────────────────────────
   await mkdir(changeDir, { recursive: true });
   await writeFile(proposalPath, content, 'utf8');
+  // Not an atomic-write funnel, so the request's provenance read is dropped here by hand: this
+  // handler runs inside `dispatchTool`'s scope, and a read taken earlier in the request describes
+  // the corpus before this file (change: bound-orient-git-work).
+  noteRepoContentWritten();
+
 
   // ── Summary ────────────────────────────────────────────────────────────────
   const domains = (orient.specDomains ?? []).map(d => d.domain);
@@ -523,6 +529,11 @@ export async function handleAnnotateStory(
   const patched = patchRiskContext(original, riskBlock);
 
   await writeFile(absStory, patched, 'utf8');
+  // Not an atomic-write funnel, so the request's provenance read is dropped here by hand: this
+  // handler runs inside `dispatchTool`'s scope, and a read taken earlier in the request describes
+  // the corpus before this file (change: bound-orient-git-work).
+  noteRepoContentWritten();
+
 
   // ── Summary ────────────────────────────────────────────────────────────────
   const maxRisk = impacts.length > 0

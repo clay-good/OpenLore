@@ -24,6 +24,7 @@
  */
 
 import { open, rename, unlink, mkdir, access, link, stat } from 'node:fs/promises';
+import { noteRepoContentWritten } from '../services/provenance-request.js';
 import { constants, linkSync, unlinkSync, renameSync, existsSync } from 'node:fs';
 import { dirname, basename, join, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -189,6 +190,15 @@ export async function renameWithContentionRetry(tmp: string, path: string): Prom
  * the same single atomic replace.
  */
 export async function atomicWriteFile(path: string, data: string, newFileMode = 0o666): Promise<void> {
+  // Repository content is about to change, so any provenance snapshot this request already read
+  // describes a state the repository no longer has. Dropping it here — at one of the two atomic-write
+  // funnels, which carry the spec, ADR and index writes a request makes — is what stops a request
+  // that writes a spec or an ADR and then asks about it from being told its own fresh, unreviewed
+  // bytes are `reviewed-corpus` (change: bound-orient-git-work). Writes that bypass both funnels
+  // call this themselves; a write that reaches neither is the disclosed limit. A no-op outside a
+  // request scope.
+  noteRepoContentWritten();
+  try {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   // Unique temp name per in-flight write (pid + monotonic counter): concurrent
@@ -221,6 +231,15 @@ export async function atomicWriteFile(path: string, data: string, newFileMode = 
     const dh = await open(dir, 'r');
     try { await dh.sync(); } finally { await dh.close(); }
   } catch { /* directory fsync unsupported — skip */ }
+  } finally {
+    // AND once the bytes have landed. Dropping the read only at the head leaves a window: a
+    // provenance read that STARTS after that call and finishes before the rename installs a
+    // pre-write snapshot which nothing drops again, so every later question in the request —
+    // including about the file just written — is answered from a state that predates it. A write
+    // large enough to outlast two git processes is all it takes. In `finally`, because a write
+    // that threw may still have replaced the file.
+    noteRepoContentWritten();
+  }
 }
 
 // ── shared advisory lock for the tiny compare-and-write commit section ───────
