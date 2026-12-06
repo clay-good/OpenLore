@@ -233,11 +233,30 @@ async function skippedSourceForTask(
   absDir: string,
   task: string,
 ): Promise<{ notFoundMessage?: string }> {
-  const words = [...new Set(task.split(/[^\p{L}\p{N}_$]+/u).filter(w => w.length > 0))]
+  const words = [...new Set(task.split(/[^\p{L}\p{N}_$]+/u))]
+    .filter(looksLikeAnIdentifier)
     .slice(0, ORIENT_TASK_NAME_LIMIT);
   if (words.length === 0) return {};
   const note = await notFoundMessage(absDir, words, '');
   return note.length > 0 ? { notFoundMessage: note } : {};
+}
+
+/**
+ * Is this word of the task a SYMBOL the agent named, rather than English prose?
+ *
+ * An interior capital or an underscore: `httpGet`, `deployStack`, `deploy_stack`. Prose does not
+ * carry them, and prose is what made this dangerous — every word of the phrase was looked for in
+ * the text of skipped files, so `orient "fix the login flow"` matched `the` in a comment and
+ * named two arbitrary files at line 1 as holding "this name", on every empty orient in any
+ * repository with one skipped file. The sentence never says WHICH name matched, so the agent
+ * could not even audit the claim.
+ *
+ * A single all-lowercase symbol name in the task is lost with it. That is one missed disclosure
+ * against a standing false lead at the highest-traffic surface in the product.
+ */
+export function looksLikeAnIdentifier(word: string): boolean {
+  if (word.length < 3) return false;
+  return /_/.test(word) || /^.[a-z\p{Ll}\p{N}]*[A-Z\p{Lu}]/u.test(word);
 }
 
 const ORIENT_TASK_NAME_LIMIT = 12;
@@ -387,16 +406,19 @@ export async function handleOrient(
     ? {
         reason: 'No indexed repository function matched the task tokens.',
         ...await VectorIndex.keywordMissDiagnostics(outputDir, task),
-        // The record of what the walk skipped, at the agent's PRIMARY entry point. `orient`
-        // saying "no indexed repository function matched" is the first thing an agent is told
-        // about a symbol that sits in a committed file OpenLore chose not to open, and it was
-        // the one absent-symbol answer left blind while nine others were wired (spec
-        // `mcp-handlers` NotFoundNamesSkippedTrackedSource). The task is a phrase, so its own
-        // identifier-shaped words are the names looked for; the lookup drops the ones no author
-        // declares.
-        ...await skippedSourceForTask(absDir, task),
       }
     : undefined;
+
+  // The record of what the walk skipped, at the agent's PRIMARY entry point: `orient` saying "no
+  // indexed repository function matched" is the first thing an agent is told about a symbol that
+  // sits in a committed file OpenLore chose not to open, and it was the one absent-symbol answer
+  // left blind while nine others were wired (spec `mcp-handlers`
+  // NotFoundNamesSkippedTrackedSource).
+  //
+  // Top level, not inside `emptyResult`: the completeness registry names this field at the top
+  // level, and nested it could ship beside `complete: true` the day this handler adopts
+  // `assembleBoundary`.
+  const skippedSource = emptyResult ? await skippedSourceForTask(absDir, task) : {};
 
   // What the symbol selection is worth, folded from the evidence each result carries.
   // An uncovered selection returns no symbols at all; the rest of the briefing (specs,
@@ -1266,6 +1288,7 @@ export async function handleOrient(
     relevantFunctions,
     coverage,
     ...(emptyResult ? { emptyResult } : {}),
+    ...skippedSource,
     specDomains,
     callPaths,
     suggestedTools,

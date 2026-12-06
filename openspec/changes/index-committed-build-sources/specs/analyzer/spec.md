@@ -30,34 +30,54 @@ parser knows its language.
 - **WHEN** the repository is analyzed
 - **THEN** `build/real.ts` is indexed and `build/app.min.js` is not
 
-### Requirement: CompiledOutputIsNotCommittedSource
+### Requirement: ACompiledCopyDoesNotOpenAFolder
 
-A tracked file SHALL NOT count as source when it is compiled output, and SHALL be neither indexed
-nor disclosed as skipped source. Compiled output is a file under a folder the project's own
-`tsconfig`/`jsconfig` declares as `outDir`, `declarationDir` or `outFile`; a declaration file; or
-a file with a committed source map beside it.
+A tracked file SHALL NOT open a build-named folder, nor be indexed from inside one, when it is a
+compiled copy of source tracked elsewhere. Such a file SHALL still be nameable as skipped tracked
+source. The test SHALL be per file, never read from a folder-level declaration, which would
+override the finer evidence that git tracks one specific file as source.
 
-A walk that opened such a folder SHALL state which folders it opened and how many files came from
-them, and a walk that opened none SHALL state nothing.
-
-#### Scenario: Committed compiled output
-- **GIVEN** `tsconfig.json` sets `outDir: "./build"`, and git tracks `src/httpGet.ts`,
-  `build/httpGet.js` and `build/httpGet.d.ts`
+#### Scenario: A compiled copy of tracked source
+- **GIVEN** git tracks `src/httpGet.ts`, `build/httpGet.js` and `build/httpGet.d.ts`
 - **WHEN** the repository is analyzed
-- **THEN** only `src/httpGet.ts` is indexed, and nothing is disclosed as skipped source
+- **THEN** only `src/httpGet.ts` is indexed
+
+#### Scenario: Hand-written source beside a compiled copy
+- **GIVEN** the same repository also tracks a hand-written `build/deploy.ts`
+- **WHEN** the repository is analyzed
+- **THEN** `build/deploy.ts` is indexed, whatever the project declares as its output folder
+
+#### Scenario: A hand-written declaration file
+- **GIVEN** git tracks `out/ambient.d.ts` and no `out/ambient.ts` or `src/ambient.ts`
+- **WHEN** a tool reports a symbol declared only there as absent
+- **THEN** the answer names `out/ambient.d.ts`
 
 #### Scenario: A committed bundle with a committed source map
 - **GIVEN** git tracks `out/bundle.js`, `out/bundle.js.map` and a hand-written `out/shim.js`
 - **WHEN** the repository is analyzed
 - **THEN** `out/shim.js` is indexed and `out/bundle.js` is not
 
+### Requirement: AnOpenedFolderHasAReceipt
+
+A walk that opened a build-named folder SHALL state which folders git opened and how many files
+came from them, counting only files that folder admitted. A walk that opened none SHALL state
+nothing.
+
 #### Scenario: The admit direction has a receipt
 - **GIVEN** git tracks two source files under `pkg/build`
 - **WHEN** the repository is analyzed
 - **THEN** the walk reports `pkg/build/` with two files admitted, and the analyze output says so
 
-#### Scenario: The watcher
+#### Scenario: A folder git did not open
+- **GIVEN** nothing tracked under `build/`, and `build/forced.ts` indexed by `includePatterns`
+- **WHEN** the repository is analyzed
+- **THEN** the walk reports no admitted folders
 
+### Requirement: TheWatcherAndTheWalkAgreeOnABuildNamedFolder
+
+The watcher SHALL watch a file under a build-named folder only where the walk would index it.
+
+#### Scenario: The watcher
 - **GIVEN** a tracked file under `pkg/build` changes
 - **WHEN** the watcher runs
 - **THEN** the file is re-indexed, and untracked files in that folder are not watched

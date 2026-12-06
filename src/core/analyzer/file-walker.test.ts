@@ -916,35 +916,83 @@ describe('FileWalker', () => {
       expect(result.summary.trackedSourceAdmitted).toBeUndefined();
     });
 
-    it('does not admit compiled output the project declares, even when git tracks it', async () => {
-      // The ordinary shape of a committed build folder: `outDir: "build"`, the compiled `.js`
-      // and its `.d.ts` checked in for GitHub Pages or for a consumer with no build step.
-      // Admitting them put a second `httpGet` in the graph, ranked it ABOVE `src/httpGet.ts`,
-      // and offered it as the insertion point with "no internal callers, add your feature here"
-      // — sending the agent to edit a file the next build overwrites. A compiled twin is the
-      // same code, not a second implementation to choose between.
+    it('admits hand-written source beside a compiled copy, whatever the project declares', async () => {
+      // The rule that replaced this one read the project's `tsconfig` `outDir` and closed the
+      // whole folder. That is a FOLDER-wide declaration overriding PER-FILE evidence: a
+      // repository with `outDir: "build"` and a hand-written `build/deploy.ts` had the folder
+      // pruned by name again with nothing disclosed, which reverted the entire change for the
+      // repositories it exists for. git tracking one specific file as source is the finer
+      // evidence and has to win.
       await initRepo(testDir);
       await mkdir(join(testDir, 'src'), { recursive: true });
       await mkdir(join(testDir, 'build'), { recursive: true });
       await writeFile(join(testDir, 'tsconfig.json'), JSON.stringify({
-        // With a comment and a trailing comma, which is what tsconfig really looks like.
         compilerOptions: { outDir: './build', declaration: true },
       }));
       await writeFile(join(testDir, 'src', 'httpGet.ts'), 'export function httpGet() { return 1; }');
       await writeFile(join(testDir, 'build', 'httpGet.js'), 'export function httpGet() { return 1; }');
-      await writeFile(join(testDir, 'build', 'httpGet.d.ts'), 'export declare function httpGet(): number;');
+      await writeFile(join(testDir, 'build', 'deploy.ts'), 'export function deployStack() { return 2; }');
       await git(testDir, 'add', '-A');
-      await git(testDir, 'commit', '-m', 'committed build output');
+      await git(testDir, 'commit', '-m', 'declared output beside hand-written source');
 
-      const result = await walkDirectory(testDir);
-      const paths = result.files.map(f => f.path);
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
 
+      expect(paths).toContain('build/deploy.ts');
       expect(paths).toContain('src/httpGet.ts');
       expect(paths).not.toContain('build/httpGet.js');
-      expect(paths).not.toContain('build/httpGet.d.ts');
-      // And not disclosed either: compiled output is not source the operator is missing, so
-      // naming it would be a standing finding about a file that belongs out of the index.
-      expect(result.summary.skippedTrackedSource).toBeUndefined();
+    });
+
+    it('names a compiled copy it refused, so the rule cannot hide a file silently', async () => {
+      // The twin rule is a filename convention, not a fact about content, so its false positives
+      // have to be visible. Keeping the file in the disclosure lane is what makes them visible:
+      // the folder closes, and the answer names what is inside it.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'src'), { recursive: true });
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, 'src', 'httpGet.ts'), 'export function httpGet() { return 1; }');
+      await writeFile(join(testDir, 'build', 'httpGet.js'), 'export function httpGet() { return 1; }');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'only a compiled copy');
+
+      const result = await walkDirectory(testDir);
+
+      expect(result.files.map(f => f.path)).not.toContain('build/httpGet.js');
+      expect(result.summary.skippedTrackedSource?.files).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: 'build/httpGet.js' })]),
+      );
+    });
+
+    it('admits a hand-written declaration file that is the only one of its name', async () => {
+      // A blanket `.d.ts` rule hid a hand-written ambient declaration — the only declaration of
+      // its symbol — and the same file is indexed normally at `src/x.d.ts`, so the rule made one
+      // file source at one path and not at another.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'out'), { recursive: true });
+      await writeFile(join(testDir, 'out', 'ambient.d.ts'), "declare module 'legacy-thing';\n");
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'hand-written ambient');
+
+      const paths = (await walkDirectory(testDir)).files.map(f => f.path);
+
+      expect(paths).toContain('out/ambient.d.ts');
+    });
+
+    it('says nothing about an admitted folder git did not open', async () => {
+      // The receipt counted every ambiguous-named path, so a `build/` with nothing tracked in
+      // it, forced in by `includePatterns`, printed "Indexed 1 file(s) under build/ because git
+      // tracks source there. Exclude a folder with --exclude" — both halves false, and an
+      // operator following the advice saw no change, because an include outranks an exclude.
+      await initRepo(testDir);
+      await mkdir(join(testDir, 'build'), { recursive: true });
+      await writeFile(join(testDir, '.gitignore'), 'build/\n');
+      await writeFile(join(testDir, 'build', 'forced.ts'), 'export const f = 1;');
+      await git(testDir, 'add', '-A');
+      await git(testDir, 'commit', '-m', 'untracked build');
+
+      const result = await walkDirectory(testDir, { includePatterns: ['build/**'] });
+
+      expect(result.files.map(f => f.path)).toContain('build/forced.ts');
+      expect(result.summary.trackedSourceAdmitted).toBeUndefined();
     });
 
     it('does not admit a committed file whose source map is committed beside it', async () => {

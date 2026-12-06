@@ -74,7 +74,7 @@ const EXPLAINED_REASONS: ReadonlySet<string> = new Set<SkipReason>([
  * the record was unreadable and to re-run `analyze`, which rewrote the identical bytes. A reader
  * stricter than its writer is a permanent false disclosure, not a safeguard.
  *
- * `untracked` and `generated` are deliberately absent: `recordSkippedTrackedSource` requires a
+ * `generated` IS one of them, written by the directory lane; `untracked` is deliberately absent: `recordSkippedTrackedSource` requires a
  * path git tracks AND one the walk would index, which is exactly what those two reasons deny, so
  * the walk cannot write either. Accepting them would let a repository-authored artifact say
  * "untracked output" about a file the lookup only names because it is tracked.
@@ -285,7 +285,13 @@ export function describeSkipReason(reason: string): { why: string; setting?: str
     case 'binary':
       return { why: 'it was skipped as binary: its first bytes contain a NUL, so it is not parsed as source' };
     case 'generated':
-      return { why: 'its name matches a built-in generated-file rule (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
+      // "or of a folder above it" is the half that was missing, and the only half a walk can
+      // actually write: the DIRECTORY lane records tracked source under a folder called
+      // `assets.map` or `vendor.zip`. The clause was written for the file lane, so a
+      // hand-written `assets.map/parser.ts` was described to the agent as a lock file, a
+      // minified bundle, an archive or a binary — told not to edit the very file it wanted,
+      // which is the inversion this whole change exists to prevent.
+      return { why: 'a built-in generated-file rule matches its name or the name of a folder above it (a lock file, a minified or bundled file, an archive or a binary)', setting: INCLUDE_SETTING };
     case 'gitignore':
       return { why: 'an ignore file (`.gitignore` or a nested one) excludes it', setting: INCLUDE_SETTING };
     case 'openlore-ignore':
@@ -488,18 +494,19 @@ async function buildNote(
         + ' at least one folder whose name it could have overruled, so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder is not in the index and cannot be'
         + ` named here.${unlooked}`
-        // One action, as every pushed finding must carry: the sentence otherwise states a gap and
-        // leaves the agent with nothing to do about it.
-        + ' Add that folder to the index with `includePatterns`, or re-run `openlore analyze`'
-        + ' where git can read this repository.';
+        // One action, as every pushed finding must carry, and one that is true for every cause
+        // that reaches here: an include forces the folder open whether git can be read or not.
+        + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
     }
     if (report.trackedListingUnavailable === 'partial') {
       return 'OpenLore read an incomplete list of the files git tracks for this repository (a'
         + ' submodule\'s contents, or a name it could not decode), so source committed under'
         + ' `build/`, `out/`, `android/` or another such folder may have been skipped without being'
         + ` named here.${unlooked}`
-        + ' Add that folder to the index with `includePatterns`, or re-run `openlore analyze` with'
-        + ' every submodule initialized.';
+        // Not "initialize your submodules": `partial` is set by three disjoint causes — an
+        // undecodable filename, a missing submodule subtree, an old git — and the walk does not
+        // say which. An action that fits one of three is a cycle spent on a no-op.
+        + ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`;
     }
     // The scan read every record it holds and none contains the name: there is nothing to say.
     if (notLookedAt === 0) return undefined;
@@ -514,12 +521,13 @@ async function buildNote(
   // Said BESIDE a hit as well. One named file does not make the record whole: with an incomplete
   // list, or none, there are further such files this answer cannot name, and a sentence that
   // names one and stops reads as the complete set.
+  // Only `partial`. A walk cannot produce `unavailable` BESIDE a named file — with no list at
+  // all `recordSkippedTrackedSource` records nothing — so that branch existed only for a
+  // hand-written artifact, where it contradicted itself: the file is named because git tracks it,
+  // read from the very list the next clause said could not be read.
   const shortRecord = report.trackedListingUnavailable === 'partial'
-    ? ' The list of tracked files OpenLore read was incomplete, so other source files committed'
-      + ' under such a folder may not be named here.'
-    : report.trackedListingUnavailable === 'unavailable'
-    ? ' OpenLore could not read the list of files git tracks for this repository, so other source'
-      + ' files committed under a folder named like build output may not be named here.'
+    ? ' The list of tracked files OpenLore read was incomplete, so other such files may not be'
+      + ' named here.'
     : '';
   const shown = hits.slice(0, LOOKUP_FILES_SHOWN);
   const settings = new Set<string>();
@@ -536,14 +544,20 @@ async function buildNote(
     return `\`${forCodeSpan(file.path)}${at}\` (${why})`;
   });
   const more = hits.length - shown.length;
+  // ONE action, chosen once and appended once. Each sentence used to carry its own, so a note
+  // could end in two ("add the folder, or re-run analyze with every submodule initialized" — a
+  // no-op for the undecodable-filename cause that sets the same flag) or in none at all (a hit
+  // whose reason no setting lifts, beside an incomplete list).
   const tail = settings.size > 0
     ? ` Add ${settings.size === 1 ? 'it' : 'them'} to the index with \`${[...settings].join('`, `')}\`.`
-    : '';
+    : report.trackedListingUnavailable
+    ? ` Name that folder in \`${INCLUDE_SETTING}\` to index it anyway.`
+    : ' Change the rule named above to index it.';
   // "The text of" and not "the name is in": OpenLore did not parse these files, so a hit is a
   // textual match at a line worth reading, not a declaration it can vouch for.
   return `The text of ${hits.length === 1 ? 'a source file' : `${hits.length} source files`}`
     + ` git tracks that the index does not hold contains this name: `
-    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${tail}${unlooked}${shortRecord}`;
+    + `${parts.join(', ')}${more > 0 ? `, and ${more} more` : ''}.${unlooked}${shortRecord}${tail}`;
 }
 
 /**

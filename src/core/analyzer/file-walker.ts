@@ -433,76 +433,46 @@ export interface SkippedTrackedSourceFile {
 export type TrackedListingFailure = 'unavailable' | 'partial' | 'not-a-repository';
 
 /**
- * Build output the project itself declares: `outDir`, `declarationDir` and `outFile`'s folder in
- * every tracked `tsconfig*.json` / `jsconfig*.json`, as repository-relative POSIX prefixes.
+ * Is this tracked file a compiled copy of source tracked elsewhere?
  *
- * Read from the project's own configuration rather than guessed, so the rule is the author's own
- * statement about which folder the compiler writes. Fail-soft on every error, and bounded: a
- * malformed or enormous config simply declares nothing.
+ * PER FILE, and only ever consulted for a folder named like build output. The harm this answers
+ * is narrow and real: `build/httpGet.js` beside `src/httpGet.ts` put a second `httpGet` in the
+ * graph, ranked it ABOVE the source, and offered it as the insertion point with "no internal
+ * callers, add your feature here" — sending the agent to edit a file the next build overwrites.
+ *
+ * It was once decided from the project's `tsconfig` `outDir` instead. That was a FOLDER-wide
+ * declaration overriding PER-FILE evidence, and it reverted the whole feature for that folder: a
+ * repository with `outDir: "build"` and a hand-written `build/deploy.ts` had the folder pruned by
+ * name again, with nothing disclosed — worse than the bug it fixed, because git tracking one
+ * specific file as source is the finer evidence and has to win.
+ *
+ * A file this rejects is still kept in the disclosure lane, so it can be NAMED where the folder
+ * ends up closed. A rule that silently removes a file is a rule whose false positives cannot be
+ * seen, and this one is a filename convention, not a fact about content.
  */
-async function readDeclaredOutputDirs(
-  root: string,
-  tracked: ReadonlySet<string>,
-): Promise<ReadonlySet<string>> {
-  const prefixes = new Set<string>();
-  const configs = [...tracked]
-    .filter((key) => /(?:^|\/)(?:tsconfig|jsconfig)[^/]*\.json$/.test(key))
-    .slice(0, DECLARED_OUTPUT_CONFIG_LIMIT);
-  for (const key of configs) {
-    let text: string;
-    try {
-      const found = await stat(join(root, ...key.split('/')));
-      if (!found.isFile() || found.size > DECLARED_OUTPUT_CONFIG_MAX_BYTES) continue;
-      text = await readFile(join(root, ...key.split('/')), 'utf8');
-    } catch {
-      continue;
-    }
-    // tsconfig is JSON with comments and trailing commas. Parsed with a bounded regex over the
-    // three keys that matter instead of a JSONC parser: this decides a skip rule, so reading
-    // nothing is a safe answer, and a dependency that can throw on repository-authored bytes is
-    // not worth it here.
-    const base = dirname(key) === '.' ? '' : `${dirname(key)}/`;
-    for (const field of ['outDir', 'declarationDir', 'outFile'] as const) {
-      const match = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){0,512})"`).exec(text);
-      if (!match) continue;
-      let value = toPosixPath(match[1].replace(/\\(.)/g, '$1')).replace(/^\.\//, '').replace(/\/+$/, '');
-      if (field === 'outFile') value = value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
-      if (value.length === 0 || value.startsWith('/') || value.split('/').includes('..')) continue;
-      prefixes.add(normalizeRepositoryKey(`${base}${value}`));
-    }
-  }
-  return prefixes;
+function isCompiledTwin(key: string, sourceStems: ReadonlySet<string>, tracked: ReadonlySet<string>): boolean {
+  // A source map beside it: only a generator writes one.
+  if (tracked.has(`${key}.map`)) return true;
+  if (/\.min\.[^./]+$/.test(key)) return true;
+  const compiled = /\.(?:js|jsx|mjs|cjs)$/.exec(key) ?? /\.d\.([cm]?ts)$/.exec(key);
+  if (!compiled) return false;
+  const stem = key.slice(key.lastIndexOf('/') + 1).replace(/\.d\.[cm]?ts$/, '').replace(/\.[^.]+$/, '');
+  return sourceStems.has(stem);
 }
 
 /**
- * Is this tracked file compiled output rather than this repository's source?
- *
- * Three signals, each the project's own statement and none a guess about content: the file sits
- * under a folder the project declares as the compiler's output; it is a declaration file, which
- * holds no implementation to navigate to; or a source map for it is committed beside it, which
- * only a generator writes.
- *
- * Deliberately NOT a name-twin rule (`build/x.js` beside `src/x.ts`): two files may share a
- * basename and both be hand-written, and excluding real source would restore the silence this
- * change exists to remove.
+ * The basenames, without extension, of tracked TypeScript source OUTSIDE every build-named
+ * folder. A compiled file inside one is read as a copy of one of these.
  */
-function isBuildOutputPath(
-  key: string,
-  tracked: ReadonlySet<string>,
-  declaredOutput: ReadonlySet<string>,
-): boolean {
-  if (/\.d\.[cm]?ts$/.test(key)) return true;
-  if (/\.min\.[^./]+$/.test(key)) return true;
-  if (tracked.has(`${key}.map`)) return true;
-  for (const prefix of declaredOutput) {
-    if (key === prefix || key.startsWith(`${prefix}/`)) return true;
+function typeScriptSourceStems(files: ReadonlySet<string>): ReadonlySet<string> {
+  const stems = new Set<string>();
+  for (const key of files) {
+    if (!/\.[cm]?tsx?$/.test(key) || /\.d\.[cm]?ts$/.test(key)) continue;
+    if (hasAmbiguousSourceSegment(posixParent(key))) continue;
+    stems.add(key.slice(key.lastIndexOf('/') + 1).replace(/\.[^.]+$/, ''));
   }
-  return false;
+  return stems;
 }
-
-/** Enough for a monorepo's per-package configs; a repository with more declares nothing extra. */
-const DECLARED_OUTPUT_CONFIG_LIMIT = 200;
-const DECLARED_OUTPUT_CONFIG_MAX_BYTES = 512 * 1024;
 
 /**
  * The build-named folder a repository path sits under, with its path, or null. `pkg/build/a.ts`
@@ -1040,7 +1010,7 @@ export class FileWalker {
    * tracked `build/report.pdf` is not a reason to walk `build/`; a tracked `build/http.ts` is.
    * Only directory segments count: a FILE named `build` cannot open anything.
    */
-  private indexTrackedSource(listed: ReadonlySet<string>, declaredOutput: ReadonlySet<string>): void {
+  private indexTrackedSource(listed: ReadonlySet<string>): void {
     // git reports the bytes in its index; `opendir` reports the bytes on disk. On macOS those
     // differ for any name with an accent — the index holds NFC (`core.precomposeunicode`), the
     // disk may hold NFD — so a tracked `build/café.ts` compared unequal to itself: it was
@@ -1056,13 +1026,24 @@ export class FileWalker {
     // with "no internal callers, add your feature here". A compiled twin is not a second
     // implementation to choose between: it is the same code, and naming it sends the agent to
     // edit a file the next build overwrites.
-    const isSource = (key: string): boolean =>
-      isIndexableSourcePath(key) && !isBuildOutputPath(key, files, declaredOutput);
-    const derived = deriveAmbiguousTrackedSource(files, isSource);
+    // Two different questions, deliberately answered by two different predicates.
+    //
+    // What may OPEN a folder named like build output, and be indexed from inside it: tracked
+    // source that is not a compiled copy of source tracked elsewhere.
+    //
+    // What may be NAMED when a tracked source file was skipped: everything the walk would index,
+    // compiled copies included. A file the twin rule rejects is therefore never silently gone —
+    // it is named with the reason the folder was closed — and a false positive of that rule can
+    // be seen instead of costing an agent the answer.
+    const stems = typeScriptSourceStems(files);
+    const derived = deriveAmbiguousTrackedSource(
+      files,
+      (key: string) => isIndexableSourcePath(key) && !isCompiledTwin(key, stems, files),
+    );
     this.trackedAmbiguousSource = derived.files;
     this.ambiguousOpenDirs = derived.openDirs;
     const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-    this.trackedSourceSorted = [...files].filter(isSource).sort(byPath);
+    this.trackedSourceSorted = [...files].filter(isIndexableSourcePath).sort(byPath);
     this.trackedAllSorted = [...files].sort(byPath);
   }
 
@@ -1793,8 +1774,12 @@ export class FileWalker {
       // Counted for the admit-direction receipt: a file indexed from inside a folder whose NAME
       // would have pruned it, which is the one thing this feature changes about a walk that
       // succeeds.
+      // Only a folder GIT opened. Counting every ambiguous-named path put the line on a walk
+      // where this feature changed nothing — a `build/` with nothing tracked in it, forced in by
+      // `includePatterns` — and both halves were then false: git tracks nothing there, and
+      // `--exclude` cannot reverse an include, so an operator following the advice saw no change.
       const ambiguous = ambiguousSegmentOf(repositoryPath);
-      if (ambiguous !== null && this.trackedFiles !== null) {
+      if (ambiguous !== null && this.ambiguousOpenDirs.has(normalizeRepositoryKey(ambiguous))) {
         this.admittedDirectories.add(ambiguous);
         this.admittedFiles++;
       }
@@ -1861,7 +1846,7 @@ export class FileWalker {
       // real source. It is only not evidence that a folder is EMPTY, which is what the disclosure
       // says.
       if (listed.partial) this.trackedListingReason = 'partial';
-      this.indexTrackedSource(listed.files, await readDeclaredOutputDirs(this.rootPath, listed.files));
+      this.indexTrackedSource(listed.files);
     }
 
     // Only when rules exist. Protected patterns are enforced by the checks above, which match

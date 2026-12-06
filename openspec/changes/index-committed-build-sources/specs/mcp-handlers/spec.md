@@ -14,7 +14,20 @@ only where that setting would include it.
 
 - **GIVEN** a symbol declared only in a tracked file the walk skipped
 - **WHEN** `explain_retrieval_miss` answers `not-indexed` for it, or `orient` matches no function
+  and the task names it in identifier form
 - **THEN** the answer names the file, the reason and the setting
+
+#### Scenario: There is no retrieval index at all
+
+- **GIVEN** a repository whose retrieval index has not been built
+- **WHEN** `explain_retrieval_miss` answers `not-indexed` because nothing was looked up
+- **THEN** the answer does not name a skipped file, because it did not look for one
+
+#### Scenario: A task written in prose
+
+- **GIVEN** a repository with skipped tracked source and a task such as `fix the login flow`
+- **WHEN** `orient` matches no function
+- **THEN** the answer names no file
 
 #### Scenario: A source file skipped as binary
 
@@ -63,9 +76,12 @@ restated.
 
 ### Requirement: SkippedSourceAnswersCarryOneActionAndNoCommonName
 
-The answer SHALL carry one action. A name that source holds as syntax or as a built-in type SHALL
-NOT be looked for at all. An incomplete or unreadable git file list SHALL be stated beside a named
-file as well as in place of one: one named file is not evidence that the record is whole.
+The answer SHALL carry exactly one action, and that action SHALL be true for every cause that
+reaches it. A name that source holds as syntax or as a built-in type SHALL NOT be looked for at
+all, and neither SHALL a word of prose. An incomplete git file list SHALL be stated beside a
+named file as well as in place of one: one named file is not evidence that the record is whole.
+
+A reason SHALL describe the layer that really rejected the file, for every lane that can write it.
 
 #### Scenario: A name every file contains
 
@@ -81,6 +97,13 @@ file as well as in place of one: one named file is not evidence that the record 
 
 #### Scenario: A gap with nothing to do about it
 
-- **GIVEN** a walk that could not read git's file list
+- **GIVEN** a named file whose skip reason no setting lifts, beside an incomplete git file list
 - **WHEN** a tool reports a symbol as absent from the code graph
-- **THEN** the answer names an action the agent or operator can take
+- **THEN** the answer carries one action, and no second one
+
+#### Scenario: A folder pruned under a generated-file rule
+
+- **GIVEN** tracked source under a folder called `assets.map`
+- **WHEN** a tool reports a symbol declared there as absent
+- **THEN** the reason says a rule matched the name of a folder above it, not that the file is a
+  lock file or an archive

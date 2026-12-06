@@ -276,6 +276,43 @@ describe('skippedSourceNote', () => {
     expect(note).toContain(`${longName}/tool.ts`);
   });
 
+  it('carries exactly one action, whatever the reason and the state of the list', async () => {
+    // Two actions, or none, were both live. Every sentence used to carry its own, so a note could
+    // end in "add the folder, or re-run analyze with every submodule initialized" — a no-op for
+    // the undecodable-filename cause that sets the same flag — and a hit whose reason no setting
+    // lifts, beside an incomplete list, ended in no action at all.
+    await mkdir(join(root, 'build'), { recursive: true });
+    await writeFile(join(root, 'build', 'denied.ts'), 'export function httpGetThing() { return 1; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'build/denied.ts', reason: 'file-policy' }] },
+      trackedListingUnavailable: 'partial',
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(note).toBeDefined();
+    // One imperative sentence, and no second one.
+    const actions = (note ?? '').match(/(?:Add|Name|Change|Re-run) /g) ?? [];
+    expect(actions).toHaveLength(1);
+    expect(note).not.toContain('submodule initialized');
+  });
+
+  it('describes a folder-level generated rule as one, not as a lock file', async () => {
+    // The DIRECTORY lane writes `generated` for a folder called `assets.map` or `vendor.zip`, and
+    // the clause was written for the file lane: a hand-written `assets.map/parser.ts` was
+    // described to the agent as a lock file, a minified bundle, an archive or a binary — told not
+    // to edit the very file it wanted.
+    await mkdir(join(root, 'assets.map'), { recursive: true });
+    await writeFile(join(root, 'assets.map', 'parser.ts'), 'export function httpGetThing() { return 1; }');
+    await writeReport(buildSkippedSourceReport({
+      skippedTrackedSource: { files: [{ path: 'assets.map/parser.ts', reason: 'generated' }] },
+    }));
+
+    const note = await skippedSourceNote(root, ['httpGetThing'], nextNow());
+
+    expect(note).toContain('the name of a folder above it');
+  });
+
   it('does not look for a name that source holds as syntax or a built-in type', async () => {
     // `string` and `export` occur in nearly every source file, so asking for them cited three
     // skipped files at once and appended "Add it to the index with `includePatterns`" — three

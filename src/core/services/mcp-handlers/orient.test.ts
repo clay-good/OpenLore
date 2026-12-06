@@ -1171,3 +1171,25 @@ describe('handleOrient', () => {
     });
   });
 });
+
+describe('looksLikeAnIdentifier — which task words reach the skipped-source lookup', () => {
+  it('rejects prose, so no English phrase names a skipped file', async () => {
+    // `orient` passed EVERY word of the task phrase into a text scan of skipped source files,
+    // and a textual match needs only non-identifier characters around it — which is exactly
+    // what prose gives. So `orient "fix the login flow"` matched `the` in a comment and named
+    // arbitrary files at line 1 as holding "this name", on every empty orient in any repository
+    // with one skipped tracked source file. The sentence never says WHICH name matched, so the
+    // agent could not even audit the claim.
+    const { looksLikeAnIdentifier } = await import('./orient.js');
+    for (const word of ['fix', 'the', 'login', 'flow', 'add', 'before', 'payload', 'queue', 'why']) {
+      expect(looksLikeAnIdentifier(word), word).toBe(false);
+    }
+  });
+
+  it('accepts a name the agent actually typed as a symbol', async () => {
+    const { looksLikeAnIdentifier } = await import('./orient.js');
+    for (const word of ['httpGet', 'deployStack', 'deploy_stack', 'handWrittenShim', 'MyClass']) {
+      expect(looksLikeAnIdentifier(word), word).toBe(true);
+    }
+  });
+});
