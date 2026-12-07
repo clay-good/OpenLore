@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import {
   GENERATION_MANIFEST_FILE,
+  describeUnpublishableArtifacts,
   REQUIRED_ANALYSIS_ARTIFACTS,
   discardGeneration,
   publishGeneration,
@@ -323,5 +324,34 @@ describe('legacy identity stability', () => {
     await utimes(join(dir, 'repo-structure.json'), later, later);
     const after = await readCurrentGeneration(dir, required);
     expect(after?.generationId).not.toBe(before?.generationId);
+  });
+});
+
+
+describe('describeUnpublishableArtifacts', () => {
+  it('names the oversized artifact, its size, and the ceiling it had to clear', async () => {
+    // The real case: `llm-context.json` on a 134k-node repository came out at 642 MB against a
+    // 512 MB ceiling, and the only thing the user was told was "incomplete required artifact set".
+    const dir = await analysisDir({ 'llm-context.json': 'x'.repeat(3 * 1024 * 1024) });
+
+    const cause = await describeUnpublishableArtifacts(dir, required, 1024 * 1024);
+
+    expect(cause).toContain('llm-context.json is 3.0 MB, over the 1.0 MB artifact ceiling');
+    expect(cause).toContain('--exclude');
+    // The artifacts that DID clear the ceiling are not reported as causes.
+    expect(cause).not.toContain('fingerprint.json');
+  });
+
+  it('names a missing artifact rather than blaming a size', async () => {
+    const dir = await analysisDir();
+    await rm(join(dir, 'dependency-graph.json'));
+
+    expect(await describeUnpublishableArtifacts(dir, required)).toBe('dependency-graph.json is missing');
+  });
+
+  it('says so plainly when it cannot name a cause', async () => {
+    const dir = await analysisDir();
+
+    expect(await describeUnpublishableArtifacts(dir, required)).toContain('no required artifact could be named');
   });
 });
