@@ -14,6 +14,14 @@
  * it was recorded. The flag is a last resort, not a mute button: it demands observed evidence in
  * the entry's reason, it prints on every run, and it is tracked as a bug to fix.
  *
+ * A `flaky` entry is SCOPED TO THE CASES IT NAMES. It must carry a `tests` array of exact vitest
+ * `fullName` strings, and only those cases are tolerated; any other failing case in the same file
+ * is still a rule-1 regression. The flag is otherwise the one way a failing file leaves this job
+ * green, so a file-wide `flaky` would leave the gate weakest exactly where a file is already known
+ * to misbehave — one unstable case would mute every other case beside it, including a real
+ * regression landing later. A suite that could not be collected has no `fullName` to match and is
+ * therefore never tolerated, however the file is listed.
+ *
  * Rule 2 is what keeps the list a shrinking backlog rather than a permanent hole. Rule 1 is what
  * makes the job a real gate: without it, the deny-list would be the only thing under test.
  *
@@ -56,6 +64,26 @@ if (missing.length > 0) {
   );
 }
 
+// A `flaky` entry is the only way a FAILING file can leave this job green, so it is the one entry
+// that must say exactly which cases it covers. Without `tests` the flag would mute the whole file,
+// and a genuine new Windows failure in any other case of that file would pass unseen — the gate
+// would be weakest precisely where a file is already known to misbehave.
+const unscopedFlaky = exclusions.filter(
+  (entry) =>
+    entry.flaky &&
+    (!Array.isArray(entry.tests) ||
+      entry.tests.length === 0 ||
+      entry.tests.some((name) => typeof name !== 'string' || name.trim() === '')),
+);
+if (unscopedFlaky.length > 0) {
+  die(
+    `${unscopedFlaky.length} entr(y/ies) marked \`flaky\` do not name the failing cases. Add a ` +
+      '`tests` array of exact vitest `fullName` strings, so only those cases are tolerated and the ' +
+      'rest of the file stays gated:\n' +
+      unscopedFlaky.map((entry) => `  ${entry.file}`).join('\n'),
+  );
+}
+
 const report = JSON.parse(readFileSync(reportPath, 'utf-8'));
 
 /** Repo-relative, POSIX-spelled — vitest reports absolute Windows paths. */
@@ -66,20 +94,45 @@ function repoRelative(name) {
 }
 
 const failuresByFile = new Map();
+/** Which cases failed, per file, so a `flaky` entry can be judged case by case. */
+const failedNamesByFile = new Map();
+/** Files whose failure cannot be attributed to a named case — see `uncollectable` below. */
+const uncollectable = new Set();
 for (const suite of report.testResults ?? []) {
   const file = repoRelative(suite.name);
   const failed = (suite.assertionResults ?? []).filter((a) => a.status === 'failed');
   failuresByFile.set(file, (failuresByFile.get(file) ?? 0) + failed.length);
+  const names = failedNamesByFile.get(file) ?? [];
+  for (const assertion of failed) names.push(assertion.fullName ?? '');
+  failedNamesByFile.set(file, names);
   // A suite that could not even be collected reports no assertions; treat that as a failure rather
-  // than as a clean file.
+  // than as a clean file. It is also unattributable: there is no `fullName` to match against a
+  // `flaky` entry's `tests`, so it must never be silently tolerated just because the file is
+  // listed. An import error or a syntax error lands here.
   if (suite.status === 'failed' && failed.length === 0) {
     failuresByFile.set(file, (failuresByFile.get(file) ?? 0) + 1);
+    uncollectable.add(file);
   }
 }
 
 const regressions = [];
 for (const [file, count] of failuresByFile) {
-  if (count > 0 && !excluded.has(file)) regressions.push({ file, count });
+  if (count === 0) continue;
+  const entry = excluded.get(file);
+  if (!entry) {
+    regressions.push({ file, count });
+    continue;
+  }
+  // A plain deny-listed file is tolerated wholesale: it is recorded as not yet passing at all.
+  if (!entry.flaky) continue;
+  // A `flaky` entry tolerates ONLY the cases it names. Anything else failing in that file is a new
+  // regression, reported with the case names so it is actionable rather than hidden behind the
+  // file's entry.
+  const untolerated = (failedNamesByFile.get(file) ?? []).filter(
+    (name) => !entry.tests.includes(name),
+  );
+  if (uncollectable.has(file)) untolerated.push('<suite could not be collected>');
+  if (untolerated.length > 0) regressions.push({ file, count: untolerated.length, untolerated });
 }
 
 const flaky = exclusions.filter((entry) => entry.flaky);
@@ -102,10 +155,12 @@ process.stdout.write(
 // Reported every run, passing or failing, so a tolerated flake stays visible rather than becoming
 // invisible permanent debt.
 for (const entry of flaky) {
-  const count = failuresByFile.get(entry.file) ?? 0;
+  const failedNames = failedNamesByFile.get(entry.file) ?? [];
+  const hit = entry.tests.filter((name) => failedNames.includes(name));
   process.stdout.write(
     `windows-unit-report: flaky (tolerated, tracked): ${entry.file} — ` +
-      `${count === 0 ? 'passed' : `${count} failing`} this run.\n`,
+      `${hit.length} of ${entry.tests.length} tolerated case(s) failing this run` +
+      `${hit.length === 0 ? ' (all passed)' : `: ${hit.join('; ')}`}.\n`,
   );
 }
 
@@ -115,7 +170,15 @@ if (regressions.length > 0) {
       'Fix them, or add them to .github/windows-unit-exclusions.json with a reason:\n' +
       regressions
         .sort((a, b) => b.count - a.count)
-        .map((r) => `  ${r.file}  (${r.count} test${r.count === 1 ? '' : 's'})`)
+        .map((r) =>
+          // An entry with `untolerated` is a `flaky` file failing a case its entry does NOT name,
+          // so say which — otherwise it reads as "already listed, why is this failing?".
+          r.untolerated
+            ? `  ${r.file}  (${r.count} test${r.count === 1 ? '' : 's'} not covered by its ` +
+              `flaky entry)\n` +
+              r.untolerated.map((name) => `      ${name}`).join('\n')
+            : `  ${r.file}  (${r.count} test${r.count === 1 ? '' : 's'})`,
+        )
         .join('\n'),
   );
 }
