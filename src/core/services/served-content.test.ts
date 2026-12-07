@@ -437,6 +437,35 @@ async function initRepo(root: string): Promise<void> {
   await execFileAsync('git', ['config', 'maintenance.auto', 'false'], { cwd: root });
 }
 
+/**
+ * What git itself says about a fixture, with the time each query took.
+ *
+ * Used only in a failure message. `reviewedFileContentProvenance` is fail-closed: every way a git
+ * read can fail — a timeout, a repository it cannot resolve, a base ref it cannot name — comes back
+ * as the same `local-unreviewed` label, so a failing assertion alone does not say WHICH read gave
+ * up. Windows CI produced exactly that: a non-vacuity assertion failing with no way to tell a slow
+ * git from a wrong answer (issue #868). This re-asks the questions the product path asks and
+ * reports the answers verbatim, so the next failure diagnoses itself.
+ */
+async function gitSaysAbout(root: string, relativePath: string): Promise<string> {
+  const ask = async (label: string, argv: readonly string[]): Promise<string> => {
+    const startedAt = Date.now();
+    try {
+      const { stdout } = await execFileAsync('git', [...argv], { cwd: root });
+      return `${label} (${Date.now() - startedAt} ms): ${JSON.stringify(String(stdout))}`;
+    } catch (error) {
+      return `${label} (${Date.now() - startedAt} ms) THREW: ${String(error)}`;
+    }
+  };
+  const lines = await Promise.all([
+    ask('rev-parse --show-prefix', ['rev-parse', '--show-prefix']),
+    ask('rev-parse --verify HEAD', ['rev-parse', '--verify', 'HEAD']),
+    ask('status --porcelain -uall', ['status', '--porcelain', '--untracked-files=all', '--', relativePath]),
+    ask('diff --name-only HEAD', ['diff', '--name-only', 'HEAD', '--', relativePath]),
+  ]);
+  return `\ngit says about ${relativePath}:\n  ${lines.join('\n  ')}`;
+}
+
 /** Remove a fixture, retrying once: a background git process can still hold a `.git` entry. */
 async function removeTree(root: string): Promise<void> {
   try {
@@ -917,8 +946,11 @@ describe('batched provenance (bound-orient-git-work)', () => {
       // Non-vacuity: a clean file reached by its relative path is still classifiable, so the
       // refusals above are about the SHAPE and not a read that failed outright.
       await writeFile(join(root, 'openspec/decisions/adr.md'), '# adr\n', 'utf8');
-      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))
-        .toBe('reviewed-corpus');
+      const restored = await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md');
+      expect(
+        restored,
+        restored === 'reviewed-corpus' ? '' : await gitSaysAbout(root, 'openspec/decisions/adr.md'),
+      ).toBe('reviewed-corpus');
     } finally {
       await removeTree(root);
     }
