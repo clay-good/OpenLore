@@ -8,6 +8,7 @@ import {
   provenanceRootState,
   repoWriteEpoch,
   type GitFrame,
+  type FileStamp,
   type RepoChangeSnapshot,
 } from './provenance-request.js';
 
@@ -333,6 +334,7 @@ async function readRepoChanges(
   rootPath: string,
   frameOf: () => Promise<GitFrame | null>,
   pathspec: readonly string[],
+  stampPaths: readonly string[],
 ): Promise<RepoChangeSnapshot | null> {
   try {
     const { execFileGit } = await import('../../utils/git-exec.js');
@@ -341,6 +343,7 @@ async function readRepoChanges(
     // child: without this, a large diff would label every path `local-unreviewed`.
     const options = { cwd: rootPath, maxBuffer: 64 * 1024 * 1024, timeout: GIT_READ_TIMEOUT_MS };
     // Before the processes start, so a write racing the read itself is on the wrong side of it.
+    const stampsBefore = await stampFiles(stampPaths);
     const takenAtMs = Date.now();
     const terminated = ['--', ...pathspec];
     // `--literal-pathspecs` is what makes an in-memory compare answer for the path that was
@@ -385,7 +388,7 @@ async function readRepoChanges(
         changedOrUnder.add(path.slice(0, cut));
       }
     }
-    return { changedOrUnder, empty: changed.length === 0, prefix: frame.prefix, takenAtMs };
+    return { changedOrUnder, empty: changed.length === 0, prefix: frame.prefix, takenAtMs, stampsBefore };
   } catch {
     return null;
   }
@@ -420,10 +423,14 @@ async function readRepoChanges(
  * time window because only request scope cannot mis-attribute ACROSS concurrent requests, which a
  * daemon serves; it does not pretend to be instantaneous WITHIN one.
  */
-function snapshotFor(rootPath: string, askable: readonly string[]): Promise<RepoChangeSnapshot | null> {
+function snapshotFor(
+  rootPath: string,
+  askable: readonly string[],
+  stampPaths: readonly string[],
+): Promise<RepoChangeSnapshot | null> {
   const wanted = enclosingFolders(askable);
   const state = provenanceRootState(rootPath);
-  if (!state) return readRepoChanges(rootPath, () => resolveGitFrame(rootPath), wanted);
+  if (!state) return readRepoChanges(rootPath, () => resolveGitFrame(rootPath), wanted, stampPaths);
   const frameOf = (): Promise<GitFrame | null> => {
     if (state.frame) return state.frame;
     const pending = resolveGitFrame(rootPath);
@@ -441,7 +448,7 @@ function snapshotFor(rootPath: string, askable: readonly string[]): Promise<Repo
   // transient failure recover.
   if ((state.failures ?? 0) >= MAX_FAILED_READS) return Promise.resolve(null);
   const pathspec = already ? ['.'] : wanted;
-  const entry = { pathspec, epoch: repoWriteEpoch(), snapshot: readRepoChanges(rootPath, frameOf, pathspec) };
+  const entry = { pathspec, epoch: repoWriteEpoch(), snapshot: readRepoChanges(rootPath, frameOf, pathspec, stampPaths) };
   state.read = entry;
   void entry.snapshot.then((snapshot) => {
     if (snapshot !== null) return;
@@ -470,7 +477,13 @@ export async function reviewedContentProvenanceBatch(
     for (const path of spellings.keys()) labels.set(path, 'local-unreviewed');
     return labels;
   }
-  const snapshot = await snapshotFor(rootPath, askable);
+  // The files this batch asks about, stamped before a read this batch starts. A read it REUSES was
+  // stamped for whoever started it; a path new to that read falls back to the read instant.
+  const { resolve } = await import('node:path');
+  const stampPaths = [...spellings.keys()]
+    .filter((path) => { const direct = gitRelativePath(path); return direct !== null && direct !== ''; })
+    .map((path) => resolve(rootPath, path));
+  const snapshot = await snapshotFor(rootPath, askable, stampPaths);
   for (const [path, candidates] of spellings) {
     if (snapshot === null || candidates.length === 0) {
       labels.set(path, 'local-unreviewed');
@@ -491,7 +504,7 @@ export async function reviewedContentProvenanceBatch(
 }
 
 /**
- * True when a FILE's own mtime says it may have changed since the read was issued.
+ * True when a FILE may have changed since the read was issued.
  *
  * The epoch covers writes this process makes; this covers everyone else's. A snapshot describes
  * one instant, and a request now lives for a second or two rather than the few milliseconds a
@@ -503,12 +516,24 @@ export async function reviewedContentProvenanceBatch(
  * snapshot would answer `reviewed-corpus`: it can turn that into `local-unreviewed` and never the
  * reverse.
  *
- * THREE LIMITS, all disclosed. A write in the same millisecond as the read instant is left to the
- * read itself, which is sound because git's scan runs after that instant. A DIRECTORY is not
- * covered: a file deep inside it can change without
+ * THE FILE IS COMPARED WITH ITSELF. A file the read was issued for was stamped before git started
+ * ({@link RepoChangeSnapshot.stampsBefore}); it counts as touched when its stamp has moved since.
+ * Both stamps come from the filesystem, so no clock is compared with another. The earlier rule,
+ * "mtime after the read instant", compared the filesystem's clock with `Date.now()`, and those
+ * disagree: on Windows runners the process clock was measured up to 3 ms BEHIND the filesystem's,
+ * the same for seconds at a time, so a clean file rewritten just before a read came back
+ * `local-unreviewed` in 3 to 149 of 150 tries (issue #868). On a network mount the server's clock
+ * can lag instead, which would hide a write in the unsafe direction.
+ *
+ * A path first asked about against a read SOMEONE ELSE started — a later question reusing the
+ * request's shared read — has no stamp from before it. For that path only, the rule falls back to
+ * the read instant, with the clock caveat above: a write landing within the skew BEFORE that read
+ * can still read `local-unreviewed`, which is the safe direction.
+ *
+ * TWO LIMITS, both disclosed. A DIRECTORY is not covered: a file deep inside it can change without
  * the directory's mtime moving, and walking the tree would cost more than the read it is checking,
- * so a directory label still describes the read's instant. And a filesystem with coarse mtime
- * granularity can hide a write that lands inside its resolution.
+ * so a directory label still describes the read's instant. And a filesystem with coarse timestamp
+ * granularity can hide a same-size rewrite that lands inside its resolution.
  */
 async function touchedSinceRead(
   rootPath: string,
@@ -517,26 +542,41 @@ async function touchedSinceRead(
 ): Promise<boolean> {
   const direct = gitRelativePath(relativePath);
   if (direct === null || direct === '') return false;
-  try {
-    const { stat } = await import('node:fs/promises');
-    const { resolve } = await import('node:path');
-    const entry = await stat(resolve(rootPath, relativePath));
-    if (entry.isDirectory()) return false;
-    // Compared at the resolution the read instant actually has. `Date.now()` is whole
-    // milliseconds while `mtimeMs` is fractional, so a file written at 1000.8 ms looks LATER than
-    // a read instant of 1000 ms on every comparison — which made a file written in the same
-    // millisecond as the request's start read `local-unreviewed`, a 1-in-4 flake and a spurious
-    // answer in production. Flooring the mtime compares whole milliseconds to whole milliseconds.
-    //
-    // Leaving the same-millisecond case to the read itself is sound: git's scan starts after that
-    // instant, so it reports such a write as changed. This check exists for a write that lands
-    // after the read, which is the window it cannot see.
-    return Math.floor(entry.mtimeMs) > snapshot.takenAtMs;
-  } catch {
-    // The path is gone or unreadable. A deletion is already a change git reported, and anything
-    // else is not a file whose bytes we are about to serve as reviewed.
-    return false;
+  const { resolve } = await import('node:path');
+  const absolute = resolve(rootPath, relativePath);
+  const now = (await stampFiles([absolute])).get(absolute) ?? null;
+  if (snapshot.stampsBefore.has(absolute)) {
+    const before = snapshot.stampsBefore.get(absolute) ?? null;
+    // Gone now: a deletion is a change git reports, and there are no bytes to serve as reviewed.
+    if (now === null) return false;
+    // Created since the stamp: whatever git saw, these bytes were not there when it started.
+    if (before === null) return true;
+    return now.mtimeMs !== before.mtimeMs || now.ctimeMs !== before.ctimeMs || now.size !== before.size;
   }
+  if (now === null) return false;
+  // Compared at the resolution the read instant actually has. `Date.now()` is whole milliseconds
+  // while `mtimeMs` is fractional, so a file written at 1000.8 ms looks LATER than a read instant
+  // of 1000 ms on every comparison; flooring compares whole milliseconds to whole milliseconds.
+  return Math.floor(now.mtimeMs) > snapshot.takenAtMs;
+}
+
+/**
+ * A stamp per FILE path, `null` for one that is missing, unreadable or a directory: a directory is
+ * never re-checked (see {@link touchedSinceRead}), and anything that is not a file is not bytes we
+ * are about to serve as reviewed.
+ */
+async function stampFiles(paths: readonly string[]): Promise<Map<string, FileStamp | null>> {
+  const { stat } = await import('node:fs/promises');
+  const stamps = new Map<string, FileStamp | null>();
+  await Promise.all(paths.map(async (path) => {
+    try {
+      const entry = await stat(path);
+      stamps.set(path, entry.isFile() ? { mtimeMs: entry.mtimeMs, ctimeMs: entry.ctimeMs, size: entry.size } : null);
+    } catch {
+      stamps.set(path, null);
+    }
+  }));
+  return stamps;
 }
 
 /**
