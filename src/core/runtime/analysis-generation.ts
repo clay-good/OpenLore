@@ -361,3 +361,50 @@ export async function generationPublishInProgress(analysisDir: string): Promise<
     return false;
   }
 }
+
+/**
+ * Why a required artifact could not be committed to a generation.
+ *
+ * `publishGeneration` returns `null` for every cause alike — the artifact is missing, it is
+ * larger than the ceiling, it is a symlink or a FIFO. The caller then raised one opaque
+ * sentence ("incomplete required artifact set") that named nothing, so an analysis that failed
+ * because `llm-context.json` on a large repository came out over the ceiling was
+ * indistinguishable from one that failed because a file was deleted under it. This re-stats the
+ * required set on the FAILURE PATH ONLY and says which artifact, and how big it is against the
+ * ceiling it had to clear.
+ *
+ * Diagnostic only: it never decides whether a generation publishes. A cause it cannot name
+ * (the stat itself fails, or every artifact looks fine because the file changed again
+ * underneath) degrades to saying so rather than guessing.
+ */
+export async function describeUnpublishableArtifacts(
+  analysisDir: string,
+  requiredArtifacts: string[],
+  maxBytes: number = ANALYSIS_ARTIFACT_MAX_BYTES,
+): Promise<string> {
+  const mb = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const causes: string[] = [];
+  for (const name of requiredArtifacts) {
+    let entry;
+    try {
+      entry = await stat(join(analysisDir, name));
+    } catch {
+      causes.push(`${name} is missing`);
+      continue;
+    }
+    if (!entry.isFile()) {
+      causes.push(`${name} is not a regular file`);
+    } else if (entry.size > maxBytes) {
+      // The ceiling sits at Node's maximum string length, so this is not a knob to turn up:
+      // an artifact past it cannot be read as text by any reader, in this process or a later
+      // one. Shrinking the analyzed corpus is the only remedy available today.
+      causes.push(
+        `${name} is ${mb(entry.size)}, over the ${mb(maxBytes)} artifact ceiling`
+        + ' (the ceiling is Node\'s maximum string length, so the artifact cannot be read as text at'
+        + ' all; analyze a smaller corpus with --exclude <glob> or --max-files <n>)',
+      );
+    }
+  }
+  if (causes.length === 0) return 'no required artifact could be named as the cause; it may have changed during publication';
+  return causes.join('; ');
+}

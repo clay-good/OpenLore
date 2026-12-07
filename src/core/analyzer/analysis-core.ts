@@ -27,7 +27,7 @@ import type { OpenLoreConfig } from '../../types/index.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { snapshotOldNodes, carryForwardContinuity } from '../decisions/continuity-carry-forward.js';
 import { withAnalysisLock } from '../runtime/advisory-lock.js';
-import { publishGeneration, readCurrentGeneration, REQUIRED_ANALYSIS_ARTIFACTS } from '../runtime/analysis-generation.js';
+import { describeUnpublishableArtifacts, publishGeneration, readCurrentGeneration, REQUIRED_ANALYSIS_ARTIFACTS } from '../runtime/analysis-generation.js';
 import { generateCodebaseDigest } from './codebase-digest.js';
 import {
   clearPartialIndex,
@@ -511,7 +511,8 @@ export async function runAnalysisCore(
     }
     const generation = await publishGeneration(outputPath, [...REQUIRED_ANALYSIS_ARTIFACTS]);
     if (!generation) {
-      throw new Error('Analysis produced an incomplete required artifact set; generation was not published.');
+      const cause = await describeUnpublishableArtifacts(outputPath, [...REQUIRED_ANALYSIS_ARTIFACTS]);
+      throw new Error(`Analysis produced an incomplete required artifact set; generation was not published: ${cause}`);
     }
     generationId = generation.generationId;
   });
