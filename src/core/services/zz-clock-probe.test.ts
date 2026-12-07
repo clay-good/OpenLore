@@ -1,7 +1,7 @@
 // THROWAWAY PROBE for #868 — never merged. Measures whether a file's mtime (filesystem clock)
 // can land AFTER Date.now() (process clock) for a write that finished before the Date.now() call,
 // and how often the provenance read then labels a clean file `local-unreviewed`.
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,7 +26,7 @@ describe('zz clock probe (#868)', () => {
       await run('git', ['commit', '-m', 'init'], { cwd: root });
 
       // 1. Raw skew: write, then Date.now(), then stat. ahead = floor(mtime) - now (>0 is the bug).
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + 8_000;
       let n = 0; let ahead = 0; let maxAhead = -Infinity; let minAhead = Infinity;
       const perSecond = new Map<number, number>();
       const t0 = Date.now();
@@ -63,6 +63,6 @@ describe('zz clock probe (#868)', () => {
       await rm(root, { recursive: true, force: true }).catch(() => undefined);
     }
     // Always fail so the numbers land in the windows-unit-report artifact.
-    expect(lines.join('\n')).toBe('PROBE-RESULTS');
+    throw new Error(`PROBE-RESULTS ${lines.join(' | ')}`);
   }, 120_000);
 });
