@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -850,6 +850,65 @@ describe('batched provenance (bound-orient-git-work)', () => {
         return { before, after: await reviewedFileContentProvenance(root, 'openspec/specs/clean.md') };
       });
       expect(served).toEqual({ before: 'reviewed-corpus', after: 'local-unreviewed' });
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // Issue #868. A file's mtime is stamped by the FILESYSTEM's clock and the read instant was taken
+  // from the PROCESS clock (`Date.now()`). On Windows runners the process clock was measured up to
+  // 3 ms behind the filesystem's — the same for seconds at a time, so a clean file rewritten just
+  // before a read came back `local-unreviewed` in 3 to 149 of 150 tries. A future-dated mtime puts
+  // that skew on every platform: the file is committed and clean, nothing writes it after the
+  // read, so the honest label is `reviewed-corpus`.
+  it('is not fooled by a filesystem clock running ahead of the process clock', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-skew-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      const file = join(root, 'openspec/decisions/adr.md');
+      await writeFile(file, '# adr\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      const ahead = new Date(Date.now() + 60_000);
+      await utimes(file, ahead, ahead);
+
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md')).toBe('reviewed-corpus');
+      // Inside a request scope too, where the first question creates the shared read.
+      expect(await withProvenanceRequestScope(() =>
+        reviewedFileContentProvenance(root, 'openspec/decisions/adr.md'))).toBe('reviewed-corpus');
+      // Non-vacuity: the same skewed file IS reported once its bytes really differ.
+      await writeFile(file, '# adr, edited\n', 'utf8');
+      await utimes(file, ahead, ahead);
+      expect(await reviewedFileContentProvenance(root, 'openspec/decisions/adr.md')).toBe('local-unreviewed');
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  // A write that lands AFTER the read, to a file the read was not asked about first, is still
+  // caught when a later question in the same request reuses that read. That path has no
+  // before-read stamp to compare with, so it falls back to the read instant. The first question is
+  // about the DIRECTORY so that the read covers `b.md` without stamping it: a first question about
+  // a sibling file would read only that file, and the later question would widen to a fresh read
+  // that git answers by itself, never reaching the fallback.
+  it('still catches a raw write after the read to a file first asked about later in the request', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'openlore-provenance-reuse-'));
+    try {
+      await initRepo(root);
+      await mkdir(join(root, 'openspec', 'decisions'), { recursive: true });
+      await writeFile(join(root, 'openspec/decisions/a.md'), '# a\n', 'utf8');
+      await writeFile(join(root, 'openspec/decisions/b.md'), '# b\n', 'utf8');
+      await execFileAsync('git', ['add', '-A'], { cwd: root });
+      await execFileAsync('git', ['commit', '-m', 'init'], { cwd: root });
+      const labels = await withProvenanceRequestScope(async () => {
+        const a = await reviewedFileContentProvenance(root, 'openspec/decisions');
+        await new Promise((r) => setTimeout(r, 20));
+        // A raw write: no funnel announces it, so the request keeps reusing the first read.
+        await writeFile(join(root, 'openspec/decisions/b.md'), '# b, edited by someone else\n', 'utf8');
+        return { a, b: await reviewedFileContentProvenance(root, 'openspec/decisions/b.md') };
+      });
+      expect(labels).toEqual({ a: 'reviewed-corpus', b: 'local-unreviewed' });
     } finally {
       await removeTree(root);
     }

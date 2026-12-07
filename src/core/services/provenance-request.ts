@@ -41,12 +41,26 @@ export interface RepoChangeSnapshot {
   /** The frame the paths in {@link changedOrUnder} are named in. */
   prefix: string;
   /**
-   * When the read was issued, as `Date.now()`. A file whose mtime is at or after this may have
-   * changed since, so its `reviewed-corpus` answer is not trustworthy: see the mtime re-check in
-   * `served-content.ts`. Captured BEFORE the git processes start, so a write racing the read
-   * itself is caught too.
+   * When the read was issued, as `Date.now()`. The FALLBACK for the mtime re-check in
+   * `served-content.ts`, used only for a file with no entry in {@link stampsBefore}: a file whose
+   * mtime is after this may have changed since. It compares the process clock with the
+   * filesystem's, which can disagree by milliseconds (issue #868), so a stamp is preferred.
    */
   takenAtMs: number;
+  /**
+   * Each file the read was issued for, stamped BEFORE the git processes start, keyed by absolute
+   * path; `null` when it did not exist then. Comparing a file's stamp now with its stamp here asks
+   * "did this file change since the read?" in the filesystem's own terms, with no clock compared
+   * against another.
+   */
+  stampsBefore: ReadonlyMap<string, FileStamp | null>;
+}
+
+/** What a `stat` says about a file's bytes having moved: any change in these means a write. */
+export interface FileStamp {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
 }
 
 /**
