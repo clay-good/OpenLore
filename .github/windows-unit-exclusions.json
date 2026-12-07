@@ -17,9 +17,28 @@
     "the product PERSISTS or SERVES (an artifact, a spec reference, a generated path) rather than",
     "inside a test expectation. Those are portability questions about the artifact, not test bugs,",
     "and are tracked separately.",
-    "`flaky: true` marks an entry that is NOT deterministically failing — it is exempt from both rules, because a file that oscillates would otherwise fail the build whichever list it sits on. It is a last resort: it needs observed evidence in its reason, it is reported on every run so it stays visible, and it belongs in the backlog issue as a bug to fix rather than a state to keep.",
+    "`flaky: true` marks an entry that is NOT deterministically failing — it is exempt from both rules, because a file that oscillates would otherwise fail the build whichever list it sits on. It is a last resort, not a mute button: it needs observed evidence in its reason, it is reported on every run so it stays visible, and it belongs in the backlog issue as a bug to fix rather than a state to keep.",
+    "A `flaky` entry is SCOPED to the cases it names: it MUST carry a `tests` array of exact vitest `fullName` strings, and only those cases are tolerated. Any other failing case in the same file is still a new regression. Without that scope the flag would mute the whole file, so one unstable case would hide every real regression landing beside it later — and `flaky` is the only way a FAILING file leaves the job green, which is why it is the entry that has to be specific. A suite that could not be collected has no `fullName` to match and is never tolerated. The gate refuses a `flaky` entry with no `tests`.",
     "",
     "Backlog tracked in https://github.com/clay-good/OpenLore/issues/452"
   ],
-  "exclusions": []
+  "exclusions": [
+    {
+      "file": "src/cli/commands/hook.test.ts",
+      "reason": "FLAKY on Windows, not deterministically failing — observed failing TWICE in run 47841457117 on commit ba3883ea8 ('after-read: the first-touch briefing ... a batch of parallel reads keeps every briefed file and every pushed line' at line 1295, and 'log origins of a failed shell command ... a failing command prints the emitting call site once per session' at line 1376), then PASSING on a `gh run rerun --failed` of the SAME commit with no code change. Both failed all three attempts under the job's `--retry=2`, so failing every retry is NOT sufficient evidence of determinism for these two cases. The shape is timing, not portability: line 1376 reads \"expected undefined to be 'PostToolUseFailure'\" and then the case times out at 30s, and line 1295 asserts a count across parallel reads and saw 1-2 briefed files where it wants 7, i.e. the sibling hook invocations had not yet written their facts. Not caused by a dependency bump: it first appeared on a tree carrying glob 15 and the 2026-12-07 Dependabot drain, but neither hook.ts nor its briefing path imports glob, and that drain changed no test runner (dev-deps were pi-* 1.8.0, @fission-ai/openspec 2.3.0, eslint 10.16.0, globals 17.15.0 — no vitest). Green on Linux CI on the same commit. Flaky rather than plain-listed because a file that oscillates fails the build whichever list it sits on. The fix is a Windows-aware budget for these two cases, or waiting on the sibling writes rather than asserting a count; tracked in #452 as a bug, not a state to keep.",
+      "tests": [
+        "after-read: the first-touch briefing (change: add-first-touch-file-briefing) a batch of parallel reads keeps every briefed file and every pushed line",
+        "log origins of a failed shell command (change: add-log-anchor-conclusions) a failing command prints the emitting call site once per session"
+      ],
+      "flaky": true
+    },
+    {
+      "file": "src/core/analyzer/index-bundle.test.ts",
+      "reason": "FLAKY on Windows, not deterministically failing — observed failing in run 47841457117 on commit ba3883ea8 ('index-bundle: runImport trust boundary refuses publication when a tracked non-corpus file dirties the source tree' at line 1216, a 30s TestTimeoutError on every one of the three `--retry=2` attempts), then PASSING on a `gh run rerun --failed` of the SAME commit with no code change. A timeout, not an assertion: the case drives real git subprocesses to dirty a source tree, and those sit near the 30s testTimeout on a Windows runner. This file was deny-listed once before — see #458, where the entry was an .olbundle edge-resolution divergence in confidenceBoundary.basis.directEdges — but THIS failure is a different mode and that earlier diagnosis does not apply to it. Not caused by a dependency bump: index-bundle.ts does not import glob, and the 2026-12-07 drain changed no test runner. Green on Linux CI on the same commit. Flaky rather than plain-listed because a file that oscillates fails the build whichever list it sits on. The fix is a longer budget for the git-driven cases on Windows; tracked in #452 as a bug, not a state to keep.",
+      "tests": [
+        "index-bundle: runImport trust boundary refuses publication when a tracked non-corpus file dirties the source tree"
+      ],
+      "flaky": true
+    }
+  ]
 }

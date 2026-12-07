@@ -268,8 +268,11 @@ jobs:
       # each other.
       #
       # --retry=2: a Windows runner is slower than the Linux one, and a handful of fixture-heavy
-      # suites sit close to the 30s timeout there. Retries absorb that without weakening the gate —
-      # a deterministic failure still fails all three attempts. The Linux job runs with no retries.
+      # suites sit close to the 30s timeout there. Retries absorb most of that. They do NOT prove a
+      # failure is deterministic: run 47841457117 had three cases fail all three attempts and then
+      # pass on a rerun of the same commit, so "it failed every retry" is not grounds for calling a
+      # case a real break — judge it by a rerun, and record it in the deny-list as `flaky` with the
+      # cases named. The Linux job runs with no retries.
       - name: Unit suite
         shell: pwsh
         run: |
