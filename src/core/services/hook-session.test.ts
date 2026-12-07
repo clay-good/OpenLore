@@ -487,11 +487,14 @@ describe.skipIf(process.platform === 'win32')('the off switch never hangs on a h
 describe('the record lock is bounded (review round 3)', () => {
   const lockOf = (root: string, sid: string) => join(dirname(deliveredPath(root, sid)), `.${deliveredPath(root, sid).slice(-29, -5)}.lock`);
 
-  it('a lock left by a killed writer (older than 2 s) is taken over at once', async () => {
+  it('a lock left by a killed writer is taken over at once', async () => {
     const root = fresh();
     await writeSession(root, 's1', rec(['a']));
     writeFileSync(lockOf(root, 's1'), '');
-    const old = new Date(Date.now() - 10_000);
+    // Comfortably past the stale threshold, rather than just past the value it had when this test
+    // was written: the threshold is now well above the longest plausible hold, because a takeover
+    // while the holder is still live puts two writers on the record.
+    const old = new Date(Date.now() - 120_000);
     utimesSync(lockOf(root, 's1'), old, old);
     const t = Date.now();
     await writeSession(root, 's1', rec(['b']));
@@ -500,7 +503,14 @@ describe('the record lock is bounded (review round 3)', () => {
     expect(existsSync(lockOf(root, 's1'))).toBe(false);
   });
 
-  it('a live lock is waited for at most 1 s, then the write goes ahead', async () => {
+  it('a live lock is waited for a bounded time, then the write is dropped rather than made unlocked', async () => {
+    // This case used to assert the opposite — that past the wait "the write goes ahead". It went
+    // ahead WITHOUT the lock, which is the lost-update case the lock exists to prevent: the
+    // read-merge-write of a hook that skipped the lock can drop what a sibling merged between its
+    // own read and its rename. Dropping this hook's own update is the lesser loss, and is the same
+    // best-effort degradation writeSession already takes for a record it cannot read.
+    // What is still asserted here is the property this case was added for: the wait is BOUNDED, so
+    // a hook never hangs behind another's lock.
     const root = fresh();
     await writeSession(root, 's1', rec(['a']));
     writeFileSync(lockOf(root, 's1'), '');
@@ -508,11 +518,11 @@ describe('the record lock is bounded (review round 3)', () => {
     await writeSession(root, 's1', rec(['b']));
     const ms = Date.now() - t;
     expect(ms).toBeGreaterThanOrEqual(950);
-    expect(ms).toBeLessThan(2_000);
-    expect([...readSession(root, 's1').keys].sort()).toEqual(['a', 'b']);
+    expect(ms).toBeLessThan(15_000);
+    expect([...readSession(root, 's1').keys].sort()).toEqual(['a']);
     // Not ours: the other holder's lock stays.
     expect(existsSync(lockOf(root, 's1'))).toBe(true);
-  });
+  }, 30_000);
 });
 
 describe('the previous session\'s last commit (change: add-session-catch-up-briefing)', () => {

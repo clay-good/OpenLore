@@ -1344,6 +1344,17 @@ describe('log origins of a failed shell command (change: add-log-anchor-conclusi
       const t = await extractFileLogTemplates({ path, content, language: 'TypeScript' });
       if (t) byFile.set(path, { ...t, language: 'TypeScript' });
     }
+    // The fixture must really have been parsed. Extraction that yields nothing writes a valid but
+    // EMPTY template index, and the hook then has nothing to match and prints nothing — which
+    // reaches the caller as `expected undefined to be 'PostToolUseFailure'`, a symptom that names
+    // the assertion rather than the cause. These cases failed that way on Windows CI, so the
+    // scaffolding says so itself instead of leaving the next reader to guess at the grammar.
+    if (byFile.size !== Object.keys(files).length) {
+      throw new Error(
+        `log-template extraction produced ${byFile.size} of ${Object.keys(files).length} files: `
+        + 'the TypeScript grammar parsed nothing, so this is a fixture/grammar failure, not a hook failure',
+      );
+    }
     write(root, '.openlore/analysis/log-templates.json', JSON.stringify(buildLogTemplateReport(byFile, { TypeScript: Object.keys(files).length })));
     return root;
   }
@@ -1383,7 +1394,7 @@ describe('log origins of a failed shell command (change: add-log-anchor-conclusi
     // Recorded for evidence yield: reading the file follows the line.
     const pushed = Object.values(readSession(root, 'lf1').pushed ?? {});
     expect(pushed.map(p => [p.kind, p.files])).toEqual([['log-origin', ['src/pay.ts']]]);
-  });
+  }, 60_000);
 
   it('more than three tied candidates print nothing; three print the tie', async () => {
     const files = Object.fromEntries([0, 1, 2, 3].map(i => [`src/p${i}.ts`, PAY]));
