@@ -1255,7 +1255,12 @@ describe('index-bundle: runImport trust boundary', () => {
     } finally {
       actual.close();
     }
-  });
+    // An explicit budget rather than the global 30 s. This case is the heaviest in the file — two
+    // repositories, four git subprocesses, a structural analysis, a bundle build and a full import
+    // — and it timed out on every one of the Windows job's three attempts while taking well under
+    // a second here. The global default is what every lighter case needs; this one says its own
+    // cost out loud instead of sitting just under a shared limit.
+  }, 120_000);
 
   it('rejects an oversized compressed artifact before reading it into memory', async () => {
     const artifact = join(work, 'oversized.olbundle');

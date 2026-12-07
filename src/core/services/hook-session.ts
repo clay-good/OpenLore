@@ -682,6 +682,22 @@ export function markOpen(rec: SessionRecord, reported: ReadonlySet<string>): voi
 }
 
 /**
+ * Drop records untouched for a week. Called after the record lock is released: it reads the
+ * directory and stats each entry, so inside the lock it would make every sibling of a parallel
+ * batch wait for work that has nothing to do with the record being written.
+ */
+function pruneOldRecords(root: string): void {
+  const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
+  try {
+    for (const n of readdirSync(deliveredDir(root))) {
+      // Only the records this module writes are pruned, never another file that sits there.
+      if (!RECORD_NAME.test(n)) continue;
+      try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
+    }
+  } catch { /* no directory yet, or not readable: nothing to prune */ }
+}
+
+/**
  * Write the session record, merged with what a concurrent hook of the same session wrote meanwhile
  * (the harness runs matching hooks in parallel). Records untouched for a week are removed.
  */
@@ -697,6 +713,9 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
   // the wait it writes anyway (best-effort dedupe, as before).
   const release = await takeRecordLock(join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
+  // A sibling held the lock for the whole budget. Writing now would drop what it merged, so this
+  // hook drops its own update instead and says nothing it has not already said.
+  if (release === null) { pruneOldRecords(root); return; }
   try {
     // A record that is there but cannot be read is not merged as empty: that write would drop
     // everything the siblings wrote. This hook's own update is lost instead (best-effort).
@@ -740,15 +759,17 @@ export async function writeSession(root: string, sessionId: string | undefined, 
       ...(now.dirtyAtStart ?? rec.dirtyAtStart ? { dirtyAtStart: now.dirtyAtStart ?? rec.dirtyAtStart } : {}),
     }));
     await writeLastSession(root, sessionId, head);
-    const cutoff = Date.now() - 7 * 24 * 3600 * 1000;
-    for (const n of readdirSync(deliveredDir(root))) {
-      // Only the records this module writes are pruned, never another file that sits there.
-      if (!RECORD_NAME.test(n)) continue;
-      try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
-    }
   } catch { /* dedupe is best-effort: at worst a fact is said twice */ } finally {
     release();
   }
+  // Pruning is OUTSIDE the lock. It touches only OTHER records — week-old ones — so it needs no
+  // exclusion against a sibling writing THIS record, and it already tolerates losing a race to
+  // another pruner. Inside, it made the critical section proportional to the number of records in
+  // the directory (one `readdir` plus an `lstat` each) for work unrelated to the record being
+  // written, and every sibling of a parallel batch waited behind it. Measured at 17 ms for 2,000
+  // records on macOS, so this is margin rather than the cause of any observed failure: the
+  // directory in the hook suite holds about 20.
+  pruneOldRecords(root);
 }
 
 /**
@@ -873,18 +894,48 @@ export function previousSessionHead(root: string, sessionId: string | undefined)
   return previousSessionMark(root, sessionId)?.head;
 }
 
-/** How long a hook waits for a sibling's write of the same session record (the write takes a few ms). */
-const RECORD_LOCK_WAIT_MS = 1_000;
-/** A lock this old is a dead writer's (a write holds it for a few ms; a hook killed mid-write leaves it). */
-const RECORD_LOCK_STALE_MS = 2_000;
+/**
+ * How long a hook waits for a sibling's write of the same session record.
+ *
+ * One hold is a read, an in-memory merge and two small writes — a few ms, and no longer
+ * proportional to the number of records in the directory now that pruning sits outside the lock.
+ * The wait still has to cover a WHOLE parallel batch queueing on one record: the harness runs a
+ * batch of reads as parallel hook processes, so the last of N waits behind N-1 holds, on a runner
+ * where process scheduling, not the write, is the slow part. 1 s left no margin for that on
+ * Windows and the overflow is silent data loss (see the unlocked fallback below), so the bound is
+ * generous rather than tight: a hook that waits a second longer costs latency, while one that
+ * writes unlocked costs a sibling's facts.
+ */
+const RECORD_LOCK_WAIT_MS = 5_000;
+/**
+ * A lock this old is a dead writer's (a hook killed mid-write leaves it).
+ *
+ * It MUST stay well above the longest plausible hold, because a takeover puts a second writer on
+ * the record and reintroduces exactly the lost update the lock prevents — the lock's mtime is set
+ * at creation and never refreshed, so a slow holder cannot defend itself. At 2 s a Windows hold
+ * that overran would be taken over while still live; a few ms of real work leaves a wide margin
+ * here.
+ */
+const RECORD_LOCK_STALE_MS = 15_000;
 
 /**
  * Take the record's lock: an exclusive-create file, waited for at most {@link RECORD_LOCK_WAIT_MS},
- * taken over when older than {@link RECORD_LOCK_STALE_MS}. Past the wait the write goes ahead
- * unlocked (best-effort, as before). No fsync and no namespace gate, so a hook never waits past the
- * bound. Returns the release.
+ * taken over when older than {@link RECORD_LOCK_STALE_MS}. No fsync and no namespace gate, so a
+ * hook never waits past the bound. Returns the release, or `null` when the lock could not be taken.
+ *
+ * `null` is NOT the same as the release that does nothing, which is why the two are distinguished
+ * now. A caller that cannot take the lock must not write: a read-merge-write without exclusion is
+ * the lost-update case the lock exists to prevent — two hooks read the same record, both merge
+ * their own view onto it, and the second rename drops everything the first had just merged. That is
+ * the known shape of `a batch of parallel reads keeps every briefed file and every pushed line`
+ * failing with 1 or 2 of 7 files kept. Giving up on OUR OWN update instead loses one file's
+ * briefing, which is the documented best-effort degradation (the same answer this function's caller
+ * already gives for a record it cannot read); writing unlocked loses every sibling's.
+ *
+ * A lock that cannot be CREATED at all (a read-only or missing directory) still yields a working
+ * no-op release, because there is no sibling to race in that case either.
  */
-async function takeRecordLock(path: string): Promise<() => void> {
+async function takeRecordLock(path: string): Promise<(() => void) | null> {
   const deadline = Date.now() + RECORD_LOCK_WAIT_MS;
   try { mkdirSync(dirname(path), { recursive: true }); } catch { return () => undefined; }
   for (;;) {
@@ -900,8 +951,12 @@ async function takeRecordLock(path: string): Promise<() => void> {
       const code = (e as NodeJS.ErrnoException).code ?? '';
       // Windows: a lock a sibling just removed is "delete pending" for a moment, and creating it
       // fails with EPERM/EACCES/EBUSY. That is a busy lock, not a lock that cannot be taken.
+      // The lock cannot be created here at all (a read-only or non-directory path, a symlink
+      // refused by O_NOFOLLOW): no sibling is holding it, so there is nothing to serialize against.
       if (code !== 'EEXIST' && !READ_CONTENTION_CODES.has(code)) return () => undefined;
-      if (Date.now() >= deadline) return () => undefined;
+      // Out of budget while a sibling HOLDS it. Unlike the case above there really is a racer, so
+      // this is the one that must not write: see this function's note on lost updates.
+      if (Date.now() >= deadline) return null;
       try {
         if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { unlinkSync(path); continue; }
       } catch { /* gone or delete pending: wait, then try again */ }
