@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { descriptorIsThePathEntry, readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
+import { ANALYSIS_ARTIFACT_MAX_BYTES, descriptorIsThePathEntry, readArtifactBytesBounded } from '../../../utils/bounded-artifact-read.js';
 import { lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { LLMContext } from '../../analyzer/artifact-generator.js';
@@ -544,6 +544,8 @@ export async function primeContextCache(directory: string, ctx: CachedContext): 
 export async function diagnoseIndexUnservable(directory: string): Promise<NotReadyResult> {
   const analysisDir = join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
   const contextPath = join(analysisDir, ARTIFACT_LLM_CONTEXT);
+  /** Size of the context artifact, set by the `lstat` below; unset until it answers. */
+  let contextBytes: number | undefined;
 
   // Detection-without-repair closure (change: self-heal-unservable-artifact). An artifact
   // that is PRESENT but unservable — a corrupt llm-context, or a lost/refused generation
@@ -570,6 +572,7 @@ export async function diagnoseIndexUnservable(directory: string): Promise<NotRea
     // actually refused. (It does not open the file, so the FIFO-blocking concern that forces
     // the reader's `O_NONBLOCK` does not arise here.)
     const entry = await lstat(contextPath);
+    contextBytes = Number(entry.size);
     if (!entry.isFile()) {
       return heal(notReadyResult(
         `The analysis artifact at ${ARTIFACT_LLM_CONTEXT} is not a regular file `
@@ -594,6 +597,28 @@ export async function diagnoseIndexUnservable(directory: string): Promise<NotRea
       + 'shortly. If it persists, a writer died mid-publish and `openlore analyze` republishes.',
       'index-publish-in-progress',
       'retry shortly',
+    );
+  }
+
+  // An artifact LARGER than the read ceiling, before the digest comparison can mistake it for a
+  // lost publish. `digestOf` cannot read it, so `artifactMatchesGeneration` answers false for a
+  // generation that is in fact intact, and the mismatch branch below would report rewritten
+  // artifacts and ask for a bug report. Analyzing kubernetes (133,965 nodes) produces exactly
+  // this: a 642 MB `llm-context.json` against a 512 MB ceiling.
+  //
+  // Returned WITHOUT the background repair. The ceiling sits at Node's maximum string length, so
+  // no rebuild of the same corpus can clear it — healing here re-runs a full analysis that
+  // reproduces the same oversized artifact, and on a large repository that is minutes of CPU per
+  // refused call. Shrinking the analyzed corpus is the remedy, and only the caller can do it.
+  if (contextBytes !== undefined && contextBytes > ANALYSIS_ARTIFACT_MAX_BYTES) {
+    const mb = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return notReadyResult(
+      `The analysis artifact at ${ARTIFACT_LLM_CONTEXT} is ${mb(contextBytes)}, over the `
+      + `${mb(ANALYSIS_ARTIFACT_MAX_BYTES)} read ceiling, so it was refused and the generation `
+      + 'cannot be vouched for. The ceiling is Node\'s maximum string length, so re-running '
+      + 'analyze over the same files cannot clear it: analyze a smaller corpus with '
+      + '--exclude <glob> or --max-files <n>.',
+      'index-unreadable',
     );
   }
 

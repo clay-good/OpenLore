@@ -173,6 +173,36 @@ describe('diagnoseIndexUnservable — self-heals a persistent unservable artifac
     expect(repaired).toHaveLength(1);
   });
 
+  // A sparse file: `truncate` sets the length without writing bytes, and the production path
+  // reads the size from `lstat`, so this is the real condition at no disk cost. Skipped on
+  // win32, where setting a length can actually allocate.
+  it.skipIf(process.platform === 'win32')(
+    'names an artifact over the read ceiling instead of blaming a lost publish, and does not rebuild',
+    async () => {
+      const repaired: string[] = [];
+      registerRepairBuilder(async (dir) => { repaired.push(dir); });
+      await publish(JSON.stringify({ signatures: [], callGraph: null }));
+      const { truncate } = await import('node:fs/promises');
+      const { ANALYSIS_ARTIFACT_MAX_BYTES } = await import('../../../utils/bounded-artifact-read.js');
+      await truncate(join(analysisDir, ARTIFACT_LLM_CONTEXT), ANALYSIS_ARTIFACT_MAX_BYTES + 1);
+
+      const result = await diagnoseIndexUnservable(root);
+
+      // Before this case existed, the oversized artifact fell through to the digest
+      // comparison, which cannot read it, and was reported as rewritten artifacts plus a
+      // request for a bug report. Both of those sentences were wrong.
+      expect(result.reason).toBe('index-unreadable');
+      expect(result.error).toMatch(/over the 512\.0 MB read ceiling/);
+      expect(result.error).toContain('--exclude');
+      expect(result.error).not.toMatch(/worth reporting/);
+      expect(result.error).not.toMatch(/does NOT match its published generation/);
+      // A rebuild of the same corpus reproduces the same oversized artifact, so healing here
+      // is minutes of CPU per refused call and never converges.
+      await new Promise((r) => setImmediate(r));
+      expect(repaired).toHaveLength(0);
+    },
+  );
+
   it('a genuinely absent index does NOT trigger an artifact-unservable rebuild (bootstrap owns that)', async () => {
     const repaired: string[] = [];
     registerRepairBuilder(async (dir) => { repaired.push(dir); });
