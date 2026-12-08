@@ -30,6 +30,7 @@ import {
   LLM_CLI_TIMEOUT_MS,
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENAI_MODEL,
+  OPENAI_GPT6_MODEL_PREFIX,
   DEFAULT_OPENAI_COMPAT_MODEL,
   DEFAULT_COPILOT_MODEL,
   DEFAULT_GEMINI_MODEL,
@@ -1061,10 +1062,15 @@ export class OpenAIProvider implements LLMProvider {
       { role: 'user', content: request.userPrompt },
     ];
 
+    const maxTokens = request.maxTokens ?? this.maxOutputTokens;
     const body: Record<string, unknown> = {
       model: this.model,
       messages,
-      max_tokens: request.maxTokens ?? this.maxOutputTokens,
+      // gpt-6 models reject max_tokens. With reasoning_effort 'none' they accept the
+      // temperature below and spend no output tokens on reasoning. (#873)
+      ...(this.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
+        ? { max_completion_tokens: maxTokens, reasoning_effort: 'none' }
+        : { max_tokens: maxTokens }),
       temperature: request.temperature ?? 0.3,
       stop: request.stopSequences,
     };

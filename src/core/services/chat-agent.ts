@@ -28,6 +28,7 @@ import {
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_CHAT_OPENAI_MODEL,
+  OPENAI_GPT6_MODEL_PREFIX,
   CHAT_AGENT_MAX_TOKENS,
   API_ERROR_PREVIEW_LENGTH,
   DEFAULT_LLM_TIMEOUT_MS,
@@ -432,7 +433,14 @@ async function runOpenAILoop(
           headers,
           // INTENTIONAL EGRESS: prompt-wrapped repository results go to the operator-selected LLM.
           // codeql[js/file-access-to-http]
-          body: JSON.stringify({ model: cfg.model, messages: history, tools: toolDefs, tool_choice: 'auto' }),
+          body: JSON.stringify({
+            model: cfg.model,
+            messages: history,
+            tools: toolDefs,
+            tool_choice: 'auto',
+            // gpt-6 models reject function tools here unless reasoning_effort is 'none'. (#873)
+            ...(cfg.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX) ? { reasoning_effort: 'none' } : {}),
+          }),
           signal: attemptSignal,
           // Never follow a redirect: a cross-origin redirect strips only Authorization,
           // Cookie and Proxy-Authorization, and a 307/308 replays the body — so a followed

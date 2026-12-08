@@ -9,7 +9,7 @@ openlore supports eleven provider IDs. The default is Anthropic Claude.
 | Provider | `provider` value | API key env var | Default model |
 |----------|-----------------|-----------------|---------------|
 | Anthropic Claude | `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
-| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-4o` |
+| OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-6-luna` |
 | OpenAI-compatible *(Mistral, Groq, Ollama...)* | `openai-compat` | `OPENAI_COMPAT_API_KEY` | `mistral-large-latest` |
 | GitHub Copilot *(via copilot-api proxy)* | `copilot` | *(none)* | `gpt-4o` |
 | Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-2.0-flash` |
@@ -28,7 +28,7 @@ Set `provider` (and optionally `model`) in the `generation` block of `.openlore/
 {
   "generation": {
     "provider": "openai",
-    "model": "gpt-4o-mini",
+    "model": "gpt-6-luna",
     "domains": "auto"
   }
 }

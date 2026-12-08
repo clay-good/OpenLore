@@ -351,12 +351,18 @@ export const GENERATION_OUTPUT_RATIO = 0.4;
 // ============================================================================
 
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
-export const DEFAULT_OPENAI_MODEL = 'gpt-4o';
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
 export const DEFAULT_OPENAI_COMPAT_MODEL = 'mistral-large-latest';
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.0-flash';
 export const DEFAULT_COPILOT_MODEL = 'gpt-4o';
-/** Lighter model used for interactive chat (lower cost, faster) */
-export const DEFAULT_CHAT_OPENAI_MODEL = 'gpt-4o-mini';
+/** Model used for interactive chat. OpenAI names gpt-6-luna as the replacement for gpt-4o-mini. */
+export const DEFAULT_CHAT_OPENAI_MODEL = 'gpt-6-luna';
+/**
+ * Model-name prefix of OpenAI's gpt-6 models. On Chat Completions they take `max_completion_tokens`
+ * instead of `max_tokens`, and at their default reasoning effort they reject function tools and a
+ * temperature other than 1; with `reasoning_effort: 'none'` they accept both.
+ */
+export const OPENAI_GPT6_MODEL_PREFIX = 'gpt-6';
 
 // ============================================================================
 // DOCTOR / ENVIRONMENT CHECKS

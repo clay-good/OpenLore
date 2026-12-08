@@ -307,7 +307,7 @@ const PROVIDERS = [
 
 const PROVIDER_MODEL_DEFAULTS: Record<string, string> = {
   anthropic: 'claude-sonnet-4-6',
-  openai: 'gpt-4o',
+  openai: 'gpt-6-luna',
   'openai-compat': '',
   gemini: 'gemini-2.0-flash',
   copilot: 'gpt-4o',
