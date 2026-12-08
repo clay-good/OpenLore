@@ -34,7 +34,7 @@ import {
   extractTsRouteDefinitions,
   extractRouteDefinitions,
   extractJavaRouteDefinitions,
-  extractHttpCalls,
+  extractJsHttpCallsFromRoot,
   extractPythonHttpCallsFromRoot,
   extractGoHttpCallsFromRoot,
   type HttpCall,
@@ -1535,10 +1535,13 @@ async function extractTSGraph(
       safeQuery(lang, source, tree.rootNode) as unknown as TsMatch[])
     : [];
   const dynamicDispatch = collectPass1DynamicDispatch('TypeScript', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
-  const httpCalls = await extractHttpCalls(filePath, content);
+  // The Pass-1 tree, not a second parse of the same file: the reader needs the same syntax the
+  // extractors already have (change: parse-clients-and-types-from-syntax).
+  const httpDegradations: HttpExtractionDegradation[] = [];
+  const httpCalls = extractJsHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
   const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
-  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================

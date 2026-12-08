@@ -212,121 +212,22 @@ export async function extractHttpCalls(
     return extractGoHttpCalls(filePath, content, onDegraded);
   }
 
-  const calls: HttpCall[] = [];
-
-  // Mask comments (to avoid false matches) LENGTH-PRESERVINGLY: blank them to spaces
-  // and keep newlines, so `clean` stays byte-aligned with `content` and every
-  // regex `m.index` below feeds getLine() the correct line. Removing comment text
-  // instead (the old behavior) shifted offsets, so a call AFTER any comment got a
-  // wrong (earlier) line — which then mis-resolved or dropped its enclosing-function
-  // edge in the call-graph HTTP pass. The line-comment regex must NOT match `://`
-  // inside URLs — only `//` preceded by whitespace, punctuation, brackets, or the
-  // start of line (the prefix char is preserved; only the comment body is blanked).
-  const clean = content
-    .replace(/\/\*[\s\S]*?\*\//g, blankKeepNewlines)
-    .replace(/(^|[\s,;()[\]{}])(\/\/.*)$/gm, (_m, prefix, comment) => prefix + ' '.repeat(comment.length));
-
-  const lines = content.split('\n'); // keep original for line numbers
-
-  // ── fetch ──────────────────────────────────────────────────────────────────
-  // fetch('/api/search')
-  // fetch(`/api/search/${id}`, { method: 'POST' })
-  const fetchRegex = /\bfetch\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")\s*(?:,\s*\{([^}]{0,4000})\})?\s*\)/g;
-  let m: RegExpExecArray | null;
-  while ((m = fetchRegex.exec(clean)) !== null) {
-    const rawUrl = m[1].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    const optionsBlock = m[2] ?? '';
-    const methodMatch = optionsBlock.match(/method\s*:\s*['"`](\w+)['"`]/i);
-    const method = methodMatch ? methodMatch[1].toUpperCase() : 'GET';
-
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'fetch',
-    });
+  // Nothing to find without a client name: a repository-wide pass should not parse every
+  // unrelated file. The check may over-admit (a name in a string or a comment only costs a
+  // parse); it can never create an edge, because the syntax reader still decides.
+  if (!/\b(?:fetch|axios|ky|got)\b/.test(content)) return [];
+  const language = ['.ts', '.tsx', '.mts', '.cts'].includes(ext) ? 'TypeScript' : 'JavaScript';
+  const parser = await getExceptionParser(language, filePath);
+  if (!parser) return [];
+  let root: SyntaxNode;
+  try {
+    root = parseWithBudget(parser as unknown as BudgetableParser<Parser.Tree>, content).rootNode;
+  } catch (error) {
+    const budgetMs = extractionBudgetOverrunMs((error as Error).message);
+    onDegraded?.({ file: filePath, reason: budgetMs === undefined ? 'parse-failure' : 'budget-exceeded', ...(budgetMs === undefined ? {} : { budgetMs }) });
+    return [];
   }
-
-  // ── axios (method shorthands + generic) ────────────────────────────────────
-  // axios.get('/api/items')
-  // axios.post('/api/items', data)
-  // axios({ method: 'post', url: '/api/items' })
-  // axios.request({ method: 'DELETE', url: '/api/items/1' })
-  const axiosMethodRegex = /\baxios\.(get|post|put|patch|delete|head|options)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = axiosMethodRegex.exec(clean)) !== null) {
-    const method = m[1].toUpperCase();
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'axios',
-    });
-  }
-
-  // axios({ url: '...', method: '...' })  or  axios.request({ ... })
-  const axiosConfigRegex = /\baxios(?:\.request)?\s*\(\s*\{([^}]{0,400})\}/g;
-  while ((m = axiosConfigRegex.exec(clean)) !== null) {
-    const block = m[1];
-    const urlMatch = block.match(/url\s*:\s*(`[^`]+`|'[^']+'|"[^"]+")/);
-    if (!urlMatch) continue;
-    const rawUrl = urlMatch[1].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    const methodMatch = block.match(/method\s*:\s*['"`](\w+)['"`]/i);
-    const method = methodMatch ? methodMatch[1].toUpperCase() : 'UNKNOWN';
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'axios',
-    });
-  }
-
-  // ── ky ─────────────────────────────────────────────────────────────────────
-  // ky.get('/api/items')  ky.post('/api/items', { json: data })
-  const kyRegex = /\bky\.(get|post|put|patch|delete|head)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = kyRegex.exec(clean)) !== null) {
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method: m[1].toUpperCase(),
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'ky',
-    });
-  }
-
-  // ── got ────────────────────────────────────────────────────────────────────
-  // got.get('/api/items')
-  const gotRegex = /\bgot\.(get|post|put|patch|delete|head)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = gotRegex.exec(clean)) !== null) {
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method: m[1].toUpperCase(),
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'got',
-    });
-  }
-
-  // ── React Query / SWR convenience wrappers ─────────────────────────────────
-  // useQuery(['key', id], () => fetch('/api/items'))   — already caught above
-  // useMutation(() => axios.post('/api/items'))        — already caught above
-
-  return calls;
+  return extractJsHttpCallsFromRoot(filePath, root, onDegraded);
 }
 
 type SyntaxNode = Parser.SyntaxNode;
@@ -547,6 +448,210 @@ export function extractPythonHttpCallsFromRoot(filePath: string, root: SyntaxNod
     for (const child of node.namedChildren) visit(child, active);
   };
   visit(root, rootScope);
+  return calls;
+}
+
+// ── JS / TS client calls, read from the syntax tree ─────────────────────────
+// (change: parse-clients-and-types-from-syntax, analyzer/HttpClientCallsAreReadFromSyntax)
+//
+// The text rules this replaces read a `fetch` options object as `[^}]{0,4000}` and an axios
+// config as `[^}]{0,400}`, so the first nested brace ended the options: a call with a
+// `headers: { … }` object was not found AT ALL, and an agent asked who calls an endpoint was
+// told, four times out of four, that nothing did. Parsing also keeps a call written inside an
+// ordinary string or a comment out of the stream, which a mask over text cannot do.
+
+/** Objects whose HTTP-method members are a client call: `axios.get(…)`, `ky.post(…)`. */
+const JS_CLIENT_RECEIVERS = new Set(['axios', 'ky', 'got']);
+
+/** What a reader could learn about a call's options object. */
+type JsOptions =
+  | { kind: 'absent' }
+  | { kind: 'unreadable' }
+  | { kind: 'object'; props: ReadonlyMap<string, SyntaxNode> };
+
+/** The literal text of a string or template-literal node, as written; undefined otherwise. */
+function jsLiteralText(node: SyntaxNode | null | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type !== 'string' && node.type !== 'template_string') return undefined;
+  if (node.text.length < 2) return undefined;
+  const inner = node.text.slice(1, -1);
+  // An escape would have to be decoded to know the path, and decoding it wrongly would invent
+  // one. A `${…}` hole is kept as written: `normalizeUrl` turns it into a path parameter.
+  return inner.includes('\\') ? undefined : inner;
+}
+
+/** A string whose value is fully static (no interpolation), for a method name. */
+function jsStaticString(node: SyntaxNode | null | undefined): string | undefined {
+  const text = jsLiteralText(node);
+  return text === undefined || text.includes('${') ? undefined : text;
+}
+
+/**
+ * The top-level properties of an object literal, or undefined when a reader cannot list them:
+ * a spread could add or replace any key, and a computed key is not a key until it runs.
+ */
+function jsObjectProps(node: SyntaxNode | null | undefined): ReadonlyMap<string, SyntaxNode> | undefined {
+  if (node?.type !== 'object') return undefined;
+  const props = new Map<string, SyntaxNode>();
+  for (const member of readNamedChildren(node)) {
+    if (member.type === 'comment') continue;
+    if (member.type === 'spread_element') return undefined;
+    if (member.type === 'shorthand_property_identifier' || member.type === 'shorthand_property_identifier_pattern') {
+      props.set(member.text, member);
+      continue;
+    }
+    if (member.type !== 'pair' && member.type !== 'method_definition') return undefined;
+    const key = member.childForFieldName('key');
+    if (!key) return undefined;
+    const name = key.type === 'property_identifier' || key.type === 'number'
+      ? key.text
+      : key.type === 'string' ? jsLiteralText(key) : undefined;
+    if (name === undefined) return undefined;
+    props.set(name, member.childForFieldName('value') ?? member);
+  }
+  return props;
+}
+
+/** Every binding of a name in the file, and the `const name = { … }` objects among them. */
+interface JsBindings {
+  /** How many times a name is bound anywhere in the file (a parameter counts). */
+  counts: ReadonlyMap<string, number>;
+  /** `const name = { … }`, by name. */
+  constObjects: ReadonlyMap<string, SyntaxNode>;
+}
+
+function collectJsBindings(root: SyntaxNode): JsBindings {
+  const counts = new Map<string, number>();
+  const constObjects = new Map<string, SyntaxNode>();
+  const bind = (name: string): void => { counts.set(name, (counts.get(name) ?? 0) + 1); };
+  const bindPattern = (node: SyntaxNode | null | undefined): void => {
+    if (!node) return;
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { bind(node.text); return; }
+    for (const child of readNamedChildren(node)) bindPattern(child);
+  };
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'variable_declarator') {
+      const name = node.childForFieldName('name');
+      const value = node.childForFieldName('value');
+      bindPattern(name);
+      // `const` only: a `let`/`var` of the same shape can be reassigned before the call.
+      if (name?.type === 'identifier' && value?.type === 'object' && node.parent?.type === 'lexical_declaration'
+        && node.parent.text.startsWith('const')) {
+        constObjects.set(name.text, value);
+      }
+    } else if (node.type === 'required_parameter' || node.type === 'optional_parameter') {
+      bindPattern(node.childForFieldName('pattern'));
+    } else if (node.type === 'formal_parameters' || node.type === 'arrow_function') {
+      // An arrow's single unparenthesized parameter is an identifier child of the arrow.
+      for (const child of readNamedChildren(node)) {
+        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') bindPattern(child);
+      }
+    } else if (node.type === 'assignment_expression') {
+      bindPattern(node.childForFieldName('left'));
+    } else if (node.type === 'import_specifier' || node.type === 'namespace_import' || node.type === 'import_clause') {
+      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text);
+    } else if (node.type === 'function_declaration' || node.type === 'class_declaration') {
+      const name = node.childForFieldName('name');
+      if (name) bind(name.text);
+    }
+    for (const child of readNamedChildren(node)) visit(child);
+  };
+  visit(root);
+  return { counts, constObjects };
+}
+
+/**
+ * The options an argument holds. An identifier is followed only when the file binds that name
+ * exactly once, as a `const` object literal — so the object read IS the object passed.
+ */
+function jsOptionsOf(arg: SyntaxNode | null | undefined, bindings: JsBindings): JsOptions {
+  if (!arg) return { kind: 'absent' };
+  if (arg.type === 'object') {
+    const props = jsObjectProps(arg);
+    return props ? { kind: 'object', props } : { kind: 'unreadable' };
+  }
+  if (arg.type === 'identifier') {
+    const target = bindings.counts.get(arg.text) === 1 ? bindings.constObjects.get(arg.text) : undefined;
+    const props = target ? jsObjectProps(target) : undefined;
+    return props ? { kind: 'object', props } : { kind: 'unreadable' };
+  }
+  return { kind: 'unreadable' };
+}
+
+/**
+ * The method a call's options declare. No options, or options without a `method`, is `GET` —
+ * the Fetch standard's default, and axios's. Options a reader cannot list, or a `method` that
+ * is not a static string, is `UNKNOWN`: it names a consumer, matches any method of the path,
+ * and makes no payload finding.
+ */
+function jsMethodOf(options: JsOptions): string {
+  if (options.kind === 'absent') return 'GET';
+  if (options.kind === 'unreadable') return 'UNKNOWN';
+  const method = options.props.get('method');
+  if (!method) return 'GET';
+  const text = jsStaticString(method);
+  return text && HTTP_METHODS.has(text.toLowerCase()) ? text.toUpperCase() : 'UNKNOWN';
+}
+
+/** The receiver and member of `a.b`, when both are plain identifiers. */
+function jsMember(node: SyntaxNode | null | undefined): { receiver: string; member: string } | undefined {
+  if (node?.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (!object || property?.type !== 'property_identifier') return undefined;
+  return { receiver: object.text, member: property.text };
+}
+
+/** AST-backed `fetch` / axios / ky / got extraction for one parsed JS or TS file. */
+export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, onDegraded?: HttpDegradationObserver): HttpCall[] {
+  if (root.hasError) { onDegraded?.({ file: filePath, reason: 'parse-failure' }); return []; }
+  if (!httpAstWithinTraversalBudget(root)) { onDegraded?.({ file: filePath, reason: 'traversal-budget' }); return []; }
+  const bindings = collectJsBindings(root);
+  const calls: HttpCall[] = [];
+  const record = (node: SyntaxNode, client: string, method: string, rawUrl: string): void => {
+    calls.push({
+      file: filePath,
+      method,
+      url: rawUrl,
+      normalizedUrl: normalizeUrl(rawUrl),
+      line: node.startPosition.row + 1,
+      offset: node.startIndex,
+      client,
+    });
+  };
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'call_expression') {
+      const callee = node.childForFieldName('function');
+      const args = readNamedChildren(node.childForFieldName('arguments') ?? node).filter(a => a.type !== 'comment');
+      const member = jsMember(callee);
+      const bareFetch = callee?.type === 'identifier' && callee.text === 'fetch';
+      const globalFetch = member?.member === 'fetch' && ['window', 'globalThis', 'self'].includes(member.receiver);
+      if (bareFetch || globalFetch) {
+        const url = jsLiteralText(args[0]);
+        if (url !== undefined) record(node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings)), url);
+      } else if (member?.member === 'fetch') {
+        // A wrapper around `fetch`: its second argument is not proven to be `RequestInit`, so
+        // the method is not read. It still names a consumer of the path.
+        const url = jsLiteralText(args[0]);
+        if (url !== undefined) record(node, 'fetch', 'UNKNOWN', url);
+      } else if (callee?.type === 'identifier' && callee.text === 'axios') {
+        const options = jsOptionsOf(args[0], bindings);
+        const url = options.kind === 'object' ? jsLiteralText(options.props.get('url')) : undefined;
+        if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
+      } else if (member && JS_CLIENT_RECEIVERS.has(member.receiver)) {
+        if (member.receiver === 'axios' && member.member === 'request') {
+          const options = jsOptionsOf(args[0], bindings);
+          const url = options.kind === 'object' ? jsLiteralText(options.props.get('url')) : undefined;
+          if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
+        } else if (HTTP_METHODS.has(member.member.toLowerCase())) {
+          const url = jsLiteralText(args[0]);
+          if (url !== undefined) record(node, member.receiver, member.member.toUpperCase(), url);
+        }
+      }
+    }
+    for (const child of readNamedChildren(node)) visit(child);
+  };
+  visit(root);
   return calls;
 }
 
