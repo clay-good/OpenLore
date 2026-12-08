@@ -650,6 +650,9 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
       severity: 'warning',
       source: 'public-surface',
       subject: 'a.ts::x',
+      // A change this pass could not prove states no before and no after, so the discriminator is
+      // the code that withheld the verdict: an acceptance of it covers no proven break.
+      discriminator: 'not assessed: signature-unprovable',
       message: 'signature of exported "x" triggers rule signature-unprovable',
       remediation: 'Unprovable signature change: a.ts::x; restore the type annotations so compatibility can be classified, or review consumers by hand.',
       location: { path: 'a.ts' },
@@ -2187,10 +2190,9 @@ describe('what follows a closed body (adversarial round 25)', () => {
     expect([change(quiet, 'Opts'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
   });
 
-  it('lets only an initializer continue: a body ends a function, class or interface outright', async () => {
-    // Nothing can carry a `function` declaration on past its body, so an IIFE or a `[…].forEach(…)`
-    // written under one is a new statement. Read as a continuation, editing it was reported as a
-    // change to the declaration above it.
+  it('ends the declaration where the next line could begin a statement', async () => {
+    // A line opening with `(`, `[` or `-` could be a statement of its own, so it is read as one:
+    // an IIFE or a `[…].forEach(…)` under a body is not part of the declaration above it.
     const base = 'export function N(a: string): void;\nexport function N(a: unknown): void { void a; }\n[1, 2].forEach((n) => register(N, n));\nexport const other = 1;\ndeclare function register(x: unknown, n?: number): void;\n';
     const r = await assembleSurfaceDiff(
       [ts('a.ts', base)],
@@ -2198,5 +2200,71 @@ describe('what follows a closed body (adversarial round 25)', () => {
       noRename,
     );
     expect([change(r, 'N'), r.overall, r.suggestedBump]).toEqual([undefined, 'non-breaking', 'patch']);
+  });
+});
+
+describe('the declaration, clipped to its own characters (adversarial round 26)', () => {
+  it('does not read a neighbour that shares the declaration\'s line', async () => {
+    // Reading whole lines pulled in whatever else sat on the first or last one, so editing the
+    // NEIGHBOUR read as a change to this name and withheld the bump over a provable change.
+    const base = 'export function A(): void {}\nexport type A = 1; export type B = 2;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('type B = 2', 'type B = 3'))],
+      noRename,
+    );
+    expect([change(r, 'A'), r.suggestedBump]).toEqual([undefined, 'patch']);
+    // The same shape with a function body ahead of the declaration on its line.
+    const body = 'export function C(): void {}\nfunction helper(): number { return 1; } export type C = 1;\n';
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', body)],
+      [ts('a.ts', body.replace('return 1', 'return 2'))],
+      noRename,
+    );
+    expect([change(quiet, 'C'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+    // And the declaration itself still speaks: its own tail changing is reported.
+    const real = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('type A = 1', 'type A = 2'))],
+      noRename,
+    );
+    expect(change(real, 'A')?.class).toBe('potentially-breaking');
+  });
+});
+
+describe('a brace at depth zero is not always a body (adversarial round 26)', () => {
+  it('reads an overload head whose generic constraint closes on its own line', async () => {
+    // `}` closes a type literal in a constraint as often as a body. Ending the declaration there
+    // compared two identical heads and reported `non-breaking` for a head that gained a parameter
+    // — `tsc` fails on the consumer. Only a token that cannot begin a statement proves it runs on.
+    const base = 'export function N<T extends {\n  a: string\n}\n>(x: T): void;\nexport function N(x: unknown): void { void x; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('>(x: T): void;', '>(x: T, y: number): void;'))],
+      noRename,
+    );
+    expect([change(r, 'N')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    // The same brace in an interface's constraint, with a member made optional below it.
+    const iface = 'export interface Opts<T extends {\n  id: string\n}\n> {\n  v: T;\n}\nexport function Opts(): void {}\n';
+    const opt = await assembleSurfaceDiff(
+      [ts('a.ts', iface)],
+      [ts('a.ts', iface.replace('  v: T;', '  v?: T;'))],
+      noRename,
+    );
+    expect([change(opt, 'Opts')?.class, opt.suggestedBump]).toEqual(['potentially-breaking', null]);
+  });
+
+  it('states no before on an unprovable verdict after a move, either', async () => {
+    // The in-place branch dropped the pair; the move paths printed `before` unconditionally — the
+    // signature of the definition this reader could not single out, stated as proven fact.
+    const set = 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', set)],
+      [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', set.replace('export function N(a: number): number;\n', ''))],
+      noRename,
+    );
+    const c = change(r, 'N');
+    expect(c?.ruleCodes).toEqual(['signature-unprovable']);
+    expect([c?.before, c?.after]).toEqual([undefined, undefined]);
   });
 });

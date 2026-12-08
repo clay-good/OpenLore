@@ -3175,15 +3175,18 @@ sibling repositories are checked.
   the file exports in a list (`export { run };`, `export default run`) is public however its own
   line reads
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
-  begins, and runs to the `;` outside every bracket, to a closed body that nothing provably
-  continues, or to a line break after which no line of code can continue the statement — so a
-  wrapped overload head and a member dropped from a multi-line interface are both read, and so is a
-  tail that provably carries an INITIALIZER on past its body (`as const`, `| null`, `.bind(null)`),
-  while the statement BELOW a body that needs no semicolon is not read as part of it — and a
-  `function`, `class`, `interface`, `enum` or `namespace` body ends its declaration outright, so an
-  IIFE or a `[1, 2].forEach(…)` written under one is a new statement. Where a declaration runs past the span this pass reads, or
+  begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
+  can continue the statement — so a wrapped overload head and a member dropped from a multi-line
+  interface are both read. A `}` at depth zero closes a type literal in a generic constraint as
+  often as a body, so the brace alone does not end the declaration: what follows it carries it on
+  where that could not begin a statement of its own (`>(x: T): void;`, `| null`, `as const`,
+  `.bind(null)`), and ends it where it could (`register(N);`, an IIFE, a `[1, 2].forEach(…)`), so
+  the statement below a body that needs no semicolon is not read as part of it. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
-- **AND** no answer that says it could not prove the change states a before or after signature: the
+- **AND** no answer that says it could not prove the change states a before or after signature —
+  in place or after a move — and because there is then no contract to pin, such a change is
+  discriminated for the acceptance baseline by the rule code that withheld the verdict, so
+  accepting one covers any later unprovable change to that symbol and no proven break: the
   graph holds one signature per name, so for an overload set the pair can be identical beside a
   sentence saying the declarations differ
 - **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the
