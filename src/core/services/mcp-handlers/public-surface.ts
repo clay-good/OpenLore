@@ -20,7 +20,7 @@
 
 import { isModuleCaller, callerLabel } from '../../analyzer/call-graph-types.js';
 import { readFile, realpath } from 'node:fs/promises';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import { readDependencyGraphCached } from './artifact-cache.js';
 import { readFileConfined, safeJoin } from '../../../utils/path-confinement.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
@@ -1370,10 +1370,23 @@ async function diffSurface(
     if (!consumerText.has(file)) {
       let text: string | undefined;
       try {
-        const at = safeJoin(absDir, file);
         // Bounded like every other read in this module: a bundled or generated consumer is not
         // pulled whole into memory on the response path. Past the cap it stays listed, unrefuted.
-        text = statSync(at).size > DECLARATION_SCAN_LIMIT ? undefined : readFileSync(at, 'utf8');
+        // Size and bytes come from ONE handle, so the file cannot be swapped between the two.
+        const fd = openSync(safeJoin(absDir, file), 'r');
+        try {
+          const size = fstatSync(fd).size;
+          if (size <= DECLARATION_SCAN_LIMIT) {
+            const buf = Buffer.allocUnsafe(size);
+            let at = 0;
+            while (at < size) {
+              const read = readSync(fd, buf, at, size - at, at);
+              if (read <= 0) break;
+              at += read;
+            }
+            text = buf.subarray(0, at).toString('utf8');
+          }
+        } finally { closeSync(fd); }
       } catch { text = undefined; }
       consumerText.set(file, text);
     }
