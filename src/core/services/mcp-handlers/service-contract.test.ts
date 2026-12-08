@@ -259,6 +259,24 @@ paths:
     expect(missing[0].message).toContain('customerId');
   });
 
+  // Reported by an adversarial review: a text scan read the lone `'` of a regex literal (or of
+  // JSX text such as `don't`) as opening a string, then said "the call is inside a string"
+  // about a REAL call and skipped its payload check. Every call reaching the check now comes
+  // from a syntax tree, which already excludes a call written inside a string.
+  it('checks a payload in a file that holds an earlier apostrophe outside a string', async () => {
+    const POST = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId], properties: {customerId: {type: string}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = [
+      "const re = /['\\w]+/;",
+      "export const a = (items: unknown) => fetch('/orders', { method: 'POST', body: JSON.stringify({ items }) });",
+    ].join('\n') + '\n';
+    const root = repo({ 'api/openapi.yaml': POST, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { callSites: number; notAssessed: number }; findings: Array<{ code: string; subject: string; message: string }> };
+    expect(r.payload).toMatchObject({ callSites: 1, notAssessed: 0 });
+    const missing = r.findings.filter(f => f.code === 'contract-payload-missing-required');
+    expect(missing.map(f => f.subject)).toEqual(['src/client.ts:2']);
+    expect(missing[0].message).toContain('customerId');
+  });
+
   it('a call without a body conforms when the specification makes the body optional; two calls on a line are two sites', async () => {
     const OPT = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array}}}}}\n      responses: {'201': {description: created}}\n`;
     const client = "export const a = () => { fetch('/orders', { method: 'POST' }); fetch('/orders', { method: 'POST', body: JSON.stringify({ x: 1 }) }); };\n";

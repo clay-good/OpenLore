@@ -338,11 +338,18 @@ export function compareTypes(before: string, after: string): TypeRelation {
  * compiled and now does not), and a mutable container, whose holder may write into it.
  * Both answer `incomparable` instead — potentially-breaking, the honest verdict.
  */
-function narrowingIsProvablySafe(before: string): boolean {
+function narrowingIsProvablySafe(before: string, depth = 0): boolean {
+  if (depth >= MAX_TYPE_DEPTH) return false;
   for (const member of unionMembers(before)) {
     if (member === 'any') return false;
     const view = genericView(member);
-    if (view && MUTABLE_CONTAINER_HEADS.has(view.head)) return false;
+    if (!view) continue;
+    if (MUTABLE_CONTAINER_HEADS.has(view.head)) return false;
+    // `memberFits` descends into a covariant generic's arguments, so this guard must descend
+    // too. Checking only the top level let `Promise<any>` → `Promise<number>` and
+    // `Promise<any[]>` → `Promise<number[]>` through as "safe" — and `Promise<any>` is the
+    // return type of every un-annotated async function.
+    for (const arg of view.args) if (!narrowingIsProvablySafe(arg, depth + 1)) return false;
   }
   return true;
 }
@@ -369,8 +376,16 @@ export function isImplementableDeclaration(signature: string): boolean {
   // `declare function f(): T;` is AMBIENT — it describes code that already exists, so there is
   // no implementer to break. A keyword-led declaration (`function`, `const`, `class`, …) is a
   // function or an overload head of one, whose consumers only ever read the result.
-  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s|async\s+function\b|function\b|const\b|let\b|var\b|class\b)/.test(s)) return false;
+  // A NAME must follow the keyword: `function(): T;` is a member literally named `function`,
+  // not a function declaration, and reading it as one dropped its implementer protection.
+  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s|(?:async\s+)?function\s+[\w$]|const\s+[\w$]|let\s+[\w$]|var\s+[\w$]|class\s+[\w$])/.test(s)) return false;
   return !s.includes('=>') && splitTopLevel(s, '=').length === 1;
+}
+
+/** A parameter's effective type: an optional parameter also admits `undefined`. */
+function withOptionality(type: string, optional: boolean | undefined): string {
+  if (!optional) return type;
+  return unionMembers(type).includes('undefined') ? type : `${type} | undefined`;
 }
 
 // ── Breaking-change classification of a paired signature change ──────────────
@@ -438,8 +453,16 @@ export function classifySignatureChange(
       codes.add('param-became-required');
     }
     if (b.type !== undefined && a.type !== undefined) {
-      const rel = compareTypes(b.type, a.type);
-      if (rel === 'narrowed') {
+      // Optionality folded in: in TypeScript an optional parameter's type IS `T | undefined`,
+      // so `x: number | undefined` → `x?: number` changes nothing for any existing call site.
+      // Comparing the WRITTEN types called that provably safe change a break.
+      const rel = compareTypes(withOptionality(b.type, b.optional), withOptionality(a.type, a.optional));
+      // Becoming required IS the narrowing (the type stops admitting `undefined`), and it is
+      // already reported above. Reporting it twice would make one edit two gated rules.
+      const narrowingIsTheOptionalityChange = b.optional === true && a.optional !== true;
+      if (rel === 'narrowed' && narrowingIsTheOptionalityChange) {
+        // nothing further: `param-became-required` already names this change
+      } else if (rel === 'narrowed') {
         cls = worst(cls, 'breaking');
         reasons.push(`parameter "${a.name}" type narrowed (${b.type} → ${a.type})`);
         codes.add('param-type-narrowed');

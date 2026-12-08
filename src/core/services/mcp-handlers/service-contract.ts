@@ -643,7 +643,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
   if (!ops.length) return { assessed: false, reason: 'no operation requires request-body properties' };
   const stats = { capped: false, totals: new Map<string, number>() };
   const sites = await callSitesFor(root, ops, [], stats, true, onlyFiles);
-  const { readCallBody, insideLiteral } = await import('../contract/payload-literal.js');
+  const { readCallBody } = await import('../contract/payload-literal.js');
   const kept = [...sites.values()].reduce((n, l) => n + l.length, 0);
   const total = [...stats.totals.values()].reduce((n, v) => n + v, 0);
   if (total > kept) boundaries.push(`Request bodies were read at ${kept} of ${total} matched call sites (at most ${MAX_CONSUMERS_PER_ELEMENT} per operation).`);
@@ -665,11 +665,14 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
       checked++;
       if (!texts.has(site.file)) texts.set(site.file, await readFileConfined(root, site.file, MAX_SPEC_BYTES).catch(() => null));
       const text = texts.get(site.file);
+      // No `insideLiteral` guard: every call reaching here was read from a SYNTAX TREE, which
+      // already excludes a call written inside a string. The text scan behind that guard read a
+      // lone `'` — in a regex literal, or in JSX text such as `don't` — as opening a string,
+      // and then reported "the call is inside a string" about a real call, skipping its payload
+      // check (change: parse-clients-and-types-from-syntax).
       const body = text == null || site.offset === undefined || !site.client
         ? { kind: 'not-literal' as const, reason: 'the call could not be read' }
-        // A call written inside a string (an example, generated text) is not a call.
-        : insideLiteral(text, site.offset) ? { kind: 'not-literal' as const, reason: 'the call is inside a string' }
-          : readCallBody(text, site.offset, site.client);
+        : readCallBody(text, site.offset, site.client);
       // The specification makes the body optional: a call without one conforms.
       if (body.kind === 'absent' && !o.op.body!.required) { conforming++; continue; }
       if (body.kind === 'absent') {

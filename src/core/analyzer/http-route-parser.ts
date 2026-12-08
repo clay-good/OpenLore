@@ -478,8 +478,11 @@ const JS_CLIENT_RECEIVERS = new Set(['axios', 'ky', 'got']);
 type JsOptions =
   | { kind: 'absent' }
   | { kind: 'unreadable' }
-  /** `incomplete`: a spread dropped the keys before it, so a MISSING key proves nothing. */
-  | { kind: 'object'; props: ReadonlyMap<string, SyntaxNode>; incomplete: boolean };
+  /**
+   * `incomplete`: a spread dropped the keys before it, so a MISSING key proves nothing.
+   * `shadowable`: the keys written before that spread — named, but not proven.
+   */
+  | { kind: 'object'; props: ReadonlyMap<string, SyntaxNode>; shadowable: ReadonlyMap<string, SyntaxNode>; incomplete: boolean };
 
 /** The literal text of a string or template-literal node, as written; undefined otherwise. */
 function jsLiteralText(node: SyntaxNode | null | undefined): string | undefined {
@@ -517,13 +520,22 @@ function unwrapJsExpression(node: SyntaxNode | null | undefined): SyntaxNode | n
  * and the keys before it are dropped. `incomplete` then says the absence of a key proves
  * nothing, so a missing `method` is UNKNOWN rather than the standard's GET default.
  */
-function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string, SyntaxNode>; incomplete: boolean } | undefined {
+function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string, SyntaxNode>; shadowable: Map<string, SyntaxNode>; incomplete: boolean } | undefined {
   if (node?.type !== 'object') return undefined;
   let props = new Map<string, SyntaxNode>();
+  const shadowable = new Map<string, SyntaxNode>();
   let incomplete = false;
   for (const member of readNamedChildren(node)) {
     if (member.type === 'comment') continue;
-    if (member.type === 'spread_element') { props = new Map(); incomplete = true; continue; }
+    if (member.type === 'spread_element') {
+      // The spread could replace any key written before it, so those keys move to
+      // `shadowable`: not proven, but still the only URL the file names. Dropping them
+      // silently lost the whole call — the very loss this reader exists to fix.
+      for (const [k, v] of props) shadowable.set(k, v);
+      props = new Map();
+      incomplete = true;
+      continue;
+    }
     if (member.type === 'shorthand_property_identifier' || member.type === 'shorthand_property_identifier_pattern') {
       props.set(member.text, member);
       continue;
@@ -537,7 +549,7 @@ function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string
     if (name === undefined) return undefined;
     props.set(name, member.childForFieldName('value') ?? member);
   }
-  return { props, incomplete };
+  return { props, shadowable, incomplete };
 }
 
 /** Every binding of a name in the file, and the `const name = { … }` objects among them. */
@@ -607,12 +619,12 @@ function jsOptionsOf(rawArg: SyntaxNode | null | undefined, bindings: JsBindings
   const arg = unwrapJsExpression(rawArg);
   if (arg?.type === 'object') {
     const read = jsObjectProps(arg);
-    return read ? { kind: 'object', props: read.props, incomplete: read.incomplete } : { kind: 'unreadable' };
+    return read ? { kind: 'object', props: read.props, shadowable: read.shadowable, incomplete: read.incomplete } : { kind: 'unreadable' };
   }
   if (arg?.type === 'identifier') {
     const target = bindings.counts.get(arg.text) === 1 ? bindings.constObjects.get(arg.text) : undefined;
     const read = target ? jsObjectProps(target) : undefined;
-    return read ? { kind: 'object', props: read.props, incomplete: read.incomplete } : { kind: 'unreadable' };
+    return read ? { kind: 'object', props: read.props, shadowable: read.shadowable, incomplete: read.incomplete } : { kind: 'unreadable' };
   }
   return { kind: 'unreadable' };
 }
@@ -633,6 +645,15 @@ function jsMethodOf(options: JsOptions): string {
   return text && HTTP_METHODS.has(text.toLowerCase()) ? text.toUpperCase() : 'UNKNOWN';
 }
 
+/**
+ * The URL an axios config names. A `url` written before a spread is not proven — the spread may
+ * replace it — so it is read only to NAME the consumer, and the method is then `UNKNOWN`.
+ */
+function jsConfigUrl(options: JsOptions): string | undefined {
+  if (options.kind !== 'object') return undefined;
+  return jsLiteralText(options.props.get('url')) ?? jsLiteralText(options.shadowable.get('url'));
+}
+
 /** The receiver and member of `a.b`, when the member is a plain property name. */
 function jsMember(node: SyntaxNode | null | undefined): { receiver: string; member: string } | undefined {
   if (node?.type !== 'member_expression') return undefined;
@@ -648,7 +669,9 @@ function jsMember(node: SyntaxNode | null | undefined): { receiver: string; memb
  * regexes this reader replaced matched every one of them. Only a dotted path of plain names is
  * accepted — a call or an index in the receiver is not a name this reader can resolve.
  */
-function jsClientOf(receiver: string): string | undefined {
+function jsClientOf(rawReceiver: string): string | undefined {
+  // A formatter breaks a long chain right at the dot, and the node's text keeps the newline.
+  const receiver = rawReceiver.replace(/\s+/g, '');
   if (!/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(receiver)) return undefined;
   const last = receiver.split('.').at(-1)!.replace(/^\$/, '');
   return JS_CLIENT_RECEIVERS.has(last) ? last : undefined;
@@ -657,15 +680,18 @@ function jsClientOf(receiver: string): string | undefined {
 /** AST-backed `fetch` / axios / ky / got extraction for one parsed JS or TS file. */
 export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, onDegraded?: HttpDegradationObserver): HttpCall[] {
   // A syntax error does NOT throw the file away. The grammar in use reports `hasError` on
-  // ordinary code — a `vi.fn<(x: T) => U>()` type argument, an `import('./m.js').T` type
-  // query, and every JSX element in a plain `.js` file — and the rest of Pass-1 reads those
-  // trees happily. Returning [] here zeroed the HTTP facts of 4.7% of this repository's own
-  // `.ts` files and of every `.js` file that holds JSX. The error is still DISCLOSED, because
-  // a call inside the unparsed region is a call this reader cannot see: the list is a lower
-  // bound, not a proven absence.
+  // ordinary code — an `import('./m.js').T` type query, and every JSX element in a plain `.js`
+  // file, which is parsed with the non-JSX grammar — and the rest of Pass-1 reads those trees
+  // happily. Returning [] here zeroed the HTTP facts of 4.7% of this repository's own `.ts`
+  // files. What is recovered is every call OUTSIDE the unparsed region; a call written inside
+  // it (a `fetch` inside JSX in a `.js` file) is still not seen, which is why the error is
+  // DISCLOSED: the list is a lower bound, never a proven absence.
   if (root.hasError) onDegraded?.({ file: filePath, reason: 'parse-failure' });
   if (!httpAstWithinTraversalBudget(root)) { onDegraded?.({ file: filePath, reason: 'traversal-budget' }); return []; }
-  const bindings = collectJsBindings(root);
+  // Deferred: this walk costs about as much as the call walk, and over this repository only 15
+  // of the 161 files a client name admits hold a client call at all — the rest never need it.
+  let memo: JsBindings | undefined;
+  const bindings = (): JsBindings => (memo ??= collectJsBindings(root));
   const calls: HttpCall[] = [];
   /**
    * `anchor` is the token the call's offset must point at, because a later reader scans the
@@ -690,13 +716,17 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
       const callee = node.childForFieldName('function');
       const args = readNamedChildren(node.childForFieldName('arguments') ?? node).filter(a => a.type !== 'comment');
       const member = jsMember(callee);
-      const bareFetch = callee?.type === 'identifier' && callee.text === 'fetch';
-      const globalFetch = member?.member === 'fetch' && ['window', 'globalThis', 'self'].includes(member.receiver);
-      const fetchToken = member?.member === 'fetch' ? callee?.childForFieldName('property') : callee;
+      // `$fetch` is Nuxt 3 / ofetch's client and takes the same `{ method }` options. Without
+      // it a whole framework's calls were lost with no disclosure, because the plain-text rules
+      // this reader replaced matched `fetch(` across the `$`.
+      const fetchName = (text: string | undefined): boolean => text === 'fetch' || text === '$fetch';
+      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text);
+      const globalFetch = fetchName(member?.member) && ['window', 'globalThis', 'self', 'global'].includes(member!.receiver);
+      const fetchToken = fetchName(member?.member) ? callee?.childForFieldName('property') : callee;
       if (bareFetch || globalFetch) {
         const url = jsLiteralText(args[0]);
-        if (url !== undefined) record(fetchToken ?? node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings)), url);
-      } else if (member?.member === 'fetch') {
+        if (url !== undefined) record(fetchToken ?? node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings())), url);
+      } else if (fetchName(member?.member)) {
         // A wrapper around `fetch`: its second argument is not proven to be `RequestInit` and
         // the wrapper may send a method of its own, so the method is NOT read. It still names
         // a consumer of the path. `UNKNOWN` then matches every method declared on that path,
@@ -704,14 +734,14 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
         const url = jsLiteralText(args[0]);
         if (url !== undefined) record(fetchToken ?? node, 'fetch', 'UNKNOWN', url);
       } else if (callee?.type === 'identifier' && callee.text === 'axios') {
-        const options = jsOptionsOf(args[0], bindings);
-        const url = options.kind === 'object' ? jsLiteralText(options.props.get('url')) : undefined;
+        const options = jsOptionsOf(args[0], bindings());
+        const url = jsConfigUrl(options);
         if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
       } else if (member && jsClientOf(member.receiver) !== undefined) {
         const client = jsClientOf(member.receiver)!;
         if (client === 'axios' && member.member === 'request') {
-          const options = jsOptionsOf(args[0], bindings);
-          const url = options.kind === 'object' ? jsLiteralText(options.props.get('url')) : undefined;
+          const options = jsOptionsOf(args[0], bindings());
+          const url = jsConfigUrl(options);
           if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
         } else if (HTTP_METHODS.has(member.member.toLowerCase())) {
           const url = jsLiteralText(args[0]);

@@ -162,7 +162,8 @@ export function readCallBody(text: string, offset: number, client: string): Body
   }
   // `axios.post<Resp>(…)` is the same call: a type argument is not part of the callee's name,
   // and without this an explicitly typed axios call could never have its body read at all.
-  if (client === 'axios' && /\.(?:post|put|patch)\s*(?:<[^<>]*>)?\s*$/.test(callee)) {
+  // One level of nesting inside the type argument too: `axios.post<Array<string>>(…)`.
+  if (client === 'axios' && /\.(?:post|put|patch)\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*$/.test(callee)) {
     return args.length < 2 ? { kind: 'absent' } : bodyExpression(args[1]);
   }
   return { kind: 'not-literal', reason: `the body of this ${client} call is not read (fetch, and axios post/put/patch, only)` };

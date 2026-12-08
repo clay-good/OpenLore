@@ -190,6 +190,39 @@ describe('classifySignatureChange', () => {
     expect(r.ruleCodes).toEqual(['signature-unprovable']);
   });
 
+  // A second adversarial review found that the guard above checked only the TOP level of a
+  // type, while the comparison itself descends into a covariant generic's arguments. So the
+  // very unsoundness it was added for survived one level of nesting — and `Promise<any>` is
+  // the return type of every un-annotated async function.
+  const nestedUnsafe: Array<[string, string]> = [
+    ['Promise<any>', 'Promise<number>'],
+    ['Promise<any[]>', 'Promise<number[]>'],
+    ['Promise<unknown[]>', 'Promise<number[]>'],
+    ['Promise<Array<any>>', 'Promise<Array<number>>'],
+    ['ReadonlyArray<any>', 'ReadonlyArray<number>'],
+  ];
+  it.each(nestedUnsafe)('does not call narrowing %s to %s safe', (before, after) => {
+    expect(compareTypes(before, after)).toBe('incomparable');
+    const r = classifySignatureChange(`function f(): ${before}`, `function f(): ${after}`, TS);
+    expect(r.class).toBe('potentially-breaking');
+  });
+
+  it('still reads a nested narrowing of an immutable type as narrowed', () => {
+    expect(compareTypes('Promise<Iterable<string | number>>', 'Promise<Iterable<string>>')).toBe('narrowed');
+  });
+
+  it('an optional parameter admits undefined, so writing it that way breaks nobody', () => {
+    const r = classifySignatureChange('function f(x: number | undefined): void', 'function f(x?: number): void', TS);
+    expect(r.class).toBe('non-breaking');
+    expect(r.ruleCodes).toEqual([]);
+  });
+
+  it('a member named with a keyword is still a member an implementer must match', () => {
+    const r = classifySignatureChange('function(): unknown;', 'function(): number;', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['return-type-narrowed']);
+  });
+
   it('unknown is the widest type: narrowing from it is safe for a caller', () => {
     const r = classifySignatureChange('function f(): Promise<unknown>', 'function f(): Promise<{ total: number }>', TS);
     expect(r.class).toBe('non-breaking');

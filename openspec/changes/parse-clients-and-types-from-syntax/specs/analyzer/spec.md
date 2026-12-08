@@ -7,7 +7,8 @@
 JavaScript and TypeScript `fetch` and axios calls with a literal or template-literal URL SHALL be
 read from the syntax tree, with inline options of any depth or a same-file constant object. A
 dynamic URL SHALL make no edge. A client written behind a dotted path (`this.$axios`, `$axios`,
-`client.axios`) SHALL be read as that client. An options object written with `as const` or
+`client.axios`) SHALL be read as that client, and `$fetch` SHALL be read as a `fetch` client.
+A URL a spread could replace SHALL still name the consumer, with the method `UNKNOWN`. An options object written with `as const` or
 `satisfies` SHALL be read. A file the grammar could not fully parse SHALL still yield the calls
 that did parse, and the parse failure SHALL be disclosed, because the unparsed region may hold a
 call this reader cannot see — the list is a lower bound, never a proven absence.
@@ -26,9 +27,16 @@ call this reader cannot see — the list is a lower bound, never a proven absenc
 
 #### Scenario: A client behind a dotted path
 
-- **GIVEN** `this.$axios.get('/v1/orders')`
+- **GIVEN** `this.$axios.get('/v1/orders')`, and `$fetch('/v1/orders', { method: 'POST' })`
 - **WHEN** client calls are extracted
-- **THEN** one `GET /v1/orders` call is recorded
+- **THEN** one `GET /v1/orders` and one `POST /v1/orders` call are recorded
+
+#### Scenario: A config url a spread could replace
+
+- **GIVEN** `axios({ url: '/v1/orders', ...base })`
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded as `UNKNOWN /v1/orders`: the URL names the consumer and the
+  method is not claimed
 
 #### Scenario: A file with a syntax error
 
@@ -85,7 +93,9 @@ real break as no change at all. A type comparison that cannot be proven SHALL sh
 types. A `'` that opens a lifetime rather than a character literal, and a regular-expression
 literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written immediately past
 the declaration's own span SHALL be kept, because it is the only record that the declaration has no
-body.
+body. A declaration stored WITHOUT a body SHALL hold no body text: a brace that opens a body is
+not read as a type because a keyword, an arrow, or a postfix `?` precedes it, and a language whose
+body has no opening brace SHALL be cut at the end of its declaration line.
 
 #### Scenario: An object type inside a generic
 

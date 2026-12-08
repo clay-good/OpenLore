@@ -108,6 +108,13 @@ sibling repositories are checked.
 - **THEN** the change is `non-breaking` and carries no rule code, because an ambient declaration
   describes code that already exists and has no implementer to break
 
+#### Scenario: An optional parameter admits undefined
+
+- **GIVEN** a diff that rewrites `f(x: number | undefined)` as `f(x?: number)`
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is `non-breaking`: an optional parameter's type IS `T | undefined`, so
+  every existing call site still compiles
+
 #### Scenario: A narrowing that cannot be called safe
 
 - **GIVEN** a diff that narrows a return type away from `any`, or narrows the element type of a
@@ -116,3 +123,5 @@ sibling repositories are checked.
 - **THEN** each is `potentially-breaking` with rule code `signature-unprovable`, never
   `non-breaking`: a caller may already assign an `any` result anywhere, a holder may write into an
   array, and `Generator`'s `TNext` is a parameter of `next`
+- **AND** the same holds inside a covariant generic: `Promise<any>` to `Promise<number>` is
+  `potentially-breaking`, because the comparison descends there and the check must too

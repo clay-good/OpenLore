@@ -139,6 +139,73 @@ describe('extractDeclaration', () => {
     });
   });
 
+  // A second adversarial review found that three of the fixes above over-generalized, each
+  // storing a whole function BODY as its signature — the worst outcome, because the result is
+  // bracket-balanced and so is not marked, and a pure body edit then reads as a signature
+  // change. Each case below is one of those.
+  describe('a brace that opens a body, in a position that looks like a type', () => {
+    it('cuts a type-annotated arrow binding at its body', () => {
+      // The variable's own `: Handler` is at depth zero too; taking it for a return type made
+      // the arrow's body brace read as a type.
+      expect(decl('const h: Handler = (req, res) => {\n  return 1;\n}'))
+        .toBe('const h: Handler = (req, res) =>');
+    });
+
+    it('cuts a type-annotated React component at its body', () => {
+      expect(decl('const App: FC<Props> = ({ title }) => {\n  const [open] = useState(false);\n  return render(title, open);\n}'))
+        .toBe('const App: FC<Props> = ({ title }) =>');
+    });
+
+    it('still keeps an object type after an arrow INSIDE a return type', () => {
+      expect(decl('function h(): () => { a: number } {\n  return () => ({ a: 1 });\n}'))
+        .toBe('function h(): () => { a: number }');
+    });
+
+    it('cuts a Kotlin nullable return at its body', () => {
+      // `?` is a POSTFIX here, not TypeScript's conditional-type `?`.
+      expect(decl('suspend fun fetch(id: String): User? {\n  return parse(id)\n}', 'Kotlin'))
+        .toBe('suspend fun fetch(id: String): User?');
+    });
+
+    it('cuts a Swift optional return at its body', () => {
+      expect(decl('func f() -> [String]? {\n  return nil\n}', 'Swift')).toBe('func f() -> [String]?');
+    });
+
+    it('still keeps a TypeScript conditional type whole', () => {
+      expect(decl('function f<T>(x: T): T extends string ? { a: 1 } : { b: 2 } {\n  return 0 as never;\n}'))
+        .toBe('function f<T>(x: T): T extends string ? { a: 1 } : { b: 2 }');
+    });
+
+    it('cuts a C# struct-constrained method at its body', () => {
+      expect(decl('public T Sum<T>(IEnumerable<T> xs) where T : struct {\n  return default(T);\n}', 'C#'))
+        .toBe('public T Sum<T>(IEnumerable<T> xs) where T : struct');
+    });
+
+    it('still keeps a Go anonymous struct type whole', () => {
+      expect(decl('func f(o struct{ X int }) int {\n}', 'Go')).toBe('func f(o struct{ X int }) int');
+    });
+
+    it('cuts a Ruby method at its def line', () => {
+      // A Ruby body has no brace to find, so a brace-seeking scan stored the whole method.
+      expect(decl('def f(a)\n  h = { b: 1 }\n  a + 1\nend', 'Ruby')).toBe('def f(a)');
+    });
+  });
+
+  describe('a complete declaration is never marked', () => {
+    const complete: Array<[string, string, string]> = [
+      ['a line comment between parameters', 'function f(\n  a: number, // count\n  b: string,\n) { return a; }', 'TypeScript'],
+      ['a Rust line comment', 'fn f(\n  a: u32, // the count\n  b: u32,\n) -> u32 { a }', 'Rust'],
+      ['a less-than in a default value', 'function f(a = b < c) { return a; }', 'TypeScript'],
+      ['a greater-than in a default value', 'function f(a = b > c) { return a; }', 'TypeScript'],
+      ['a left shift in a default value', 'function f(a = 1 << 3) { return a; }', 'TypeScript'],
+      ['a nested generic ending in three closers', 'function f(): Promise<Array<Map<string, Set<number>>>> {\n}', 'TypeScript'],
+      ['a Java nested generic', 'public Map<String, List<Integer>> f() {\n}', 'Java'],
+    ];
+    it.each(complete)('does not mark %s', (_label, source, language) => {
+      expect(isShortenedSignature(decl(source, language))).toBe(false);
+    });
+  });
+
   describe('a declaration an implementer must match', () => {
     it("keeps the `;` written just past the declaration's own span", () => {
       // tree-sitter's `method_signature` node ends BEFORE the `;`, so the span the extractor
@@ -147,6 +214,19 @@ describe('extractDeclaration', () => {
       const start = source.indexOf('find');
       const end = source.indexOf(';');
       expect(extractDeclaration(source, start, end, 'TypeScript')).toBe('find(id: string): Dog;');
+    });
+
+    it('keeps a `;` written behind a comment', () => {
+      const source = 'interface Repo { find(id: string): Dog /* c */ ; }';
+      const start = source.indexOf('find');
+      const end = source.indexOf(' /*');
+      expect(extractDeclaration(source, start, end, 'TypeScript')).toBe('find(id: string): Dog;');
+    });
+
+    it('does not take a `;` that belongs to the next line', () => {
+      // Semicolon-less style: the `;` below starts the NEXT statement.
+      const source = 'const a = 1\n;[1].forEach(x => x)';
+      expect(extractDeclaration(source, 0, 'const a = 1'.length, 'TypeScript')).toBe('const a = 1');
     });
 
     it('does not invent a `;` when the next code is not one', () => {

@@ -764,6 +764,32 @@ describe('extractHttpCalls', () => {
         expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
       });
 
+      const frameworkClients: Array<[string, string, string]> = [
+        ['$fetch (Nuxt 3 / ofetch)', "export const load = () => $fetch('/v1/orders', { method: 'POST' });", 'POST'],
+        ['global.fetch', "export const load = () => global.fetch('/v1/orders', { method: 'PUT' });", 'PUT'],
+      ];
+      it.each(frameworkClients)('reads %s', async (_label, source, method) => {
+        // `$fetch` is the HTTP client of a whole framework. The plain-text rules this reader
+        // replaced matched it across the `$`; losing it was a silent regression.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('names the consumer when a spread could replace the config url', async () => {
+        // The spread may overwrite `url`, so the method is not proven — but the URL is still
+        // the only one the file names, and dropping the call lost the consumer entirely.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a client whose chain a formatter broke across lines', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "export const load = (self: any) => self\n  .axios.get('/v1/orders');");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
+      });
+
       const typed: Array<[string, string, string]> = [
         ['as const', "const opts = { method: 'POST' } as const;\nfetch('/v1/orders', opts);", 'POST'],
         ['satisfies', "const opts = { method: 'PUT' } satisfies RequestInit;\nfetch('/v1/orders', opts);", 'PUT'],
