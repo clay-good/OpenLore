@@ -144,6 +144,52 @@ describe('classifySignatureChange', () => {
     expect(r.ruleCodes).toEqual(['return-type-narrowed']);
   });
 
+  // Reported by an adversarial review: the four tests above also pass under the rule "every
+  // narrowing is breaking", so none of them pins the member/function DISTINCTION. This one
+  // asserts both directions in one place, and fails if `isImplementableDeclaration` is
+  // replaced by either `() => true` or `() => false`.
+  it('distinguishes a member an implementer must match from a plain function', () => {
+    const member = classifySignatureChange('read(): string | number;', 'read(): string;', TS);
+    const fn = classifySignatureChange('function read(): string | number', 'function read(): string', TS);
+    expect([member.class, fn.class]).toEqual(['breaking', 'non-breaking']);
+  });
+
+  // Every case below was reported by an adversarial review of the first implementation: each
+  // one called a provable compile break "safe", or called a safe change breaking.
+  it('an ambient declaration has no implementer, so narrowing its return is not breaking', () => {
+    const r = classifySignatureChange('declare function f(): string | number;', 'declare function f(): string;', TS);
+    expect(r.class).toBe('non-breaking');
+    expect(r.ruleCodes).toEqual([]);
+  });
+
+  it('reads abstract as a modifier, not as a parameter name', () => {
+    const r = classifySignatureChange('function f(abstract: string): string | number', 'function f(abstract: string): string', TS);
+    expect(r.class).toBe('non-breaking');
+  });
+
+  it("narrowing a generator's TNext is not safe: next() takes it as a parameter", () => {
+    const r = classifySignatureChange(
+      'function f(): Generator<number, void, unknown>', 'function f(): Generator<number, void, string>', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
+  it('still reads the one-argument iterable form as covariant', () => {
+    expect(compareTypes('Iterable<string | number>', 'Iterable<string>')).toBe('narrowed');
+  });
+
+  it('narrowing a mutable array element is not safe: the caller may write to it', () => {
+    const r = classifySignatureChange('function f(): unknown[]', 'function f(): string[]', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
+  it('narrowing away from any is not safe: a caller may already assign it anywhere', () => {
+    const r = classifySignatureChange('function f(): any', 'function f(): string', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
   it('unknown is the widest type: narrowing from it is safe for a caller', () => {
     const r = classifySignatureChange('function f(): Promise<unknown>', 'function f(): Promise<{ total: number }>', TS);
     expect(r.class).toBe('non-breaking');

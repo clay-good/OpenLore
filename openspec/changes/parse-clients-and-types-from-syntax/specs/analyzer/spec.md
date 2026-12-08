@@ -6,7 +6,11 @@
 
 JavaScript and TypeScript `fetch` and axios calls with a literal or template-literal URL SHALL be
 read from the syntax tree, with inline options of any depth or a same-file constant object. A
-dynamic URL SHALL make no edge.
+dynamic URL SHALL make no edge. A client written behind a dotted path (`this.$axios`, `$axios`,
+`client.axios`) SHALL be read as that client. An options object written with `as const` or
+`satisfies` SHALL be read. A file the grammar could not fully parse SHALL still yield the calls
+that did parse, and the parse failure SHALL be disclosed, because the unparsed region may hold a
+call this reader cannot see — the list is a lower bound, never a proven absence.
 
 #### Scenario: Nested headers
 
@@ -20,11 +24,27 @@ dynamic URL SHALL make no edge.
 - **WHEN** client calls are extracted
 - **THEN** one `POST /v1/orders` call is recorded at its line
 
+#### Scenario: A client behind a dotted path
+
+- **GIVEN** `this.$axios.get('/v1/orders')`
+- **WHEN** client calls are extracted
+- **THEN** one `GET /v1/orders` call is recorded
+
+#### Scenario: A file with a syntax error
+
+- **GIVEN** a file holding a syntax error and `fetch('/v1/orders', { method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** the `POST /v1/orders` call is recorded and the parse failure is disclosed
+
 ### Requirement: HttpClientMethodAndPayloadRules
 
 A call with no options, or options without a method, SHALL be `GET`. Options that cannot be read
 SHALL give `UNKNOWN`, which SHALL name a consumer and SHALL NOT create a payload finding. A
-shorthand or variable body SHALL be counted as not assessed, never as a missing field.
+shorthand or variable body SHALL be counted as not assessed, never as a missing field. A method
+SHALL NOT be read from a name the file binds more than once, counting a loop variable and a catch
+parameter, because the object read would not be the object passed. A spread in the options SHALL
+drop the keys written before it: the keys after it SHALL be read, and a method missing from such an
+object SHALL be `UNKNOWN` rather than the standard's `GET` default.
 
 #### Scenario: A bare call
 
@@ -38,6 +58,18 @@ shorthand or variable body SHALL be counted as not assessed, never as a missing 
 - **WHEN** client calls are extracted and the operation adds a required field
 - **THEN** the method is `UNKNOWN`, the call is a consumer, and no missing-field finding is made
 
+#### Scenario: A loop variable shadowing a module constant
+
+- **GIVEN** `const payload = { method: 'POST' }` and, in a `for (const payload of all)` body, `fetch('/v1/orders', payload)`
+- **WHEN** client calls are extracted
+- **THEN** the method is `UNKNOWN`
+
+#### Scenario: A method written after a spread
+
+- **GIVEN** `fetch('/v1/orders', { ...base, method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** the method is `POST`, and with no `method` written after the spread it is `UNKNOWN`
+
 #### Scenario: A shorthand body
 
 - **GIVEN** `fetch('/v1/orders', { method: 'POST', body })`
@@ -47,14 +79,31 @@ shorthand or variable body SHALL be counted as not assessed, never as a missing 
 ### Requirement: SignaturesAreNeverTruncated
 
 A stored signature SHALL be read from the declaration node with balanced brackets. A signature
-that must be shortened SHALL be marked shortened and SHALL NOT be compared. A type comparison that
-cannot be proven SHALL show both complete types.
+that must be shortened, or that the reader could not cut with every bracket closed, SHALL be marked
+and SHALL NOT be compared — two sides cut at the same point compare equal, which would report a
+real break as no change at all. A type comparison that cannot be proven SHALL show both complete
+types. A `'` that opens a lifetime rather than a character literal, and a regular-expression
+literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written immediately past
+the declaration's own span SHALL be kept, because it is the only record that the declaration has no
+body.
 
 #### Scenario: An object type inside a generic
 
 - **GIVEN** an exported function that returns `Promise<{ total: number }>`
 - **WHEN** the repository is analyzed
 - **THEN** the stored return type is `Promise<{ total: number }>`
+
+#### Scenario: A Rust lifetime in a parameter
+
+- **GIVEN** `fn f(s: &'static str) -> usize { … }`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `fn f(s: &'static str) -> usize`, without any of the body
+
+#### Scenario: A cut the reader could not balance
+
+- **GIVEN** a declaration the reader had to cut with a bracket still open
+- **WHEN** the signature is stored
+- **THEN** it is marked, and no reader compares it
 
 ## MODIFIED Requirements
 

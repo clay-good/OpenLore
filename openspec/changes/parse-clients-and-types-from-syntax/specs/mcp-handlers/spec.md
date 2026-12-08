@@ -100,3 +100,19 @@ sibling repositories are checked.
 - **WHEN** `certify_public_surface` classifies the diff
 - **THEN** the change carries rule code `return-type-widened`, registered in
   `FINDING_CODE_REGISTRY` as a breaking-classed `public-surface` code
+
+#### Scenario: An ambient declaration has no implementer
+
+- **GIVEN** a diff that narrows the return type of `declare function f(): string | number;`
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is `non-breaking` and carries no rule code, because an ambient declaration
+  describes code that already exists and has no implementer to break
+
+#### Scenario: A narrowing that cannot be called safe
+
+- **GIVEN** a diff that narrows a return type away from `any`, or narrows the element type of a
+  mutable array, or narrows a `Generator`'s third type argument
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** each is `potentially-breaking` with rule code `signature-unprovable`, never
+  `non-breaking`: a caller may already assign an `any` result anywhere, a holder may write into an
+  array, and `Generator`'s `TNext` is a parameter of `next`

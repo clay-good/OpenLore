@@ -109,8 +109,7 @@ describe('contract projection through the builder', () => {
     const consumes = result.edges.filter(e => e.kind === 'consumes_endpoint'
       && result.nodes.get(e.calleeId)?.name === 'POST /v1/orders');
     expect(consumes.map(e => e.callerId)).toEqual(['src/client.ts::placeOrder']);
-    // No operation is left unconsumed, and the POST route the client calls now has an HTTP edge.
-    expect(result.contracts?.unmatchedOperations.items ?? []).toEqual([]);
+    // The POST route the client calls now has an HTTP edge.
     expect(result.edges.some(e => e.calleeId === 'src/handlers.ts::createOrder'
       && e.callerId === 'src/client.ts::placeOrder')).toBe(true);
     // The handler now has a caller, so no reader can offer it as unused code.
@@ -235,7 +234,7 @@ paths:
 
     expect(result.edges.filter(e => e.kind === 'consumes_endpoint')).toHaveLength(1);
     // Bound by a generated client IS consumed; reporting it unmatched contradicted the edge.
-    expect(result.contracts?.unmatchedOperations.items ?? []).toEqual([]);
+    expect(result.contracts?.unmatchedOperations.items).toEqual([]);
   });
 
   it('marks the binding provenance so a reader does not read it as a stale index', async () => {

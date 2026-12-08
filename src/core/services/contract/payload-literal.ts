@@ -160,7 +160,9 @@ export function readCallBody(text: string, offset: number, client: string): Body
     if (!member) return { kind: 'not-literal', reason: 'the body is a shorthand reference' };
     return bodyExpression(member.slice(member.indexOf(':') + 1));
   }
-  if (client === 'axios' && /\.(?:post|put|patch)\s*$/.test(callee)) {
+  // `axios.post<Resp>(…)` is the same call: a type argument is not part of the callee's name,
+  // and without this an explicitly typed axios call could never have its body read at all.
+  if (client === 'axios' && /\.(?:post|put|patch)\s*(?:<[^<>]*>)?\s*$/.test(callee)) {
     return args.length < 2 ? { kind: 'absent' } : bodyExpression(args[1]);
   }
   return { kind: 'not-literal', reason: `the body of this ${client} call is not read (fetch, and axios post/put/patch, only)` };

@@ -243,6 +243,23 @@ const COVARIANT_GENERIC_HEADS: ReadonlySet<string> = new Set([
   'IterableIterator', 'AsyncIterableIterator', 'Generator', 'AsyncGenerator', 'NonNullable',
 ]);
 
+/**
+ * Heads above whose SECOND and THIRD arguments are not covariant: `Generator<T, TReturn,
+ * TNext>` takes `TNext` in `next(value: TNext)`, a parameter position, so narrowing it breaks
+ * every caller of `next`. Covariance is therefore claimed only for the one-argument form, and
+ * `Generator<number, void, unknown> → Generator<number, void, string>` stays incomparable.
+ */
+const COVARIANT_IN_FIRST_ARGUMENT_ONLY: ReadonlySet<string> = new Set([
+  'Iterable', 'AsyncIterable', 'IterableIterator', 'AsyncIterableIterator', 'Generator', 'AsyncGenerator',
+]);
+
+/**
+ * Generic heads whose contents a holder may WRITE. Narrowing the element type of one is a
+ * compile break for any caller that writes to it (`f().push(1)`), even though a type checker's
+ * own assignability allows it — so a narrowing through one of these is never called safe.
+ */
+const MUTABLE_CONTAINER_HEADS: ReadonlySet<string> = new Set(['Array']);
+
 /** Nesting followed before a comparison gives up (an adversarial type stays bounded). */
 const MAX_TYPE_DEPTH = 8;
 
@@ -284,7 +301,8 @@ function memberFits(narrower: string, wider: string, depth: number): boolean {
   if (depth >= MAX_TYPE_DEPTH) return false;
   const gn = genericView(n);
   const gw = genericView(w);
-  if (gn && gw && gn.head === gw.head && gn.args.length === gw.args.length && COVARIANT_GENERIC_HEADS.has(gn.head)) {
+  if (gn && gw && gn.head === gw.head && gn.args.length === gw.args.length && COVARIANT_GENERIC_HEADS.has(gn.head)
+    && !(gn.args.length > 1 && COVARIANT_IN_FIRST_ARGUMENT_ONLY.has(gn.head))) {
     return gn.args.every((arg, i) => subsumes(gw.args[i], arg, depth + 1));
   }
   return false;
@@ -309,9 +327,24 @@ export function compareTypes(before: string, after: string): TypeRelation {
   const aFitsB = subsumes(b, a);
   const bFitsA = subsumes(a, b);
   if (aFitsB && bFitsA) return 'same';
-  if (aFitsB) return 'narrowed';
+  if (aFitsB) return narrowingIsProvablySafe(b) ? 'narrowed' : 'incomparable';
   if (bFitsA) return 'widened';
   return 'incomparable';
+}
+
+/**
+ * Whether NARROWING away from `before` can be called safe for a consumer. Two cases cannot:
+ * `any`, which a consumer may already be assigning to anything (`const n: number = f()`
+ * compiled and now does not), and a mutable container, whose holder may write into it.
+ * Both answer `incomparable` instead — potentially-breaking, the honest verdict.
+ */
+function narrowingIsProvablySafe(before: string): boolean {
+  for (const member of unionMembers(before)) {
+    if (member === 'any') return false;
+    const view = genericView(member);
+    if (view && MUTABLE_CONTAINER_HEADS.has(view.head)) return false;
+  }
+  return true;
 }
 
 /**
@@ -329,8 +362,14 @@ export function compareTypes(before: string, after: string): TypeRelation {
  */
 export function isImplementableDeclaration(signature: string): boolean {
   const s = signature.trim();
-  if (/(^|[\s(])abstract\s/.test(s)) return true;
+  // Only the MODIFIER prefix is read, so a parameter named `abstract` is not a modifier.
+  const prefix = s.slice(0, s.indexOf('(') === -1 ? s.length : s.indexOf('('));
+  if (/(?:^|\s)abstract\s/.test(prefix)) return true;
   if (!s.endsWith(';')) return false;
+  // `declare function f(): T;` is AMBIENT — it describes code that already exists, so there is
+  // no implementer to break. A keyword-led declaration (`function`, `const`, `class`, …) is a
+  // function or an overload head of one, whose consumers only ever read the result.
+  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s|async\s+function\b|function\b|const\b|let\b|var\b|class\b)/.test(s)) return false;
   return !s.includes('=>') && splitTopLevel(s, '=').length === 1;
 }
 

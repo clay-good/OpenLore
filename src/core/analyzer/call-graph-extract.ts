@@ -167,10 +167,13 @@ export function extractDocstringBefore(
 export const MAX_SIGNATURE_LENGTH = 1000;
 
 /**
- * The mark appended to a signature that had to be shortened (change:
- * parse-clients-and-types-from-syntax). A shortened signature is never COMPARED: a cut type
- * is not the declared type, and comparing it raised `signature-unprovable` on an edit that
- * changed nothing, or — worse — read a cut union as a narrowed one.
+ * The mark appended to a signature that is NOT the declaration stored whole (change:
+ * parse-clients-and-types-from-syntax): one over {@link MAX_SIGNATURE_LENGTH}, or one the
+ * scanner had to cut with a bracket still open. Such a signature is never COMPARED: a cut
+ * type is not the declared type, and comparing it raised `signature-unprovable` on an edit
+ * that changed nothing, or — worse — read a cut union as a narrowed one. The second case is
+ * why the mark cannot be left to the length cut alone: an unmarked truncation is compared,
+ * and two sides that were cut at the same point compare EQUAL, hiding a real break.
  */
 export const SIGNATURE_SHORTENED_MARK = '…';
 
@@ -189,12 +192,52 @@ const DECLARATION_SCAN_LIMIT = 12_000;
  */
 const MAX_LITERAL_DEPTH = 32;
 
+/** Languages whose `'` opens a CHAR literal and can also open a lifetime or label. */
+const CHAR_LITERAL_LANGUAGES = new Set(['Rust', 'C', 'C++', 'C#', 'Go', 'Java', 'Kotlin', 'Scala']);
+
+/** Whether a single-quoted CHAR literal (`'a'`, `'\n'`, `'\u{1F600}'`) opens at `i`. */
+function charLiteralAt(text: string, i: number, end: number): boolean {
+  // Anything else starting with `'` in these languages is a lifetime (`&'static str`,
+  // `Foo<'a>`) or a loop label (`'outer:`), which has no closing quote. Scanning one as a
+  // string desynchronizes the scanner and swallows the function body into the signature.
+  if (text[i + 1] === '\\') {
+    for (let j = i + 2; j < end && j <= i + 12; j++) if (text[j] === "'") return true;
+    return false;
+  }
+  const close = i + 2;
+  return close < end && text[close] === "'";
+}
+
+/** Characters after which a `/` opens a REGEX literal, not a division or a comment. */
+const REGEX_POSITION = new Set(['=', '(', ',', '[', ':', '?', '|', '&', '!', '{', ';', '']);
+
+/** Index just past the regex literal opening at `i`, or -1 when none does. */
+function skipRegex(text: string, i: number, end: number): number {
+  let inClass = false;
+  for (let j = i + 1; j < end; j++) {
+    const ch = text[j];
+    if (ch === '\\') { j++; continue; }
+    if (ch === '\n') return -1;
+    if (inClass) { if (ch === ']') inClass = false; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    // A regex cannot be empty, so `//` at `i` is a comment and never reaches here.
+    if (ch === '/') return j + 1;
+  }
+  return -1;
+}
+
 function skipLiteral(text: string, i: number, end: number, language: string, depth = 0): number {
   const c = text[i];
   const hash = language === 'Python' || language === 'Ruby';
   if (!hash && c === '/' && text[i + 1] === '/') { const e = text.indexOf('\n', i); return e === -1 || e > end ? end : e; }
   if (!hash && c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); return e === -1 || e + 2 > end ? end : e + 2; }
   if (hash && c === '#') { const e = text.indexOf('\n', i); return e === -1 || e > end ? end : e; }
+  // A default value may be a regex, and `/['"]/` holds quotes that are not string quotes.
+  if (c === '/' && !hash && REGEX_POSITION.has(prevSignificant(text, i))) {
+    const r = skipRegex(text, i, end);
+    if (r !== -1) return r;
+  }
+  if (c === "'" && CHAR_LITERAL_LANGUAGES.has(language) && !charLiteralAt(text, i, end)) return -1;
   if (c !== '"' && c !== "'" && c !== '`') return -1;
   // A Python/Ruby triple-quoted string: its closer is the same three characters.
   const triple = (c === '"' || c === "'") && text[i + 1] === c && text[i + 2] === c;
@@ -254,6 +297,35 @@ function prevWord(text: string, i: number): string {
 const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', '|', '&', ',', '=', '(', '[', '?']);
 
 /**
+ * Keywords after which a `{` opens a TYPE: `T extends { a: 1 }`, `keyof { a: 1 }`, `infer`,
+ * `asserts`, `is`, `satisfies`, `as`, `in`, `readonly`, and Go's `struct` / `interface`.
+ * A one-character test cannot see these, and cutting at such a brace left a signature with an
+ * open `<` that compared EQUAL to the other side's identical cut.
+ */
+const TYPE_KEYWORD_BEFORE_BRACE = new Set([
+  'extends', 'keyof', 'typeof', 'infer', 'asserts', 'is', 'satisfies', 'as', 'in', 'readonly',
+  'struct', 'interface', 'implements', 'new',
+]);
+
+/** The last non-whitespace character before the `=>` that ends just before `i`. */
+function prevSignificantBeforeArrow(text: string, i: number): string {
+  let seen = 0;
+  for (let j = i - 1; j >= 0; j--) {
+    if (/\s/.test(text[j])) continue;
+    if (seen < 2) { seen++; continue; }
+    return text[j];
+  }
+  return '';
+}
+
+/** The two last non-whitespace characters before `i`, in source order. */
+function prevTwoSignificant(text: string, i: number): string {
+  const out: string[] = [];
+  for (let j = i - 1; j >= 0 && out.length < 2; j--) if (!/\s/.test(text[j])) out.push(text[j]);
+  return out.reverse().join('');
+}
+
+/**
  * The index in `text` (bounded by `end`) where the declaration that starts at 0 ends: the `{`
  * that opens its body, a `;` that ends a body-less declaration (an overload, an abstract or
  * interface member), or `end`.
@@ -264,12 +336,21 @@ const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', '|', '&', ',', '=', '(', '
  */
 function declarationEnd(text: string, end: number, language: string): number {
   let parens = 0;
+  // Where the return-type annotation began, and where the group closing just before the
+  // current position opened — together they tell `(): () => { a: number } {` (the brace opens
+  // a RETURN TYPE) from `const g = (a): T => { … }` (the brace opens the arrow's BODY). In the
+  // first the `()` before the arrow opens inside the annotation; in the second the arrow's
+  // parameter list opened before it.
+  let returnTypeFrom = -1;
+  let lastGroupOpenedAt = -1;
+  const openStack: number[] = [];
   for (let i = 0; i < end; i++) {
     const q = skipLiteral(text, i, end, language);
     if (q !== -1) { i = q - 1; continue; }
     const ch = text[i];
-    if (ch === '(' || ch === '[') { parens++; continue; }
-    if (ch === ')' || ch === ']') { parens = Math.max(0, parens - 1); continue; }
+    if (ch === '(' || ch === '[') { parens++; openStack.push(i); continue; }
+    if (ch === ')' || ch === ']') { parens = Math.max(0, parens - 1); lastGroupOpenedAt = openStack.pop() ?? -1; continue; }
+    if (ch === ':' && parens === 0 && returnTypeFrom === -1) returnTypeFrom = i;
     // The `;` is KEPT: a declaration written without a body is a contract an implementer or a
     // declaration-merge must match, and that is the only record of it (see
     // `isImplementableDeclaration` in public-surface.ts).
@@ -277,14 +358,49 @@ function declarationEnd(text: string, end: number, language: string): number {
     if (ch !== '{') continue;
     const typePosition = parens > 0
       || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
-      // Go writes an anonymous composite type as `struct{…}` / `interface{…}`.
-      || (language === 'Go' && (prevWord(text, i) === 'struct' || prevWord(text, i) === 'interface'));
+      // `(): () => { a: number } {` — the brace after the arrow opens the RETURN type, but
+      // only when the arrow belongs to that annotation rather than to the function itself.
+      || (prevTwoSignificant(text, i) === '=>' && returnTypeFrom !== -1
+        && prevSignificantBeforeArrow(text, i) === ')' && lastGroupOpenedAt > returnTypeFrom)
+      // `T extends { a: 1 }`, `keyof { a: 1 }`, Go's `struct{…}` / `interface{…}`.
+      || TYPE_KEYWORD_BEFORE_BRACE.has(prevWord(text, i));
     if (!typePosition) return i;
     const close = matchBrace(text, i, end, language);
     if (close === -1) return i;
     i = close;
   }
   return end;
+}
+
+/**
+ * Whether every bracket a declaration opens is also closed in it — the proof that the scanner
+ * reached the real end and did not cut inside a type. `=>`, `->`, `<=` and `>=` are removed
+ * first, because their `>` and `<` are operators rather than type-argument brackets.
+ */
+function declarationBalanced(text: string, language: string): boolean {
+  let round = 0, square = 0, curly = 0, angle = 0;
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    if (text[i] === '=' && text[i + 1] === '>') { i++; continue; }
+    if (text[i] === '-' && text[i + 1] === '>') { i++; continue; }
+    if ((text[i] === '<' || text[i] === '>') && text[i + 1] === '=') { i++; continue; }
+    // `>>` is NOT read as a shift: `Map<String, List<Integer>>` ends with two closers, and a
+    // shift inside a declaration (only ever in a default value) is far rarer than a nested
+    // generic. Reading it as a shift reported every such Java/TypeScript return as unbalanced.
+    switch (text[i]) {
+      case '(': round++; break;
+      case ')': round--; break;
+      case '[': square++; break;
+      case ']': square--; break;
+      case '{': curly++; break;
+      case '}': curly--; break;
+      case '<': angle++; break;
+      case '>': angle--; break;
+    }
+    if (round < 0 || square < 0 || curly < 0) return false;
+  }
+  return round === 0 && square === 0 && curly === 0 && angle === 0;
 }
 
 /**
@@ -340,14 +456,27 @@ export function extractDeclaration(
     }
     decl = end !== -1 ? slice.slice(0, end) : slice;
   } else {
-    decl = slice.slice(0, declarationEnd(slice, slice.length, language));
+    const stop = declarationEnd(slice, slice.length, language);
+    decl = slice.slice(0, stop);
+    // A declaration whose span holds no body and no `;` may still be written with one just
+    // past it: tree-sitter's `method_signature` node ENDS BEFORE the `;` of
+    // `interface Repo { find(id: string): Dog; }`. Without this the `;` — the only record
+    // that an implementer must match the declaration — is dropped for exactly the members the
+    // rule is written for (`isImplementableDeclaration` in public-surface.ts).
+    if (stop === slice.length) {
+      const next = source.slice(endIndex).match(/^\s*;/);
+      if (next) decl += ';';
+    }
   }
 
   // Normalize whitespace
   const flat = decl.replace(/\s+/g, ' ').trim();
-  return flat.length > MAX_SIGNATURE_LENGTH
-    ? flat.slice(0, MAX_SIGNATURE_LENGTH - 1) + SIGNATURE_SHORTENED_MARK
-    : flat;
+  if (flat.length > MAX_SIGNATURE_LENGTH) return flat.slice(0, MAX_SIGNATURE_LENGTH - 1) + SIGNATURE_SHORTENED_MARK;
+  // An unbalanced result is a cut the scanner could not complete — a brace in a position it
+  // does not know, or a literal it read wrongly. Mark it so no reader compares it: two sides
+  // cut at the same point are EQUAL, which would report a real break as no change at all.
+  if (language !== 'Python' && !declarationBalanced(flat, language)) return flat + SIGNATURE_SHORTENED_MARK;
+  return flat;
 }
 
 /** Longest deprecation hint kept: a replacement pointer, not documentation. */

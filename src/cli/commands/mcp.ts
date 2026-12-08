@@ -1932,7 +1932,7 @@ export const TOOL_DEFINITIONS = [
     name: 'certify_public_surface',
     description:
       'USE THIS WHEN: shipping a library change — "did I break my consumers\' contract?" ' +
-      '(removed/renamed export, new required param, narrowed types, reduced visibility). No base ' +
+      '(removed/renamed export, new required param, narrowed param or WIDENED return type). No base ' +
       'ref: the PUBLIC SURFACE (exports + signatures). With a base ref: a breaking-change VERDICT ' +
       'for the working-tree diff, each changed export breaking | non-breaking | ' +
       'potentially-breaking; a breaking one is breaking-consumed (with consumers) or ' +

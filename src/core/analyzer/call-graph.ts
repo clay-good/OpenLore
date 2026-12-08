@@ -35,6 +35,7 @@ import {
   extractRouteDefinitions,
   extractJavaRouteDefinitions,
   extractJsHttpCallsFromRoot,
+  JS_CLIENT_NAME_PATTERN,
   extractPythonHttpCallsFromRoot,
   extractGoHttpCallsFromRoot,
   type HttpCall,
@@ -1538,7 +1539,11 @@ async function extractTSGraph(
   // The Pass-1 tree, not a second parse of the same file: the reader needs the same syntax the
   // extractors already have (change: parse-clients-and-types-from-syntax).
   const httpDegradations: HttpExtractionDegradation[] = [];
-  const httpCalls = extractJsHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d));
+  // The name test first: without it Pass-1 paid for three tree walks of every file, and only
+  // ~10% of a repository's files can hold a client call at all.
+  const httpCalls = JS_CLIENT_NAME_PATTERN.test(content)
+    ? extractJsHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d))
+    : [];
   const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
   return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
