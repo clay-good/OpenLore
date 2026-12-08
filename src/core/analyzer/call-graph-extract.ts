@@ -370,7 +370,10 @@ function insideTypeArguments(text: string, i: number, language: string): boolean
     const next = text[j + 1];
     if ((c === '=' || c === '-' || c === '<' || c === '>' || c === '!') && (next === '>' || next === '=' || next === c)) { j++; continue; }
     if (c === '<') open++;
-    else if (c === '>') open--;
+    // Clamped at zero: a lone comparison `>` in a default value (`a = b > c`) is not a closer, and
+    // letting it go negative hid the `<` of a REAL type-argument list that followed — which cut a
+    // complete `Map<string, { x: number }>` down to `Map<string,` and marked it.
+    else if (c === '>') open = Math.max(0, open - 1);
   }
   return open > 0;
 }
@@ -553,10 +556,71 @@ function declarationBalanced(text: string, language: string): boolean {
   if (tail.endsWith('=>') || tail.endsWith('->')) return true;
   if (endsAtAWhereClauseComma(tail, language)) return true;
   const last = tail.slice(-1);
-  if (DANGLING_CUT_TOKENS.has(last)
-    && !(last === '*' && POINTER_RETURN_LANGUAGES.has(language))) return false;
+  // A trailing `*` ends a complete C/C++ pointer return — but only when no `<` is still open:
+  // angle brackets are deliberately not depth-tracked, so a cut inside `std::vector<int*` is
+  // "balanced", and the `*` was the only signal left that it was a cut at all.
+  const pointerReturn = last === '*' && POINTER_RETURN_LANGUAGES.has(language)
+    && !insideTypeArguments(tail, tail.length, language);
+  if (DANGLING_CUT_TOKENS.has(last) && !pointerReturn) return false;
   if (DANGLING_CUT_TOKENS_CONDITIONAL.has(last) && CONDITIONAL_TYPE_LANGUAGES.has(language)) return false;
   return !DANGLING_CUT_WORDS.has(prevWord(tail, tail.length));
+}
+
+/**
+ * Languages whose arrow function writes its body after `=>` with no brace. The `=` rule above
+ * does NOT apply to them — `const f = (a) => …` carries an assignment `=`, not a body separator —
+ * so the body had no terminator at all and the WHOLE expression was stored as the signature,
+ * which made every body edit read as a signature change.
+ */
+const ARROW_BODY_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
+
+/**
+ * `decl` with an arrow function's expression body removed.
+ *
+ * Which `=>` separates the body is read from whether a RETURN ANNOTATION was written. Without one
+ * (`const f = (a) => a + 1`) the first top-level arrow is the body's. With one
+ * (`const f = (a): (x: number) => void => cb`) the annotation may carry arrows of its own, and the
+ * LAST one separates the body. A curried body under an annotation (`: Fn => (b) => b`) is the one
+ * shape neither reading settles; there the inner parameter list stays, and only the expression
+ * past it is dropped. An arrow with nothing after it already had its brace body cut, and keeps the
+ * arrow — it is the record that the declaration is not body-less.
+ */
+function cutAtArrowBody(decl: string, language: string): string {
+  const group = firstTopLevelGroup(decl, language);
+  if (group === undefined) return decl;
+  if (!/=\s*(?:async\s+)?(?:<[^<>]*>\s*)?$/.test(decl.slice(0, group.open))) return decl;
+  const arrows: number[] = [];
+  let depth = 0;
+  let annotated = false;
+  for (let i = group.close + 1; i < decl.length; i++) {
+    const q = skipLiteral(decl, i, decl.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    const ch = decl[i];
+    if (ch === '=' && decl[i + 1] === '>') {
+      if (depth === 0) arrows.push(i);
+      i++;
+      continue;
+    }
+    if (ch === ':' && depth === 0 && arrows.length === 0) annotated = true;
+    if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
+  }
+  const at = annotated ? arrows[arrows.length - 1] : arrows[0];
+  if (at === undefined || decl.slice(at + 2).trim().length === 0) return decl;
+  return decl.slice(0, at);
+}
+
+/** The first group of parentheses at the outer level: where it opens and where it closes. */
+function firstTopLevelGroup(text: string, language: string): { open: number; close: number } | undefined {
+  let depth = 0;
+  let open = -1;
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    if (text[i] === '(') { if (depth === 0) open = i; depth++; }
+    else if (text[i] === ')') { depth--; if (depth === 0 && open !== -1) return { open, close: i }; }
+  }
+  return undefined;
 }
 
 /**
@@ -670,6 +734,8 @@ export function extractDeclaration(
     // rule is written for (`isImplementableDeclaration` in public-surface.ts).
     if (stop === slice.length && semicolonFollows(source, endIndex)) decl += ';';
   }
+
+  if (ARROW_BODY_LANGUAGES.has(language)) decl = cutAtArrowBody(decl, language);
 
   // Normalize whitespace
   const flat = decl.replace(/\s+/g, ' ').trim();

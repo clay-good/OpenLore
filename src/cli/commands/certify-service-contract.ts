@@ -70,10 +70,27 @@ export function renderServiceContract(result: Record<string, unknown>): string {
     lines.push('', 'Findings:');
     for (const f of findings) lines.push(`  [${f.enforcementClass ?? 'advisory'}] ${f.code}: ${f.message}`);
   }
+  // The payload check's own coverage, which this renderer used to drop: the findings were printed
+  // with no sign that other bodies went unread, so the text output read as the whole answer.
+  const payload = r.payload as {
+    callSites?: number; checked?: number; notAssessed?: number;
+    notAssessedSites?: Array<{ file: string; line: number; operation: string; reason: string }>;
+    notAssessedOmitted?: number; note?: string;
+  } | undefined;
+  if (payload && (payload.callSites ?? 0) > 0) {
+    lines.push('', `Request bodies: ${payload.checked ?? 0} of ${payload.callSites} call site(s) checked, ${payload.notAssessed ?? 0} not assessed`);
+    for (const n of payload.notAssessedSites ?? []) {
+      lines.push(`  Not assessed: ${n.file}:${n.line} ${n.operation} — ${n.reason}`);
+    }
+    if (payload.notAssessedOmitted) lines.push(`  Not assessed: ${String(payload.notAssessedOmitted)} more, not listed`);
+    if (payload.note) lines.push(`  ${payload.note}`);
+  }
   for (const n of (r.notAssessed as Array<{ file: string; reason: string }>) ?? []) lines.push(`Not assessed: ${n.file} (${n.reason})`);
   // The cap is printed too: a bounded list of what was NOT assessed must never read as all of it.
   if (r.notAssessedOmitted) lines.push(`Not assessed: ${String(r.notAssessedOmitted)} more, not listed`);
   for (const b of (r.boundaries as string[]) ?? []) lines.push(`Boundary: ${b}`);
+  const boundary = r.confidenceBoundary as { complete?: boolean; incompleteBecause?: string[] } | undefined;
+  for (const why of boundary?.incompleteBecause ?? []) lines.push(`⚠ ${why}`);
   return lines.join('\n');
 }
 

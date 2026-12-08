@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readCallBody, PLATFORM_FETCH_RECEIVERS } from './payload-literal.js';
-import { PLATFORM_FETCH_RECEIVERS as EXTRACTOR_RECEIVERS } from '../../analyzer/http-route-parser.js';
+import { readCallBody } from './payload-literal.js';
 
 const at = (text: string, client = 'fetch') => readCallBody(text, text.indexOf(client === 'fetch' ? 'fetch' : 'axios'), client);
 
@@ -40,6 +39,19 @@ describe('literal request bodies at a call site', () => {
     expect(readCallBody(g, g.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
   });
 
+  it('reads the body of a platform fetch whatever precedes the call', () => {
+    // Whether a call is the platform `fetch` is the EXTRACTOR's fact, read from the syntax tree;
+    // this reader states no receiver of its own. A text scan here contradicted it — a comment
+    // above a real `fetch`, or a `//` inside a string earlier on the line, read as a wrapper and
+    // killed a true finding, with a reason about a wrapper the file does not hold.
+    const commented = "// send the order\nawait fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(commented, commented.indexOf('fetch('), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+    const slashes = "const B = 'https://api.example.com'; await fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(slashes, slashes.indexOf('fetch('), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+    const chained = "await globalThis\n  .fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(chained, chained.indexOf('fetch('), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+  });
+
   it('does not assess the body of an ofetch-style $fetch', () => {
     // ofetch takes the body under `body` too, but nothing here proves the callee is ofetch
     // rather than a file-local `const $fetch = …`, so no verdict is stated.
@@ -49,42 +61,8 @@ describe('literal request bodies at a call site', () => {
     expect(read).toMatchObject({ reason: expect.stringContaining('ofetch') });
   });
 
-  it('resolves the receiver across whitespace, a broken chain and optional chaining', () => {
-    // A fixed-width look-behind read 12 raw characters: `api . fetch(` lost the dot and was read
-    // as the platform fetch, while `globalThis\n  .fetch(` and `globalThis?.fetch(` lost the
-    // receiver and were called wrappers — each one a verdict the extractor contradicts.
-    const spaced = "return api . fetch('/orders', { body: JSON.stringify({ sku }) })";
-    expect(readCallBody(spaced, spaced.indexOf('fetch'), 'fetch'))
-      .toEqual({ kind: 'not-literal', reason: 'the call is a fetch wrapper' });
-    const broken = "return globalThis\n  .fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
-    expect(readCallBody(broken, broken.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
-    const optional = "return globalThis?.fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
-    expect(readCallBody(optional, optional.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
-  });
 
-  it('does not read a comment as the token before the call', () => {
-    // A receiver separated from its call by a comment is ordinary formatting; reading the
-    // comment's last character as the preceding token made `api.fetch` read as the bare
-    // platform fetch, and a wrapper's own options object was then checked as `RequestInit`.
-    const blocked = "return api /* why */ . /* here */ fetch('/orders', { body: JSON.stringify({ sku }) })";
-    expect(readCallBody(blocked, blocked.indexOf('fetch('), 'fetch'))
-      .toEqual({ kind: 'not-literal', reason: 'the call is a fetch wrapper' });
-    // A line comment's text cannot be told from code by scanning backwards, so the receiver is
-    // reported unreadable rather than guessed at.
-    const lined = "return api.\n// not the receiver\nfetch('/orders', { body: JSON.stringify({ sku }) })";
-    expect(readCallBody(lined, lined.indexOf('fetch('), 'fetch').kind).toBe('not-literal');
-    // A comment BEFORE a real platform call still leaves it readable.
-    const ok = "/* send it */ fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
-    expect(readCallBody(ok, ok.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
-  });
 
-  it('keeps the same platform receivers as the extractor', () => {
-    // Two lists, one truth. The extractor states a method by reading the second argument as
-    // `RequestInit`; while `global` was in one list and not the other, this reader called the
-    // very same argument a wrapper's and showed the agent a false reason. They are not one
-    // import because Pass-1's import closure keys the fact cache, so this test is the link.
-    expect([...PLATFORM_FETCH_RECEIVERS].sort()).toEqual([...EXTRACTOR_RECEIVERS].sort());
-  });
 
   it('deep template nesting stays bounded', () => {
     const deep = "fetch('/o', { method: 'POST', body: `" + '${`'.repeat(5000) + '`}'.repeat(5000) + "` })";

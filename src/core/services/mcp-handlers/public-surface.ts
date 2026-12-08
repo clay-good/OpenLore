@@ -25,6 +25,7 @@ import { readFileConfined } from '../../../utils/path-confinement.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { gitPathArgs } from '../../../utils/git-args.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
+import { isShortenedSignature } from '../../analyzer/call-graph-extract.js';
 import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
 import { parseJSExports } from '../../analyzer/import-parser.js';
 import { detectLanguage } from '../../analyzer/signature-extractor.js';
@@ -715,7 +716,7 @@ async function diffSurface(
   for (const f of changed) if (f.oldPath) headPathOf.set(f.oldPath, f.path);
 
   const importersOf = await loadImporterLookup(absDir);
-  const { extraCrossings, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix);
+  const { extraCrossings, disclosures, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix);
 
   // Consumer census: in-repo always; indexed sibling repos too under federation scope.
   const fedScope = resolveFederationScope(absDir, federation);
@@ -752,6 +753,7 @@ async function diffSurface(
     confidenceBoundary: assembleBoundary({
       staleness: await computeStaleness(absDir),
       integrity: ctx?.integrity,
+      disclosures,
       // "Checked sibling repos" is only true when at least one was actually read.
       extraCrossings: !fedScope.active
         ? extraCrossings
@@ -1061,6 +1063,8 @@ export async function assembleSurfaceDiff(
   suggestedBump: SuggestedBump | null;
   /** Why the bump is withheld, when `suggestedBump` is null. */
   suggestedBumpWithheld?: string;
+  /** Live disclosures this diff made, for the confidence boundary (never standing methodology). */
+  disclosures: string[];
   findings: GovernanceFinding[];
   soundness: { posture: string; languages: string };
   extraCrossings: Array<{ kind: 'unindexed-repo'; count: number; detail: string }>;
@@ -1078,10 +1082,15 @@ export async function assembleSurfaceDiff(
   const removedFns: SurfaceFn[] = [];
   const addedFns: SurfaceFn[] = [];
 
+  let markedSignatures = 0;
   // Symbols present on both sides → signature classification.
   for (const [key, head] of headByKey) {
     const base = baseByKey.get(key);
     if (!base) { addedFns.push(head); continue; }
+    // A signature stored only up to a cut cannot be compared past it. Two sides cut at the same
+    // point are EQUAL, so such a symbol reports no change — which is a COMPLETENESS gap, not a
+    // clean bill of health, and it is disclosed as one below.
+    if (isShortenedSignature(base.signature) || isShortenedSignature(head.signature)) markedSignatures++;
     const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
     if (cls === 'non-breaking' && reasons.length === 0) continue; // unchanged contract
     changes.push({
@@ -1239,11 +1248,18 @@ export async function assembleSurfaceDiff(
       return weigh({ ...c, consumers, consumersTruncated: truncated });
     });
 
-  const overall: ChangeClass = overallClass(changes);
+  // A changed file in a language whose signatures are not classified means the answer is not an
+  // all-clear: an exported Go function's arity changed and the verdict read `non-breaking`, with a
+  // green check, beside a bump withheld for exactly that reason.
+  const assessedOverall = overallClass(changes);
+  const overall: ChangeClass = unassessedCodeFiles > 0 && assessedOverall !== 'breaking'
+    ? 'potentially-breaking'
+    : assessedOverall;
   const anyClassifiable = headFiles.some((f) => signatureClassifiable(f.language)) || baseFiles.some((f) => signatureClassifiable(f.language));
 
   // Honesty: consumers in unindexed/external downstreams are never visible.
   const extraCrossings = consumerBoundary(breaking.length, 'in-repo');
+  const bump = bumpVerdict(changes, unassessedCodeFiles === 0 && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles);
 
   return {
     overall,
@@ -1255,7 +1271,15 @@ export async function assembleSurfaceDiff(
     },
     changes,
     breaking,
-    ...bumpVerdict(changes, unassessedCodeFiles === 0 && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles),
+    ...bump,
+    // Live disclosures, so `confidenceBoundary.complete` cannot read true beside them: a withheld
+    // bump and a signature stored only up to a cut each say this answer is incomplete.
+    disclosures: [
+      ...(bump.suggestedBumpWithheld ? [`No version bump is suggested: ${bump.suggestedBumpWithheld}.`] : []),
+      ...(markedSignatures > 0
+        ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
+        : []),
+    ],
     findings: publicSurfaceFindings(changes),
     soundness: {
       posture: anyClassifiable

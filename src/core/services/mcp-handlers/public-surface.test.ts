@@ -381,6 +381,13 @@ describe('handleCertifyPublicSurface — base-ref is fatal on non-resolution (fi
     expect(r.mode).toBe('diff');
     expect(r.suggestedBump).toBeNull();
     expect(r.suggestedBumpWithheld).toMatch(/1 changed code file\(s\) are in a language whose signatures are not classified/);
+    // …and does not call the answer non-breaking, or complete. An exported Go function's arity
+    // change left `overall: 'non-breaking'` — a green check — beside a bump withheld for exactly
+    // that reason, and `confidenceBoundary.complete: true` told the agent not to look further.
+    expect(r.overall).toBe('potentially-breaking');
+    const boundary = r.confidenceBoundary as { complete: boolean; incompleteBecause?: unknown[] };
+    expect(boundary.complete).toBe(false);
+    expect(JSON.stringify(boundary.incompleteBecause ?? [])).toMatch(/No version bump is suggested/);
   });
 
   it.each([

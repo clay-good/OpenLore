@@ -675,7 +675,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
       // where it already was one.
       if (site.method === 'UNKNOWN') {
         notAssessed.push({ file: site.file, line: site.line, operation: emittedText(address),
-          reason: "this call's method is not read as a literal by the client reader, so this operation is not proven to be the one it calls" });
+          reason: "this operation is not proven to be the one this call reaches: the client reader withheld the call's method, because the callee is a binding this file declares, or its receiver is not a client the reader knows, or the options are not a literal object, or the method is not a static string" });
         continue;
       }
       if (!texts.has(site.file)) texts.set(site.file, await readFileConfined(root, site.file, MAX_SPEC_BYTES).catch(() => null));
@@ -709,7 +709,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
     assessed: true, callSites: checked, conforming,
     notAssessed: notAssessed.length,
     ...(notAssessed.length ? { notAssessedSites: notAssessed.slice(0, MAX_PAYLOAD_LISTED).map(n => ({ ...n, file: emittedText(n.file) })) } : {}),
-    note: 'Only a literal body (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) at a call whose method this reader reads as a literal is checked; a required body not sent is a finding. Every other call — another body shape, a method the reader withholds, another language — is not assessed, with its own reason, and never called conforming.',
+    note: 'Only a literal body (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) at a call whose method this reader reads as a literal is checked; a required body not sent is a finding. Of the calls the client reader RECORDS, every other one is listed as not assessed with its own reason, and never called conforming. A request sent through a wrapper the file defines, or through a client this reader does not know, is not among the call sites at all: this list is a lower bound on the calls that exist, never a proven absence.',
   };
 }
 

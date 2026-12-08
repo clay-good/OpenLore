@@ -112,8 +112,11 @@ body. An `=` or a `:` that belongs to a NAME (a Scala or Ruby setter), to a DEFA
 constructor's initializer list SHALL NOT be read as the body separator. A `,` SHALL be read as
 opening a type only while a type-argument list is open: at the outer level it is a trailing
 where-clause comma, and reading the brace after it as a type stored the whole body as the
-signature. A declaration that ends at a where-clause comma, or at a C or C++ pointer return type,
-SHALL NOT be marked — it is complete, and the mark would stop every reader comparing it forever.
+signature. A declaration that ends at a where-clause comma, or at a C or C++ pointer return type with no
+type-argument list left open, SHALL NOT be marked — it is complete, and the mark would stop every
+reader comparing it forever. An arrow function's EXPRESSION body SHALL NOT be stored: the body
+separator is read from whether a return annotation was written, and a declaration where neither
+reading settles it keeps no more than the inner parameter list.
 A declaration stored
 WITHOUT a body SHALL hold no body text: a brace that opens a body is
 not read as a type because a keyword, an arrow, or a postfix `?` precedes it; a language whose
@@ -163,6 +166,30 @@ syntax SHALL be applied to that language only.
 - **GIVEN** a file that declares `function fetch(u, o)` and calls `fetch('/v1/orders', { verb: 'POST' })`
 - **WHEN** client calls are extracted
 - **THEN** the call is recorded with the method `UNKNOWN`, not the standard's `GET` default
+
+#### Scenario: An arrow function's expression body
+
+- **GIVEN** `const arrow = (x: number): number => x + 1;`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `const arrow = (x: number): number`, and editing only `x + 1` changes no signature
+
+#### Scenario: A comparison before a generic return type
+
+- **GIVEN** `export function g(a = b > c): Map<string, { x: number }> { … }`
+- **WHEN** the repository is analyzed
+- **THEN** the whole return type is stored and the signature is not marked
+
+#### Scenario: A client called through a static index
+
+- **GIVEN** `window['fetch']('/v1/orders', { method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** one `POST /v1/orders` call is recorded; a dynamic index records none
+
+#### Scenario: A binding the file introduces over the call
+
+- **GIVEN** a function whose parameter, catch binding, loop variable or hoisted `var` is named `fetch`, and which calls `fetch('/v1/orders', { method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** the call's method is `UNKNOWN`, because the callee is a binding the file introduced over the line that calls it
 
 #### Scenario: A brace that follows a where-clause comma
 

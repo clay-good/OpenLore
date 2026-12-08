@@ -8,6 +8,7 @@
  * type: comparing one raised `signature-unprovable` on a type-only edit that changed nothing.
  */
 import { describe, expect, it } from 'vitest';
+import { isImplementableDeclaration } from './public-surface.js';
 import {
   extractDeclaration,
   isShortenedSignature,
@@ -59,8 +60,21 @@ describe('extractDeclaration', () => {
       expect(decl('read(): string | number;\n  write(v: string): void;')).toBe('read(): string | number;');
     });
 
-    it('does not read an expression-bodied arrow as a body-less declaration', () => {
-      expect(decl('const arrow = (x: number): number => x + 1;')).toBe('const arrow = (x: number): number => x + 1;');
+    it('stores no part of an arrow function\'s expression body', () => {
+      // The whole expression used to be the signature — there is no brace to cut at and the `=`
+      // is an assignment, not a body separator — so EVERY body edit read as a signature change.
+      const one = decl('const arrow = (x: number): number => x + 1;');
+      const two = decl('const arrow = (x: number): number => x + 2;');
+      expect(one).toBe('const arrow = (x: number): number');
+      expect(two).toBe(one);
+      // Still not a declaration an implementer must match: it no longer ends at a `;` at all.
+      expect(isImplementableDeclaration(one)).toBe(false);
+      // Without a return annotation the FIRST arrow is the body's; with one, the annotation may
+      // carry arrows of its own and the last separates the body.
+      expect(decl('const plain = (x) => x + 1;')).toBe('const plain = (x)');
+      expect(decl('const cb = (x: number): (y: number) => void => f;')).toBe('const cb = (x: number): (y: number) => void');
+      // An arrow whose brace body was already cut keeps its arrow, the record that it has a body.
+      expect(decl('const block = (x: number): number => { return x; }')).toBe('const block = (x: number): number =>');
     });
   });
 
@@ -256,6 +270,22 @@ describe('extractDeclaration', () => {
         .toBe('function f(): Map<string, { x: 1 }>');
       expect(decl('function g(): [A, { b: 1 }] { return t; }'))
         .toBe('function g(): [A, { b: 1 }]');
+    });
+
+    it('keeps a type-argument comma readable behind an earlier comparison', () => {
+      // `insideTypeArguments` counts `<` against `>`, and a lone comparison `>` in a default value
+      // drove the count negative — hiding the `<` of the REAL type-argument list that followed, so
+      // a complete signature was cut at the comma and marked.
+      const one = decl('export function g(a = b > c): Map<string, { x: number }> { return new Map(); }');
+      expect(one).toBe('export function g(a = b > c): Map<string, { x: number }>');
+      expect(isShortenedSignature(one)).toBe(false);
+    });
+
+    it('still marks a C++ cut inside a template argument list', () => {
+      // The pointer exemption must not reach a cut: angle brackets are not depth-tracked, so
+      // `std::vector<int*` is "balanced", and the trailing `*` was the only signal left.
+      const cut = extractDeclaration('auto f() -> std::vector<int*', 0, 28, 'C++');
+      expect(isShortenedSignature(cut)).toBe(true);
     });
 
     it('does not mark a complete C++ pointer return type shortened', () => {

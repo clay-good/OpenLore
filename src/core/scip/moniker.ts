@@ -108,9 +108,15 @@ function opensParamGroup(sig: string, open: number, name: string): boolean {
   let m = j;
   while (m >= 0 && !/[\w\s()]/.test(sig[m])) m--;
   if (m < j && sig.slice(m + 1, j + 1) === name) return true; // operator method: +(x)
-  // Punctuation-led (`= (`, `: (`): accept only an assigned lambda `(...) =>`.
+  // Punctuation-led (`= (`, `: (`): an assigned lambda. The arrow used to be the only way to tell
+  // one from a call inside a captured body — but an arrow's expression body is no longer stored at
+  // all, so the group may now be the last thing in the signature or carry only a return
+  // annotation. Requiring the arrow dropped the parameters of every arrow from its stable id,
+  // which is what tells two overloads apart.
   const close = matchingClose(sig, open);
-  return close !== -1 && /^\s*=>/.test(sig.slice(close + 1));
+  if (close === -1) return false;
+  const rest = sig.slice(close + 1).trim();
+  return rest.startsWith('=>') || rest.length === 0 || rest.startsWith(':');
 }
 
 /**

@@ -116,6 +116,21 @@ export interface ParsedSignature {
   params: ParsedParam[];
   returnType?: string;
   /**
+   * The declaration's own TYPE ANNOTATION, when it carries one: `const handler: RequestHandler =
+   * (req, res) => …`. Its contract lives in the named type, which this reader cannot resolve, so a
+   * change to it is unprovable — but it must not be INVISIBLE. Parsing the arrow's parameters
+   * while silently dropping the annotation reported replacing a symbol's whole declared type as
+   * "no observable contract effect".
+   */
+  annotation?: string;
+  /**
+   * The return type is written but could not be read: several top-level arrows could be the body
+   * separator, or the declaration is a type alias whose body this reader does not model. The
+   * parameters are still proven, so they are still compared; reporting the WHOLE signature
+   * unparsed threw away provable parameter breaks.
+   */
+  returnTypeUnparsed?: true;
+  /**
    * `typed`     — params and return carry static types (compatibility is provable);
    * `untyped`   — parsed, but some types are absent (compatibility may be unprovable);
    * `unparsed`  — the param list could not be located (treat any change as unprovable).
@@ -263,12 +278,12 @@ function findParamGroup(sig: string): { inner: string; end: number } | null {
 }
 
 /**
- * Whether a top-level `:` precedes `open` — the parameter group then belongs to the declaration's
- * TYPE ANNOTATION, not to the declaration: `const search: (q: string) => Promise<T> = …`. Its
- * return type is written after the annotation's `=>`, where no rule here looks, so changing it
- * used to be reported `non-breaking`. The honest answer is that this shape is not parsed.
+ * The declaration's own TYPE ANNOTATION, when a top-level `:` precedes `open`: everything between
+ * that `:` and the `=` or the parameter group. For `const search: (q: string) => Promise<T> = …`
+ * the group belongs to the annotation rather than to the declaration, and the contract lives in
+ * the annotation — so it is read and compared, not dropped.
  */
-function annotatedBeforeParams(sig: string, open: number): boolean {
+function annotationBeforeParams(sig: string, open: number): string | undefined {
   let depth = 0;
   for (let i = 0; i < open; i++) {
     const quoted = skipQuoted(sig, i);
@@ -276,9 +291,13 @@ function annotatedBeforeParams(sig: string, open: number): boolean {
     const ch = sig[i];
     if (ch === '<' || ch === '[' || ch === '{' || ch === '(') depth++;
     else if (ch === '>' || ch === ']' || ch === '}' || ch === ')') depth = Math.max(0, depth - 1);
-    else if (ch === ':' && depth === 0) return true;
+    else if (ch === ':' && depth === 0) {
+      const rest = sig.slice(i + 1, open);
+      const eq = rest.lastIndexOf('=');
+      return (eq === -1 ? rest : rest.slice(0, eq)).replace(/\s+/g, ' ').trim();
+    }
   }
-  return false;
+  return undefined;
 }
 
 /** `type F = …` / `export type F = …`: the alias body IS the type, so its `=>` names the return. */
@@ -356,13 +375,15 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   // arrow function, where the group after the `=` IS the arrow's and its parameters are written
   // plainly (`const search: SearchFn = (q: string, limit: number): Promise<number> => …`).
   // Treating that as unparsed discarded a provable parameter break.
-  if (annotatedBeforeParams(sig, open) && !ARROW_DECLARATION.test(sig.slice(0, open))) {
+  const annotation = annotationBeforeParams(sig, open);
+  if (annotation !== undefined && !ARROW_DECLARATION.test(sig.slice(0, open))) {
     return { params: [], confidence: 'unparsed' };
   }
   const params = splitTopLevel(group.inner, ',').map(parseParam);
   // Return type: TS uses `): T`, Python uses `) -> T`. Capture up to the body/overload terminator.
   const after = sig.slice(group.end + 1).trim();
   let returnType: string | undefined;
+  let returnTypeUnparsed: true | undefined;
   const arrow = after.indexOf('->');
   const hasColon = language !== 'Python' && after.startsWith(':');
   if (after.startsWith('=>') && TYPE_ALIAS.test(sig)) {
@@ -371,9 +392,10 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     returnType = after.slice(2).replace(/;\s*$/, '').trim() || undefined;
   } else if (TYPE_ALIAS.test(sig)) {
     // `type Pred = { (q: string): boolean }`, a union, a conditional: the alias body is a type
-    // this reader does not model, so nothing about it is proven. (The surface handler does not
-    // compare type aliases at all today — see the analyzer spec's stated limit.)
-    return { params: [], confidence: 'unparsed' };
+    // this reader does not model. Its call signature's PARAMETERS were still located, so they are
+    // still compared. (The surface handler does not compare type aliases at all today — see the
+    // analyzer spec's stated limit.)
+    returnTypeUnparsed = true;
   } else if (arrow >= 0) {
     // Python `) -> T:` — stop at the body colon or an overload `;`.
     returnType = after.slice(arrow + 2).replace(/[{;].*$/, '').replace(/:\s*$/, '').trim() || undefined;
@@ -388,12 +410,22 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     const written = cutAtBodyBrace(after).replace(/^:\s*/, '').replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim();
     if (ARROW_DECLARATION.test(sig.slice(0, open))) {
       const cut = cutAtTopLevelArrow(written);
-      if (cut === undefined) return { params: [], confidence: 'unparsed' };
-      returnType = cut || undefined;
+      // Which arrow ends the return type is not proven; which parameters the declaration takes
+      // is. Throwing the whole parse away downgraded a provable `param-removed` to "could not be
+      // parsed", so only the return half is withheld.
+      if (cut === undefined) returnTypeUnparsed = true;
+      else returnType = cut || undefined;
     } else returnType = written || undefined;
   }
-  const allTyped = params.every((p) => p.rest || p.type !== undefined) && (params.length === 0 || returnType !== undefined);
-  return { params, ...(returnType ? { returnType } : {}), confidence: allTyped ? 'typed' : 'untyped' };
+  const allTyped = params.every((p) => p.rest || p.type !== undefined)
+    && (params.length === 0 || returnType !== undefined) && !returnTypeUnparsed;
+  return {
+    params,
+    ...(returnType ? { returnType } : {}),
+    ...(returnTypeUnparsed ? { returnTypeUnparsed } : {}),
+    ...(annotation ? { annotation } : {}),
+    confidence: allTyped ? 'typed' : 'untyped',
+  };
 }
 
 // ── Type narrow/widen (union-membership subset test) ─────────────────────────
@@ -476,18 +508,29 @@ function genericView(type: string): { head: string; args: string[] } | null {
  * keeps it positional — an `any` that did not change cannot make an unrelated narrowing
  * unprovable, and a nested one cannot slip past.
  */
-interface Containment { fits: boolean; unsound: boolean }
-const NO_FIT: Containment = { fits: false, unsound: false };
+interface Containment {
+  fits: boolean;
+  unsound: boolean;
+  /**
+   * Whether the proof leaned specifically on `any`'s permissiveness, as opposed to covariance
+   * through a writable container. The two causes must be told apart: container unsoundness is
+   * SYMMETRIC (`any[]` fits `unknown[]` and back, both through `Array`), and folding it in with
+   * the `any` lean masked the asymmetry that names the real direction — `any[]` → `unknown[]`,
+   * which breaks every `f()[0].foo` a consumer wrote, read as the same type.
+   */
+  viaTop: boolean;
+}
+const NO_FIT: Containment = { fits: false, unsound: false, viaTop: false };
 
 /** Whether every value of `narrower` is a value of `wider`, under the proven fragment below. */
 function memberFits(narrower: string, wider: string, depth: number): Containment {
   const n = normalizeType(narrower);
   const w = normalizeType(wider);
-  if (n === w) return { fits: true, unsound: false };
+  if (n === w) return { fits: true, unsound: false, viaTop: false };
   // `unknown` admits every value and permits nothing without a narrowing, so a consumer cannot
   // have relied on more. `any` admits every value AND permits everything, so it can.
-  if (w === 'unknown') return { fits: true, unsound: false };
-  if (w === 'any') return { fits: true, unsound: true };
+  if (w === 'unknown') return { fits: true, unsound: false, viaTop: false };
+  if (w === 'any') return { fits: true, unsound: true, viaTop: true };
   if (TOP_TYPES.has(n)) return NO_FIT;
   if (depth >= MAX_TYPE_DEPTH) return NO_FIT;
   const gn = genericView(n);
@@ -495,12 +538,14 @@ function memberFits(narrower: string, wider: string, depth: number): Containment
   if (gn && gw && gn.head === gw.head && gn.args.length === gw.args.length && COVARIANT_GENERIC_HEADS.has(gn.head)
     && !(gn.args.length > 1 && COVARIANT_IN_FIRST_ARGUMENT_ONLY.has(gn.head))) {
     let unsound = MUTABLE_CONTAINER_HEADS.has(gn.head);
+    let viaTop = false;
     for (let i = 0; i < gn.args.length; i++) {
       const inner = subsumes(gw.args[i], gn.args[i], depth + 1);
       if (!inner.fits) return NO_FIT;
       unsound = unsound || inner.unsound;
+      viaTop = viaTop || inner.viaTop;
     }
-    return { fits: true, unsound };
+    return { fits: true, unsound, viaTop };
   }
   return NO_FIT;
 }
@@ -511,13 +556,16 @@ function subsumes(wider: string, narrower: string, depth = 0): Containment {
   const ns = unionMembers(narrower);
   // An `any` member DROPPED from the union is the same unsoundness one level up: the wider type
   // let a consumer do anything, and the narrower one no longer does.
-  let unsound = ws.includes('any') && !ns.includes('any');
+  const droppedAny = ws.includes('any') && !ns.includes('any');
+  let unsound = droppedAny;
+  let viaTop = droppedAny;
   for (const n of ns) {
     const best = ws.map((w) => memberFits(n, w, depth)).filter((c) => c.fits);
     if (best.length === 0) return NO_FIT;
     unsound = unsound || best.every((c) => c.unsound);
+    viaTop = viaTop || best.every((c) => c.viaTop);
   }
-  return { fits: true, unsound };
+  return { fits: true, unsound, viaTop };
 }
 
 /**
@@ -540,7 +588,10 @@ export function compareTypes(before: string, after: string): TypeRelation {
  * the parameter rule must still see it as a narrowing, or a provable break is downgraded to
  * "could not be proven" and its enforceable finding is lost.
  */
-export function relateTypes(before: string, after: string): { relation: TypeRelation; narrowedUnsoundly: boolean } {
+export function relateTypes(
+  before: string,
+  after: string,
+): { relation: TypeRelation; narrowedUnsoundly: boolean; viaTopType?: true } {
   const b = normalizeType(before);
   const a = normalizeType(after);
   if (b === a) return { relation: 'same', narrowedUnsoundly: false };
@@ -550,13 +601,13 @@ export function relateTypes(before: string, after: string): { relation: TypeRela
   // fits both ways, and calling it `same` reported the most common hardening edit in TypeScript
   // as non-breaking, though every `parse(s).foo` a consumer wrote stops compiling.
   if (aFitsB.fits && bFitsA.fits) {
-    // Only an ASYMMETRY tells the two apart: `any` → `unknown` leans on `any` in one direction
-    // and is sound in the other, which names the real direction (a widening, breaking for a
-    // caller). When both proofs are unsound (`Array<string>` against `string[]`) or both sound,
-    // nothing distinguishes the types, and calling that `incomparable` withheld the version bump
-    // on a pure rewrite.
-    return aFitsB.unsound && !bFitsA.unsound
-      ? { relation: 'widened', narrowedUnsoundly: false }
+    // Only an asymmetry in the `any` LEAN tells the two apart: `any` → `unknown` leans on `any`
+    // one way and is sound the other, which names the real direction (a widening, breaking for a
+    // caller). Container unsoundness is symmetric and says nothing — reading it as an asymmetry
+    // reported `any[]` → `unknown[]` as the same type, and reading both as "unsound" called
+    // `Array<string>` against `string[]` incomparable and withheld the bump on a pure rewrite.
+    return aFitsB.viaTop && !bFitsA.viaTop
+      ? { relation: 'widened', narrowedUnsoundly: false, viaTopType: true }
       : { relation: 'same', narrowedUnsoundly: false };
   }
   // A narrowing is safe for a consumer only when its proof is sound. A WIDENING is breaking
@@ -630,17 +681,12 @@ export function classifySignatureChange(
   // compare", and returning `non-breaking` here would have bypassed the guard below.
   const beforeFlat = beforeSig.replace(/\s+/g, ' ').trim();
   const afterFlat = afterSig.replace(/\s+/g, ' ').trim();
-  if (beforeFlat === afterFlat) {
-    // Equal and WHOLE is the same declaration. Equal and MARKED proves nothing — both sides were
-    // cut at the same point, and a change beyond the cut is invisible — but it is not evidence of
-    // a change either, so saying "signature changed" would be false and withholding the version
-    // bump on every later diff that touches the file would be unusable. The limit is disclosed
-    // instead, and the class stays non-breaking.
-    const marked = isShortenedSignature(beforeSig) || isShortenedSignature(afterSig);
-    return marked
-      ? { class: 'non-breaking', reasons: ['both sides were stored only up to the length limit and are identical there, so a change past it is not assessed'], ruleCodes: [] }
-      : { class: 'non-breaking', reasons: [], ruleCodes: [] };
-  }
+  // Equal and WHOLE is the same declaration. Equal and MARKED proves nothing about the text past
+  // the cut — but it is not evidence of a CHANGE either, so this returns no change at all: saying
+  // "signature changed" would be false, and a reason here would make every marked symbol in every
+  // touched file a surface-change record with a byte-identical signature. The cut is a
+  // completeness gap, and `certifyPublicSurface` discloses it on the confidence boundary.
+  if (beforeFlat === afterFlat) return { class: 'non-breaking', reasons: [], ruleCodes: [] };
   if (!signatureClassifiable(language)) {
     return { class: 'potentially-breaking', reasons: [`signature changed in ${language}; compatibility not statically classifiable`], ruleCodes: ['signature-unprovable'] };
   }
@@ -658,6 +704,23 @@ export function classifySignatureChange(
   const reasons: string[] = [];
   const codes = new Set<SurfaceRuleCode>();
   let cls: ChangeClass = 'non-breaking';
+  // The declaration's own TYPE ANNOTATION is the contract for `const handler: RequestHandler =
+  // (req, res) => …`: its parameters are the arrow's, but what callers may rely on is the named
+  // type, which this reader cannot resolve. Replacing it changed the exported symbol's whole
+  // declared type, and reading only the arrow called that "no observable contract effect".
+  if ((before.annotation ?? '') !== (after.annotation ?? '')) {
+    cls = worst(cls, 'potentially-breaking');
+    reasons.push(`declared type changed (${before.annotation ?? 'none'} → ${after.annotation ?? 'none'}); the named type is not resolved here, so compatibility is unprovable`);
+    codes.add('signature-unprovable');
+  }
+  // The return type is written on both sides but could not be read on at least one: the
+  // parameters above are still proven, and the return half is withheld rather than passed over —
+  // comparing two absent return types silently reported a changed one as no change.
+  if (before.returnTypeUnparsed || after.returnTypeUnparsed) {
+    cls = worst(cls, 'potentially-breaking');
+    reasons.push('the return type could not be read as written, so a change to it is not assessed');
+    codes.add('signature-unprovable');
+  }
   const max = Math.max(before.params.length, after.params.length);
   // A rest parameter absorbs every positional parameter from its own index on, so `f(a, b)` →
   // `f(...args)` removes nothing: `f(1, 2)` still compiles. Reading the shortened list
@@ -694,7 +757,7 @@ export function classifySignatureChange(
       reasons.push(`parameter "${a.name}" ${a.rest ? 'became' : 'is no longer'} a rest parameter; every call site changes shape`);
       codes.add('signature-unprovable');
     }
-    if (b.optional && !a.optional) {
+    if (b.optional && !a.optional && !restMismatch) {
       cls = worst(cls, 'breaking');
       reasons.push(`parameter "${a.name}" became required`);
       codes.add('param-became-required');
@@ -739,11 +802,17 @@ export function classifySignatureChange(
   // rule had both backwards, which called a real break "safe".
   if ((before.returnType ?? '') !== (after.returnType ?? '')) {
     if (before.returnType !== undefined && after.returnType !== undefined) {
-      const rel = compareTypes(before.returnType, after.returnType);
+      const related = relateTypes(before.returnType, after.returnType);
+      const rel = related.narrowedUnsoundly ? 'incomparable' : related.relation;
       const implementable = isImplementableDeclaration(beforeSig) || isImplementableDeclaration(afterSig);
       if (rel === 'widened') {
         cls = worst(cls, 'breaking');
-        reasons.push(`return type widened (${before.returnType} → ${after.returnType})`);
+        // A change away from `any` admits no more values; what shrinks is the consumer's
+        // PERMISSION. Calling that "widened" named a mechanism the input contradicts, and an
+        // agent could not derive the fix from it.
+        reasons.push(related.viaTopType
+          ? `return type is no longer \`any\` (${before.returnType} → ${after.returnType}); every use a consumer made of it must now be narrowed`
+          : `return type widened (${before.returnType} → ${after.returnType})`);
         codes.add('return-type-widened');
       } else if (rel === 'narrowed' && implementable) {
         cls = worst(cls, 'breaking');

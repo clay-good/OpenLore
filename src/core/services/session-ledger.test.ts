@@ -471,13 +471,15 @@ describe('SessionLedger — session change counts (change: add-ledger-contract-h
 
   // An arrow's declaration keeps its expression body, so it is still not compared. An object type
   // in a parameter now arrives whole and IS compared (change: parse-clients-and-types-from-syntax).
-  it('an arrow function is unclassified, never a guessed signature change; an object type is compared', async () => {
+  it('classifies an arrow function\'s body edit, and compares an object type', async () => {
     const root = repo();
     write(root, 'src/m.ts', 'export const f = (x: number) => x + 1;\nexport function g(o: { a: number }) { return o; }\n');
     const ledger = new SessionLedger(root);
     await ledger.recordServed([{ file: 'src/m.ts' }]);
     await agentWrite(ledger, root, 'src/m.ts', 'export const f = (x: number) => x + 2;\nexport function g(o: { a: string }) { return o; }\n');
-    expect(ledger.changeKinds()).toMatchObject({ bodyOnly: 0, signatureChanged: 1, unclassified: 1 });
+    // An arrow's expression body is no longer part of its stored signature, so an edit confined
+    // to that body is body-only — it used to be unclassified, because the body WAS the signature.
+    expect(ledger.changeKinds()).toMatchObject({ bodyOnly: 1, signatureChanged: 1, unclassified: 0 });
   });
 
   it('counts an edit to a body alone as body-only when the declaration holds an object type', async () => {

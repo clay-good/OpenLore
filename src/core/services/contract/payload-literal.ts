@@ -14,62 +14,6 @@ export type BodyRead =
   | { kind: 'not-literal'; reason: string }
   | { kind: 'absent' };
 
-/**
- * The receivers of the PLATFORM `fetch`. The extractor keeps the same list under the same name
- * (`http-route-parser.ts`), and `payload-literal.test.ts` fails if the two ever differ: the
- * extractor reads `global.fetch(u, init)` as the platform fetch and states its method, so a
- * reader that called the same argument a wrapper's would show the agent a false reason. The two
- * are not one import, because Pass-1's import closure keys the fact cache.
- */
-export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 'globalThis', 'self', 'global']);
-
-/**
- * The receiver written just before the callee at `offset`: `''` for a bare call, the last segment
- * of a dotted path otherwise, `undefined` when the callee is glued to an identifier.
- *
- * Whitespace and `?.` are crossed, because a formatter breaks a long chain right at the dot and
- * `globalThis?.fetch` is the same call. A fixed-width look-behind missed both, and then named
- * `globalThis\n  .fetch` a wrapper while the extractor was reading it as the platform fetch.
- */
-/**
- * `from` moved back over whitespace and block comments, or `undefined` when a LINE comment ends
- * at that point. A comment between a receiver and its call (`api. /* why *\/ fetch(…)`) is
- * ordinary formatting, and reading its last character as the token before the call made
- * `api.fetch` read as the bare platform `fetch`. A line comment's own text cannot be told from
- * code by scanning backwards, so the receiver is reported unreadable rather than guessed.
- */
-function skipBackOverTrivia(text: string, from: number): number | undefined {
-  let i = from;
-  for (;;) {
-    while (i >= 0 && /\s/.test(text[i])) i--;
-    if (i >= 1 && text[i] === '/' && text[i - 1] === '*') {
-      const open = text.lastIndexOf('/*', i - 1);
-      if (open === -1) return undefined;
-      i = open - 1;
-      continue;
-    }
-    // A non-blank character preceded on its own line by `//` is comment text.
-    const lineStart = text.lastIndexOf('\n', Math.max(0, i)) + 1;
-    if (i >= 0 && text.slice(lineStart, i + 1).includes('//')) return undefined;
-    return i;
-  }
-}
-
-export function receiverBefore(text: string, offset: number): string | undefined {
-  // Glued to an identifier is the only `undefined`: the callee is part of a longer name.
-  if (offset > 0 && /[\w$]/.test(text[offset - 1])) return undefined;
-  let i = skipBackOverTrivia(text, offset - 1);
-  if (i === undefined) return undefined;
-  if (i < 0 || text[i] !== '.') return '';
-  i--;
-  if (i >= 0 && text[i] === '?') i--;
-  const afterDot = skipBackOverTrivia(text, i);
-  if (afterDot === undefined) return undefined;
-  i = afterDot;
-  const end = i + 1;
-  while (i >= 0 && /[\w$.]/.test(text[i])) i--;
-  return text.slice(i + 1, end).split('.').at(-1) ?? '';
-}
 
 /** The longest argument list scanned. */
 const MAX_SCAN = 20_000;
@@ -192,15 +136,17 @@ export function readCallBody(text: string, offset: number, client: string): Body
   if (hasComment(inner)) return { kind: 'not-literal', reason: 'the call holds a comment or a regular expression' };
   const args = splitTop(inner);
   if (client === 'fetch') {
-    // The platform `fetch` only: a wrapper (`api.fetch`, `$fetch`) may take the body under
-    // another key.
-    const receiver = receiverBefore(text, offset);
-    const bare = receiver !== undefined && (receiver === '' || PLATFORM_FETCH_RECEIVERS.has(receiver));
-    if (!bare) return { kind: 'not-literal', reason: 'the call is a fetch wrapper' };
+    // Whether this call is the PLATFORM `fetch` or a wrapper is decided by the extractor, which
+    // has the syntax tree: a wrapper, or a receiver that is not the platform's, is recorded with
+    // the method `UNKNOWN`, and `checkPayloads` states no verdict for such a site at all. This
+    // reader does NOT scan the text for a receiver of its own. It did, and the two layers
+    // contradicted each other: a comment above a real `fetch`, or a `//` inside a string earlier
+    // on the line, made the text scan call it a wrapper and killed a true finding — with the
+    // reason "the call is a fetch wrapper" about a file that holds no wrapper.
     // `$fetch` is an ofetch-style client, not the platform `fetch`. ofetch happens to take the
     // body under `body` too, but nothing here PROVES the callee is ofetch rather than a
     // file-local `const $fetch = …`, so its body is not assessed.
-    if (callee.trimStart().startsWith('$')) return { kind: 'not-literal', reason: 'the call is an ofetch-style client, whose body key is not proven' };
+    if (callee.trimStart().startsWith('$')) return { kind: 'not-literal', reason: "the callee is not proven to be ofetch rather than a local `$fetch`, so which key carries its body is not proven" };
     if (args.length < 2) return { kind: 'absent' };
     const opts = objectKeys(args[1]);
     if (opts.kind !== 'literal') return { kind: 'not-literal', reason: 'the fetch options are not an object literal' };

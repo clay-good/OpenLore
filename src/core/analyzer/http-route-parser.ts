@@ -589,7 +589,18 @@ interface JsBindings {
 const JS_SCOPE_NODES = new Set([
   'program', 'statement_block', 'function_declaration', 'function_expression', 'generator_function',
   'generator_function_declaration', 'arrow_function', 'method_definition', 'class_body',
-  'for_statement', 'for_in_statement', 'catch_clause',
+  'for_statement', 'for_in_statement', 'catch_clause', 'switch_body',
+]);
+
+/**
+ * The scopes a `var` reaches: it is FUNCTION-scoped, so a `var` written inside an `if` block, a
+ * loop or a `switch` is in scope for the whole function, including the lines before it. Reading it
+ * as block-scoped left a hoisted wrapper looking like the platform `fetch` on the line that calls
+ * it — the standard's method stated as fact about a wrapper that never sends it.
+ */
+const JS_FUNCTION_SCOPE_NODES = new Set([
+  'program', 'function_declaration', 'function_expression', 'generator_function',
+  'generator_function_declaration', 'arrow_function', 'method_definition',
 ]);
 
 function collectJsBindings(root: SyntaxNode): JsBindings {
@@ -607,41 +618,64 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
    * A `declare const` / `declare function` names a global that already exists; it is not a
    * wrapper the file wrote.
    */
-  const scopeRangeOf = (node: SyntaxNode): readonly [number, number] | undefined => {
-    for (let p = node.parent; p; p = p.parent) {
+  const scopeRangeFrom = (
+    start: SyntaxNode,
+    scopes: ReadonlySet<string> = JS_SCOPE_NODES,
+  ): readonly [number, number] | undefined => {
+    for (let p: SyntaxNode | null = start; p; p = p.parent) {
       if (p.type === 'ambient_declaration') return undefined;
-      if (JS_SCOPE_NODES.has(p.type)) return [p.startIndex, p.endIndex] as const;
+      if (scopes.has(p.type)) return [p.startIndex, p.endIndex] as const;
     }
     return [root.startIndex, root.endIndex] as const;
   };
-  const declare = (node: SyntaxNode | null | undefined, owner: SyntaxNode): void => {
+  const declare = (
+    node: SyntaxNode | null | undefined,
+    /**
+     * Where to start walking UP for the scope the declaration governs, inclusive. A binding's own
+     * node is the right place to start — a catch parameter's scope IS the catch clause, a
+     * parameter's is the function — while a function or class declaration's NAME belongs to the
+     * scope AROUND it (it is hoisted), so those pass the declaration's parent.
+     */
+    owner: SyntaxNode,
+    scopes?: ReadonlySet<string>,
+  ): void => {
     if (!node) return;
-    const range = scopeRangeOf(owner);
+    const range = scopeRangeFrom(owner, scopes);
     if (!range) return;
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') {
       const at = declarationScopes.get(node.text);
       if (at) at.push(range); else declarationScopes.set(node.text, [range]);
       return;
     }
-    for (const child of readNamedChildren(node)) declare(child, owner);
+    for (const child of readNamedChildren(node)) declare(child, owner, scopes);
   };
   const visit = (node: SyntaxNode): void => {
     if (node.type === 'variable_declarator') {
       const name = node.childForFieldName('name');
       const value = unwrapJsExpression(node.childForFieldName('value'));
       bindPattern(name);
-      declare(name, node);
+      // `var` reaches the whole function; `let` and `const` only their block.
+      declare(name, node, node.parent?.type === 'variable_declaration' ? JS_FUNCTION_SCOPE_NODES : undefined);
       // `const` only: a `let`/`var` of the same shape can be reassigned before the call.
       if (name?.type === 'identifier' && value?.type === 'object' && node.parent?.type === 'lexical_declaration'
         && node.parent.text.startsWith('const')) {
         constObjects.set(name.text, value);
       }
     } else if (node.type === 'required_parameter' || node.type === 'optional_parameter') {
-      bindPattern(node.childForFieldName('pattern'));
+      // A PARAMETER named `fetch` is a wrapper for every call inside its own function: its
+      // argument is whatever the caller passed, never proven to be `RequestInit`. Counting it
+      // without declaring it left `wrapper(fetch) { fetch('/orders', { method: 'POST' }) }`
+      // reported as a platform POST, and its body checked against that operation.
+      const pattern = node.childForFieldName('pattern');
+      bindPattern(pattern);
+      declare(pattern, pattern ?? node);
     } else if (node.type === 'formal_parameters' || node.type === 'arrow_function') {
       // An arrow's single unparenthesized parameter is an identifier child of the arrow.
       for (const child of readNamedChildren(node)) {
-        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') bindPattern(child);
+        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') {
+          bindPattern(child);
+          declare(child, child);
+        }
       }
     } else if (node.type === 'assignment_expression') {
       bindPattern(node.childForFieldName('left'));
@@ -649,17 +683,24 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
       // `for (const x of xs)` and `for (const [x] of xs)` hold no `variable_declarator`, so
       // without this the loop variable is invisible and an unrelated module `const` of the
       // same name reads as the only binding — which would invent the method of `fetch(u, x)`.
-      bindPattern(node.childForFieldName('left'));
+      const left = node.childForFieldName('left');
+      bindPattern(left);
+      declare(left, left ?? node);
     } else if (node.type === 'catch_clause') {
-      bindPattern(node.childForFieldName('parameter'));
+      const caught = node.childForFieldName('parameter');
+      bindPattern(caught);
+      declare(caught, caught ?? node);
       for (const child of readNamedChildren(node)) {
-        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') bindPattern(child);
+        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') {
+          bindPattern(child);
+          declare(child, child);
+        }
       }
     } else if (node.type === 'import_specifier' || node.type === 'namespace_import' || node.type === 'import_clause') {
       for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text);
     } else if (node.type === 'function_declaration' || node.type === 'class_declaration') {
       const name = node.childForFieldName('name');
-      if (name) { bind(name.text); declare(name, node); }
+      if (name) { bind(name.text); declare(name, node.parent ?? node); }
     }
     for (const child of readNamedChildren(node)) visit(child);
   };
@@ -724,6 +765,16 @@ function jsConfigUrl(options: JsOptions): { url: string; proven: boolean } | und
 
 /** The receiver and member of `a.b`, when the member is a plain property name. */
 function jsMember(node: SyntaxNode | null | undefined): { receiver: string; member: string } | undefined {
+  // `window['fetch'](…)` and `` window[`fetch`](…) `` are the same call written with an index. A
+  // STATIC string index names the member exactly, and dropping the whole call lost a provable
+  // platform `fetch` with a literal body — reported as nothing at all.
+  if (node?.type === 'subscript_expression') {
+    const object = node.childForFieldName('object');
+    const index = node.childForFieldName('index');
+    const name = index && (index.type === 'string' || index.type === 'template_string')
+      ? jsStaticString(index) : undefined;
+    return object && name !== undefined ? { receiver: object.text, member: name } : undefined;
+  }
   if (node?.type !== 'member_expression') return undefined;
   const object = node.childForFieldName('object');
   const property = node.childForFieldName('property');

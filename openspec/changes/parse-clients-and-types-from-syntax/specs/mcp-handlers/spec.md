@@ -47,13 +47,21 @@ signature SHALL be reported unparsed rather than cut at a guess. A `${…}` hole
 code and SHALL NOT end the template; a `//` comment, whose extent a one-line signature does not
 record, SHALL make the signature unparsed.
 
-Two signatures that are equal and whole SHALL be non-breaking with no reason. Two that are equal
-and MARKED SHALL be non-breaking with the limit stated: they are not evidence of a change, and
-withholding the version bump on every later diff that touches the file would say nothing.
+Where several top-level arrows could be the body separator, or the body is a type alias this
+reader does not model, the PARAMETERS SHALL still be compared and only the return type withheld —
+and a change behind that withholding SHALL be disclosed, never passed over as no change. The
+declaration's own TYPE ANNOTATION SHALL be compared: a change to it is unprovable, because the
+named type is not resolved here, but it SHALL NOT be invisible.
 
-Mutual containment SHALL be the same type unless exactly one of the two proofs is unsound, in
-which case the sound one names the direction: `any` to `unknown` is a widening, breaking for a
-caller, while the reverse and two spellings of one type are the same type. For a PARAMETER, a
+Two signatures that are equal SHALL report no change, marked or not: equal text is not evidence of
+a change, and a reason here would record a surface change for a byte-identical signature. A
+signature stored only up to a cut SHALL instead be disclosed on the confidence boundary.
+
+Mutual containment SHALL be the same type unless exactly one of the two proofs leans on `any`, in
+which case the other names the direction: `any` to `unknown` is a widening, breaking for a caller,
+while the reverse and two spellings of one type are the same type. Unsoundness through a writable
+container is SYMMETRIC and SHALL NOT be read as a direction — reading it as one reported `any[]` to
+`unknown[]` as the same type. For a PARAMETER, a
 narrowing SHALL be breaking however its containment was proven; the soundness rule is a
 return-position rule. A rest parameter SHALL absorb the positional parameters from its own index
 on, so none of them is reported removed, and its element type SHALL NOT be compared against a
@@ -85,9 +93,27 @@ stored and a change to the other reads as no change.
 
 #### Scenario: A return type that could be read two ways
 
-- **GIVEN** `const f = (a: number): (x: number) => void => cb`
+- **GIVEN** `const f = (a: number, c: number): (x: number) => void => cb` loses `c`
 - **WHEN** its signature change is classified
-- **THEN** it is potentially-breaking, because which arrow ends the return type is not proven
+- **THEN** it is breaking with code `param-removed`, and the unread return type is disclosed as not assessed
+
+#### Scenario: A declared type replaced
+
+- **GIVEN** `const handler: RequestHandler = (req, res) =>` becomes `const handler: ErrorRequestHandler = (req, res) =>`
+- **WHEN** its signature change is classified
+- **THEN** it is potentially-breaking, with code `signature-unprovable`
+
+#### Scenario: A hardening edit inside an array
+
+- **GIVEN** an exported function's return type changes from `any[]` to `unknown[]`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `return-type-widened`
+
+#### Scenario: A changed file in a language the classifier does not read
+
+- **GIVEN** a diff that changes an exported Go function
+- **WHEN** the public surface is certified
+- **THEN** the verdict is not `non-breaking`, the bump is withheld, and `confidenceBoundary.complete` is false
 
 #### Scenario: A narrowed array parameter
 
@@ -110,8 +136,11 @@ The stated reason SHALL name the READER's limit, not a shape of the source: the 
 for several different causes, and a reason naming only one of them told the agent to make the
 method a literal where it already was one.
 
-Not assessed: a call whose url is not a literal, and a call through a client this reader does not
-know, are not counted among the call sites at all.
+Not assessed: a call whose url is not a literal, and a call through a wrapper the file defines or a
+client this reader does not know, are not counted among the call sites at all. The stated note
+SHALL say so — the list of call sites is a lower bound on the calls that exist, never a proven
+absence. The plain-text rendering SHALL carry the not-assessed sites and the boundary, so the
+findings never read as the whole answer.
 
 #### Scenario: A call through the file's own wrapper
 

@@ -270,12 +270,12 @@ paths:
     const r = await handleCertifyServiceContract({ directory: root }) as { payload: { notAssessedSites: Array<{ line: number; reason: string }> }; findings: Array<{ code: string }> };
     expect(r.findings.filter(f => f.code === 'contract-payload-missing-required')).toEqual([]);
     expect(r.payload.notAssessedSites).toEqual([
-      expect.objectContaining({ line: 2, reason: expect.stringContaining('not proven to be the one it calls') }),
+      expect.objectContaining({ line: 2, reason: expect.stringContaining('not proven to be the one this call reaches') }),
     ]);
     // The reason names the READER's limit, not a shape of the source: the method is withheld for
     // several causes, and here it IS written as a literal (`{ verb: 'POST' }` is the wrapper's
     // own options object). A reason blaming the source told the agent to fix what was not broken.
-    expect(r.payload.notAssessedSites[0]?.reason).toContain('not read as a literal by the client reader');
+    expect(r.payload.notAssessedSites[0]?.reason).toContain('the callee is a binding this file declares');
   });
 
   // Reported by an adversarial review: a text scan read the lone `'` of a regex literal (or of

@@ -892,6 +892,44 @@ describe('extractHttpCalls', () => {
         expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
       });
 
+      const scoped: Array<[string, string, string]> = [
+        ['a var hoisted out of an if block',
+          "export async function go(c: boolean) {\n  if (c) { var fetch = (u: string, o?: any) => o; }\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a parameter of the function that calls it',
+          "export async function wrap(fetch: (u: string, o?: unknown) => unknown) {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a destructured parameter',
+          "export async function go({ fetch }: { fetch: (u: string, o?: unknown) => unknown }) {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a catch binding',
+          "export async function go() {\n  try { g(); } catch (fetch) { return fetch('/v1/orders', { method: 'POST' }); }\n}", 'UNKNOWN'],
+        ['a for-of binding',
+          "export async function go(fs: any[]) {\n  for (const fetch of fs) { await fetch('/v1/orders', { method: 'POST' }); }\n}", 'UNKNOWN'],
+        ['a const scoped to a switch case',
+          "switch (1) { case 1: const fetch = (u: string) => u; }\nexport const a = () => fetch('/v1/orders', { method: 'POST' });", 'POST'],
+      ];
+      it.each(scoped)('reads %s correctly', async (_label, source, method) => {
+        // The standard's method belongs to the standard's `fetch`. A binding the file introduces
+        // over the line that calls it is a wrapper, whose argument is not proven to be
+        // `RequestInit`; a binding that does NOT reach that line must not demote it.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a client called through a static index', async () => {
+        // `window['fetch'](…)` is the same call written with an index. Dropping it lost a provable
+        // platform fetch with a literal body — reported as nothing at all.
+        for (const src of [
+          "export const a = () => window['fetch']('/v1/orders', { method: 'POST' });",
+          'export const a = () => window[`fetch`](\'/v1/orders\', { method: \'POST\' });',
+        ]) {
+          const filePath = await createFile(tempDir, `idx${src.length}.ts`, src);
+          expect(await extractHttpCalls(filePath)).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+        }
+        // A dynamic index names no member, so it is not read as one.
+        const dyn = await createFile(tempDir, 'dyn.ts', "export const a = () => window[k]('/v1/orders', { method: 'POST' });");
+        expect(await extractHttpCalls(dyn)).toEqual([]);
+      });
+
       it('still reads an imported $fetch as the client', async () => {
         // An import of the name is ofetch, not a wrapper the file wrote.
         const filePath = await createFile(tempDir, 'client.ts',
