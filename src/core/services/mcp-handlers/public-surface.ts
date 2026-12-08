@@ -585,6 +585,16 @@ function declarationsByName(file: { content: string }): ReadonlyMap<string, Decl
     // search stays INSIDE the line, since a `;` on an earlier line could never move the start.
     const semi = blanked.slice(ls, m.index).lastIndexOf(';');
     const at = semi < 0 ? ls : ls + semi + 1;
+    const before = blanked.slice(at, m.index);
+    // A keyword DECLARES only where it begins a statement. `export const cfg = 1 as const` ends in
+    // one, so a bare call on the next line (`parse('x');`, no semicolon above it) matched as
+    // `const parse` — a phantom second declaration of a name declared once, which withheld the
+    // bump and served the reason "the name is declared more than once", false on its face. Nothing
+    // but the modifiers may stand between the statement's start and the keyword.
+    if (!/^\s*(?:(?:export|default|declare|abstract|async|public|private|protected|static|readonly|override)\s+)*$/.test(before)) {
+      pattern.lastIndex = nameAt;
+      continue;
+    }
     const span = declarationSpan(blanked, blankedLines, lineOf, at);
     // The declaration's OWN characters, clipped to its span. Reading whole lines instead pulled in
     // whatever else shared the first or last line, so editing a NEIGHBOUR on that line read as a
@@ -607,7 +617,7 @@ function declarationsByName(file: { content: string }): ReadonlyMap<string, Decl
       // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
       // module-private declaration as public; read from the line alone, a declaration the file
       // exports in a list counted as private.
-      exported: /\bexport\b/.test(blanked.slice(at, m.index)) || exportsAbove(blanked, at) || listed.has(name),
+      exported: /\bexport\b/.test(before) || exportsAbove(blanked, at) || listed.has(name),
     };
     const list = byName.get(name);
     if (list) list.push(entry); else byName.set(name, [entry]);

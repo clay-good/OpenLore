@@ -2518,6 +2518,17 @@ describe('a keyword can end a statement and begin the next (adversarial round 33
       expect([above, change(r, 'parse')?.class, r.suggestedBump]).toEqual([above, 'potentially-breaking', null]);
     }
   });
+
+  it('does not read a trailing keyword as declaring the next line\'s first word', async () => {
+    // The other direction of the same hole (adversarial round 34). `export const cfg = 1 as const`
+    // ends in a keyword, so a bare call below it — no semicolon above, so the statement start is
+    // the line start — matched as `const parse`: a PHANTOM second declaration of a name declared
+    // once. The bump was withheld over an unchanged contract, with the reason "the name is declared
+    // more than once", which is false on its face. tsc proves the two trees' contracts identical.
+    const mk = (arg: string) => `export const cfg = 1 as const\nparse('${arg}');\nexport function parse(a: string): string { return a; }\n`;
+    const r = await assembleSurfaceDiff([ts('a.ts', mk('x'))], [ts('a.ts', mk('yy'))], noRename);
+    expect([r.overall, r.suggestedBump, r.changes.length]).toEqual(['non-breaking', 'patch', 0]);
+  });
 });
 
 describe('a cached scan belongs to the text it was read from (adversarial round 33)', () => {

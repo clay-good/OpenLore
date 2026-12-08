@@ -93,7 +93,9 @@ interface GraphIndex {
  * them. Rebuilding the id→node map and scanning every edge for each visited node made the cost
  * quadratic in the graph: on a 1,351-file repository `get_god_functions` took over 60 s and the MCP
  * request timed out. The index is keyed on the graph object itself, so it is retained only while the
- * caller holds the graph and is never stale with respect to it.
+ * caller holds the graph. It is NOT revalidated: a caller that mutates `nodes` or `edges` in place
+ * would be served the old index, so no caller may. (No caller does today; every graph here is read
+ * from disk and left alone.)
  */
 const GRAPH_INDEX = new WeakMap<SerializedCallGraph, GraphIndex>();
 
