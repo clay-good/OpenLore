@@ -211,7 +211,9 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // The body is cut with balanced brackets: a `{` that opens a TYPE — `Promise<{ total: number }>`
     // — is part of the return type, and cutting at it read a complete type as `Promise<`
     // (change: parse-clients-and-types-from-syntax).
-    returnType = cutAtBodyBrace(after.slice(1)).replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim() || undefined;
+    // The colon is kept while the body is cut: a `{` right after it opens a TYPE (`: { total:
+    // number }`), and without the colon in front there is nothing to tell it from a body.
+    returnType = cutAtBodyBrace(after).replace(/^:\s*/, '').replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim() || undefined;
   }
   const allTyped = params.every((p) => p.rest || p.type !== undefined) && (params.length === 0 || returnType !== undefined);
   return { params, ...(returnType ? { returnType } : {}), confidence: allTyped ? 'typed' : 'untyped' };
@@ -245,7 +247,9 @@ const COVARIANT_GENERIC_HEADS: ReadonlySet<string> = new Set([
 const MAX_TYPE_DEPTH = 8;
 
 function unionMembers(type: string): string[] {
-  return [...new Set(splitTopLevel(type, '|').map((m) => normalizeType(m)).filter(Boolean))];
+  // Normalized FIRST: a parenthesized union — the element type of `(string | number)[]` — is one
+  // string until its wrapping parentheses come off, and would compare against nothing.
+  return [...new Set(splitTopLevel(normalizeType(type), '|').map((m) => normalizeType(m)).filter(Boolean))];
 }
 
 /** Collapse whitespace and strip one layer of wrapping parentheses (`(a | b)` is `a | b`). */
