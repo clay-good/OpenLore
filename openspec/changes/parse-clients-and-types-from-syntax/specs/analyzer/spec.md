@@ -251,6 +251,30 @@ syntax SHALL be applied to that language only.
 - **WHEN** client calls are extracted
 - **THEN** the call is recorded as `POST /v1/orders`: a namespace body and a `static {}` block each bound the hoist
 
+#### Scenario: A Lua declaration
+
+- **GIVEN** `local function helper(a, b) local t = a + b return t end`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `local function helper(a, b)`: a body closed with `end`, not a brace, is not part of the declaration
+
+#### Scenario: An inner parameter list with async, a comment or a return type
+
+- **GIVEN** `const f = (a: number) => async (b: number) => a + b;` or `… => (b: number): number => a + b;`
+- **WHEN** the repository is analyzed
+- **THEN** the inner parameter list is stored too, so changing it is a change
+
+#### Scenario: Text past the parameter list that the parser did not read
+
+- **GIVEN** two signatures that differ only in text the signature parser does not read, such as a curried arrow's further parameter lists
+- **WHEN** the change is classified
+- **THEN** the verdict is `potentially-breaking` with `signature-unprovable`, never `non-breaking`
+
+#### Scenario: Several names declared in one export statement
+
+- **GIVEN** `export const f = (a: number) => a, g = (b: string, c: string) => b + c;`
+- **WHEN** the file's exported names are read
+- **THEN** both `f` and `g` are exported, so a break on either reaches the public surface; a comma inside an initializer declares nothing
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open

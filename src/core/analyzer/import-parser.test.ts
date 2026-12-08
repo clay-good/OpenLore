@@ -1637,6 +1637,31 @@ export function test() {}
 // EXPORT-PARSER FIDELITY (change: fix-export-parser-fidelity)
 // ============================================================================
 
+describe('parseJSExports — every declarator of one statement', () => {
+  const names = (src: string): string[] => parseJSExports(src).map(e => e.name);
+
+  it('reads each name a const/let/var statement declares, not only the first', () => {
+    // The public-surface face gates membership on this set, so a removed parameter on `g` — or
+    // `g` deleted outright — was reported nowhere at all.
+    expect(names('export const f = (a: number) => a, g = (b: string, c: string) => b + c;\n'))
+      .toEqual(['f', 'g']);
+    expect(names('export const a = 1, b = 2, c = 3;\n')).toEqual(['a', 'b', 'c']);
+    expect(names('export let x, y;\n')).toEqual(['x', 'y']);
+  });
+
+  it('reads no declarator out of a comma inside an initializer', () => {
+    expect(names('export const o = { a: 1, b: 2 };\n')).toEqual(['o']);
+    expect(names('export const arr = [1, 2, 3];\n')).toEqual(['arr']);
+    expect(names('export const k = f(1, 2);\n')).toEqual(['k']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+    expect(names('export const t: Record<string, number> = {}, u = 1;\n')).toEqual(['t', 'u']);
+  });
+
+  it('stops at the statement, so a later unexported declaration is not an export', () => {
+    expect(names('export const only = 1;\nconst internal = 2, alsoInternal = 3;\n')).toEqual(['only']);
+  });
+});
+
 describe('parseJSExports — modifier-prefixed exports', () => {
   const namesOf = (src: string) => parseJSExports(src).map((e) => e.name);
 

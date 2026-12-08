@@ -301,6 +301,9 @@ function annotationBeforeParams(sig: string, open: number): string | undefined {
 }
 
 /** `type F = …` / `export type F = …`: the alias body IS the type, so its `=>` names the return. */
+/** Languages whose declaration writes its return type AFTER the parameter list, as `: T`. */
+const TAIL_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
+
 const TYPE_ALIAS = /^(?:export\s+)?(?:declare\s+)?type\s/;
 
 /**
@@ -369,7 +372,14 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   if (stripped === undefined) return { params: [], confidence: 'unparsed' };
   const sig = withoutLeadingDecorators(stripped);
   const group = findParamGroup(sig);
-  if (!group) return { params: [], confidence: 'unparsed' };
+  if (!group) {
+    // An arrow may be written with ONE unparenthesized parameter (`const f = async x => x`),
+    // which has no group to find. Withholding the whole parse there made even a parameter rename
+    // unprovable, though the declaration states its arity plainly.
+    const bare = /=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*$/.exec(sig);
+    if (bare) return { params: [{ name: bare[1], optional: false, rest: false }], confidence: 'untyped' };
+    return { params: [], confidence: 'unparsed' };
+  }
   const open = group.end - group.inner.length - 1;
   // An annotation's own parameter group is not the declaration's — UNLESS the declaration is an
   // arrow function, where the group after the `=` IS the arrow's and its parameters are written
@@ -416,6 +426,12 @@ export function parseSignature(signature: string, language: string): ParsedSigna
       if (cut === undefined) returnTypeUnparsed = true;
       else returnType = cut || undefined;
     } else returnType = written || undefined;
+  } else if (TAIL_LANGUAGES.has(language) && after.replace(/;\s*$/, '').trim().length > 0) {
+    // Text after the parameter list that none of the branches above read — a curried arrow's
+    // further parameter lists (`const f = (a) => (b) => a + b`) above all. Dropping it silently
+    // left two declarations differing only in that text with IDENTICAL parsed shapes, and the
+    // classifier then asserted `non-breaking` on a removed parameter.
+    returnTypeUnparsed = true;
   }
   const allTyped = params.every((p) => p.rest || p.type !== undefined)
     && (params.length === 0 || returnType !== undefined) && !returnTypeUnparsed;

@@ -559,12 +559,11 @@ function declarationBalanced(text: string, language: string): boolean {
   // A trailing `*` ends a complete C/C++ pointer return — but only when no `<` is still open:
   // angle brackets are deliberately not depth-tracked, so a cut inside `std::vector<int*` is
   // "balanced", and the `*` was the only signal left that it was a cut at all.
-  // Only the text PAST the parameter list is weighed: a comparison in a default value
-  // (`auto f(int a = b < c) -> int*`) reads as an open type-argument list, and withdrawing the
-  // exemption marked a complete declaration — so no edit to that function could ever be compared.
-  const ret = tail.slice(afterOuterParens(tail, language));
+  // A comparison inside the parameter list (`auto f(int a = b < c) -> int*`) is not an open
+  // type-argument list: counting it withdrew the exemption from a complete declaration, so no
+  // edit to that function could ever be compared.
   const pointerReturn = last === '*' && POINTER_RETURN_LANGUAGES.has(language)
-    && !insideTypeArguments(ret, ret.length, language);
+    && !openTypeArgumentsOutsideGroups(tail, language);
   if (DANGLING_CUT_TOKENS.has(last) && !pointerReturn) return false;
   if (DANGLING_CUT_TOKENS_CONDITIONAL.has(last) && CONDITIONAL_TYPE_LANGUAGES.has(language)) return false;
   return !DANGLING_CUT_WORDS.has(prevWord(tail, tail.length));
@@ -578,18 +577,34 @@ function declarationBalanced(text: string, language: string): boolean {
  */
 const ARROW_BODY_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
 
-/** Index just past the outermost `)` of `text`, or 0 when it closes none. */
-function afterOuterParens(text: string, language: string): number {
+/**
+ * Whether a type-argument list is open OUTSIDE every bracket group of `text` — the question the
+ * C/C++ pointer exemption below asks of a declaration's tail.
+ *
+ * Neither window over the text works on its own: measuring from the first `)` counts a
+ * comparison in a `noexcept(a < b)` clause, and measuring from the last one puts the still-open
+ * `<` of a CUT return type (`-> std::pair<std::function<void(int)>, char*`) outside the window,
+ * which left a real cut unmarked — and two cuts at the same offset compare equal. A `<` inside
+ * any bracket group is a comparison or a nested argument that the group closes; only one at
+ * group depth zero can still be open at the end.
+ */
+function openTypeArgumentsOutsideGroups(text: string, language: string): boolean {
+  let open = 0;
   let depth = 0;
-  let at = 0;
   for (let i = 0; i < text.length; i++) {
     const q = skipLiteral(text, i, text.length, language);
     if (q !== -1) { i = q - 1; continue; }
     const c = text[i];
-    if (c === '(') depth++;
-    else if (c === ')') { depth = Math.max(0, depth - 1); if (depth === 0) at = i + 1; }
+    const next = text[i + 1];
+    if ((c === '=' || c === '-' || c === '<' || c === '>' || c === '!') && (next === '>' || next === '=' || next === c)) { i++; continue; }
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth = Math.max(0, depth - 1);
+    else if (depth === 0) {
+      if (c === '<') open++;
+      else if (c === '>') open = Math.max(0, open - 1);
+    }
   }
-  return at;
+  return open > 0;
 }
 
 /** `=`, as an assignment: not one half of `==`, `=>`, `<=`, `>=`, `!=` or a compound operator. */
@@ -598,44 +613,54 @@ function plainAssignmentAt(text: string, i: number): boolean {
   return !'=!<>+-*/%&|^~?:'.includes(text[i - 1] ?? ' ');
 }
 
+/** Index of the first code character at or after `i`: whitespace and both comment forms skipped. */
+function afterTrivia(text: string, i: number, language: string): number {
+  for (;;) {
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] === '/' && (text[i + 1] === '*' || text[i + 1] === '/')) {
+      const q = skipLiteral(text, i, text.length, language);
+      if (q === -1 || q <= i) return i;
+      i = q;
+      continue;
+    }
+    return i;
+  }
+}
+
 /**
  * Whether `prefix` is a declaration's head up to an arrow function's own: an assignment `=`,
- * then only `async` and a type-parameter list.
+ * then only trivia, `async` and a type-parameter list.
  *
- * Written as a scan, not a pattern: `(?:<[^<>]*>\s*)?` cannot match a type-parameter list that
- * holds a `<` of its own (`<T extends Record<string, unknown>>`), so an arrow declared with a
- * nested generic was not recognized as an arrow at all and its whole BODY was stored — and then
- * reported as the declaration's return type. A comment between the two (`= /* c *\/ (a) =>`) was
- * the same miss.
+ * Scanned FORWARD from the last plain `=`, through {@link skipLiteral}. A pattern
+ * (`(?:<[^<>]*>\s*)?`) cannot match a type-parameter list that holds a `<` of its own
+ * (`<T extends Record<string, unknown>>`), and a backwards `>`-depth walk cannot either: a `>`
+ * inside a string in that list (`<T extends { a: '>' }>`) unbalanced it. Both misses stored the
+ * whole BODY as the signature, which was then reported as the declaration's return type.
  */
-function isAssignedArrowHead(prefix: string): boolean {
-  let end = prefix.length;
-  const trimTrivia = (): void => {
-    for (;;) {
-      while (end > 0 && /\s/.test(prefix[end - 1])) end--;
-      if (end >= 2 && prefix[end - 1] === '/' && prefix[end - 2] === '*') {
-        const open = prefix.lastIndexOf('/*', end - 2);
-        if (open === -1) return;
-        end = open;
-        continue;
-      }
-      return;
-    }
-  };
-  trimTrivia();
-  if (end > 0 && prefix[end - 1] === '>') {
-    let depth = 0;
-    let i = end - 1;
-    for (; i >= 0; i--) {
-      if (prefix[i] === '>') depth++;
-      else if (prefix[i] === '<') { depth--; if (depth === 0) break; }
-    }
-    if (i < 0) return false;
-    end = i;
-    trimTrivia();
+function isAssignedArrowHead(prefix: string, language: string): boolean {
+  let eq = -1;
+  for (let i = 0; i < prefix.length; i++) {
+    const q = skipLiteral(prefix, i, prefix.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    if (plainAssignmentAt(prefix, i)) eq = i;
   }
-  if (prefix.slice(0, end).endsWith('async')) { end -= 'async'.length; trimTrivia(); }
-  return end > 0 && plainAssignmentAt(prefix, end - 1);
+  if (eq === -1) return false;
+  let i = afterTrivia(prefix, eq + 1, language);
+  if (prefix.startsWith('async', i) && !/[\w$]/.test(prefix[i + 'async'.length] ?? '')) {
+    i = afterTrivia(prefix, i + 'async'.length, language);
+  }
+  if (prefix[i] === '<') {
+    let depth = 0;
+    for (; i < prefix.length; i++) {
+      const q = skipLiteral(prefix, i, prefix.length, language);
+      if (q !== -1) { i = q - 1; continue; }
+      if (prefix[i] === '<') depth++;
+      else if (prefix[i] === '>') { depth--; if (depth === 0) { i++; break; } }
+    }
+    if (depth !== 0) return false;
+    i = afterTrivia(prefix, i, language);
+  }
+  return i === prefix.length;
 }
 
 /** The same head with ONE unparenthesized parameter after it: `= x`, `= async x`. */
@@ -681,7 +706,7 @@ function arrowParamsEnd(decl: string, language: string): number | undefined {
   // carries one of its own (`let c: () => number = () => Date.now()`), and reading that one left
   // the whole body stored, which a body-only edit then reported as an unprovable signature change.
   for (const g of topLevelGroups(decl, language)) {
-    if (isAssignedArrowHead(decl.slice(0, g.open))) return g.close + 1;
+    if (isAssignedArrowHead(decl.slice(0, g.open), language)) return g.close + 1;
   }
   for (const a of topLevelArrows(decl, language)) {
     if (BARE_ARROW_PARAM.test(decl.slice(0, a))) return a;
@@ -690,16 +715,26 @@ function arrowParamsEnd(decl: string, language: string): number | undefined {
 }
 
 /**
- * Whether `segment` is one parameter list and nothing else: a lone parenthesized group, or a
- * single identifier. Used only for the text BETWEEN two arrows, where a further arrow proves the
- * segment is a parameter list rather than a parenthesized expression body.
+ * Whether `segment` is one parameter list: a single identifier, or a lone parenthesized group
+ * with only `async`, trivia and a return annotation around it. Used only for the text BETWEEN
+ * two arrows, where a further arrow proves the segment is a parameter list rather than a
+ * parenthesized expression body.
+ *
+ * `async` and the annotation have to be allowed: rejecting them stopped the chain walk at the
+ * first arrow, which stored a head both sides of a diff shared, so a removed inner parameter
+ * compared EQUAL and was reported as no change at all.
  */
 function isParameterSegment(segment: string, language: string): boolean {
   const t = segment.trim();
   if (/^[A-Za-z_$][\w$]*$/.test(t)) return true;
-  if (!t.startsWith('(') || !t.endsWith(')')) return false;
-  const groups = topLevelGroups(t, language);
-  return groups.length === 1 && groups[0].open === 0 && groups[0].close === t.length - 1;
+  let i = afterTrivia(t, 0, language);
+  if (t.startsWith('async', i) && !/[\w$]/.test(t[i + 'async'.length] ?? '')) {
+    i = afterTrivia(t, i + 'async'.length, language);
+  }
+  const group = topLevelGroups(t.slice(i), language)[0];
+  if (!group || group.open !== 0) return false;
+  const rest = t.slice(i + group.close + 1).trim();
+  return rest.length === 0 || rest.startsWith(':');
 }
 
 /**
@@ -853,6 +888,17 @@ export function extractDeclaration(
         && (prevSignificant(slice, i) === ')' || /^def\s+[A-Za-z_]\w*[?!]?\s+$/.test(slice.slice(0, i)))) { stop = i; break; }
     }
     decl = slice.slice(0, stop);
+  } else if (language === 'Lua') {
+    // A Lua body opens with no brace and closes with `end`, so a brace-seeking scan ran to the
+    // end of the function and stored the whole body as the signature — balanced text, so it was
+    // not even marked, and a body-only edit read as a signature change. The parameter list ends
+    // the declaration; where none is written, the first newline does.
+    const group = topLevelGroups(slice, 'Lua')[0];
+    if (group) decl = slice.slice(0, group.close + 1);
+    else {
+      const nl = slice.indexOf('\n');
+      decl = nl === -1 ? slice : slice.slice(0, nl);
+    }
   } else {
     const stop = declarationEnd(slice, slice.length, language);
     decl = slice.slice(0, stop);

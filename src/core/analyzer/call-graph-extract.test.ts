@@ -86,6 +86,23 @@ describe('extractDeclaration', () => {
       expect(decl('const g = async <T extends Map<string, T>>(a: T) => a;'))
         .toBe('const g = async <T extends Map<string, T>>(a: T)');
       expect(decl('const f = /* c */ (a: number) => a + 1;')).toBe('const f = /* c */ (a: number)');
+      // A `>` inside a string in the type-parameter list unbalanced a backwards `>`-depth walk,
+      // so the arrow went unrecognized and the whole body was stored.
+      expect(decl("const f = <T extends { a: '>' }>(x: T) => x + 1;"))
+        .toBe("const f = <T extends { a: '>' }>(x: T)");
+      expect(decl("const f = <T extends Cmp<'>'>>(x: T) => x + 1;"))
+        .toBe("const f = <T extends Cmp<'>'>>(x: T)");
+    });
+
+    it('keeps an inner parameter list that carries async, a comment or a return type', () => {
+      // `isParameterSegment` took only a bare `(b)`, so the chain walk stopped at the first arrow
+      // and stored a head both sides of a diff shared: a removed inner parameter compared EQUAL.
+      expect(decl('const f = (a: number) => (b: number): number => a + b;'))
+        .toBe('const f = (a: number) => (b: number): number');
+      expect(decl('const f = (a: number) => async (b: number) => a + b;'))
+        .toBe('const f = (a: number) => async (b: number)');
+      expect(decl('const f = (a: number) => /* c */ (b: number) => a + b;'))
+        .toBe('const f = (a: number) => /* c */ (b: number)');
     });
 
     it('reads the parameter list past a function-typed annotation, not the annotation\'s own', () => {
@@ -136,6 +153,20 @@ describe('extractDeclaration', () => {
   });
 
   describe('other languages', () => {
+    it('ends a Lua declaration at its parameter list, not at the end of its body', () => {
+      // Lua closes a body with `end`, not a brace, so a brace-seeking scan ran to the end of the
+      // function and stored the whole body — balanced text, so it was not even marked, and a
+      // body-only edit read as a signature change.
+      const one = decl('local function helper(a, b) local t = a + b return t end', 'Lua');
+      expect(one).toBe('local function helper(a, b)');
+      expect(decl('local function helper(a, b) local t = b + a return t end', 'Lua')).toBe(one);
+      expect(isShortenedSignature(one)).toBe(false);
+      expect(decl('function M.boot(x) return helper(x, 1) end', 'Lua')).toBe('function M.boot(x)');
+      expect(decl('local function g(a, b)\n  return a\nend', 'Lua')).toBe('local function g(a, b)');
+      // A real parameter change is still visible.
+      expect(decl('local function helper(a) local t = a return t end', 'Lua')).not.toBe(one);
+    });
+
     it('ends a Python declaration at the def colon, not one inside a string default', () => {
       expect(decl('def g(s: str = ":") -> None:\n    pass', 'Python')).toBe('def g(s: str = ":") -> None');
     });
@@ -358,6 +389,14 @@ describe('extractDeclaration', () => {
       const guarded = decl('auto f(int a = b < c) -> int* { return 0; }', 'C++');
       expect(guarded).toBe('auto f(int a = b < c) -> int*');
       expect(isShortenedSignature(guarded)).toBe(false);
+      expect(isShortenedSignature(decl('auto f() noexcept(a < b) -> int* { return 0; }', 'C++'))).toBe(false);
+      // A return type that carries parentheses of its own must not move the window past the
+      // still-open `<` of a CUT type: two such cuts compare equal and hide a break.
+      for (const cut of [
+        'auto f() -> std::pair<std::function<void(int)>, char*',
+        'auto f() -> std::map<Key(), int*',
+        'auto f(int a) -> std::vector<decltype(a), int*',
+      ]) expect(isShortenedSignature(extractDeclaration(cut, 0, cut.length, 'C++'))).toBe(true);
     });
   });
 

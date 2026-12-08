@@ -695,8 +695,16 @@ export async function checkParseHealth(rootPath: string): Promise<CheckResult> {
       fix: fixes.join('; '),
     };
   } catch {
-    // No artifact → nothing degraded (clean repos don't write it).
-    return { name: 'Parse health', status: 'ok', detail: 'no files parsed with errors' };
+    // A clean analyze writes no artifact — but so does a repo that was never analyzed, a failed
+    // write, and a file that does not parse as JSON. Saying "no files parsed with errors" there
+    // blesses a repo whose files were never read at all, beside this same report's own
+    // "No analysis found". The graph tells the two apart: with it present, the absent artifact
+    // does mean a clean parse.
+    const analyzed = await stat(join(rootPath, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_REPO_STRUCTURE))
+      .then(() => true).catch(() => false);
+    return analyzed
+      ? { name: 'Parse health', status: 'ok', detail: 'no files parsed with errors' }
+      : { name: 'Parse health', status: 'warn', detail: 'not assessed — no analysis has been run', fix: 'run openlore analyze' };
   }
 }
 

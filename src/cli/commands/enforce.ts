@@ -564,7 +564,12 @@ export async function collectGovernanceFindings(
     });
     assessedCodes.add('scenario-unverifiable-shape');
   } catch (err) {
-    caveats.push(`scenario-checkability check unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    // The ordinary cause is a repository with no spec corpus, which every other command names in
+    // those words; a raw `ENOENT … scandir` sent the reader after a broken install instead.
+    const why = (err as { code?: string } | undefined)?.code === 'ENOENT'
+      ? 'no spec source found'
+      : err instanceof Error ? err.message : String(err);
+    caveats.push(`scenario-checkability check unavailable: ${why}`);
     if (policy['scenario-unverifiable-shape'] === 'blocking' || policy['scenario-unverifiable-shape'] === 'frozen') {
       failedCodes.add('scenario-unverifiable-shape');
     }

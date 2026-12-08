@@ -251,6 +251,29 @@ describe('openlore preflight', () => {
     expect(res.summary?.threshold).toBe(5);
   });
 
+  it('says in the TEXT when the changed list came from file timestamps', () => {
+    // A `mtime` list counts a file whose bytes never changed (`touch`, `git checkout -- .`, a
+    // fresh clone). "3 changed files" then read as a statement about content that the
+    // measurement cannot support, and the mechanism was in the JSON only.
+    const base = {
+      score: {
+        perFile: [{ filePath: 'src/foo.ts', inGraph: true, hub: true, maxFanIn: 20, nodeCount: 1, weight: 6 }],
+        totalScore: 6, hubCount: 1, leafCount: 0, unknownFiles: [],
+      },
+      graphBuiltAt: GRAPH_TS,
+      graphCommit: null,
+      threshold: 0,
+    };
+    const byTime = renderHuman(buildSummary({
+      ...base, diff: { changed: ['src/foo.ts'], mechanism: 'mtime', warnings: [], workingCommit: null },
+    }));
+    expect(byTime).toContain('modified since the graph build, by file timestamp');
+    const byGit = renderHuman(buildSummary({
+      ...base, diff: { changed: ['src/foo.ts'], mechanism: 'git', warnings: [], workingCommit: null },
+    }));
+    expect(byGit).not.toContain('by file timestamp');
+  });
+
   it('emits GitHub Actions annotations when GITHUB_ACTIONS=true and stale', () => {
     // Direct unit test on the renderer — avoids env leakage in runPreflight.
     const summary = buildSummary({

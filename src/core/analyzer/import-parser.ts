@@ -423,6 +423,35 @@ export function parseJSImports(content: string): ImportInfo[] {
 /**
  * Parse exports from JavaScript/TypeScript content
  */
+/**
+ * The names a `const`/`let`/`var` statement declares AFTER its first one, read from `at` (just
+ * past the first name) to the statement's `;`. Only an identifier that follows a `,` at the
+ * outer level is a declarator: a comma inside a type, a call, an object or an array belongs to
+ * the initializer. Literals are already blanked by the caller's `cleanContent`.
+ */
+function siblingDeclarators(text: string, at: number): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let afterComma = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (c === ';') break;
+    if (c === '(' || c === '[' || c === '{' || c === '<') { depth++; afterComma = false; continue; }
+    if (c === ')' || c === ']' || c === '}' || c === '>') { depth = Math.max(0, depth - 1); afterComma = false; continue; }
+    if (depth > 0) continue;
+    if (c === ',') { afterComma = true; continue; }
+    if (/\s/.test(c)) continue;
+    if (afterComma) {
+      const m = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+      if (m) { names.push(m[0]); i += m[0].length - 1; }
+      afterComma = false;
+      continue;
+    }
+    afterComma = false;
+  }
+  return names;
+}
+
 export function parseJSExports(content: string): ExportInfo[] {
   const exports: ExportInfo[] = [];
 
@@ -476,16 +505,18 @@ export function parseJSExports(content: string): ExportInfo[] {
 
   // export const/let/var — but NOT `export const enum X` (a TS const-enum,
   // recovered with its real name by the enum regex below).
+  //
+  // ONE statement may declare several names (`export const f = …, g = …;`). Taking only the
+  // first left every later declarator out of the export set, and the public-surface face gates
+  // membership on that set: a removed parameter on `g` — or `g` deleted outright — was reported
+  // nowhere at all. The declarator list is read after the first name, up to the `;` or the end
+  // of the line, and only names that follow a `,` at the outer level are taken.
   const varExportRegex = /export\s+(?:const|let|var)\s+(?!enum\b)(\w+)/g;
   while ((match = varExportRegex.exec(cleanContent)) !== null) {
-    exports.push({
-      name: match[1],
-      isDefault: false,
-      isType: false,
-      isReExport: false,
-      kind: 'variable',
-      line: getLineNumber(content, match.index),
-    });
+    const line = getLineNumber(content, match.index);
+    for (const name of [match[1], ...siblingDeclarators(cleanContent, match.index + match[0].length)]) {
+      exports.push({ name, isDefault: false, isType: false, isReExport: false, kind: 'variable', line });
+    }
   }
 
   // export function — tolerate `async` and a generator `*` so

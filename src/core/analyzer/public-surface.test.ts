@@ -336,6 +336,40 @@ describe('classifySignatureChange', () => {
   });
 });
 
+describe('a signature whose text the parser did not read whole', () => {
+  it('withholds a verdict when text past the parameter list was never read', () => {
+    // A curried arrow's further parameter lists land past the first group, which neither the
+    // `:` nor the `->` branch reads. Dropping them left two declarations differing ONLY in that
+    // text with identical parsed shapes, and the classifier asserted `non-breaking` on a removed
+    // parameter — the worst outcome on the accuracy bar.
+    const pairs: Array<[string, string]> = [
+      ['const f = (a: number) => (b: number)', 'const f = (a: number) => ()'],
+      ['const f = (a: number) => (b: number): number', 'const f = (a: number) => (b: string): number'],
+      ['const f = (a: number) => async (b: number)', 'const f = (a: number) => async ()'],
+    ];
+    for (const [before, after] of pairs) {
+      const v = classifySignatureChange(before, after, 'TypeScript');
+      expect(v.class).toBe('potentially-breaking');
+      expect(v.ruleCodes).toContain('signature-unprovable');
+    }
+    expect(parseSignature('const f = (a: number) => (b: number)', 'TypeScript').returnTypeUnparsed).toBe(true);
+  });
+
+  it('still reports no change when only the body of a curried arrow was edited', () => {
+    expect(classifySignatureChange(
+      'const f = (a: number) => (b: number)', 'const f = (a: number) => (b: number)', 'TypeScript',
+    ).class).toBe('non-breaking');
+  });
+
+  it('reads an arrow\'s single unparenthesized parameter', () => {
+    // Withholding the whole parse made even a rename unprovable, though the declaration states
+    // its arity plainly.
+    expect(parseSignature('const f = async x', 'TypeScript').params.map(p => p.name)).toEqual(['x']);
+    expect(classifySignatureChange('const f = async x', 'const f = async y', 'TypeScript').class)
+      .toBe('non-breaking');
+  });
+});
+
 describe('overallClass', () => {
   const mk = (cls: SurfaceChange['class']): SurfaceChange =>
     ({ changeKind: 'signature', class: cls, name: 'x', file: 'a.ts', kind: 'function', reasons: [], ruleCodes: [] });
