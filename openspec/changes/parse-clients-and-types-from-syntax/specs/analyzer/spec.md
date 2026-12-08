@@ -338,11 +338,14 @@ syntax SHALL be applied to that language only.
 
 #### Scenario: One stray angle cancelling another
 
-- **GIVEN** `export function f(a = x<y, b: string, c = p>q)`
+- **GIVEN** `export function f(a = x<y, b: string, c = p>q)`, and the same with `j>=0`, `j>>1`,
+  `j>(k)` or `j>.x` in place of `p>q`
 - **WHEN** the parameter list is split
-- **THEN** the split is not proven and no verdict is claimed: a `>` closes a type-argument list
-  only where what follows it can follow one, so a comparison's `>` does not cancel a comparison's
-  `<` and make a swallowed comma look accounted for
+- **THEN** the split is not proven and no verdict is claimed: a type-argument list never holds a
+  plain `=`, so a `=` between a `<` and a candidate `>` proves the `<` was a comparison, and no
+  later `>` cancels it to make a swallowed comma look accounted for
+- **AND** a real list followed by `=`, `(`, `[` or `.` still closes, so `(a: Partial<Foo> = {},
+  b: string)` splits into two parameters
 
 #### Scenario: A generic constraint that is itself generic
 
@@ -376,3 +379,11 @@ that made it (for example fetch, axios, ky, got, requests, httpx, net/http).
 - **AND** Each call includes the file path, method, URL, normalized URL, line number, and client
 - **AND** a call written inside a string literal or a comment is not recorded, because the calls
   are read from the syntax tree rather than from masked text
+
+#### Scenario: A parameter reason names the parameter it is about
+
+- **GIVEN** two signatures whose parameter lists differ in length, so the same position carries a
+  different name on each side
+- **WHEN** the signature change is classified
+- **THEN** each reason names the position, and both names where they differ, so no reason states
+  that a parameter still present was removed or changed

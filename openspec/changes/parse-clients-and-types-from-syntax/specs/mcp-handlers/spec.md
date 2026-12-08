@@ -282,6 +282,16 @@ sibling repositories are checked.
 - **THEN** nothing is counted as not assessed, and the bump is suggested as usual: the member
   count covers members of exported owners, read past their formatting
 
+#### Scenario: An owner this reader cannot prove private
+
+- **GIVEN** a class exported only through a barrel (`export { Client } from './c.js'`), whose
+  method loses a required parameter
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is counted and the verdict is not an all-clear: a name absent from a file's
+  own export set is not thereby private
+- **AND** reading past formatting never erases a difference inside a string literal, and a member
+  named `private` is not read as a private member
+
 #### Scenario: Every reason the bump is withheld
 
 - **GIVEN** a diff where more than one gap fires at once
@@ -294,3 +304,14 @@ sibling repositories are checked.
 - **GIVEN** a public surface listing that is not complete
 - **WHEN** it is printed by the CLI, not only as JSON
 - **THEN** each reason it is incomplete is printed with it
+
+#### Scenario: A definition that moves behind a re-export
+
+- **GIVEN** an exported symbol whose definition moves to another file, while the original module
+  path keeps exporting the name (`export { x }` or `export { x } from './b.js'`)
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the move is non-breaking and is not reported as a rename, because no consumer's import
+  changed
+- **AND** where the original path re-exports with `export *`, which this reader does not follow,
+  the verdict is withheld rather than called breaking or called safe
+- **AND** a symbol that is genuinely gone from the surface is still breaking

@@ -74,7 +74,7 @@ describe('assembleSurfaceDiff — breaking-change classification over file conte
     const head = [ts('a.ts', 'export function foo(a: number, b: string): void {}\n')];
     const c = change(await assembleSurfaceDiff(base, head, noRename), 'foo');
     expect(c?.class).toBe('breaking');
-    expect(c?.reasons.join(' ')).toMatch(/required parameter "b" was added/);
+    expect(c?.reasons.join(' ')).toMatch(/required parameter \d+ \("b"\) was added/);
   });
 
   it('added trailing optional parameter → non-breaking', async () => {
@@ -239,7 +239,7 @@ describe('assembleSurfaceDiff — breaking-change classification over file conte
     const head = [ts('a.ts', 'const url = "http://example.com/x"; // doc\nexport function alpha(p: number, q: string): void {}\nexport function beta(): void {}\n')];
     const c = change(await assembleSurfaceDiff(base, head, noRename), 'alpha');
     expect(c?.class).toBe('breaking'); // added required param must still be seen
-    expect(c?.reasons.join(' ')).toMatch(/required parameter "q" was added/);
+    expect(c?.reasons.join(' ')).toMatch(/required parameter \d+ \("q"\) was added/);
   });
 
   it('a removed-but-still-defined export → visibility-reduced (public → private), breaking', async () => {
@@ -301,7 +301,7 @@ describe('assembleSurfaceDiff — breaking-change classification over file conte
     const head = [ts('a.ts', "const re = /can't/;\nexport function below(a: number, b: string): void {}\n")];
     const c = change(await assembleSurfaceDiff(base, head, noRename), 'below');
     expect(c?.class).toBe('breaking');
-    expect(c?.reasons.join(' ')).toMatch(/required parameter "b" was added/);
+    expect(c?.reasons.join(' ')).toMatch(/required parameter \d+ \("b"\) was added/);
   });
 
   it('an `export function` INSIDE a regex literal is not a phantom export', async () => {
@@ -534,11 +534,42 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const r = await assembleSurfaceDiff(base, head, noRename);
     expect(r.overall).toBe('potentially-breaking');
     expect(r.suggestedBump).toBeNull();
-    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) changed/);
+    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) added, removed or edited/);
     expect(JSON.stringify(r.disclosures)).toMatch(/not assessed/);
     // The count is stated beside the three class counts, so a non-zero verdict is never printed
     // over three zeros with nothing to say which to believe.
     expect(r.summary.notAssessed).toBeGreaterThan(0);
+  });
+
+  it('counts a member of an owner exported only through a barrel', async () => {
+    // `exportedNames` drops a re-export on purpose, so `export { Client } from './c.js'` left the
+    // owner in NO file's export set — and reading that as "private" dropped every member of a
+    // barrel-exported class, which is how this repository exports its own. The owner test must
+    // prove a class PRIVATE, never prove it exported.
+    const barrel = ts('index.ts', "export { Client } from './c.js';\n");
+    const base = [ts('c.ts', 'class Client { send(url: string, body: string): void { void url; void body; } }\nexport const make = (): Client => new Client();\n'), barrel];
+    const head = [ts('c.ts', 'class Client { send(url: string): void { void url; } }\nexport const make = (): Client => new Client();\n'), barrel];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+  });
+
+  it('reads past formatting without erasing a literal type or a method named private', async () => {
+    // The normalizer ran over raw text, so `'( a'` and `'(a'`, and `'x,)'` and `'x)'`, normalized
+    // to one string: two different literal types compared equal. And `private` is not reserved in
+    // a member position, so `private(a, b)` is a METHOD NAMED private, which the modifier test
+    // skipped.
+    const cases: Array<[string, string]> = [
+      ["export class C { fmt(t: '( a'): void {} }\n", "export class C { fmt(t: '(a'): void {} }\n"],
+      ["export class C { fmt(t: 'x,)'): void {} }\n", "export class C { fmt(t: 'x)'): void {} }\n"],
+      ['export class C { private(a: string, b: string): void {} }\n', 'export class C { private(a: string): void {} }\n'],
+    ];
+    for (const [before, after] of cases) {
+      const r = await assembleSurfaceDiff([ts('a.ts', before)], [ts('a.ts', after)], noRename);
+      expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+      expect(r.overall).toBe('potentially-breaking');
+    }
   });
 
   it('counts no member gap for a private member, an unexported owner, or reformatting', async () => {
@@ -574,7 +605,7 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
     expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
-    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) changed/);
+    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) added, removed or edited/);
     expect(r.summary.notAssessedBreakdown).toMatchObject({ codeFiles: 2, signatures: 0 });
     expect(r.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
@@ -1095,5 +1126,44 @@ describe('name-only call sites past the cap (round 3 review)', () => {
     const rows = Array.from({ length: 30 }, (_, i) => ({ callerId: `f${i}.ts::use`, argCount: 1 }));
     const got = nameOnlyCallSites(base('a.ts', 'greet', []), '', { getCallers: () => [], getExternalConsumers: () => rows }).get('a.ts::greet')!;
     expect([got.sites.length, got.truncated]).toEqual([25, 5]);
+  });
+});
+
+describe('a definition that moves behind a re-export (e2e loop 12b finding 2)', () => {
+  it('calls a move non-breaking when the same module path still exports the name', async () => {
+    // The symbol left `a.ts` for `b.ts` and `a.ts` re-exports it, so every consumer import still
+    // resolves to the same name with the same signature. Reading the move as a rename certified
+    // it `breaking` with a `major` bump — a false PROVEN verdict about a change that broke nobody.
+    const base = [ts('a.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n')];
+    const head = [
+      ts('a.ts', "import { repoPath } from './b.js';\nexport { repoPath };\n"),
+      ts('b.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n'),
+    ];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('non-breaking');
+    expect(r.summary.breaking).toBe(0);
+    expect(JSON.stringify(r.changes)).toMatch(/still exported from the same module path/);
+  });
+
+  it('withholds the verdict for `export *`, which it does not follow', async () => {
+    // It cannot enumerate the star's names without following the module, so it can prove neither
+    // that the name is gone nor that it is still there: withheld, not safe and not a break.
+    const base = [ts('a.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n')];
+    const head = [
+      ts('a.ts', "export * from './b.js';\n"),
+      ts('b.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n'),
+    ];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('potentially-breaking');
+    expect(r.summary.breaking).toBe(0);
+    expect(JSON.stringify(r.changes)).toMatch(/export \*/);
+  });
+
+  it('still calls a real removal breaking', async () => {
+    const base = [ts('a.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n')];
+    const head = [ts('a.ts', 'export function other(x: string): string { return x; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.summary.breaking).toBe(1);
+    expect(r.suggestedBump).toBe('major');
   });
 });

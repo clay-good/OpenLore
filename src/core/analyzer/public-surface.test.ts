@@ -85,7 +85,7 @@ describe('classifySignatureChange', () => {
   it('added required parameter → breaking', () => {
     const r = classifySignatureChange('function f(a: number): void', 'function f(a: number, b: string): void', TS);
     expect(r.class).toBe('breaking');
-    expect(r.reasons.join(' ')).toMatch(/required parameter "b" was added/);
+    expect(r.reasons.join(' ')).toMatch(/required parameter \d+ \("b"\) was added/);
   });
 
   // A `<` that is a COMPARISON in a default value was counted as a type-argument opener, so the
@@ -118,11 +118,17 @@ describe('classifySignatureChange', () => {
   // collapsed to one parameter, the split declared itself PROVEN, and a removed required
   // parameter read `non-breaking` with a green `patch`.
   it('does not call a split proven when one stray angle cancelled another', () => {
-    const r = classifySignatureChange(
-      'export function f(a = x<y, b: string, c = p>q)',
-      'export function f(a = x<y, c = p>q)', TS);
-    expect(r.class).toBe('potentially-breaking');
-    expect(r.ruleCodes).toContain('signature-unprovable');
+    // A type-argument list never holds a plain `=`, so a `=` between a `<` and a candidate `>`
+    // proves the `<` was a comparison. Judging the `>` by what FOLLOWS it alone let `>=`, `>>`,
+    // `>(` and `>.` close a list that was never open, which made a swallowed comma look
+    // accounted for: a removed required parameter read `non-breaking` with a green `patch`.
+    for (const tail of ['p>q', 'j>=0', 'j>>1', 'j>(k)', 'j>.x']) {
+      const r = classifySignatureChange(
+        `export function f(a = x<y, b: string, c = ${tail})`,
+        `export function f(a = x<y, c = ${tail})`, TS);
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.ruleCodes).toContain('signature-unprovable');
+    }
   });
 
   // A `>` can only close a type-argument list when what follows it can follow one. Every real
@@ -136,6 +142,13 @@ describe('classifySignatureChange', () => {
       // `cb: <T, U>(x: T) => void` — after a colon a `<` cannot be a comparison, so its comma is
       // not a parameter separator. Read as one, `cb` and `U>(x: T) => void` were two parameters.
       ['export function h(cb: <T, U>(x: T) => void, b: string): void', 'export function h(cb: <T, U>(x: T) => void): void'],
+      // A real list followed by `=`, `(`, `[` or `.` still closes: the `=` test is about what
+      // sits INSIDE the list, so a default value after it changes nothing.
+      ['export function ok(a: Partial<Foo> = {}, b: string): void', 'export function ok(a: Partial<Foo> = {}): void'],
+      ['export function ok(a = new Map<string, number>(), b: string): void', 'export function ok(a = new Map<string, number>()): void'],
+      ['export function ok(a: A<B>["k"], b: string): void', 'export function ok(a: A<B>["k"]): void'],
+      ['export function ok(a: new () => Foo<Bar>, b: string): void', 'export function ok(a: new () => Foo<Bar>): void'],
+      ['export function ok(a: typeof Bar<Baz>, b: string): void', 'export function ok(a: typeof Bar<Baz>): void'],
     ]) {
       expect(classifySignatureChange(before, after, TS).ruleCodes).toContain('param-removed');
     }
@@ -181,7 +194,7 @@ describe('classifySignatureChange', () => {
   it('removed parameter → breaking', () => {
     const r = classifySignatureChange('function f(a: number, b: string): void', 'function f(a: number): void', TS);
     expect(r.class).toBe('breaking');
-    expect(r.reasons.join(' ')).toMatch(/"b" was removed/);
+    expect(r.reasons.join(' ')).toMatch(/parameter 2 \("b"\) was removed/);
   });
 
   it('optional parameter made required → breaking', () => {
@@ -396,7 +409,7 @@ describe('classifySignatureChange', () => {
       TS,
     );
     expect(r.class).toBe('breaking');
-    expect(r.reasons.join(' ')).toMatch(/required parameter "cb" was added/);
+    expect(r.reasons.join(' ')).toMatch(/required parameter \d+ \("cb"\) was added/);
   });
 
   it('a callback parameter becoming required → breaking (regression: optional→required under =>)', () => {
@@ -779,3 +792,23 @@ describe('rule codes and suggested bump (refine-public-surface-certification)', 
   });
 });
 
+describe('a parameter label never names the wrong parameter (e2e loop 12b finding 3)', () => {
+  it('names the position, and both names, when the two sides differ there', () => {
+    // `cmp(lo, hi, pick)` → `cmp(lo, pick)` read as `parameter "pick" type changed` and
+    // `parameter "pick" was removed`, while `pick` was present and unchanged and `hi` was what
+    // went. The comparison is positional; the prose must say so.
+    const r = classifySignatureChange(
+      'export function cmp(lo: number, hi: number, pick: (a: number, b: number) => number): number',
+      'export function cmp(lo: number, pick: (a: number, b: number) => number): number',
+      'TypeScript',
+    );
+    expect(r.class).toBe('breaking');
+    expect(r.reasons.join(' ')).toContain('parameter 2 ("hi" → "pick")');
+    expect(r.reasons.join(' ')).toContain('parameter 3 ("pick") was removed');
+  });
+
+  it('keeps the bare name when both sides agree on it', () => {
+    const r = classifySignatureChange('export function g(a: string): void', 'export function g(a: number): void', 'TypeScript');
+    expect(r.reasons.join(' ')).toContain('parameter "a" type changed');
+  });
+});

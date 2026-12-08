@@ -295,7 +295,7 @@ async function mergeBase(rootPath: string, base: string): Promise<string> {
  */
 async function buildSurface(
   files: Array<{ path: string; content: string; language: string }>,
-): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string> }> {
+): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; publicNamesByFile: Map<string, Set<string>> }> {
   const exported: SurfaceFn[] = [];
   const normBodyCount = new Map<string, number>();
   // Declarations the compared set below DROPS — a class, interface or abstract member — keyed
@@ -306,15 +306,40 @@ async function buildSurface(
   // All top-level function names per file (exported OR not) — lets the diff tell a removed export
   // (the symbol is gone) apart from a visibility reduction (still defined, no longer exported).
   const allFnNames = new Map<string, Set<string>>();
-  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs };
+  // Every name each file makes public FROM ITS OWN PATH, re-exports included. A definition that
+  // moves to another file but leaves `export { x } from './b.js'` behind keeps the same module
+  // path exporting the same name, so nothing a consumer wrote breaks — reading the move as a
+  // rename certified it `breaking` with a `major` bump, a false PROVEN verdict.
+  const publicNamesByFile = new Map<string, Set<string>>();
+  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
   let snap: SerializedCallGraph | null;
   try {
     snap = serializeCallGraph(await new CallGraphBuilder().build(files));
   } catch {
-    return { exported, normBodyCount, allFnNames, memberSigs };
+    return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
   }
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
+  // Every name any file makes public, RE-EXPORTS INCLUDED. `exportedNames` drops a re-export on
+  // purpose (the symbol is tracked at its definition), so `export { Client } from './c.js'` left
+  // `Client` in no file's export set at all — and reading "absent from the local set" as "private"
+  // dropped every member of a barrel-exported class, which is how OpenLore exports its own. A
+  // removed required parameter on such a method then read `non-breaking` with a green `patch`.
+  // The owner test below must therefore prove a class PRIVATE, not prove it exported.
+  const publicNames = new Set<string>();
+  for (const [path, names] of exportsByFile) {
+    const own = publicNamesByFile.get(path) ?? new Set<string>();
+    for (const n of names) { publicNames.add(n); own.add(n); }
+    publicNamesByFile.set(path, own);
+  }
+  for (const f of files) {
+    if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)) continue;
+    const own = publicNamesByFile.get(f.path) ?? new Set<string>();
+    publicNamesByFile.set(f.path, own);
+    try {
+      for (const e of parseJSExports(f.content)) if (e.isReExport && e.name) { publicNames.add(e.name); own.add(e.name); }
+    } catch { /* a file the export reader cannot read leaves the owner un-proven, so counted */ }
+  }
   for (const node of snap.nodes) {
     if (!node.isExternal && !node.isTest && node.className && node.signature
       // The OWNER must be exported, and the member must not be private. Counting every member of
@@ -322,8 +347,10 @@ async function buildSurface(
       // bump for the whole repository's public surface — which is most real TypeScript diffs. A
       // gap nobody can act on is noise, and noise is what the north star's "nothing new means
       // nothing said" forbids.
-      && exportsByFile.get(node.filePath)?.has(node.className)
-      && !/^\s*(?:private\b|#)/.test(node.signature)) {
+      && publicNames.has(node.className)
+      // `private` is not reserved in a member position, so `private(a, b)` is a METHOD NAMED
+      // private, not a modifier. `\b` matched before its `(` and skipped it.
+      && !/^\s*(?:private\s+[A-Za-z_$[#]|#)/.test(node.signature)) {
       memberSigs.set(`${node.filePath}::${node.className}.${node.name}`, normalizeMemberDeclaration(node.signature));
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
@@ -346,7 +373,7 @@ async function buildSurface(
       normBodyHash: nbh,
     });
   }
-  return { exported, normBodyCount, allFnNames, memberSigs };
+  return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
 }
 
 /**
@@ -366,12 +393,35 @@ async function buildSurface(
  * tree, opposite conclusions.
  */
 function normalizeMemberDeclaration(signature: string): string {
-  return signature
+  // Applied OUTSIDE string and template literals only. Run over the raw text, the comma rule and
+  // the bracket rule erased real differences — `'( a'` and `'(a'`, `'x,)'` and `'x)'` are
+  // different literal types, and normalizing them to one string made a changed member compare
+  // equal, which put a proven verdict over a contract change.
+  const pieces: string[] = [];
+  let buf = '';
+  for (let i = 0; i < signature.length; i++) {
+    const c = signature[i];
+    if (c === '"' || c === "'" || c === '`') {
+      pieces.push(normalizeOutsideLiterals(buf));
+      buf = '';
+      const start = i;
+      for (i++; i < signature.length && signature[i] !== c; i++) if (signature[i] === '\\') i++;
+      pieces.push(signature.slice(start, Math.min(i + 1, signature.length)));
+      continue;
+    }
+    buf += c;
+  }
+  pieces.push(normalizeOutsideLiterals(buf));
+  return pieces.join('').trim();
+}
+
+/** The formatting rules of {@link normalizeMemberDeclaration}, for one piece holding no literal. */
+function normalizeOutsideLiterals(text: string): string {
+  return text
     .replace(/\s+/g, ' ')
     .replace(/,\s*([)\]}>])/g, '$1')
     .replace(/([([{<])\s+/g, '$1')
-    .replace(/\s+([)\]}>])/g, '$1')
-    .trim();
+    .replace(/\s+([)\]}>])/g, '$1');
 }
 
 function changedMemberCount(
@@ -1197,10 +1247,41 @@ export async function assembleSurfaceDiff(
   const continuity = computeContinuity(disappeared, appeared, newNormBodyCount);
   const renamedFrom = new Set<string>();
   const renamedTo = new Set<string>();
+  // A name this module path still exports is a name no consumer lost. The definition may have
+  // moved to another file, or been rewritten past recognition, as long as `export { x }` or
+  // `export { x } from './b.js'` keeps it public from the SAME path the consumer imports.
+  // `export * from './b.js'` re-exports a name this reader cannot enumerate without following
+  // the module, so it can neither prove the name gone nor prove it present: `star` is withheld,
+  // not called safe and not called a break.
+  const exportStateAt = (baseFile: string, name: string): 'exported' | 'star' | 'absent' => {
+    const own = headSurface.publicNamesByFile.get(headPathOf.get(baseFile) ?? baseFile);
+    if (!own) return 'absent';
+    if (own.has(name)) return 'exported';
+    return own.has('*') ? 'star' : 'absent';
+  };
   for (const pair of continuity.pairs) {
     renamedFrom.add(pair.from.nodeId);
     renamedTo.add(pair.to.id);
     const base = removedFns.find((f) => f.nodeId === pair.from.nodeId)!;
+    // Same name, still exported from the same path: a MOVE, not a rename. Nothing a consumer
+    // wrote changed, so there is no break to report and no rename to name.
+    const movedState = pair.to.name === base.name ? exportStateAt(base.file, base.name) : 'absent';
+    if (movedState !== 'absent') {
+      changes.push({
+        changeKind: 'signature',
+        class: movedState === 'exported' ? 'non-breaking' : 'potentially-breaking',
+        name: base.name,
+        file: headPathOf.get(base.file) ?? base.file,
+        kind: kindFromSignature(base.signature),
+        before: base.signature,
+        after: base.signature,
+        reasons: [movedState === 'exported'
+          ? `definition moved to ${pair.to.filePath}; the name is still exported from the same module path`
+          : `definition moved to ${pair.to.filePath}; the original module path re-exports with \`export *\`, which this reader does not follow, so whether the name is still exported there is not assessed`],
+        ruleCodes: movedState === 'exported' ? [] : ['signature-unprovable'],
+      });
+      continue;
+    }
     changes.push({
       changeKind: 'renamed',
       class: 'breaking', // consumers binding the old name break, but it IS a rename, not a remove
@@ -1221,6 +1302,24 @@ export async function assembleSurfaceDiff(
   for (const base of removedFns) {
     if (renamedFrom.has(base.nodeId)) continue;
     const headPath = headPathOf.get(base.file) ?? base.file;
+    // Still exported from the same path (re-exported from wherever it now lives) → nothing
+    // removed and no visibility reduced; the symbol's own contract change, if any, is classified
+    // at its new definition site.
+    const state = exportStateAt(base.file, base.name);
+    if (state === 'exported') continue;
+    if (state === 'star') {
+      changes.push({
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name: base.name,
+        file: headPath,
+        kind: kindFromSignature(base.signature),
+        before: base.signature,
+        reasons: ['the definition is gone from this file and the file re-exports with `export *`, which this reader does not follow, so whether the name is still exported is not assessed'],
+        ruleCodes: ['signature-unprovable'],
+      });
+      continue;
+    }
     const stillDefined = headSurface.allFnNames.get(headPath)?.has(base.name) ?? false;
     changes.push({
       changeKind: stillDefined ? 'visibility-reduced' : 'removed',
@@ -1380,7 +1479,7 @@ export async function assembleSurfaceDiff(
         ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
-        ? [`${changedMembers} class, interface or abstract member declaration(s) changed; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
         : []),
     ],
     findings: publicSurfaceFindings(changes),
@@ -1414,7 +1513,7 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
     causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`);
   }
   if (changedMembers > 0) {
-    causes.push(`${changedMembers} class, interface or abstract member declaration(s) changed, and members are not in the compared set, so compatibility was not assessed`);
+    causes.push(`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited, and members are not in the compared set, so compatibility was not assessed`);
   }
   return {
     suggestedBump: null,

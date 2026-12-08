@@ -270,8 +270,19 @@ function closesTypeArguments(s: string, i: number): boolean {
 function splitTopLevelChecked(s: string, sep: string): { parts: string[]; anglesReconciled: boolean } {
   const out: string[] = [];
   let depth = 0;
-  let angle = 0;
   let cur = '';
+  // A type-argument list never contains a plain `=`: a default value belongs to a PARAMETER, and
+  // a type parameter's default belongs to the declaration head, which is not this text. So a `=`
+  // between a `<` and a candidate `>` proves the `<` was a comparison — which is the one thing
+  // that distinguishes `a = i<n, b: string, c = j>=0` (the `>` closes nothing) from
+  // `a: Partial<Foo> = {}` (it closes a real list). Counting the `=`s and remembering the count at
+  // each opener answers it in constant time per character.
+  //
+  // Without this, `anglesReconciled` only meant "the count came back to zero", which any later
+  // `>`, `>=`, `>>` or `>(` satisfies — so a swallowed comma looked accounted for and a removed
+  // required parameter read `non-breaking` with a green `patch`.
+  let eqSeen = 0;
+  const openers: number[] = [];
   for (let i = 0; i < s.length; i++) {
     const quoted = skipQuoted(s, i);
     if (quoted !== -1) { cur += s.slice(i, quoted); i = quoted - 1; continue; }
@@ -284,7 +295,7 @@ function splitTopLevelChecked(s: string, sep: string): { parts: string[]; angles
     // (`Promise<Record<string, any>>`), and skipping it as a shift left both open, so a union's
     // `|` never reached the top level and a plain narrowing read as incomparable.
     if ((ch === '=' || ch === '-' || ch === '<' || ch === '>' || ch === '!') && (next === '>' || next === '=' || next === ch)
-      && !(ch === '>' && angle > 0)) {
+      && !(ch === '>' && openers.length > 0)) {
       cur += ch + next;
       i++;
       continue;
@@ -299,15 +310,16 @@ function splitTopLevelChecked(s: string, sep: string): { parts: string[]; angles
     // only begin a type-parameter list (`cb: <T, U>(x: T) => void`), never a comparison. With a
     // space in front and no colon it IS a comparison: counting `lo < hi` as an opener swallowed
     // every later comma in the list.
-    else if (ch === '<' && (/[\w$>)\]]/.test(s[i - 1] ?? '') || prevSignificantChar(s, i) === ':')) angle++;
-    else if (ch === '>' && angle > 0 && closesTypeArguments(s, i)) angle--;
-    if (ch === sep && depth === 0 && angle === 0) {
+    else if (ch === '<' && (/[\w$>)\]]/.test(s[i - 1] ?? '') || prevSignificantChar(s, i) === ':')) openers.push(eqSeen);
+    else if (ch === '>' && openers.length > 0 && openers[openers.length - 1] === eqSeen && closesTypeArguments(s, i)) openers.pop();
+    else if (ch === '=' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i - 1] !== '!' && s[i - 1] !== '=') eqSeen++;
+    if (ch === sep && depth === 0 && openers.length === 0) {
       out.push(cur);
       cur = '';
     } else cur += ch;
   }
   if (cur.trim().length > 0 || out.length > 0) out.push(cur);
-  return { parts: out.map((p) => p.trim()).filter((p) => p.length > 0), anglesReconciled: angle === 0 };
+  return { parts: out.map((p) => p.trim()).filter((p) => p.length > 0), anglesReconciled: openers.length === 0 };
 }
 
 /** {@link splitTopLevelChecked} without the proof flag, for callers that split a single type. */
@@ -774,6 +786,23 @@ function worst(a: ChangeClass, b: ChangeClass): ChangeClass {
  * proven compatible from the available types is `potentially-breaking`, never folded
  * into `non-breaking`.
  */
+/** A truthful label for parameter `i`. The comparison is POSITIONAL: when the two sides write a
+ *  different name at the same position, naming only one side states something false about the
+ *  other — `cmp(lo, hi, pick)` → `cmp(lo, pick)` read as `parameter "pick" was removed` while
+ *  `pick` was still there. */
+function paramLabel(i: number, b?: ParsedParam, a?: ParsedParam): string {
+  const bn = b?.name;
+  const an = a?.name;
+  if (bn !== undefined && an !== undefined) {
+    return bn === an ? `parameter "${bn}"` : `parameter ${i + 1} ("${bn}" → "${an}")`;
+  }
+  // One side has no parameter at this position: the LIST lost or gained a position, which is the
+  // fact, and the name is the one the side that has it wrote. `cmp(lo, hi, pick)` → `cmp(lo, pick)`
+  // loses position 3; saying `parameter "pick" was removed` alone says something false, because
+  // `pick` is still in the list at position 2.
+  return `parameter ${i + 1} ("${an ?? bn}")`;
+}
+
 export function classifySignatureChange(
   beforeSig: string,
   afterSig: string,
@@ -841,15 +870,15 @@ export function classifySignatureChange(
     if (b && !a && afterRestAt >= 0 && i >= afterRestAt) continue;
     if (b && !a) {
       cls = worst(cls, 'breaking');
-      reasons.push(`parameter "${b.name}" was removed`);
+      reasons.push(`${paramLabel(i, b, a)} was removed`);
       codes.add('param-removed');
       continue;
     }
     if (!b && a) {
-      if (a.optional) reasons.push(`optional trailing parameter "${a.name}" was added`); // non-breaking
+      if (a.optional) reasons.push(`optional trailing ${paramLabel(i, b, a)} was added`); // non-breaking
       else {
         cls = worst(cls, 'breaking');
-        reasons.push(`required parameter "${a.name}" was added`);
+        reasons.push(`required ${paramLabel(i, b, a)} was added`);
         codes.add('param-required-added');
       }
       continue;
@@ -862,12 +891,12 @@ export function classifySignatureChange(
       // asserted. There is no breaking-classed rule code for it, so it is disclosed as
       // unprovable rather than silently called safe.
       cls = worst(cls, 'potentially-breaking');
-      reasons.push(`parameter "${a.name}" ${a.rest ? 'became' : 'is no longer'} a rest parameter; every call site changes shape`);
+      reasons.push(`${paramLabel(i, b, a)} ${a.rest ? 'became' : 'is no longer'} a rest parameter; every call site changes shape`);
       codes.add('signature-unprovable');
     }
     if (b.optional && !a.optional && !restMismatch) {
       cls = worst(cls, 'breaking');
-      reasons.push(`parameter "${a.name}" became required`);
+      reasons.push(`${paramLabel(i, b, a)} became required`);
       codes.add('param-became-required');
     }
     // `a: string` against `...args: string[]` is an ELEMENT type against its array: comparing
@@ -889,16 +918,16 @@ export function classifySignatureChange(
         // nothing further: `param-became-required` already names this change
       } else if (rel === 'narrowed') {
         cls = worst(cls, 'breaking');
-        reasons.push(`parameter "${a.name}" type narrowed (${b.type} → ${a.type})`);
+        reasons.push(`${paramLabel(i, b, a)} type narrowed (${b.type} → ${a.type})`);
         codes.add('param-type-narrowed');
       } else if (rel === 'incomparable') {
         cls = worst(cls, 'potentially-breaking');
-        reasons.push(`parameter "${a.name}" type changed (${b.type} → ${a.type}); compatibility unprovable`);
+        reasons.push(`${paramLabel(i, b, a)} type changed (${b.type} → ${a.type}); compatibility unprovable`);
         codes.add('signature-unprovable');
       }
     } else if ((b.type ?? '') !== (a.type ?? '') && !restMismatch) {
       cls = worst(cls, 'potentially-breaking');
-      reasons.push(`parameter "${a.name}" changed but is untyped; compatibility unprovable`);
+      reasons.push(`${paramLabel(i, b, a)} changed but is untyped; compatibility unprovable`);
       codes.add('signature-unprovable');
     }
   }
