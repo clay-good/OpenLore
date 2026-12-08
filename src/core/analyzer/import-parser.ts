@@ -557,7 +557,9 @@ export function parseJSExports(content: string): ExportInfo[] {
   // `declare` may stand between `export` and the keyword. Without it an ambient declaration
   // file's ENTIRE surface read as empty, and the public-surface face gates membership on this
   // set — so a break on any of those names, or the name deleted outright, was reported nowhere.
-  const varExportRegex = /export\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)(\w+)/g;
+  // `$` is a legal identifier character in JavaScript (`$fetch`, `$store`), and `\w` excludes
+  // it: such an export was read as no export at all, so removing one read as no change.
+  const varExportRegex = /export\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([\w$]+)/g;
   while ((match = varExportRegex.exec(cleanContent)) !== null) {
     const line = getLineNumber(content, match.index);
     for (const name of [match[1], ...siblingDeclarators(cleanContent, match.index + match[0].length)]) {
@@ -568,7 +570,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   // export function — tolerate `async` and a generator `*` so
   // `export async function`, `export function* gen`, and
   // `export async function* agen` are not silently dropped.
-  const funcExportRegex = /export\s+(?:declare\s+)?(?:async\s+)?function\s*\*?\s*(\w+)/g;
+  const funcExportRegex = /export\s+(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)/g;
   while ((match = funcExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -581,7 +583,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export class — tolerate the `abstract` modifier.
-  const classExportRegex = /export\s+(?:declare\s+)?(?:abstract\s+)?class\s+(\w+)/g;
+  const classExportRegex = /export\s+(?:declare\s+)?(?:abstract\s+)?class\s+([\w$]+)/g;
   while ((match = classExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -594,7 +596,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export type
-  const typeExportRegex = /export\s+(?:declare\s+)?type\s+(\w+)/g;
+  const typeExportRegex = /export\s+(?:declare\s+)?type\s+([\w$]+)/g;
   while ((match = typeExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -607,7 +609,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export interface
-  const interfaceExportRegex = /export\s+(?:declare\s+)?interface\s+(\w+)/g;
+  const interfaceExportRegex = /export\s+(?:declare\s+)?interface\s+([\w$]+)/g;
   while ((match = interfaceExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -621,7 +623,7 @@ export function parseJSExports(content: string): ExportInfo[] {
 
   // export enum — tolerate `declare` and `const` (a TS const-enum) so the real
   // enum name is captured instead of the bare `enum` glitch.
-  const enumExportRegex = /export\s+(?:declare\s+)?(?:const\s+)?enum\s+(\w+)/g;
+  const enumExportRegex = /export\s+(?:declare\s+)?(?:const\s+)?enum\s+([\w$]+)/g;
   while ((match = enumExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],

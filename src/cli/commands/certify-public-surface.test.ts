@@ -97,6 +97,27 @@ describe('certify-public-surface — the verdict line and the counts line agree'
     expect(out).not.toContain('0 breaking');
   });
 
+  // A signature verdict rests on the TEXT of a type annotation. The JSON said so in `soundness`
+  // and the terminal said nothing, so a green `patch` over a type that resolves to something else
+  // read as proven (adversarial round 15, e2e finding 1).
+  it('says on the terminal that type identity is not assessed, where a signature was compared', () => {
+    const soundness = { posture: 'p', languages: 'l', types: 'A type is compared as the TEXT of its annotation; type identity is not assessed.' };
+    const withSignature = renderDiff({
+      ...base, overall: 'non-breaking', suggestedBump: 'patch', soundness,
+      summary: { breaking: 0, potentiallyBreaking: 0, nonBreaking: 1, notAssessed: 0 },
+      changes: [{ class: 'non-breaking', name: 'x', changeKind: 'signature', file: 'a.ts', reasons: [] }],
+    } as never);
+    expect(withSignature).toContain('type identity is not assessed');
+
+    // Nothing new means nothing said: no signature was compared, so the caveat is not printed.
+    const noSignature = renderDiff({
+      ...base, overall: 'non-breaking', suggestedBump: 'minor', soundness,
+      summary: { breaking: 0, potentiallyBreaking: 0, nonBreaking: 1, notAssessed: 0 },
+      changes: [{ class: 'non-breaking', name: 'y', changeKind: 'added', file: 'a.ts', reasons: [] }],
+    } as never);
+    expect(noSignature).not.toContain('type identity');
+  });
+
   it('says nothing extra when everything was assessed', () => {
     const out = renderDiff({
       ...base, overall: 'non-breaking',

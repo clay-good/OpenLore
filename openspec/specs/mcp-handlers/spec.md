@@ -3126,17 +3126,32 @@ sibling repositories are checked.
   file in the analyzed set and that file, or a module it re-exports from, must serve the name —
   so a re-export of a module that does not exist, or that does not hold the name, is the removal
   it is, even where an unrelated file declares the same name
-- **AND** `export *` is followed where its target is in the analyzed set, and a chain of barrels
-  is followed to the module that serves the name
+- **AND** EVERY `export *` clause in a file is read, not only the last one, and each is followed
+  where its target is in the analyzed set; a chain of barrels is followed to the module that
+  serves the name
+- **AND** a specifier this reader did not resolve to a file it read is a file NOT READ, so the
+  verdict is withheld; it is a provable removal only where the specifier is relative and names no
+  file in the REPOSITORY, or where the file it names was read and does not serve the name
+- **AND** the reader may read a module OUTSIDE the compared set so a re-export's target can be
+  looked at — a definition de-duplicated into an untouched module is a move, not a removal — and
+  such a module is never itself reported as a change
 - **AND** where the chain leaves the analyzed set — a package this reader does not read — or
-  cycles, the verdict is withheld rather than called breaking or called safe
+  cycles, the verdict is withheld rather than called breaking or called safe, and the reason names
+  which of those it found
 - **AND** a re-export read from text inside a string literal is not a re-export
 - **AND** a name the head file declares itself at TOP LEVEL governs it: a function replaced by a
   constant of the same name is still a change to the surface, while a nested binding of that name
   inside some other function is not a declaration of the module's export
+- **AND** a declaration is TOP LEVEL by brace depth, not by column: a binding at column zero
+  inside a block is not the module's declaration of that name
 - **AND** for a symbol with no signature to classify — a class, const, type or interface — the
   DECLARATION TEXT is compared: the same declaration proves the move changed nothing, and a
   different one is disclosed as not assessed rather than called non-breaking
+- **AND** the comparison is of ONE line, so a declaration that spans more than it is disclosed as
+  not assessed — never as "the same declaration"
+- **AND** the answer states that a type is compared as the TEXT of its annotation, so two
+  identical annotations resolving to different types read as unchanged: type identity is not
+  assessed
 - **AND** where the name's new home cannot be read, the reason names which cause was found: a
   specifier outside the analyzed set, a package, an `export *`, or more than one candidate
 - **AND** a genuinely new export of a name that moved at another path is still reported

@@ -62,8 +62,15 @@ function payload(moment: string): string {
   }
 }
 
+/**
+ * The timeout only stops a hang. It is generous because a loaded CI runner killed a hook at 60 s
+ * and the test then compared a `null` exit status to 0 — a red build about the runner, not about
+ * fail-open behaviour. How FAST a hook must be is pinned by `hook-latency.integration.test.ts`.
+ */
+const HANG_TIMEOUT_MS = 180_000;
+
 function run(args: string[], input: string) {
-  return spawnSync(process.execPath, [CLI, ...args], { cwd: root, input, encoding: 'utf8', timeout: 60_000 });
+  return spawnSync(process.execPath, [CLI, ...args], { cwd: root, input, encoding: 'utf8', timeout: HANG_TIMEOUT_MS });
 }
 
 describe('openlore hook on a corrupt .openlore/', () => {
@@ -106,7 +113,7 @@ describe('openlore hook on a corrupt .openlore/', () => {
   it('the after-read fast entry exits 0 silently on the corrupt store, and on an unreadable payload', () => {
     const entry = CLI.replace(/index\.js$/, 'hook-read.js');
     for (const input of [payload('after-read'), 'not json {']) {
-      const r = spawnSync(process.execPath, [entry, 'hook', 'after-read'], { cwd: root, input, encoding: 'utf8', timeout: 60_000 });
+      const r = spawnSync(process.execPath, [entry, 'hook', 'after-read'], { cwd: root, input, encoding: 'utf8', timeout: HANG_TIMEOUT_MS });
       expect({ status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ status: 0, stdout: '', stderr: '' });
     }
   });

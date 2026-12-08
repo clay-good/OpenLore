@@ -1921,3 +1921,20 @@ describe('type-only export clauses (adversarial round 13)', () => {
     expect(re.map((e) => [e.name, e.isType, e.isReExport, e.reExportSource])).toEqual([['Opts', true, true, './b.js']]);
   });
 });
+
+describe('`$` is an identifier character (adversarial round 15)', () => {
+  it('reads an export whose name starts with `$`', () => {
+    // `\w` excludes `$`, so `export function $fetch` was read as NO export at all — and the
+    // public-surface reader, which gates on this set, called removing one "no change".
+    for (const [src, name] of [
+      ['export function $x(): void {}\n', '$x'],
+      ['export const $y = 1;\n', '$y'],
+      ['export class $Z {}\n', '$Z'],
+      ['export type $T = 1;\n', '$T'],
+      ['export interface $I {}\n', '$I'],
+      ['export enum $E { a }\n', '$E'],
+    ] as Array<[string, string]>) {
+      expect(parseJSExports(src).map((e) => e.name)).toEqual([name]);
+    }
+  });
+});

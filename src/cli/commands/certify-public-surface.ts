@@ -81,7 +81,7 @@ interface DiffResult {
     stale: Array<AcceptedOut & { reason: string; supersededBy?: string }>;
     unmatched: Array<{ code: string; subject: string }>;
   };
-  soundness: { posture: string; languages: string };
+  soundness?: { posture: string; languages: string; types?: string };
   confidenceBoundary?: {
     knownUnknowable?: Array<{ detail: string }>;
     integrity?: { verdict?: string; detail?: string };
@@ -184,6 +184,10 @@ export function renderDiff(r: DiffResult): string {
     }
   }
   for (const ku of r.confidenceBoundary?.knownUnknowable ?? []) lines.push(`   ⚠ ${ku.detail}`);
+  // A signature verdict rests on the TEXT of a type annotation; say so where the verdict is read.
+  // A green `patch` over a type that resolves differently is the one false "proven" this pass can
+  // still reach, and it reached the terminal unlabelled.
+  if (r.soundness?.types && r.changes.some((c) => c.changeKind === 'signature')) lines.push(`   ⚠ ${oneLine(r.soundness.types)}`);
   lines.push('');
   return lines.join('\n');
 }

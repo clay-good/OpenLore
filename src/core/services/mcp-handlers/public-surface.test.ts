@@ -1228,9 +1228,19 @@ describe('a re-export is not proof that nothing changed (adversarial round 13)',
   });
 
   it('does not credit a re-export of a module that does not exist', async () => {
-    const r = await assembleSurfaceDiff([ts('a.ts', F)], [ts('a.ts', "export { x } from './nope.js';\n")], noRename);
+    const base = [ts('a.ts', F)];
+    const head = [ts('a.ts', "export { x } from './nope.js';\n")];
+    // Told what the repository holds, the reader can PROVE the module is not there.
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], new Set(['a.ts']));
     expect(r.summary.breaking).toBe(1);
     expect(r.suggestedBump).toBe('major');
+    // Not told, it can only say it did not read the module — withheld, never green (round 15:
+    // calling an unread file "absent" reported a definition moved into an untouched module as
+    // removed).
+    const blind = await assembleSurfaceDiff(base, head, noRename);
+    expect(blind.summary.breaking).toBe(0);
+    expect(blind.summary.potentiallyBreaking).toBe(1);
+    expect(blind.suggestedBump).toBeNull();
   });
 
   it('withholds for a re-export from a package it does not read', async () => {
@@ -1322,7 +1332,10 @@ describe('the move rule under verification (adversarial round 14)', () => {
       [ts('a.ts', "export const banner = 'one\\\ntwo';\nexport { x } from './b.js';\n"), ts('b.ts', F)],
       noRename,
     );
-    expect(r.summary.breaking).toBe(0);
+    // Pinned whole: `breaking === 0` alone would pass on a withheld verdict too. `minor` is the
+    // new `banner` export this fixture also adds.
+    expect([r.overall, r.suggestedBump]).toEqual(['non-breaking', 'minor']);
+    expect(change(r, 'x')?.reasons.join(' ')).toMatch(/definition moved to b\.ts/);
   });
 
   it('reads only a top-level declaration as the one that governs a name', async () => {
@@ -1336,7 +1349,8 @@ describe('the move rule under verification (adversarial round 14)', () => {
       ],
       noRename,
     );
-    expect(r.summary.breaking).toBe(0);
+    // `minor` is the new `run` export this fixture also adds.
+    expect([r.overall, r.suggestedBump]).toEqual(['non-breaking', 'minor']);
   });
 
   it('names the cause when it cannot read where the name is served from', async () => {
@@ -1367,5 +1381,105 @@ describe('the move rule under verification (adversarial round 14)', () => {
     );
     expect(r.changes.map((c) => `${c.file}::${c.name}`).sort()).toEqual(['a.ts::W', 'd.ts::W']);
     expect(r.suggestedBump).toBe('minor');
+  });
+});
+
+// Adversarial round 15. Every case below was WRONG before the fixes in this block landed: four of
+// them returned a green verdict (or a false `breaking`) on a change the compiler rejects, and the
+// fifth blamed the wrong cause for a withhold.
+describe('the move rule under verification (adversarial round 15)', () => {
+  it('withholds on a moved MULTI-LINE declaration instead of calling one line "the same declaration"', async () => {
+    const base = [
+      ts('a.ts', 'export interface Conf {\n  a: number;\n  b: string;\n}\n'),
+      ts('index.ts', "export { Conf } from './a.js';\n"),
+    ];
+    const head = [
+      ts('a.ts', "export { Conf } from './b.js';\n"),
+      ts('b.ts', 'export interface Conf {\n  a: number;\n  b: number;\n}\n'),
+      ts('index.ts', "export { Conf } from './a.js';\n"),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'Conf');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/spans more than the line this pass compares/);
+    expect(c?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+  });
+
+  it('reads EVERY `export *` in a barrel, not only the last one', async () => {
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    // The serving star is the FIRST clause: with both stars stored under one `'*'` key the second
+    // overwrote it, and the name read as gone from the surface — a false `breaking`.
+    const head = [
+      ts('a.ts', "export * from './p.js';\nexport * from './q.js';\n"),
+      ts('p.ts', 'export function x(a: number): string { return String(a); }\n'),
+      ts('q.ts', 'export function other(): void {}\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'x');
+    expect(c?.class).toBe('non-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/definition moved to p\.ts/);
+  });
+
+  it('a nested binding at column zero is not a top-level declaration', async () => {
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const head = [
+      // `const x` at COLUMN ZERO, inside a block: legal shadowing, and not the file's declaration
+      // of `x`. Anchoring the declares-itself test to column zero read it as one.
+      ts('a.ts', "import { x } from './b.js';\nexport { x };\nexport function run(): void {\nif (globalThis) {\nconst x = 1;\nvoid x;\n}\n}\n"),
+      ts('b.ts', 'export function x(a: number): string { return String(a); }\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'x');
+    expect(c?.class).toBe('non-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/definition moved to b\.ts/);
+  });
+
+  it('names a cycle as a cycle, not as a file outside the analyzed set', async () => {
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const head = [
+      ts('a.ts', "export * from './b.js';\n"),
+      ts('b.ts', "export * from './a.js';\n"),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'x');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/returns to a file it has already passed through/);
+  });
+
+  it('reads a re-export target that is NOT in the compared set, and still classifies it', async () => {
+    // The de-duplication every repository does: two copies of a definition collapse into the one
+    // that was already there. Only the copy that became a re-export CHANGED, so the module holding
+    // the survivor is not in the diff at all — and "this reader did not read it" was reported as
+    // "the name left the surface".
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const head = [ts('a.ts', "export { x } from './b.js';\n")];
+    const sameContract = [ts('b.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const wider = [ts('b.ts', 'export function x(a: number, b: string): string { return a + b; }\n')];
+
+    const green = change(await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', sameContract), 'x');
+    expect(green?.class).toBe('non-breaking');
+    expect(green?.reasons.join(' ')).toMatch(/definition moved to b\.ts/);
+
+    // Reading the target is not a licence to bless it: the same shape with a required parameter
+    // added is still breaking.
+    const broken = change(await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', wider), 'x');
+    expect(broken?.class).toBe('breaking');
+    expect(broken?.reasons.join(' ')).toMatch(/required parameter \d+ \("b"\) was added/);
+
+    // With no context file to read, the verdict is withheld — never green, never `breaking`.
+    const blind = change(await assembleSurfaceDiff(base, head, noRename), 'x');
+    expect(blind?.class).toBe('potentially-breaking');
+  });
+
+  it('a context file read for lookup is not itself reported as a change', async () => {
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const head = [ts('a.ts', "export { x } from './b.js';\n")];
+    const context = [ts('b.ts', 'export function x(a: number): string { return String(a); }\nexport function helper(): void {}\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', context);
+    expect(r.changes.map((c) => c.name)).toEqual(['x']);
+    expect(change(r, 'helper')).toBeUndefined();
+  });
+
+  it('states that a type annotation is compared as text, so type identity is not assessed', async () => {
+    const base = [ts('a.ts', 'export function x(a: Arg): void {}\n')];
+    const head = [ts('a.ts', 'export function x(a: Arg): void {}\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.soundness.types).toMatch(/type identity is not assessed/);
   });
 });
