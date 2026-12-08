@@ -111,15 +111,55 @@ describe('classifySignatureChange', () => {
     expect(r.reasons.join(' ')).toMatch(/type narrowed/);
   });
 
-  it('narrowed return type → breaking', () => {
-    const r = classifySignatureChange('function f(): string | number', 'function f(): string', TS);
+  // A return type is read BY POSITION (change: parse-clients-and-types-from-syntax): a caller
+  // only reads the result, so WIDENING is the break; narrowing breaks an implementer instead.
+  it('widened return type → breaking for every caller', () => {
+    const r = classifySignatureChange('function f(): string', 'function f(): string | number', TS);
     expect(r.class).toBe('breaking');
-    expect(r.reasons.join(' ')).toMatch(/return type narrowed/);
+    expect(r.ruleCodes).toEqual(['return-type-widened']);
+    expect(r.reasons.join(' ')).toMatch(/return type widened/);
   });
 
-  it('widened return type → non-breaking', () => {
-    const r = classifySignatureChange('function f(): string', 'function f(): string | number', TS);
+  it('narrowed return type on a function → non-breaking', () => {
+    const r = classifySignatureChange('function f(): string | number', 'function f(): string', TS);
     expect(r.class).toBe('non-breaking');
+    expect(r.ruleCodes).toEqual([]);
+  });
+
+  it('narrowed return type on a declaration an implementer must match → breaking', () => {
+    const r = classifySignatureChange('read(): string | number;', 'read(): string;', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['return-type-narrowed']);
+  });
+
+  it('widened return type on such a member is breaking too', () => {
+    const r = classifySignatureChange('read(): string;', 'read(): string | null;', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['return-type-widened']);
+  });
+
+  it('an abstract member narrowing its return type → breaking', () => {
+    const r = classifySignatureChange('abstract load(): string | number', 'abstract load(): string', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['return-type-narrowed']);
+  });
+
+  it('unknown is the widest type: narrowing from it is safe for a caller', () => {
+    const r = classifySignatureChange('function f(): Promise<unknown>', 'function f(): Promise<{ total: number }>', TS);
+    expect(r.class).toBe('non-breaking');
+  });
+
+  it('widening a return type to unknown is breaking', () => {
+    const r = classifySignatureChange('function f(): Promise<{ total: number }>', 'function f(): Promise<unknown>', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['return-type-widened']);
+  });
+
+  it('a shortened signature is never compared', () => {
+    const r = classifySignatureChange('function f(a: string): void', 'function f(a: string, b: number): voi\u2026', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    expect(r.reasons.join(' ')).toMatch(/too long to store whole/);
   });
 
   it('a parameter losing its type annotation → potentially-breaking (never silently safe)', () => {
@@ -206,7 +246,8 @@ describe('rule codes and suggested bump (refine-public-surface-certification)', 
     ['required parameter added', 'function f(a: number): void', 'function f(a: number, b: string): void', ['param-required-added']],
     ['parameter became required', 'function f(a?: number): void', 'function f(a: number): void', ['param-became-required']],
     ['parameter type narrowed', 'function f(a: string | number): void', 'function f(a: string): void', ['param-type-narrowed']],
-    ['return type narrowed', 'function f(): string | number', 'function f(): string', ['return-type-narrowed']],
+    ['return type narrowed on an implementable member', 'read(): string | number;', 'read(): string;', ['return-type-narrowed']],
+    ['return type widened', 'function f(): string', 'function f(): string | number', ['return-type-widened']],
     ['incomparable type change', 'function f(a: string): void', 'function f(a: boolean): void', ['signature-unprovable']],
     ['optional parameter added', 'function f(a: number): void', 'function f(a: number, b?: string): void', []],
   ];

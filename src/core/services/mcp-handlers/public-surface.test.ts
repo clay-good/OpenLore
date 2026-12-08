@@ -84,12 +84,40 @@ describe('assembleSurfaceDiff — breaking-change classification over file conte
     expect(c?.class).toBe('non-breaking');
   });
 
-  it('narrowed return type → breaking', async () => {
+  // By position (change: parse-clients-and-types-from-syntax): a caller only reads the result, so
+  // WIDENING a return type is the break; narrowing one is safe for every caller.
+  it('widened return type → breaking', async () => {
+    const base = [ts('a.ts', 'export function foo(): string { return ""; }\n')];
+    const head = [ts('a.ts', 'export function foo(): string | number { return 1; }\n')];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'foo');
+    expect(c?.class).toBe('breaking');
+    expect(c?.ruleCodes).toEqual(['return-type-widened']);
+    expect(c?.reasons.join(' ')).toMatch(/return type widened/);
+  });
+
+  it('narrowed return type on a function → non-breaking', async () => {
     const base = [ts('a.ts', 'export function foo(): string | number { return 1; }\n')];
     const head = [ts('a.ts', 'export function foo(): string { return ""; }\n')];
     const c = change(await assembleSurfaceDiff(base, head, noRename), 'foo');
-    expect(c?.class).toBe('breaking');
-    expect(c?.reasons.join(' ')).toMatch(/return type narrowed/);
+    expect(c?.class).toBe('non-breaking');
+  });
+
+  // The whole path from file contents to the verdict, not only the classifier: an object type
+  // inside a generic return type used to be STORED cut (`Promise<`), so a type-only edit raised
+  // `signature-unprovable` on a change that was not even in the type.
+  it('reads an object type inside a generic return type whole', async () => {
+    const base = [ts('a.ts', 'export async function foo(): Promise<unknown> { return 1; }\n')];
+    const head = [ts('a.ts', 'export async function foo(): Promise<{ total: number }> { return { total: 1 }; }\n')];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'foo');
+    expect(c?.class).toBe('non-breaking');
+    expect(c?.after).toBe('async function foo(): Promise<{ total: number }>');
+  });
+
+  it('a destructured parameter is stored whole', async () => {
+    const base = [ts('a.ts', 'export function foo({ a }: Opts): void {}\n')];
+    const head = [ts('a.ts', 'export function foo({ a, b }: Opts): void {}\n')];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'foo');
+    expect(c?.after).toBe('function foo({ a, b }: Opts): void');
   });
 
   it('new export added → non-breaking', async () => {

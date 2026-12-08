@@ -163,16 +163,153 @@ export function extractDocstringBefore(
   return undefined;
 }
 
+/** Longest stored signature. A declaration longer than this is shortened and marked. */
+export const MAX_SIGNATURE_LENGTH = 1000;
+
+/**
+ * The mark appended to a signature that had to be shortened (change:
+ * parse-clients-and-types-from-syntax). A shortened signature is never COMPARED: a cut type
+ * is not the declared type, and comparing it raised `signature-unprovable` on an edit that
+ * changed nothing, or — worse — read a cut union as a narrowed one.
+ */
+export const SIGNATURE_SHORTENED_MARK = '…';
+
+/** Whether a stored signature was shortened, so no reader may compare it. */
+export function isShortenedSignature(signature: string | undefined): boolean {
+  return signature !== undefined && signature.endsWith(SIGNATURE_SHORTENED_MARK);
+}
+
+/** Longest source window scanned for the end of one declaration. */
+const DECLARATION_SCAN_LIMIT = 12_000;
+
+/**
+ * Index just past the string, template, or comment that opens at `i`, or -1 when none does.
+ * Bounded by `end`. Template `${…}` holes are followed so a brace inside one cannot end the
+ * declaration; nesting past `MAX_LITERAL_DEPTH` runs to `end` (conservative, never past it).
+ */
+const MAX_LITERAL_DEPTH = 32;
+
+function skipLiteral(text: string, i: number, end: number, language: string, depth = 0): number {
+  const c = text[i];
+  const hash = language === 'Python' || language === 'Ruby';
+  if (!hash && c === '/' && text[i + 1] === '/') { const e = text.indexOf('\n', i); return e === -1 || e > end ? end : e; }
+  if (!hash && c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); return e === -1 || e + 2 > end ? end : e + 2; }
+  if (hash && c === '#') { const e = text.indexOf('\n', i); return e === -1 || e > end ? end : e; }
+  if (c !== '"' && c !== "'" && c !== '`') return -1;
+  // A Python/Ruby triple-quoted string: its closer is the same three characters.
+  const triple = (c === '"' || c === "'") && text[i + 1] === c && text[i + 2] === c;
+  if (triple) {
+    const close = text.indexOf(c + c + c, i + 3);
+    return close === -1 || close + 3 > end ? end : close + 3;
+  }
+  for (let j = i + 1; j < end; j++) {
+    if (text[j] === '\\') { j++; continue; }
+    if (c === '`' && text[j] === '$' && text[j + 1] === '{') {
+      if (depth >= MAX_LITERAL_DEPTH) return end;
+      const close = matchBrace(text, j + 1, end, language, depth + 1);
+      if (close === -1) return end;
+      j = close;
+      continue;
+    }
+    if (text[j] === c) return j + 1;
+  }
+  return end;
+}
+
+/** Index of the `}` closing the `{` at `open` (before `end`), or -1. */
+function matchBrace(text: string, open: number, end: number, language: string, depth = 0): number {
+  let level = 0;
+  for (let i = open; i < end; i++) {
+    const q = skipLiteral(text, i, end, language, depth);
+    if (q !== -1) { i = q - 1; continue; }
+    const ch = text[i];
+    if (ch === '{') level++;
+    else if (ch === '}') { level--; if (level === 0) return i; }
+  }
+  return -1;
+}
+
+/** The last non-whitespace character before `i`, or '' at the start. */
+function prevSignificant(text: string, i: number): string {
+  for (let j = i - 1; j >= 0; j--) if (!/\s/.test(text[j])) return text[j];
+  return '';
+}
+
+/** The identifier ending just before `i`, or ''. */
+function prevWord(text: string, i: number): string {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(text[j])) j--;
+  let k = j;
+  while (k >= 0 && /[A-Za-z_]/.test(text[k])) k--;
+  return text.slice(k + 1, j + 1);
+}
+
+/**
+ * Characters after which a `{` opens a TYPE, not a function body: a type annotation or a type
+ * argument (`: { a: 1 }`, `Promise<{ total: number }>`, `A | { b: 2 }`, `Map<string, { x: 1 }>`,
+ * a generic default `<T = { a: 1 }>`, a conditional type's branch). Angle brackets are NOT
+ * depth-tracked, because `<` is also a comparison; this one-character test decides the same
+ * cases without having to tell them apart.
+ */
+const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', '|', '&', ',', '=', '(', '[', '?']);
+
+/**
+ * The index in `text` (bounded by `end`) where the declaration that starts at 0 ends: the `{`
+ * that opens its body, a `;` that ends a body-less declaration (an overload, an abstract or
+ * interface member), or `end`.
+ *
+ * Strings, templates, and comments are skipped, so a brace inside one never ends the
+ * declaration. A `{` in a type position is skipped WHOLE, which is what the old "first `{` at
+ * brace depth zero" rule got wrong: it cut `Promise<{ total: number }>` down to `Promise<`.
+ */
+function declarationEnd(text: string, end: number, language: string): number {
+  let parens = 0;
+  for (let i = 0; i < end; i++) {
+    const q = skipLiteral(text, i, end, language);
+    if (q !== -1) { i = q - 1; continue; }
+    const ch = text[i];
+    if (ch === '(' || ch === '[') { parens++; continue; }
+    if (ch === ')' || ch === ']') { parens = Math.max(0, parens - 1); continue; }
+    // The `;` is KEPT: a declaration written without a body is a contract an implementer or a
+    // declaration-merge must match, and that is the only record of it (see
+    // `isImplementableDeclaration` in public-surface.ts).
+    if (ch === ';' && parens === 0) return i + 1;
+    if (ch !== '{') continue;
+    const typePosition = parens > 0
+      || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
+      // Go writes an anonymous composite type as `struct{…}` / `interface{…}`.
+      || (language === 'Go' && (prevWord(text, i) === 'struct' || prevWord(text, i) === 'interface'));
+    if (!typePosition) return i;
+    const close = matchBrace(text, i, end, language);
+    if (close === -1) return i;
+    i = close;
+  }
+  return end;
+}
+
+/**
+ * `text` up to the `{` that opens a body or the `;` that ends a body-less declaration — the
+ * same rule {@link extractDeclaration} reads a declaration with, for a reader that already has
+ * the declaration text (the signature parser). A brace that opens a TYPE is kept.
+ */
+export function cutAtBodyBrace(text: string, language = 'TypeScript'): string {
+  return text.slice(0, declarationEnd(text, text.length, language));
+}
+
 /**
  * Extract the function declaration (signature without body) from
  * `source.slice(startIndex, endIndex)`.
  *
  * Strategy:
- * - TS/JS/Java/C++/Go/Rust/Ruby: take everything up to the first `{` at depth 0
- * - Python: take everything up to the first `:` that ends the `def` line
+ * - Python: everything up to the first `:` that ends the `def` line
+ * - every other language: everything up to the `{` that opens the body, or the `;` of a
+ *   body-less declaration (the `;` is kept: it is the only record that the declaration has no
+ *   body) — balanced, so a brace inside a type, a string, or a comment does not end it
+ *   (change: parse-clients-and-types-from-syntax, SignaturesAreNeverTruncated)
  *
- * Whitespace is normalized (multiple spaces/newlines → single space).
- * Limited to 300 characters max.
+ * Whitespace is normalized (multiple spaces/newlines → single space). A declaration longer
+ * than {@link MAX_SIGNATURE_LENGTH} is cut and marked with {@link SIGNATURE_SHORTENED_MARK},
+ * so a reader can tell a complete signature from one it must not compare.
  */
 export function extractDeclaration(
   source: string,
@@ -180,17 +317,19 @@ export function extractDeclaration(
   endIndex: number,
   language: string
 ): string {
-  const slice = source.slice(startIndex, Math.min(endIndex, startIndex + 1500));
+  const slice = source.slice(startIndex, Math.min(endIndex, startIndex + DECLARATION_SCAN_LIMIT));
 
   let decl: string;
 
   if (language === 'Python') {
-    // Take up to (not including) the first `:` that ends the def line
-    // We scan for `:` while tracking parenthesis depth to avoid matching
-    // colons inside type annotations (e.g., def f(x: int) -> dict[str, int]:)
+    // Take up to (not including) the first `:` that ends the def line. Bracket depth is
+    // tracked so a colon inside a type annotation (`def f(x: int) -> dict[str, int]:`) is not
+    // the end, and strings/comments are skipped so a colon inside one is not either.
     let depth = 0;
     let end = -1;
     for (let i = 0; i < slice.length; i++) {
+      const q = skipLiteral(slice, i, slice.length, 'Python');
+      if (q !== -1) { i = q - 1; continue; }
       const ch = slice[i];
       if (ch === '(' || ch === '[' || ch === '{') depth++;
       else if (ch === ')' || ch === ']' || ch === '}') depth--;
@@ -199,25 +338,16 @@ export function extractDeclaration(
         break;
       }
     }
-    decl = end !== -1 ? slice.slice(0, end) : slice.slice(0, 300);
+    decl = end !== -1 ? slice.slice(0, end) : slice;
   } else {
-    // Find first `{` at brace depth 0
-    let depth = 0;
-    let end = -1;
-    for (let i = 0; i < slice.length; i++) {
-      const ch = slice[i];
-      if (ch === '{') {
-        if (depth === 0) { end = i; break; }
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-      }
-    }
-    decl = end !== -1 ? slice.slice(0, end) : slice.slice(0, 300);
+    decl = slice.slice(0, declarationEnd(slice, slice.length, language));
   }
 
   // Normalize whitespace
-  return decl.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const flat = decl.replace(/\s+/g, ' ').trim();
+  return flat.length > MAX_SIGNATURE_LENGTH
+    ? flat.slice(0, MAX_SIGNATURE_LENGTH - 1) + SIGNATURE_SHORTENED_MARK
+    : flat;
 }
 
 /** Longest deprecation hint kept: a replacement pointer, not documentation. */

@@ -20,6 +20,7 @@
  */
 
 import type { ContinuityReason, ContinuityBasis } from '../../types/index.js';
+import { cutAtBodyBrace, isShortenedSignature } from './call-graph-extract.js';
 
 /** A symbol kind on the public surface. */
 export type SurfaceKind = 'function' | 'method' | 'class' | 'interface' | 'type' | 'const' | 'unknown';
@@ -56,6 +57,7 @@ export type SurfaceRuleCode =
   | 'param-became-required'
   | 'param-type-narrowed'
   | 'return-type-narrowed'
+  | 'return-type-widened'
   | 'signature-unprovable';
 
 /** The breaking-classed rule codes; each is a registered governance finding code (severity `error`). */
@@ -68,6 +70,7 @@ export const BREAKING_SURFACE_RULE_CODES: readonly SurfaceRuleCode[] = [
   'param-became-required',
   'param-type-narrowed',
   'return-type-narrowed',
+  'return-type-widened',
 ];
 
 /** The semver bump a surface diff calls for. */
@@ -203,9 +206,12 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // Python `) -> T:` — stop at the body colon or an overload `;`.
     returnType = after.slice(arrow + 2).replace(/[{;].*$/, '').replace(/:\s*$/, '').trim() || undefined;
   } else if (hasColon) {
-    // TS `): T`. Strip the body (`{`/`;`) and a TRAILING arrow (an arrow-function declaration ends
-    // in `=>`), but keep an interior `=>` so a function-typed return (`: (x) => void`) is preserved.
-    returnType = after.slice(1).replace(/[{;].*$/, '').replace(/\s*=>\s*$/, '').trim() || undefined;
+    // TS `): T`. Strip the body and a TRAILING arrow (an arrow-function declaration ends in
+    // `=>`), but keep an interior `=>` so a function-typed return (`: (x) => void`) is preserved.
+    // The body is cut with balanced brackets: a `{` that opens a TYPE — `Promise<{ total: number }>`
+    // — is part of the return type, and cutting at it read a complete type as `Promise<`
+    // (change: parse-clients-and-types-from-syntax).
+    returnType = cutAtBodyBrace(after.slice(1)).replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim() || undefined;
   }
   const allTyped = params.every((p) => p.rest || p.type !== undefined) && (params.length === 0 || returnType !== undefined);
   return { params, ...(returnType ? { returnType } : {}), confidence: allTyped ? 'typed' : 'untyped' };
@@ -216,33 +222,112 @@ export function parseSignature(signature: string, language: string): ParsedSigna
 /** Relationship between two declared types under the union-subset model. */
 export type TypeRelation = 'same' | 'narrowed' | 'widened' | 'incomparable';
 
-function unionMembers(type: string): Set<string> {
-  return new Set(splitTopLevel(type, '|').map((m) => m.replace(/\s+/g, ' ').trim()).filter(Boolean));
+/**
+ * The types every value inhabits. A change TO one of them widens; a change FROM one narrows.
+ * `any` is not sound in a type checker, but for a consumer it is the same position: it accepts
+ * whatever the signature used to accept, and more.
+ */
+const TOP_TYPES: ReadonlySet<string> = new Set(['unknown', 'any']);
+
+/**
+ * Generic heads whose single type argument moves WITH the type for a consumer: a
+ * `Promise<Dog>` is usable wherever a `Promise<Animal>` is. Deliberately short — `Map` and
+ * `Set` take their argument in a method parameter too, so a direction cannot be proven from
+ * the name alone, and an unproven direction is `incomparable` (potentially-breaking), never a
+ * guessed "safe".
+ */
+const COVARIANT_GENERIC_HEADS: ReadonlySet<string> = new Set([
+  'Promise', 'Awaited', 'Array', 'ReadonlyArray', 'Readonly', 'Iterable', 'AsyncIterable',
+  'IterableIterator', 'AsyncIterableIterator', 'Generator', 'AsyncGenerator', 'NonNullable',
+]);
+
+/** Nesting followed before a comparison gives up (an adversarial type stays bounded). */
+const MAX_TYPE_DEPTH = 8;
+
+function unionMembers(type: string): string[] {
+  return [...new Set(splitTopLevel(type, '|').map((m) => normalizeType(m)).filter(Boolean))];
 }
 
-function isSubset(a: Set<string>, b: Set<string>): boolean {
-  for (const x of a) if (!b.has(x)) return false;
-  return true;
+/** Collapse whitespace and strip one layer of wrapping parentheses (`(a | b)` is `a | b`). */
+function normalizeType(type: string): string {
+  let t = type.replace(/\s+/g, ' ').trim();
+  while (t.startsWith('(') && findParamGroup(t)?.end === t.length - 1) t = t.slice(1, -1).trim();
+  return t;
+}
+
+/** A `Head<a, b>` or `T[]` view of a type, or null when it is neither. */
+function genericView(type: string): { head: string; args: string[] } | null {
+  const t = normalizeType(type);
+  if (t.endsWith('[]')) {
+    const inner = t.slice(0, -2);
+    return inner ? { head: 'Array', args: [inner] } : null;
+  }
+  if (!t.endsWith('>')) return null;
+  const open = t.indexOf('<');
+  if (open <= 0) return null;
+  const head = t.slice(0, open).trim();
+  if (!/^[A-Za-z_$][\w$.]*$/.test(head)) return null;
+  return { head, args: splitTopLevel(t.slice(open + 1, -1), ',') };
+}
+
+/** Whether every value of `narrower` is a value of `wider`, under the proven fragment below. */
+function memberFits(narrower: string, wider: string, depth: number): boolean {
+  const n = normalizeType(narrower);
+  const w = normalizeType(wider);
+  if (n === w) return true;
+  if (TOP_TYPES.has(w)) return true;
+  if (TOP_TYPES.has(n)) return false;
+  if (depth >= MAX_TYPE_DEPTH) return false;
+  const gn = genericView(n);
+  const gw = genericView(w);
+  if (gn && gw && gn.head === gw.head && gn.args.length === gw.args.length && COVARIANT_GENERIC_HEADS.has(gn.head)) {
+    return gn.args.every((arg, i) => subsumes(gw.args[i], arg, depth + 1));
+  }
+  return false;
+}
+
+/** Whether `wider` admits every value `narrower` does (union by union). */
+function subsumes(wider: string, narrower: string, depth = 0): boolean {
+  const ws = unionMembers(wider);
+  return unionMembers(narrower).every((n) => ws.some((w) => memberFits(n, w, depth)));
 }
 
 /**
- * Compare two declared types by union membership only — the sound fragment we can
- * decide without a type lattice. `narrowed` = the set of admissible types shrank
- * (after ⊊ before); `widened` = it grew; `incomparable` = neither contains the other
+ * Compare two declared types by union membership and proven covariant generics — the sound
+ * fragment we can decide without a type lattice. `narrowed` = the set of admissible types
+ * shrank (after ⊊ before); `widened` = it grew; `incomparable` = neither contains the other
  * (the honest "cannot prove a direction" case → potentially-breaking upstream).
  */
 export function compareTypes(before: string, after: string): TypeRelation {
-  const b = before.replace(/\s+/g, ' ').trim();
-  const a = after.replace(/\s+/g, ' ').trim();
+  const b = normalizeType(before);
+  const a = normalizeType(after);
   if (b === a) return 'same';
-  const bs = unionMembers(b);
-  const as = unionMembers(a);
-  const aSubB = isSubset(as, bs);
-  const bSubA = isSubset(bs, as);
-  if (aSubB && bSubA) return 'same';
-  if (aSubB) return 'narrowed';
-  if (bSubA) return 'widened';
+  const aFitsB = subsumes(b, a);
+  const bFitsA = subsumes(a, b);
+  if (aFitsB && bFitsA) return 'same';
+  if (aFitsB) return 'narrowed';
+  if (bFitsA) return 'widened';
   return 'incomparable';
+}
+
+/**
+ * Whether a declaration is one an IMPLEMENTER must match: a member of an interface or of an
+ * abstract class, an overload, or any other declaration written without a body.
+ *
+ * For such a member a return type is a REQUIREMENT on the code below it, not only a promise to
+ * the code above it, so narrowing it breaks every implementer that still returns the wider type
+ * — the opposite direction from a function, whose callers only ever read the result. The two
+ * directions are therefore both breaking on an implementable member.
+ *
+ * Read from the declaration as written, which is the only record of it: the `abstract` modifier,
+ * or no body at all (`extractDeclaration` keeps the `;` of a body-less declaration). An arrow or
+ * an assignment is NOT body-less — its body is the expression after `=>`.
+ */
+export function isImplementableDeclaration(signature: string): boolean {
+  const s = signature.trim();
+  if (/(^|[\s(])abstract\s/.test(s)) return true;
+  if (!s.endsWith(';')) return false;
+  return !s.includes('=>') && splitTopLevel(s, '=').length === 1;
 }
 
 // ── Breaking-change classification of a paired signature change ──────────────
@@ -269,6 +354,11 @@ export function classifySignatureChange(
   }
   if (!signatureClassifiable(language)) {
     return { class: 'potentially-breaking', reasons: [`signature changed in ${language}; compatibility not statically classifiable`], ruleCodes: ['signature-unprovable'] };
+  }
+  // A shortened signature is not the declared one: comparing a cut type could read a cut union
+  // as a narrowed one (change: parse-clients-and-types-from-syntax).
+  if (isShortenedSignature(beforeSig) || isShortenedSignature(afterSig)) {
+    return { class: 'potentially-breaking', reasons: ['signature changed but one side was too long to store whole, so the types cannot be compared'], ruleCodes: ['signature-unprovable'] };
   }
   const before = parseSignature(beforeSig, language);
   const after = parseSignature(afterSig, language);
@@ -322,16 +412,25 @@ export function classifySignatureChange(
     }
   }
 
-  // Return type.
+  // Return type. A return type is read BY POSITION: a caller only reads the result, so a WIDER
+  // return type is the breaking one — the caller's `string` variable no longer holds every value
+  // the function may now return. Narrowing is safe for a caller, and breaking for an implementer,
+  // so it is breaking on an implementable member only (`isImplementableDeclaration`). The old
+  // rule had both backwards, which called a real break "safe".
   if ((before.returnType ?? '') !== (after.returnType ?? '')) {
     if (before.returnType !== undefined && after.returnType !== undefined) {
       const rel = compareTypes(before.returnType, after.returnType);
-      if (rel === 'narrowed') {
+      const implementable = isImplementableDeclaration(beforeSig) || isImplementableDeclaration(afterSig);
+      if (rel === 'widened') {
         cls = worst(cls, 'breaking');
-        reasons.push(`return type narrowed (${before.returnType} → ${after.returnType})`);
+        reasons.push(`return type widened (${before.returnType} → ${after.returnType})`);
+        codes.add('return-type-widened');
+      } else if (rel === 'narrowed' && implementable) {
+        cls = worst(cls, 'breaking');
+        reasons.push(`return type narrowed on a declaration an implementer must match (${before.returnType} → ${after.returnType})`);
         codes.add('return-type-narrowed');
-      } else if (rel === 'widened') {
-        reasons.push(`return type widened (${before.returnType} → ${after.returnType})`); // non-breaking
+      } else if (rel === 'narrowed') {
+        reasons.push(`return type narrowed (${before.returnType} → ${after.returnType})`); // non-breaking for a caller
       } else if (rel === 'incomparable') {
         cls = worst(cls, 'potentially-breaking');
         reasons.push(`return type changed (${before.returnType} → ${after.returnType}); compatibility unprovable`);
