@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFileGitSync } from '../../../utils/git-exec.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assembleSurfaceDiff, breakDiscriminator, computeCertifyPublicSurface, publicSurfaceFindings } from './public-surface.js';
+import { assembleSurfaceDiff, breakDiscriminator, computeCertifyPublicSurface, publicSurfaceFindings, reExportSpecifiers, resolveModulePath } from './public-surface.js';
 import { getChangedFiles } from '../../drift/git-diff.js';
 import { FINDING_CODE_REGISTRY, resolveEnforcementClass } from './enforcement-policy.js';
 import { BREAKING_SURFACE_RULE_CODES } from '../../analyzer/public-surface.js';
@@ -1231,7 +1231,7 @@ describe('a re-export is not proof that nothing changed (adversarial round 13)',
     const base = [ts('a.ts', F)];
     const head = [ts('a.ts', "export { x } from './nope.js';\n")];
     // Told what the repository holds, the reader can PROVE the module is not there.
-    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], new Set(['a.ts']));
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], () => true);
     expect(r.summary.breaking).toBe(1);
     expect(r.suggestedBump).toBe('major');
     // Not told, it can only say it did not read the module — withheld, never green (round 15:
@@ -1481,5 +1481,123 @@ describe('the move rule under verification (adversarial round 15)', () => {
     const head = [ts('a.ts', 'export function x(a: Arg): void {}\n')];
     const r = await assembleSurfaceDiff(base, head, noRename);
     expect(r.soundness.types).toMatch(/type identity is not assessed/);
+  });
+});
+
+// Adversarial round 16. Four of these returned a verdict that was PROVEN and wrong (a green
+// `patch`, or a `major` over a tree that compiles); the rest stated a cause the reader never found.
+describe('the move rule under verification (adversarial round 16)', () => {
+  const F = 'export function x(a: number): string { return String(a); }\n';
+
+  it('does not promote one line to "the same declaration" when the construct is not closed on it', async () => {
+    // Allman brace: `export interface Conf` is balanced, short and ends in no hanging character,
+    // so it was compared as the whole declaration while the members sat on the lines below.
+    const base = [ts('a.ts', 'export interface Conf\n{\n  a: number;\n  b: string;\n}\n')];
+    const head = [
+      ts('a.ts', "export { Conf } from './b.js';\n"),
+      ts('b.ts', 'export interface Conf\n{\n  a: number;\n}\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'Conf');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+  });
+
+  it('compares an un-annotated const by its INITIALIZER, which is the only contract it has', async () => {
+    const base = [ts('a.ts', 'export const limits = [1, 2, 3];\n')];
+    const changed = [
+      ts('a.ts', "export { limits } from './b.js';\n"),
+      ts('b.ts', 'export const limits = 3;\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, changed, noRename), 'limits');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+    // And it is not withheld when the initializer really is the same.
+    const same = [
+      ts('a.ts', "export { limits } from './b.js';\n"),
+      ts('b.ts', 'export const limits = [1, 2, 3];\n'),
+    ];
+    expect(change(await assembleSurfaceDiff(base, same, noRename), 'limits')?.class).toBe('non-breaking');
+  });
+
+  it('reads a moved non-function declaration out of a module outside the compared set', async () => {
+    // The lookup searched the compared files only, so a type de-duplicated into an untouched module
+    // was reported as spanning more than one line — of a declaration 25 characters long.
+    const base = [ts('a.ts', 'export type Id = string;\n')];
+    const head = [ts('a.ts', "export { Id } from './b.js';\n")];
+    const context = [ts('b.ts', 'export type Id = string;\n')];
+    const c = change(await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', context), 'Id');
+    expect(c?.class).toBe('non-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/with the same declaration/);
+  });
+
+  it('names the cause at the hop that stopped the answer, not at the first hop', async () => {
+    const base = [ts('a.ts', F)];
+    const head = [ts('a.ts', "export { x } from './b.js';\n")];
+    // The chain ends in a package three hops along: the reason must name the package.
+    const viaPackage = change(await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [
+      ts('b.ts', "export { x } from './c.js';\n"),
+      ts('c.ts', "export { x } from 'some-pkg';\n"),
+    ]), 'x');
+    expect(viaPackage?.reasons.join(' ')).toMatch(/package some-pkg/);
+    // Two definitions of the name among the files read: ambiguous, and counted over the context too.
+    const ambiguous = change(await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [
+      ts('b.ts', 'export function x(a: number): string { return String(a); }\nexport const y = 1;\n'),
+      ts('c.ts', 'export function x(a: number): string { return String(a); }\n'),
+    ]), 'x');
+    expect(ambiguous?.reasons.join(' ')).toMatch(/are exported as "x", so which one .* is ambiguous/);
+  });
+
+  it('a module is provably gone only when the caller says it is nowhere, not when git does not list it', async () => {
+    const base = [ts('a.ts', F)];
+    const head = [ts('a.ts', "export { x } from './gen/impl.js';\n")];
+    // Generated code is on disk and in the repository while absent from `git ls-files`: calling it
+    // missing certified `major` over a tree that still compiles.
+    const onDisk = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], () => false);
+    expect(onDisk.summary.breaking).toBe(0);
+    const nowhere = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], () => true);
+    expect(nowhere.summary.breaking).toBe(1);
+  });
+
+  it('keeps a real re-export specifier that shares a file with a string that looks like one', () => {
+    // Pairing the raw and blanked matches by COUNT let one literal discard every real specifier.
+    expect(reExportSpecifiers("export { a } from './real.js';\nconst t = \"export { z } from './fake.js'\";\n"))
+      .toEqual(['./real.js']);
+    expect(reExportSpecifiers("export * from './p.js';\nexport type { T } from './q.js';\n"))
+      .toEqual(['./p.js', './q.js']);
+  });
+
+  it('does not let a duplicate body in a module read for lookup hide a rename', async () => {
+    const base = [ts('a.ts', 'export function x(a: number): string { return String(a); }\n')];
+    const head = [ts('a.ts', 'export function renamedX(a: number): string { return String(a); }\n')];
+    const context = [ts('dup.ts', 'export function alsoX(a: number): string { return String(a); }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', context);
+    expect(r.changes.map((c) => c.changeKind)).toContain('renamed');
+  });
+
+  it('does not report a moved declaration as changed because a comment above it changed', async () => {
+    const base = [ts('a.ts', 'export type Id = string; // v1\n')];
+    const head = [
+      ts('a.ts', "export { Id } from './b.js';\n"),
+      ts('b.ts', 'export type Id = string; // v2\n'),
+    ];
+    expect(change(await assembleSurfaceDiff(base, head, noRename), 'Id')?.class).toBe('non-breaking');
+  });
+
+  it('proves the removal when `export *` names a module that is nowhere', async () => {
+    // Only the NAMED form honoured "this path is nowhere", so a dangling star withheld instead.
+    const base = [ts('a.ts', F)];
+    const head = [ts('a.ts', "export * from './gone.js';\n")];
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], () => true);
+    expect(r.summary.breaking).toBe(1);
+    expect(r.suggestedBump).toBe('major');
+    // And a star whose target is simply unread is still withheld, not called gone.
+    const unread = await assembleSurfaceDiff(base, head, noRename, undefined, 0, undefined, '', [], () => false);
+    expect(unread.summary.breaking).toBe(0);
+  });
+
+  it('resolves a relative specifier without climbing out of the root', () => {
+    expect(resolveModulePath('pkg/src/a.ts', '../../../a.js', new Set(['a.ts']))).toBeUndefined();
+    expect(resolveModulePath('pkg/src/a.ts', './b.js', new Set(['pkg/src/b.ts']))).toBe('pkg/src/b.ts');
+    expect(resolveModulePath('a.ts', 'some-pkg', new Set(['some-pkg.ts']))).toBeUndefined();
   });
 });

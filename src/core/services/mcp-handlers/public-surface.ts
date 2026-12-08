@@ -18,10 +18,11 @@
  * known-unknowable boundary rather than implied to be absent.
  */
 
-import { isModuleCaller } from '../../analyzer/call-graph-types.js';
+import { isModuleCaller, callerLabel } from '../../analyzer/call-graph-types.js';
 import { readFile, realpath } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { readDependencyGraphCached } from './artifact-cache.js';
-import { readFileConfined } from '../../../utils/path-confinement.js';
+import { readFileConfined, safeJoin } from '../../../utils/path-confinement.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { gitPathArgs } from '../../../utils/git-args.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
@@ -247,7 +248,7 @@ export function exportedNames(rawContent: string, language: string): Set<string>
  * is a different break. Literals and comments are blanked first, so an `export` inside a string or
  * comment never matches. Undefined when no single line can be found.
  */
-function declarationLine(rawContent: string, name: string, language: string): string | undefined {
+function declarationLine(rawContent: string, name: string, language: string): DeclarationText | undefined {
   const blanked = blankLiterals(rawContent).split('\n');
   const raw = rawContent.split('\n');
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -257,29 +258,59 @@ function declarationLine(rawContent: string, name: string, language: string): st
   // Bounded per line: a minified line is not a declaration worth quadratic regex work.
   const index = blanked.findIndex((line) => line.length <= 2_000 && pattern.test(line));
   if (index < 0) return undefined;
-  const line = raw[index].replace(/\s+/g, ' ').trim();
+  // A trailing comment is not part of the declaration: `// v1` → `// v2` reported the declaration
+  // as changed. (The blanked copy cannot locate it: it blanks a comment and a string alike.)
+  const line = codeOnly(raw[index]).replace(/\s+/g, ' ').trim();
+  const isVar = /\b(?:const|let|var)\s/.test(blanked[index]);
   // A variable's initializer is its value, not its contract, and may be a literal that has no place
-  // in a committed baseline: keep only the declaration head (`export const LIMIT: number`).
-  const head = /\b(?:const|let|var)\s/.test(blanked[index]) ? line.replace(/\s*=(?!>).*$/, '') : line;
-  return head.slice(0, 300);
+  // in a committed baseline: the HEAD keeps only the declaration (`export const LIMIT: number`).
+  // Equality is still decided on the FULL line, because for an un-annotated const the initializer
+  // is the only contract there is.
+  const head = (isVar ? line.replace(/\s*=(?!>).*$/, '') : line).slice(0, 300);
+  return { head, full: line.slice(0, 300), whole: provesEquality(line, isVar) };
 }
 
+/** One line with any comment that starts on it cut off, quotes respected. */
+function codeOnly(line: string): string {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote !== '') {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '/' && (line[i + 1] === '/' || line[i + 1] === '*')) return line.slice(0, i);
+  }
+  return line;
+}
+
+/** One line of declaration text: what to show, what to compare, and whether comparing it proves. */
+interface DeclarationText { head: string; full: string; whole: boolean }
+
 /**
- * Whether a {@link declarationLine} result is the WHOLE declaration. The locator returns ONE line,
- * which is a fingerprint for a removal but not a proof of equality: `export interface Opts {` is
- * identical on both sides of a diff that removed a required member. Promoting the one line to a
- * proof certified that change `non-breaking` with a green `patch`, in a sentence that claimed the
- * declaration was the same.
+ * Whether comparing this ONE line proves the declaration unchanged. The locator returns one line,
+ * which is a fingerprint for a removal but not a proof of equality, and balance is not enough: an
+ * Allman-brace `export interface Conf` is balanced, under the cap and ends in no hanging character,
+ * so promoting it certified a changed member `non-breaking` with a green `patch` and the sentence
+ * "with the same declaration" — on a tree whose consumers stop compiling. The construct's contract
+ * must be CLOSED on the line: a body between braces, or a statement terminated.
  */
-function isWholeDeclaration(line: string | undefined): boolean {
-  if (line === undefined) return false;
+function provesEquality(line: string, isVar: boolean): boolean {
   let depth = 0;
   for (const ch of line) {
     if (ch === '{' || ch === '(' || ch === '[') depth++;
     else if (ch === '}' || ch === ')' || ch === ']') depth--;
   }
-  // Balanced, and not cut off by the locator's own 300-character cap or left hanging mid-list.
-  return depth === 0 && line.length < 300 && !/[,([{<+|&=:]$/.test(line.trim());
+  if (depth !== 0 || line.length >= 300 || /[,([{<+|&=:]$/.test(line.trim())) return false;
+  // A body states the contract of these, so it must be on the line.
+  if (/\b(?:interface|class|enum|namespace|module)\s/.test(line)) return /\{.*\}/.test(line);
+  // A type alias's right-hand side states its contract, so the statement must be terminated.
+  if (/\btype\s/.test(line)) return line.trim().endsWith(';');
+  // A var's initializer or annotation states its contract; either way the statement must end here.
+  if (isVar) return line.trim().endsWith(';');
+  return true;
 }
 
 /**
@@ -323,33 +354,45 @@ function declaresAtTopLevel(blanked: string, name: string): boolean {
  * root. A bare specifier is a package and resolves to nothing.
  */
 export function resolveModulePath(fromFile: string, spec: string, known: ReadonlySet<string>): string | undefined {
-  if (!spec.startsWith('.')) return undefined;
+  for (const cand of moduleCandidates(fromFile, spec)) if (known.has(cand)) return cand;
+  return undefined;
+}
+
+/** Every path a relative specifier could name, in Node's order. Empty for a package specifier. */
+function moduleCandidates(fromFile: string, spec: string): string[] {
+  if (!spec.startsWith('.')) return [];
   const dir = fromFile.includes('/') ? fromFile.slice(0, fromFile.lastIndexOf('/')) : '';
   const parts: string[] = [];
   for (const seg of `${dir}/${spec}`.replace(/[?#].*$/, '').split(/[/\\]/)) {
     if (seg === '' || seg === '.') continue;
-    if (seg === '..') { if (parts.pop() === undefined) return undefined; continue; }
+    // A `..` with nothing left to pop climbs OUT of the root, so it names no file here;
+    // collapsing it silently matched whatever sat at the root.
+    if (seg === '..') { if (parts.pop() === undefined) return []; continue; }
     parts.push(seg);
   }
   const joined = parts.join('/');
   const stem = joined.replace(/\.(js|jsx|mjs|cjs)$/i, '');
-  for (const cand of [joined, ...['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'd.ts'].flatMap((x) => [`${stem}.${x}`, `${joined}/index.${x}`])]) {
-    if (known.has(cand)) return cand;
-  }
-  return undefined;
+  return [joined, ...['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'd.ts'].flatMap((x) => [`${stem}.${x}`, `${joined}/index.${x}`])];
 }
 
-/** Every module specifier a JS/TS file re-exports from, for pre-reading those targets. */
+/**
+ * Every module specifier a JS/TS file re-exports from, for pre-reading those targets. The clause is
+ * matched in the BLANKED copy, so text inside a string literal is not a re-export, and the
+ * specifier is then read from the RAW text at the same offsets — `blankLiterals` preserves length,
+ * and the specifier's own characters are among the ones it blanks. Comparing the two lists by COUNT
+ * instead let one string literal discard every real specifier in the file.
+ */
 export function reExportSpecifiers(content: string): string[] {
+  const blanked = blankLiterals(content);
+  const re = /export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{}]*\})\s*from\s*['"]([^'"]*)['"]/g;
   const out: string[] = [];
-  const re = /export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{}]*\})\s*from\s*['"]([^'"]+)['"]/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(blankLiterals(content))) !== null) out.push(m[1]);
-  // The specifier's characters are blanked above, so take it from the raw text at the same span.
-  const raw = /export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{}]*\})\s*from\s*['"]([^'"]+)['"]/g;
-  const rawHits: string[] = [];
-  while ((m = raw.exec(content)) !== null) rawHits.push(m[1]);
-  return rawHits.length === out.length ? rawHits : out;
+  while ((m = re.exec(blanked)) !== null) {
+    const at = m.index + m[0].length - m[1].length - 1; // the specifier's first character
+    const spec = content.slice(at, at + m[1].length);
+    if (spec) out.push(spec);
+  }
+  return out;
 }
 
 /** A public-surface function with the spans/hashes continuity needs to detect a rename. */
@@ -403,11 +446,12 @@ async function buildSurface(
    */
   contextFiles: Array<{ path: string; content: string; language: string }> = [],
   /**
-   * Every source file in the repository, by the path the surface keys files with. Given it, a
-   * relative specifier that resolves to NO file here names a module that does not exist — a
-   * provable removal. Without it, an unresolved specifier is only a file this reader did not read.
+   * Whether a relative specifier names NO module the caller can find — a provable removal. Without
+   * it, an unresolved specifier is only a file this reader did not read. The caller answers from
+   * the DISK, not from a file list: generated code is in the repository and on disk while absent
+   * from `git ls-files`, and calling it missing certified a `major` break over a tree that compiles.
    */
-  repoFiles?: ReadonlySet<string>,
+  moduleAbsent?: (fromFile: string, spec: string) => boolean,
 ): Promise<{ exported: SurfaceFn[]; contextExported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; starsByFile: Map<string, ReExport[]>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>> }> {
   const exported: SurfaceFn[] = [];
   /** Exports of a context file: looked up when a definition moved there, never compared. */
@@ -486,8 +530,8 @@ async function buildSurface(
             source: spec,
             local: e.name,
             target,
-            ...(target === undefined && spec.startsWith('.') && repoFiles !== undefined
-              ? { missing: resolveModulePath(f.path, spec, repoFiles) === undefined }
+            ...(target === undefined && spec.startsWith('.') && moduleAbsent !== undefined
+              ? { missing: moduleAbsent(f.path, spec) }
               : {}),
           };
           if (e.name === '*') { stars.push(rec); continue; }
@@ -546,7 +590,9 @@ async function buildSurface(
     if (!spanText) continue;
     (allFnNames.get(node.filePath) ?? allFnNames.set(node.filePath, new Set()).get(node.filePath)!).add(node.name);
     const nbh = normalizedBodyHash(spanText, node.name);
-    normBodyCount.set(nbh, (normBodyCount.get(nbh) ?? 0) + 1);
+    // Only the COMPARED set is censused: a duplicate body in a module read for lookup made a real
+    // rename read as a removal plus an unrelated addition.
+    if (comparedPaths.has(node.filePath)) normBodyCount.set(nbh, (normBodyCount.get(nbh) ?? 0) + 1);
     if (!(exportsByFile.get(node.filePath)?.has(node.name))) continue;
     (comparedPaths.has(node.filePath) ? exported : contextExported).push({
       name: node.name,
@@ -656,7 +702,10 @@ interface Consumer {
 function callerToConsumer(callerId: string, via: Consumer['via']): Consumer {
   const idx = callerId.lastIndexOf('::');
   if (idx < 0) return { id: callerId, name: callerId, file: '', via };
-  return { id: callerId, name: callerId.slice(idx + 2), file: callerId.slice(0, idx), via };
+  const file = callerId.slice(0, idx);
+  // Module-level code has no name of its own; the graph's placeholder was served as the consumer's
+  // name ("breaks 1 in-repo consumer(s): <module>"), which names nothing a reader can look at.
+  return { id: callerId, name: callerLabel({ name: callerId.slice(idx + 2), filePath: file }), file, via };
 }
 
 interface EdgeStoreLike {
@@ -1035,7 +1084,9 @@ async function diffSurface(
   // "the name left the surface", a false `breaking`. These files are read for lookup only: they
   // are never compared, so a change inside one is still out of this diff's scope.
   const contextFiles: Array<{ path: string; content: string; language: string }> = [];
-  let repoFiles: ReadonlySet<string> | undefined;
+  let moduleAbsent: ((fromFile: string, spec: string) => boolean) | undefined;
+  /** Whether a cap stopped the pre-reading, so "not read" is this reader's limit, not the code's. */
+  let contextTruncated = false;
   {
     let tracked: string[] = [];
     try {
@@ -1044,18 +1095,38 @@ async function diffSurface(
     } catch { /* no file list means no widening; the withhold below stays honest */ }
     // `ls-files` is relative to the analyzed root; the surface keys files by repository path.
     const repoPathOf = new Map(tracked.map((t) => [rootPrefix + t, t]));
-    if (tracked.length > 0) repoFiles = new Set(repoPathOf.keys());
+    if (tracked.length > 0) {
+      const onDisk = new Set(repoPathOf.keys());
+      // The DISK is the authority: a file git does not list (generated, ignored) is still a module.
+      moduleAbsent = (fromFile, spec): boolean => {
+        if (resolveModulePath(fromFile, spec, onDisk) !== undefined) return false;
+        for (const cand of moduleCandidates(fromFile, spec)) {
+          const abs = ((): string | undefined => {
+            try { return safeJoin(absDir, cand.startsWith(rootPrefix) ? cand.slice(rootPrefix.length) : cand); } catch { return undefined; }
+          })();
+          if (abs !== undefined && existsSync(abs)) return false;
+        }
+        return true;
+      };
+    }
     const have = new Set(headFiles.map((f) => f.path));
     let frontier = headFiles;
-    for (let hop = 0; hop < 4 && frontier.length > 0 && contextFiles.length < 400; hop++) {
+    for (let hop = 0; frontier.length > 0; hop++) {
+      if (hop >= 4) { contextTruncated = true; break; }
       const next: typeof contextFiles = [];
       for (const f of frontier) {
         if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)) continue;
         for (const spec of reExportSpecifiers(f.content)) {
-          const target = resolveModulePath(f.path, spec, new Set(repoPathOf.keys()));
-          if (!target || have.has(target) || contextFiles.length >= 400) continue;
+          // Tracked first, then the DISK: generated code is in the repository and readable while
+          // absent from `git ls-files`, and leaving it unread withheld a provable verdict.
+          const target = resolveModulePath(f.path, spec, new Set(repoPathOf.keys()))
+            ?? moduleCandidates(f.path, spec).find((cand) => {
+              try { return existsSync(safeJoin(absDir, cand.startsWith(rootPrefix) ? cand.slice(rootPrefix.length) : cand)); } catch { return false; }
+            });
+          if (!target || have.has(target)) continue;
+          if (contextFiles.length >= 400) { contextTruncated = true; continue; }
           have.add(target);
-          const content = await readFileConfined(absDir, repoPathOf.get(target)!).catch(() => '');
+          const content = await readFileConfined(absDir, repoPathOf.get(target) ?? (target.startsWith(rootPrefix) ? target.slice(rootPrefix.length) : target)).catch(() => '');
           if (!content) continue;
           const rec = { path: target, content, language: detectLanguage(target) };
           contextFiles.push(rec);
@@ -1071,7 +1142,7 @@ async function diffSurface(
   for (const f of changed) if (f.oldPath) headPathOf.set(f.oldPath, f.path);
 
   const importersOf = await loadImporterLookup(absDir);
-  const { extraCrossings, disclosures, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix, contextFiles, repoFiles);
+  const { extraCrossings, disclosures, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix, contextFiles, moduleAbsent);
 
   // Consumer census: in-repo always; indexed sibling repos too under federation scope.
   const fedScope = resolveFederationScope(absDir, federation);
@@ -1108,7 +1179,11 @@ async function diffSurface(
     confidenceBoundary: assembleBoundary({
       staleness: await computeStaleness(absDir),
       integrity: ctx?.integrity,
-      disclosures,
+      disclosures: contextTruncated
+        // A cap, not the code, is why a chain was not followed: say so, or "this reader could not
+        // read it" reads as a fact about the repository.
+        ? [...disclosures, 'Pre-reading of the modules a changed file re-exports from stopped at this reader\'s cap (4 hops, 400 files), so a re-export chain past it reads as not read rather than as followed.']
+        : disclosures,
       // "Checked sibling repos" is only true when at least one was actually read.
       extraCrossings: !fedScope.active
         ? extraCrossings
@@ -1415,8 +1490,8 @@ export async function assembleSurfaceDiff(
    * {@link buildSurface}). Unchanged between base and head by construction, so one list serves both.
    */
   contextFiles: Array<{ path: string; content: string; language: string }> = [],
-  /** Every source file in the repository — see {@link buildSurface}'s `repoFiles`. */
-  repoFiles?: ReadonlySet<string>,
+  /** Whether a relative specifier names no module at all — see {@link buildSurface}. */
+  moduleAbsent?: (fromFile: string, spec: string) => boolean,
 ): Promise<{
   overall: ChangeClass;
   summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed: number; notAssessedBreakdown: { codeFiles: number; signatures: number; memberDeclarations: number }; breakingConsumed: number; breakingUnconsumedInIndex: number };
@@ -1431,8 +1506,8 @@ export async function assembleSurfaceDiff(
   soundness: { posture: string; languages: string; members: string; types: string };
   extraCrossings: Array<{ kind: 'unindexed-repo'; count: number; detail: string }>;
 }> {
-  const baseSurface = await buildSurface(baseFiles, contextFiles, repoFiles);
-  const headSurface = await buildSurface(headFiles, contextFiles, repoFiles);
+  const baseSurface = await buildSurface(baseFiles, contextFiles, moduleAbsent);
+  const headSurface = await buildSurface(headFiles, contextFiles, moduleAbsent);
 
   const keyHead = (f: SurfaceFn): string => `${f.file}::${f.name}`;
   const keyBase = (f: SurfaceFn): string => `${headPathOf.get(f.file) ?? f.file}::${f.name}`;
@@ -1517,7 +1592,9 @@ export async function assembleSurfaceDiff(
     if (stars.length === 0) return 'absent';
     let anyUnknown = false;
     for (const star of stars) {
-      if (star.target === undefined) { anyUnknown = true; continue; }
+      // A star whose path names NO module is not an unknown: it serves nothing. Only the named
+      // form honoured `missing`, so `export * from './gone.js'` withheld where it should prove.
+      if (star.target === undefined) { if (star.missing !== true) anyUnknown = true; continue; }
       const got = servesName(star.target, name);
       if (got === 'served') return 'served';
       if (got === undefined) anyUnknown = true;
@@ -1549,7 +1626,9 @@ export async function assembleSurfaceDiff(
     if (stars.length === 0) return 'absent';
     let anyUnknown = false;
     for (const star of stars) {
-      if (star.target === undefined) { anyUnknown = true; continue; }
+      // A star whose path names NO module is not an unknown: it serves nothing. Only the named
+      // form honoured `missing`, so `export * from './gone.js'` withheld where it should prove.
+      if (star.target === undefined) { if (star.missing !== true) anyUnknown = true; continue; }
       const got = servesName(star.target, name, seen);
       if (got === 'served') return 'served';
       if (got === undefined) anyUnknown = true;
@@ -1600,29 +1679,46 @@ export async function assembleSurfaceDiff(
     return (headSurface.starsByFile.get(file) ?? []).some((t) => t.target !== undefined && cycles(t.target, name, new Set(seen)));
   };
   const whyUnprovable = (headPath: string, name: string, target?: string): string => {
-    const own = headSurface.reExportsByFile.get(headPath);
-    const entry = own?.get(name);
-    if (entry === undefined) {
-      const stars = headSurface.starsByFile.get(headPath) ?? [];
-      if (stars.length === 0) return 'this reader could not read where the module path now serves the name from';
-      // Which star stopped the answer: one whose target is outside the set, or one that led back
-      // here. One sentence blamed "outside the analyzed set" for both, and for a cycle between two
-      // files that were plainly in it.
-      const outside = stars.filter((t) => t.target === undefined).map((t) => t.source);
-      if (outside.length > 0) return `the module path re-exports with \`export *\` from ${outside.join(', ')}, which is not in the analyzed set, so its names are not enumerated here`;
-      const cyclic = stars.find((t) => t.target !== undefined && cycles(t.target!, name));
-      if (cyclic) return `the \`export *\` chain from ${cyclic.source} returns to a file it has already passed through, so where the name is served cannot be read`;
-      return 'the module path re-exports with `export *`, and following it did not reach a file that serves the name';
+    // FOLLOW the chain to the hop that stopped the answer. Reading only the first hop named the
+    // first module for a chain blocked three modules later by a package, and never reached the
+    // ambiguity branch at all — a reason that states a cause this reader did not find.
+    let file = headPath;
+    let local = name;
+    const seen = new Set<string>();
+    for (let hop = 0; hop < 16; hop++) {
+      if (seen.has(file)) return `the re-export chain from ${target ?? file} returns to a file it has already passed through, so where the name is served cannot be read`;
+      seen.add(file);
+      const entry = headSurface.reExportsByFile.get(file)?.get(local);
+      if (entry === undefined) {
+        const stars = headSurface.starsByFile.get(file) ?? [];
+        if (stars.length === 0) return 'this reader could not read where the module path now serves the name from';
+        // Which star stopped the answer: one whose target is outside the set, or one that led back
+        // here. One sentence blamed "outside the analyzed set" for both, and for a cycle between
+        // two files that were plainly in it.
+        const outside = stars.filter((t) => t.target === undefined && t.missing !== true).map((t) => t.source);
+        if (outside.length > 0) return `the module path re-exports with \`export *\` from ${outside.join(', ')}, which is not in the analyzed set, so its names are not enumerated here`;
+        const cyclic = stars.find((t) => t.target !== undefined && cycles(t.target, local));
+        if (cyclic) return `the \`export *\` chain from ${cyclic.source} returns to a file it has already passed through, so where the name is served cannot be read`;
+        return 'the module path re-exports with `export *`, and following it did not reach a file that serves the name';
+      }
+      if (entry.target === undefined) {
+        return entry.source.startsWith('.') || entry.source === ''
+          ? `the module path re-exports the name from ${entry.source || 'an imported binding'}, which is not in the analyzed set`
+          : `the module path re-exports the name from the package ${entry.source}, which this reader does not read`;
+      }
+      // The target was read. Where it declares the name itself, the chain ends here and the cause
+      // is this file: either several candidates, or a declaration that could not be compared.
+      if (headSurface.ownExportsByFile.get(entry.target)?.has(entry.local) === true) {
+        // Candidates are counted over everything read, CONTEXT INCLUDED — the lookup that resolves
+        // the move searches both, so counting one set reported "ambiguous" never, or wrongly.
+        const candidates = [...headSurface.exported, ...headSurface.contextExported].filter((f) => f.name === entry.local).length;
+        if (candidates > 1) return `${candidates} definitions this reader read are exported as "${entry.local}", so which one ${entry.source} now serves is ambiguous`;
+        return `the module path re-exports the name from ${target ?? entry.target}, whose declaration of it this reader could not read`;
+      }
+      file = entry.target;
+      local = entry.local;
     }
-    if (entry.target === undefined) {
-      return entry.source.startsWith('.') || entry.source === ''
-        ? `the module path re-exports the name from ${entry.source || 'an imported binding'}, which is not in the analyzed set`
-        : `the module path re-exports the name from the package ${entry.source}, which this reader does not read`;
-    }
-    const candidates = headSurface.exported.filter((f) => f.name === entry.local).length;
-    if (candidates > 1) return `${candidates} definitions in the analyzed set are exported as "${entry.local}", so which one ${entry.source} now serves is ambiguous`;
-    if (cycles(entry.target, entry.local)) return `the re-export chain from ${entry.source} returns to a file it has already passed through, so where the name is served cannot be read`;
-    return `the module path re-exports the name from ${target ?? entry.source}, whose declaration of it this reader could not read`;
+    return `the re-export chain from ${target ?? headPath} is longer than this reader follows, so where the name is served is not assessed`;
   };
   /** The change to report for a base symbol whose path re-exports its name from elsewhere. */
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
@@ -1802,22 +1898,24 @@ export async function assembleSurfaceDiff(
         const server = reState === 'served' ? serverOf(path, name) : undefined;
         const headDecl = server
           ? (() => {
-            const hf = headFiles.find((f) => f.path === server.file);
+            // The CONTEXT files too: a type or interface de-duplicated into an untouched module
+            // was not found here, and a one-line declaration was reported as spanning more than
+            // one line — a reason that states something untrue, and a provable "no change" lost.
+            const hf = [...headFiles, ...contextFiles].find((f) => f.path === server.file);
             return hf ? declarationLine(hf.content, server.local, hf.language) : undefined;
           })()
           : undefined;
         if (server) movedNames.add(`${server.file}::${name}`);
-        const comparable = isWholeDeclaration(declared) && isWholeDeclaration(headDecl);
-        const same = comparable
-          && declared!.replace(/\s+/g, ' ').trim() === headDecl!.replace(/\s+/g, ' ').trim();
+        const comparable = declared?.whole === true && headDecl?.whole === true;
+        const same = comparable && declared!.full === headDecl!.full;
         changes.push({
           changeKind: 'signature',
           class: same ? 'non-breaking' : 'potentially-breaking',
           name,
           file: path,
           kind: 'unknown',
-          ...(declared ? { before: declared } : {}),
-          ...(headDecl ? { after: headDecl } : {}),
+          ...(declared ? { before: declared.head } : {}),
+          ...(headDecl ? { after: headDecl.head } : {}),
           reasons: [same
             ? `definition moved to ${server!.file}; the name is still exported from the same module path, with the same declaration`
             : reState !== 'served'
@@ -1835,7 +1933,7 @@ export async function assembleSurfaceDiff(
         name,
         file: path,
         kind: 'unknown',
-        ...(declared ? { before: declared } : {}),
+        ...(declared ? { before: declared.head } : {}),
         reasons: ['exported symbol was removed from the public surface (no signature available — non-function or aliased export)'],
         ruleCodes: ['export-removed'],
       });

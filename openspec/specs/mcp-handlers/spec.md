@@ -3131,13 +3131,17 @@ sibling repositories are checked.
   serves the name
 - **AND** a specifier this reader did not resolve to a file it read is a file NOT READ, so the
   verdict is withheld; it is a provable removal only where the specifier is relative and names no
-  file in the REPOSITORY, or where the file it names was read and does not serve the name
+  module ON DISK (a file git does not list, such as generated code, is still a module), or where
+  the file it names was read and does not serve the name — and this holds for `export *` as it does
+  for a named clause
+- **AND** where a cap of this reader's own stopped the pre-reading, the answer says so, rather than
+  reporting its own limit as a fact about the code
 - **AND** the reader may read a module OUTSIDE the compared set so a re-export's target can be
   looked at — a definition de-duplicated into an untouched module is a move, not a removal — and
   such a module is never itself reported as a change
 - **AND** where the chain leaves the analyzed set — a package this reader does not read — or
   cycles, the verdict is withheld rather than called breaking or called safe, and the reason names
-  which of those it found
+  which of those it found AT THE HOP THAT STOPPED THE ANSWER, not at the first hop
 - **AND** a re-export read from text inside a string literal is not a re-export
 - **AND** a name the head file declares itself at TOP LEVEL governs it: a function replaced by a
   constant of the same name is still a change to the surface, while a nested binding of that name
@@ -3147,8 +3151,10 @@ sibling repositories are checked.
 - **AND** for a symbol with no signature to classify — a class, const, type or interface — the
   DECLARATION TEXT is compared: the same declaration proves the move changed nothing, and a
   different one is disclosed as not assessed rather than called non-breaking
-- **AND** the comparison is of ONE line, so a declaration that spans more than it is disclosed as
-  not assessed — never as "the same declaration"
+- **AND** the comparison is of ONE line, so a declaration whose contract is not CLOSED on that line
+  — a body on the lines below, or a statement that does not end there — is disclosed as not
+  assessed, never as "the same declaration"; a comment on the line is not part of the declaration,
+  and an un-annotated variable is compared by its initializer, which is the only contract it has
 - **AND** the answer states that a type is compared as the TEXT of its annotation, so two
   identical annotations resolving to different types read as unchanged: type identity is not
   assessed
