@@ -559,8 +559,12 @@ function declarationBalanced(text: string, language: string): boolean {
   // A trailing `*` ends a complete C/C++ pointer return — but only when no `<` is still open:
   // angle brackets are deliberately not depth-tracked, so a cut inside `std::vector<int*` is
   // "balanced", and the `*` was the only signal left that it was a cut at all.
+  // Only the text PAST the parameter list is weighed: a comparison in a default value
+  // (`auto f(int a = b < c) -> int*`) reads as an open type-argument list, and withdrawing the
+  // exemption marked a complete declaration — so no edit to that function could ever be compared.
+  const ret = tail.slice(afterOuterParens(tail, language));
   const pointerReturn = last === '*' && POINTER_RETURN_LANGUAGES.has(language)
-    && !insideTypeArguments(tail, tail.length, language);
+    && !insideTypeArguments(ret, ret.length, language);
   if (DANGLING_CUT_TOKENS.has(last) && !pointerReturn) return false;
   if (DANGLING_CUT_TOKENS_CONDITIONAL.has(last) && CONDITIONAL_TYPE_LANGUAGES.has(language)) return false;
   return !DANGLING_CUT_WORDS.has(prevWord(tail, tail.length));
@@ -574,25 +578,153 @@ function declarationBalanced(text: string, language: string): boolean {
  */
 const ARROW_BODY_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
 
+/** Index just past the outermost `)` of `text`, or 0 when it closes none. */
+function afterOuterParens(text: string, language: string): number {
+  let depth = 0;
+  let at = 0;
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    const c = text[i];
+    if (c === '(') depth++;
+    else if (c === ')') { depth = Math.max(0, depth - 1); if (depth === 0) at = i + 1; }
+  }
+  return at;
+}
+
+/** `=`, as an assignment: not one half of `==`, `=>`, `<=`, `>=`, `!=` or a compound operator. */
+function plainAssignmentAt(text: string, i: number): boolean {
+  if (text[i] !== '=' || text[i + 1] === '=' || text[i + 1] === '>') return false;
+  return !'=!<>+-*/%&|^~?:'.includes(text[i - 1] ?? ' ');
+}
+
+/**
+ * Whether `prefix` is a declaration's head up to an arrow function's own: an assignment `=`,
+ * then only `async` and a type-parameter list.
+ *
+ * Written as a scan, not a pattern: `(?:<[^<>]*>\s*)?` cannot match a type-parameter list that
+ * holds a `<` of its own (`<T extends Record<string, unknown>>`), so an arrow declared with a
+ * nested generic was not recognized as an arrow at all and its whole BODY was stored — and then
+ * reported as the declaration's return type. A comment between the two (`= /* c *\/ (a) =>`) was
+ * the same miss.
+ */
+function isAssignedArrowHead(prefix: string): boolean {
+  let end = prefix.length;
+  const trimTrivia = (): void => {
+    for (;;) {
+      while (end > 0 && /\s/.test(prefix[end - 1])) end--;
+      if (end >= 2 && prefix[end - 1] === '/' && prefix[end - 2] === '*') {
+        const open = prefix.lastIndexOf('/*', end - 2);
+        if (open === -1) return;
+        end = open;
+        continue;
+      }
+      return;
+    }
+  };
+  trimTrivia();
+  if (end > 0 && prefix[end - 1] === '>') {
+    let depth = 0;
+    let i = end - 1;
+    for (; i >= 0; i--) {
+      if (prefix[i] === '>') depth++;
+      else if (prefix[i] === '<') { depth--; if (depth === 0) break; }
+    }
+    if (i < 0) return false;
+    end = i;
+    trimTrivia();
+  }
+  if (prefix.slice(0, end).endsWith('async')) { end -= 'async'.length; trimTrivia(); }
+  return end > 0 && plainAssignmentAt(prefix, end - 1);
+}
+
+/** The same head with ONE unparenthesized parameter after it: `= x`, `= async x`. */
+const BARE_ARROW_PARAM = /=\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*$/;
+
+/** Every `=>` written at the outer level of `text`, in order. */
+function topLevelArrows(text: string, language: string): number[] {
+  const found: number[] = [];
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    const ch = text[i];
+    if (ch === '=' && text[i + 1] === '>') { if (depth === 0) found.push(i); i++; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+  }
+  return found;
+}
+
+/** Every group of parentheses at the outer level of `text`, in order. */
+function topLevelGroups(text: string, language: string): Array<{ open: number; close: number }> {
+  const found: Array<{ open: number; close: number }> = [];
+  let depth = 0;
+  let open = -1;
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q !== -1) { i = q - 1; continue; }
+    if (text[i] === '(') { if (depth === 0) open = i; depth++; }
+    else if (text[i] === ')') { depth = Math.max(0, depth - 1); if (depth === 0 && open !== -1) { found.push({ open, close: i }); open = -1; } }
+  }
+  return found;
+}
+
+/**
+ * Index just past an arrow function's parameter list, when `decl` declares one; undefined when it
+ * declares no arrow function at all. Both written forms are read: a parenthesized list
+ * (`= (a, b) =>`) and the single unparenthesized parameter the grammar also allows (`= x =>`),
+ * which has no parentheses to find and so was left with its whole body stored as the signature.
+ */
+function arrowParamsEnd(decl: string, language: string): number | undefined {
+  // The FIRST top-level group is not always the parameter list: a function-typed annotation
+  // carries one of its own (`let c: () => number = () => Date.now()`), and reading that one left
+  // the whole body stored, which a body-only edit then reported as an unprovable signature change.
+  for (const g of topLevelGroups(decl, language)) {
+    if (isAssignedArrowHead(decl.slice(0, g.open))) return g.close + 1;
+  }
+  for (const a of topLevelArrows(decl, language)) {
+    if (BARE_ARROW_PARAM.test(decl.slice(0, a))) return a;
+  }
+  return undefined;
+}
+
+/**
+ * Whether `segment` is one parameter list and nothing else: a lone parenthesized group, or a
+ * single identifier. Used only for the text BETWEEN two arrows, where a further arrow proves the
+ * segment is a parameter list rather than a parenthesized expression body.
+ */
+function isParameterSegment(segment: string, language: string): boolean {
+  const t = segment.trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(t)) return true;
+  if (!t.startsWith('(') || !t.endsWith(')')) return false;
+  const groups = topLevelGroups(t, language);
+  return groups.length === 1 && groups[0].open === 0 && groups[0].close === t.length - 1;
+}
+
 /**
  * `decl` with an arrow function's expression body removed.
  *
  * Which `=>` separates the body is read from whether a RETURN ANNOTATION was written. Without one
- * (`const f = (a) => a + 1`) the first top-level arrow is the body's. With one
- * (`const f = (a): (x: number) => void => cb`) the annotation may carry arrows of its own, and the
- * LAST one separates the body. A curried body under an annotation (`: Fn => (b) => b`) is the one
- * shape neither reading settles; there the inner parameter list stays, and only the expression
- * past it is dropped. An arrow with nothing after it already had its brace body cut, and keeps the
- * arrow — it is the record that the declaration is not body-less.
+ * (`const f = (a) => a + 1`) the first top-level arrow is the body's — EXCEPT where a further
+ * top-level arrow follows a lone parameter list (`= (a) => (b) => a + b`), which proves that list
+ * is curried parameters and not a body: the whole chain of parameter lists is kept, so a change
+ * inside an inner list is still a change. Cutting at the first arrow instead stored a head
+ * (`const curried = (a: number)`) that is balanced and unmarked, so two declarations differing
+ * only in an inner list compared EQUAL and a real break was reported as no change at all.
+ * With an annotation (`const f = (a): (x: number) => void => cb`) the annotation may carry arrows
+ * of its own, and the LAST one separates the body. A curried body under an annotation
+ * (`: Fn => (b) => b`) is the one shape neither reading settles; there the inner parameter list
+ * stays, and only the expression past it is dropped. An arrow with nothing after it already had
+ * its brace body cut, and keeps the arrow — it is the record that the declaration is not body-less.
  */
 function cutAtArrowBody(decl: string, language: string): string {
-  const group = firstTopLevelGroup(decl, language);
-  if (group === undefined) return decl;
-  if (!/=\s*(?:async\s+)?(?:<[^<>]*>\s*)?$/.test(decl.slice(0, group.open))) return decl;
+  const after = arrowParamsEnd(decl, language);
+  if (after === undefined) return decl;
   const arrows: number[] = [];
   let depth = 0;
   let annotated = false;
-  for (let i = group.close + 1; i < decl.length; i++) {
+  for (let i = after; i < decl.length; i++) {
     const q = skipLiteral(decl, i, decl.length, language);
     if (q !== -1) { i = q - 1; continue; }
     const ch = decl[i];
@@ -605,22 +737,19 @@ function cutAtArrowBody(decl: string, language: string): string {
     if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
     else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
   }
-  const at = annotated ? arrows[arrows.length - 1] : arrows[0];
-  if (at === undefined || decl.slice(at + 2).trim().length === 0) return decl;
-  return decl.slice(0, at);
-}
-
-/** The first group of parentheses at the outer level: where it opens and where it closes. */
-function firstTopLevelGroup(text: string, language: string): { open: number; close: number } | undefined {
-  let depth = 0;
-  let open = -1;
-  for (let i = 0; i < text.length; i++) {
-    const q = skipLiteral(text, i, text.length, language);
-    if (q !== -1) { i = q - 1; continue; }
-    if (text[i] === '(') { if (depth === 0) open = i; depth++; }
-    else if (text[i] === ')') { depth--; if (depth === 0 && open !== -1) return { open, close: i }; }
+  let at = annotated ? arrows[arrows.length - 1] : arrows[0];
+  if (!annotated) {
+    for (let k = 0; k + 1 < arrows.length; k++) {
+      if (!isParameterSegment(decl.slice(arrows[k] + 2, arrows[k + 1]), language)) break;
+      at = arrows[k + 1];
+    }
   }
-  return undefined;
+  if (at === undefined) return decl;
+  // The arrow goes with the body in BOTH written forms. Keeping it for a brace body
+  // (`=> { … }` → `… =>`) made converting an expression body to a block one — a refactor with no
+  // contract effect at all — read as a declaration change, and left the signature unusable to
+  // the session ledger, which rejects any signature holding `=>`.
+  return decl.slice(0, at).trimEnd();
 }
 
 /**

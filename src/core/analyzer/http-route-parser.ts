@@ -601,6 +601,10 @@ const JS_SCOPE_NODES = new Set([
 const JS_FUNCTION_SCOPE_NODES = new Set([
   'program', 'function_declaration', 'function_expression', 'generator_function',
   'generator_function_declaration', 'arrow_function', 'method_definition',
+  // A `var` is hoisted to its enclosing FUNCTION, and a namespace body or a `static {}` block is
+  // one such boundary: without them the walk ran to `program` and gave the binding whole-file
+  // scope, so a genuine platform `fetch` elsewhere in the file read as that wrapper.
+  'internal_module', 'module', 'class_static_block',
 ]);
 
 function collectJsBindings(root: SyntaxNode): JsBindings {

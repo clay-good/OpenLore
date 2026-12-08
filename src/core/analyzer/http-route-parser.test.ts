@@ -905,6 +905,13 @@ describe('extractHttpCalls', () => {
           "export async function go(fs: any[]) {\n  for (const fetch of fs) { await fetch('/v1/orders', { method: 'POST' }); }\n}", 'UNKNOWN'],
         ['a const scoped to a switch case',
           "switch (1) { case 1: const fetch = (u: string) => u; }\nexport const a = () => fetch('/v1/orders', { method: 'POST' });", 'POST'],
+        // A `var` is hoisted to its enclosing FUNCTION, and a namespace body or a `static {}`
+        // block is one such boundary: the walk ran past both to `program`, which gave the binding
+        // whole-file scope and demoted a genuine platform `fetch` written outside it.
+        ['a var inside a namespace, from outside that namespace',
+          "namespace Inner { var fetch = wrap; }\nexport async function go() {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'POST'],
+        ['a var inside a static block, from outside that block',
+          "class C { static { var fetch = wrap; } }\nexport async function go() {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'POST'],
       ];
       it.each(scoped)('reads %s correctly', async (_label, source, method) => {
         // The standard's method belongs to the standard's `fetch`. A binding the file introduces

@@ -32,7 +32,7 @@ describe('extractDeclaration', () => {
 
     it('keeps a nested object type inside a type argument list whole', () => {
       expect(decl('const g = async ({ a }: Opts): Promise<Map<string, { x: 1 }>> => {\n}'))
-        .toBe('const g = async ({ a }: Opts): Promise<Map<string, { x: 1 }>> =>');
+        .toBe('const g = async ({ a }: Opts): Promise<Map<string, { x: 1 }>>');
     });
 
     it('keeps a generic parameter default whole', () => {
@@ -73,8 +73,65 @@ describe('extractDeclaration', () => {
       // carry arrows of its own and the last separates the body.
       expect(decl('const plain = (x) => x + 1;')).toBe('const plain = (x)');
       expect(decl('const cb = (x: number): (y: number) => void => f;')).toBe('const cb = (x: number): (y: number) => void');
-      // An arrow whose brace body was already cut keeps its arrow, the record that it has a body.
-      expect(decl('const block = (x: number): number => { return x; }')).toBe('const block = (x: number): number =>');
+      // Both body forms end at the same place: the arrow belongs to the body either way.
+      expect(decl('const block = (x: number): number => { return x; }')).toBe('const block = (x: number): number');
+      expect(decl('const block = (x) => { return x; }')).toBe('const block = (x)');
+    });
+
+    it('reads the parameter list of an arrow declared with a nested generic or a comment', () => {
+      // `(?:<[^<>]*>\s*)?` could not match a type-parameter list holding a `<` of its own, so the
+      // whole BODY was stored and then reported as the declaration's return type.
+      expect(decl('const withFed = <T extends Record<string, unknown>>(obj: T): T => ({ ...obj });'))
+        .toBe('const withFed = <T extends Record<string, unknown>>(obj: T): T');
+      expect(decl('const g = async <T extends Map<string, T>>(a: T) => a;'))
+        .toBe('const g = async <T extends Map<string, T>>(a: T)');
+      expect(decl('const f = /* c */ (a: number) => a + 1;')).toBe('const f = /* c */ (a: number)');
+    });
+
+    it('reads the parameter list past a function-typed annotation, not the annotation\'s own', () => {
+      // The FIRST top-level group belonged to the annotation, so the `=`-head test failed and the
+      // whole declaration was stored: a body-only edit read as an unprovable signature change.
+      const one = decl('export let _clock: () => number = () => Date.now();');
+      expect(one).toBe('export let _clock: () => number = ()');
+      expect(decl('export let _clock: () => number = () => performance.now();')).toBe(one);
+      // The annotation stays in the text, so a change to the declared contract is still visible.
+      expect(decl('const f: (a: number) => number = (a) => a + 1;')).toBe('const f: (a: number) => number = (a)');
+      expect(decl('const f: () => number = () => 1;')).toBe('const f: () => number = ()');
+    });
+
+    it('cuts an arrow written with ONE unparenthesized parameter', () => {
+      // There is no parenthesis group to find, so the cut did not run at all and the whole body
+      // was stored: a body-only edit then read as a signature change on a declaration that is
+      // unchanged, and `certify-public-surface` published the body text as the public signature.
+      const one = decl('const noParens = async x => x;');
+      expect(one).toBe('const noParens = async x');
+      expect(decl('const noParens = async x => x ?? x;')).toBe(one);
+      expect(decl('const bare = x => x + 1;')).toBe('const bare = x');
+    });
+
+    it('keeps every parameter list of a curried arrow, so an inner change is still a change', () => {
+      // Cutting at the FIRST arrow stored `const curried = (a: number)`, which is balanced and
+      // carries no shortened mark, so two declarations differing only in an inner list compared
+      // EQUAL and a real break was reported as no change at all. A further top-level arrow is
+      // what proves the lone group before it is parameters and not a parenthesized body.
+      const before = decl('const curried = (a: number) => (b: number) => (c: number) => a + b + c;');
+      expect(before).toBe('const curried = (a: number) => (b: number) => (c: number)');
+      const after = decl('const curried = (a: number) => (b: string) => (c: number) => a + c;');
+      expect(after).toBe('const curried = (a: number) => (b: string) => (c: number)');
+      expect(after).not.toBe(before);
+      expect(isShortenedSignature(before)).toBe(false);
+      // Unparenthesized curried parameters are read the same way.
+      expect(decl('const jcur = a => b => a * b;')).toBe('const jcur = a => b');
+      // A lone group with NO arrow after it is an expression body, and is still dropped.
+      expect(decl('const parenBody = (a) => (a + 1);')).toBe('const parenBody = (a)');
+      expect(decl('const chainBody = (a) => (b) => (c);')).toBe('const chainBody = (a) => (b)');
+    });
+
+    it('reads no arrow declaration out of an initializer that merely contains one', () => {
+      expect(decl('const mapped = items.map(x => x * 2);')).toBe('const mapped = items.map(x => x * 2);');
+      expect(decl('const m = new Map<string, () => void>();')).toBe('const m = new Map<string, () => void>();');
+      expect(decl('const defArrow = (cb = (z: number) => z) => cb(1);')).toBe('const defArrow = (cb = (z: number) => z)');
+      expect(decl('const tmpl = (a) => `x ${a} => y`;')).toBe('const tmpl = (a)');
     });
   });
 
@@ -162,12 +219,12 @@ describe('extractDeclaration', () => {
       // The variable's own `: Handler` is at depth zero too; taking it for a return type made
       // the arrow's body brace read as a type.
       expect(decl('const h: Handler = (req, res) => {\n  return 1;\n}'))
-        .toBe('const h: Handler = (req, res) =>');
+        .toBe('const h: Handler = (req, res)');
     });
 
     it('cuts a type-annotated React component at its body', () => {
       expect(decl('const App: FC<Props> = ({ title }) => {\n  const [open] = useState(false);\n  return render(title, open);\n}'))
-        .toBe('const App: FC<Props> = ({ title }) =>');
+        .toBe('const App: FC<Props> = ({ title })');
     });
 
     it('still keeps an object type after an arrow INSIDE a return type', () => {
@@ -296,6 +353,11 @@ describe('extractDeclaration', () => {
       expect(one).toBe('auto a() -> int*');
       expect(isShortenedSignature(one)).toBe(false);
       expect(isShortenedSignature(decl('auto b() -> int& { return r; }', 'C++'))).toBe(false);
+      // A comparison in a DEFAULT VALUE is not an open type-argument list: counting it withdrew
+      // the exemption from a complete declaration, so no edit to it could ever be compared.
+      const guarded = decl('auto f(int a = b < c) -> int* { return 0; }', 'C++');
+      expect(guarded).toBe('auto f(int a = b < c) -> int*');
+      expect(isShortenedSignature(guarded)).toBe(false);
     });
   });
 

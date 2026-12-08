@@ -215,6 +215,42 @@ syntax SHALL be applied to that language only.
 - **WHEN** client calls are extracted
 - **THEN** the call is recorded as `POST /v1/orders`, because an ambient declaration names a global rather than declaring a wrapper
 
+#### Scenario: An arrow's parameter list, however it is written
+
+- **GIVEN** an arrow function declared with one unparenthesized parameter (`const f = async x => x`), with a type-parameter list holding a generic of its own (`const f = <T extends Map<string, T>>(a: T) => a`), behind a function-typed annotation (`let c: () => number = () => Date.now()`), or with a comment between the `=` and the parameters
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration ends at the parameter list in every form, and editing only the body changes no signature
+
+#### Scenario: A curried arrow
+
+- **GIVEN** `const curried = (a: number) => (b: number) => (c: number) => a + b + c;`
+- **WHEN** the repository is analyzed
+- **THEN** every parameter list is stored, so changing `(b: number)` to `(b: string)` is a change; a lone parenthesized group with no further arrow after it is an expression body and is dropped
+
+#### Scenario: An expression body rewritten as a block body
+
+- **GIVEN** `const f = (x: number): number => x;` rewritten as `const f = (x: number): number => { return x; }`
+- **WHEN** the repository is analyzed
+- **THEN** both forms store the same declaration, so the rewrite changes no signature
+
+#### Scenario: Two functions declared in one statement
+
+- **GIVEN** `const f = (a: number) => a, g = (b: string, c: string) => b + c;`
+- **WHEN** the repository is analyzed
+- **THEN** each declarator stores its own parameter list, so removing `c` from `g` is a change rather than silence
+
+#### Scenario: A comparison in a C++ default value
+
+- **GIVEN** `auto f(int a = b < c) -> int* { return 0; }`
+- **WHEN** the repository is analyzed
+- **THEN** the declaration is stored whole and is not marked: a `<` inside the parameter list is not an open type-argument list
+
+#### Scenario: A var hoisted no further than its function
+
+- **GIVEN** `namespace Inner { var fetch = wrap; }` or `class C { static { var fetch = wrap; } }`, and a call to `fetch('/v1/orders', { method: 'POST' })` outside it
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded as `POST /v1/orders`: a namespace body and a `static {}` block each bound the hoist
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open

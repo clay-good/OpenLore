@@ -1365,6 +1365,20 @@ async function extractTSGraph(
       ? nameCapture.node.text.replace(/\s+/g, '')
       : nameCapture.node.text;
     const fnNode = nodeCapture.node;
+    // `const f = (a) => a, g = (b, c) => b + c;` is ONE declaration node, captured whole for both
+    // declarators, so reading the signature from the node gave `g` the text of `f` — every
+    // declarator of such a statement stored the FIRST one's parameter list, identical on both
+    // sides of a diff, so a removed parameter was reported as no change at all. A declarator of a
+    // multi-declarator statement is read on its own (`g = (b, c)`).
+    const declarator = nameCapture.node.parent;
+    const multiDeclarator = declarator?.type === 'variable_declarator'
+      && (fnNode.type === 'lexical_declaration' || fnNode.type === 'variable_declaration')
+      && fnNode.namedChildren.filter(c => c?.type === 'variable_declarator').length > 1;
+    const sigStart = multiDeclarator && declarator ? declarator.startIndex : fnNode.startIndex;
+    const sigEnd = multiDeclarator && declarator ? declarator.endIndex : fnNode.endIndex;
+    // The declarator alone carries no `const`/`let`/`var`, and readers of the signature text
+    // (the kind reader, the stable id) expect the keyword a declaration is written with.
+    const sigKind = multiDeclarator ? `${/^\s*(const|let|var)\b/.exec(fnNode.text)?.[1] ?? ''} ` : '';
     // The arrow/function-expression RHS for binding/assignment/field shapes
     // (`const f = async …`, `exports.h = async function …`, `x = async () => …`).
     // For function_declaration / method_definition arms there is no value capture
@@ -1442,7 +1456,7 @@ async function extractTSGraph(
       fanOut: 0,
       docstring: extractDocstringBefore(content, fnNode.startIndex, 'TypeScript'),
       ...deprecationOf(content, fnNode.startIndex, language),
-      signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, 'TypeScript'),
+      signature: sigKind + extractDeclaration(content, sigStart, sigEnd, 'TypeScript'),
       ...(language === 'TypeScript'
         ? { callArity: declarationCallArity(valueNode ?? nameCapture.node.parent ?? fnNode, 'TypeScript') }
         : {}),
