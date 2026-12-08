@@ -148,10 +148,15 @@ export async function resolveAutopilotMode(
       source: 'blocking-gate',
     };
   }
-  // Absent means blocking review, as it always has. Auto-init records `true` when it creates a
-  // repository's config (recordAutoInitAutopilot), so the default for a repository nobody
-  // configured is an explicit value, never an inference: a gate OpenLore cannot see (a CI-only
+  // Absent means blocking review, as it always has: a gate OpenLore cannot see (a CI-only
   // `--gate`, a hook manager, a fresh clone with empty hooks) must not flip to auto-accept.
+  //
+  // That is safe as a DEFAULT only because every path that creates a repository's config records
+  // `true` through `recordAutoInitAutopilot`, so an unconfigured repository reaches here with an
+  // explicit value rather than an inference. For a long time that was true of one caller only —
+  // the background auto-init — while `openlore init` and `openloreInit` created the config and
+  // recorded nothing, so an `init`-only repository silently got blocking review (issue #878).
+  // `autopilot-init-default.test.ts` drives each create path and fails if one stops recording.
   return {
     autopilot: false,
     reason: 'governance.autopilot is not set — decisions wait for review; set it to true to auto-accept',

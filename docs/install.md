@@ -254,6 +254,11 @@ repository that already carries an OpenLore commit gate keeps the mode it was co
 a configuration that exists, an absent `governance.autopilot` means blocking review, and install
 will not flip it — and an explicit `governance.autopilot: false` is never flipped either.
 
+`openlore init` records the same mode when it CREATES a configuration, under the same two
+exceptions, so an `init`-only repository is not left with a key whose absence means blocking
+review. A forced overwrite keeps an explicit `governance.autopilot` it finds, rather than dropping
+the repository's choice.
+
 A repository with **no** `.openlore/config.json` at all gets a **non-blocking** gate. That is the
 `openlore install --no-analyze` and `openlore setup` case: neither runs `init`, so there is nowhere
 to record the mode — and blocking is a setting, so the absence of the file that would record it is
