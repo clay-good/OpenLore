@@ -3166,7 +3166,18 @@ sibling repositories are checked.
   declaration blocks — is not classified by the one signature the graph holds for it: where those
   declarations are not the same text on both sides the change is not assessed, whether the
   definition moved or changed in place, and where they are the same nothing is said. A declaration
-  inside a function body is not one of them
+  inside a function body is not one of them, and declarations are counted PER MEANING — a value, a
+  type and a namespace under one name are one declaration each, so the companion-type and
+  static-property idioms are classified rather than withheld
+- **AND** where this reader cannot read a file's declarations — it is past the size this pass scans,
+  or its braces do not balance because a literal went unrecognized, so no declaration's nesting is
+  proven — the overload check is NOT read as "nothing is declared more than once": the change is not
+  assessed and the gap is disclosed. A silent skip of this reader's own check certified a removed
+  public overload as `non-breaking` with a `patch` bump
+- **AND** where more than one definition in a file carries the compared name, the one at TOP LEVEL
+  is the export; where that does not single one out, which definition the export names is not
+  assessed, so a change to a function-scoped definition is never reported as a change to the
+  surface and a change to the exported one is never read as no change at all
 - **AND** the answer states that a type is compared as the TEXT of its annotation, so two
   identical annotations resolving to different types read as unchanged: type identity is not
   assessed
@@ -3277,6 +3288,15 @@ checked.
 - **GIVEN** a removed export whose caller still calls it, in an index rebuilt after the removal
 - **WHEN** the diff verdict is assembled
 - **THEN** the change is `breaking-consumed`, citing the caller as an unresolved call
+
+#### Scenario: A consumer that no longer writes the name is not listed
+
+- **GIVEN** an index built at a past commit that names a file as a consumer of the symbol, and that
+  file as it is now does not write the name anywhere
+- **WHEN** the diff verdict is assembled
+- **THEN** the file is not listed as a consumer, because a by-name consumer writes the name — an
+  alias writes it in its import clause — while a whole-module consumer, and a file this reader
+  could not read, stay listed
 
 #### Scenario: Zero indexed consumers is not "safe"
 

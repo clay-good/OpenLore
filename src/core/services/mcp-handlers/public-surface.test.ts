@@ -1776,3 +1776,124 @@ describe('the move rule under verification (adversarial round 19)', () => {
     expect(change(quiet, 'N')).toBeUndefined();
   });
 });
+
+describe('the overload rule under verification (adversarial round 20)', () => {
+  const SKEWED = 'function hasBrace(s: string): boolean {\n  return /{/.test(s);\n}\n';
+  const SET = 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
+
+  it('does not read a brace this reader failed to blank as "nothing is declared here"', async () => {
+    // `return /{/` is a regex literal `blankLiterals` does not recognize, so its `{` left every
+    // later offset at depth >= 1: no declaration read as top level, the overload rule did not fire,
+    // and a removed public overload was certified `non-breaking` with a `patch` bump.
+    const inPlace = await assembleSurfaceDiff(
+      [ts('a.ts', SKEWED + SET)],
+      [ts('a.ts', SKEWED + SET.replace('export function N(a: string): string;\n', ''))],
+      noRename,
+    );
+    expect([inPlace.overall, change(inPlace, 'N')?.class]).toEqual(['potentially-breaking', 'potentially-breaking']);
+    expect(change(inPlace, 'N')?.reasons.join(' ')).toMatch(/could not read that file's declarations/);
+    expect(inPlace.disclosures.join(' ')).toMatch(/whether each is an overload set is not assessed/);
+    const moved = await assembleSurfaceDiff(
+      [ts('a.ts', SKEWED + SET)],
+      [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', SKEWED + SET.replace('export function N(a: string): string;\n', ''))],
+      noRename,
+    );
+    expect(change(moved, 'N')?.class).toBe('potentially-breaking');
+    expect(moved.suggestedBump).toBeNull();
+  });
+
+  it('says so when a file is past the size this pass scans, instead of passing it', async () => {
+    const pad = `${'// '.repeat(12)}\n`.repeat(60_000); // ~2.1 MB of comment
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', pad + SET)],
+      [ts('a.ts', pad + SET.replace('export function N(a: string): string;\n', ''))],
+      noRename,
+    );
+    expect(change(r, 'N')?.class).toBe('potentially-breaking');
+    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/past the size this pass scans/);
+    expect(r.disclosures.join(' ')).toMatch(/could not read/);
+  });
+
+  it('does not read the identifier `functionName` as a declaration of `Name`', async () => {
+    const other = 'export const functionName = "Name";\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `export function Name(a: string): void {}\n${other}`)],
+      [ts('a.ts', `export function Name(a: string, b: number): void {}\n${other}`)],
+      noRename,
+    );
+    const c = change(r, 'Name');
+    expect(c?.class).toBe('breaking');
+    expect(c?.ruleCodes).toContain('param-required-added');
+    expect(r.suggestedBump).toBe('major');
+  });
+
+  it('does not let a brace inside a string literal close a declaration that spans more lines', async () => {
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', "export type Conf = { k: '}'\n};\n")],
+      [ts('a.ts', "export { Conf } from './b.js';\n"), ts('b.ts', "export type Conf = { k: '}'\n} & { extra: number };\n")],
+      noRename,
+    );
+    expect(change(r, 'Conf')?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+    expect(change(r, 'Conf')?.class).toBe('potentially-breaking');
+  });
+
+  it('is not an overload set when each meaning is declared once', async () => {
+    // The companion-type idiom and the static-property idiom are everyday TypeScript, and each has
+    // exactly ONE value declaration — the one the compared signature describes.
+    const cases: Array<[string, string]> = [
+      ['export const run = (a: string): void => {};\nexport type run = typeof run;\n', 'export const run = (a: string, b: number): void => {};\nexport type run = typeof run;\n'],
+      ['export function run(a: string): void {}\nexport namespace run { export const v = 1; }\n', 'export function run(a: string, b: number): void {}\nexport namespace run { export const v = 1; }\n'],
+    ];
+    for (const [before, after] of cases) {
+      const r = await assembleSurfaceDiff([ts('a.ts', before)], [ts('a.ts', after)], noRename);
+      expect([before, change(r, 'run')?.class, r.suggestedBump]).toEqual([before, 'breaking', 'major']);
+    }
+  });
+  it('compares the TOP-LEVEL definition, not a function-scoped one of the same name', async () => {
+    // Both definitions keyed to `a.ts::run` and the last one won, so a widened PUBLIC signature
+    // read as no change at all, and a widened PRIVATE one read as `breaking` for the surface.
+    const inner = 'function wrap(): void {\n  function run(a: number): void {}\n  run(1);\n}\n';
+    const pub = await assembleSurfaceDiff(
+      [ts('a.ts', `export function run(a: string): void {}\n${inner}`)],
+      [ts('a.ts', `export function run(a: string, b: number): void {}\n${inner}`)],
+      noRename,
+    );
+    expect([pub.overall, pub.suggestedBump, change(pub, 'run')?.ruleCodes]).toEqual(['breaking', 'major', ['param-required-added']]);
+    const priv = await assembleSurfaceDiff(
+      [ts('a.ts', `export function run(a: string): void {}\n${inner}`)],
+      [ts('a.ts', `export function run(a: string): void {}\n${inner.replace('run(a: number)', 'run(a: number, c: string)').replace('run(1)', 'run(1, "x")')}`)],
+      noRename,
+    );
+    expect([priv.overall, priv.changes.length]).toEqual(['non-breaking', 0]);
+  });
+
+  it('withholds when which definition the export names cannot be proven', async () => {
+    const inner = 'function wrap(): void {\n  function run(a: number): void {}\n  run(1);\n}\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `${SKEWED}export function run(a: string): void {}\n${inner}`)],
+      [ts('a.ts', `${SKEWED}export function run(a: string, b: number): void {}\n${inner}`)],
+      noRename,
+    );
+    expect(change(r, 'run')?.class).toBe('potentially-breaking');
+    expect(change(r, 'run')?.reasons.join(' ')).toMatch(/cannot prove which one the export names/);
+    expect(r.suggestedBump).toBeNull();
+  });
+  it('drops a consumer the index names but whose file no longer writes the name', async () => {
+    // The index is built at a past commit: it named a test file that does not mention the symbol
+    // at all as broken by its removal, which is a false statement of fact.
+    const base = [ts('a.ts', 'export function gone(): void {}\n')];
+    const head = [ts('a.ts', 'export const other = 1;\n')];
+    const index = { getCallers: (id: string) => (id === 'a.ts::gone' ? [{ callerId: 'c.ts::uses' }] : []) };
+    const text = new Map([['c.ts', 'export function uses(): void {}\n'], ['d.ts', 'export function uses(): void { gone(); }\n']]);
+    const writes = (file: string, name: string): boolean => (text.get(file) ?? '').includes(name);
+    const dropped = await assembleSurfaceDiff(base, head, noRename, index, 0, undefined, '', [], undefined, writes);
+    expect(dropped.breaking[0]?.consumers).toEqual([]);
+    // And a file that does write it stays listed.
+    const kept = await assembleSurfaceDiff(
+      base, head, noRename,
+      { getCallers: (id: string) => (id === 'a.ts::gone' ? [{ callerId: 'd.ts::uses' }] : []) },
+      0, undefined, '', [], undefined, writes,
+    );
+    expect(kept.breaking[0]?.consumers.map((c) => c.file)).toEqual(['d.ts']);
+  });
+});

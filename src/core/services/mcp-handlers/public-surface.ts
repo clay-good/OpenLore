@@ -20,7 +20,7 @@
 
 import { isModuleCaller, callerLabel } from '../../analyzer/call-graph-types.js';
 import { readFile, realpath } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readDependencyGraphCached } from './artifact-cache.js';
 import { readFileConfined, safeJoin } from '../../../utils/path-confinement.js';
 import { isAbsolute, join, relative, sep } from 'node:path';
@@ -128,7 +128,7 @@ const REGEX_PRECEDERS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?'
  * `/` exists on the same line — so a division operator never blanks a line. Delimiters and newlines
  * are preserved so positions/quote-balance are undisturbed.
  */
-function blankLiterals(content: string): string {
+export function blankLiterals(content: string): string {
   let out = '';
   let i = 0;
   const n = content.length;
@@ -279,53 +279,103 @@ function declarationLine(rawContent: string, name: string, language: string): De
   return { head, full: line.slice(0, 300), whole };
 }
 
+/** What a declaration under the name declares: one meaning each, so two of ONE group is a skew. */
+type DeclGroup = 'value' | 'type' | 'namespace';
+
+/** The lines of a file that declare a name, read at top level and counted anywhere. */
+interface Declarations {
+  /** Declaration texts at TOP LEVEL, by group, in file order. */
+  top: Record<DeclGroup, string[]>;
+  /** How many lines declare the name ANYWHERE, by group — read when the depth scan is not trusted. */
+  anywhere: Record<DeclGroup, number>;
+  /** False when the brace scan did not balance, so no offset's nesting depth is proven. */
+  trusted: boolean;
+}
+
+/** This reader's own cap on the text it scans for declarations. */
+const DECLARATION_SCAN_LIMIT = 2_000_000;
+
 /**
- * How many lines of `content` declare `name` at all. More than one means the name's contract is
- * spread over several declarations — merged `interface` blocks, an overload set — so no single line
- * or signature speaks for it.
+ * Which lines of `content` declare `name`, grouped by what they declare. Two declarations in ONE
+ * group means the name's contract is spread over several of them — merged `interface` blocks, an
+ * overload set — so no single line or signature speaks for it. Undefined when the file was not read
+ * or is past this reader's cap: a file not read declares nothing this reader can count.
  */
-function declarationLines(content: string | undefined, name: string): string[] {
-  if (content === undefined) return [];
+function readDeclarations(content: string | undefined, name: string): Declarations | undefined {
+  if (content === undefined || content.length > DECLARATION_SCAN_LIMIT) return undefined;
   const blanked = blankLiterals(content);
-  if (blanked.length > 2_000_000) return [];
   const raw = content.split('\n');
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // `function* N` has the star between the keyword and the name; requiring whitespace first missed
-  // every generator overload. Read at TOP LEVEL only: a function-scoped local or a loop variable of
-  // the same name is not an overload, and calling it one threw away a provable `breaking`.
-  const pattern = new RegExp(`\\b(?:(?:const|let|var|class|interface|type|enum|namespace)\\s+|function\\s*\\*?\\s*)${id}(?![\\w$])`, 'g');
+  // every generator overload, and allowing NO whitespace (`function\s*`) broke the keyword's own
+  // word boundary, so the identifier `functionName` read as a declaration of `Name`.
+  const pattern = new RegExp(`\\b(const|let|var|class|interface|type|enum|namespace|function)(?:\\s+\\*?|\\s*\\*)\\s*${id}(?![\\w$])`, 'g');
   const depth: number[] = new Array(blanked.length + 1);
   const lineOf: number[] = new Array(blanked.length + 1);
   let d = 0;
   let ln = 0;
+  // A closer with nothing open, or a file that does not close what it opened, means a literal this
+  // reader failed to recognize left a stray brace: EVERY depth after it is wrong. The scan says so
+  // rather than reading its own skew as "nothing is declared here" (see `overloadSkew`).
+  let balanced = true;
   for (let i = 0; i < blanked.length; i++) {
     const ch = blanked[i];
-    if (ch === '}' || ch === ')' || ch === ']') d = Math.max(0, d - 1);
+    if (ch === '}' || ch === ')' || ch === ']') { if (d === 0) balanced = false; else d--; }
     depth[i] = d;
     lineOf[i] = ln;
     if (ch === '\n') ln++;
     if (ch === '{' || ch === '(' || ch === '[') d++;
   }
-  const out: string[] = [];
+  const out: Declarations = {
+    top: { value: [], type: [], namespace: [] },
+    anywhere: { value: 0, type: 0, namespace: 0 },
+    trusted: balanced && d === 0,
+  };
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
+    const group: DeclGroup = m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value';
+    out.anywhere[group]++;
+    // Read at TOP LEVEL only: a function-scoped local or a loop variable of the same name is not an
+    // overload, and calling it one threw away a provable `breaking`.
     if ((depth[m.index] ?? 1) !== 0) continue;
-    out.push(codeOnly(raw[lineOf[m.index] ?? 0] ?? '').replace(/\s+/g, ' ').trim());
+    out.top[group].push(codeOnly(raw[lineOf[m.index] ?? 0] ?? '').replace(/\s+/g, ' ').trim());
   }
   return out;
 }
+
+/** What is said when this reader could not read a file's declarations at all. */
+const UNREADABLE_DECLARATIONS_REASON = 'this reader could not read that file\'s declarations (it is past the size this pass scans, or its braces did not balance, so no declaration\'s nesting is proven), so whether the name is an overload set — and with it whether one signature speaks for it — is not assessed';
+
+/** Whether the name's declarations are an overload set that changed, are unchanged, or are unread. */
+type SkewVerdict = 'same' | 'differ' | 'unreadable';
 
 /**
  * Whether the name's declarations are an OVERLOAD SET (or merged blocks) whose text is not the same
  * on both sides. The graph holds ONE signature per name, so comparing that one certified a lost
  * overload as `non-breaking` on a tree the compiler rejects. Where every declaration text matches,
- * nothing changed and nothing is said.
+ * nothing changed and nothing is said. `unreadable` is this reader's own gap — a file it did not
+ * read, one past its cap, or one whose braces did not balance — and is never read as "same": that
+ * is how a single `return /{/` elsewhere in a file turned the whole rule off in silence.
  */
-function overloadsDiffer(baseContent: string | undefined, baseName: string, headContent: string | undefined, headName: string): boolean {
-  const before = declarationLines(baseContent, baseName);
-  const after = declarationLines(headContent, headName);
-  if (before.length <= 1 && after.length <= 1) return false;
-  return before.length !== after.length || before.some((l, i) => l !== after[i]);
+function overloadSkew(baseContent: string | undefined, baseName: string, headContent: string | undefined, headName: string): SkewVerdict {
+  const base = readDeclarations(baseContent, baseName);
+  const head = readDeclarations(headContent, headName);
+  if (base === undefined || head === undefined) return 'unreadable';
+  const groups: DeclGroup[] = ['value', 'type', 'namespace'];
+  // With no trusted depth, the name's nesting is unknown, so only its TOTAL count can be read: one
+  // declaration per group anywhere in the file cannot be an overload set however it nests.
+  if (!base.trusted || !head.trusted) {
+    return groups.some((g) => base.anywhere[g] > 1 || head.anywhere[g] > 1) ? 'unreadable' : 'same';
+  }
+  // A name declared once per MEANING is not an overload set: `const run` beside
+  // `type run = typeof run`, and `function run` beside `namespace run`, are everyday TypeScript
+  // with ONE value declaration, which is the one the compared signature describes.
+  const skewed = groups.filter((g) => base.top[g].length > 1 || head.top[g].length > 1);
+  if (skewed.length === 0) return 'same';
+  for (const g of skewed) {
+    if (base.top[g].length !== head.top[g].length || base.top[g].some((l, i) => l !== head.top[g][i])) return 'differ';
+  }
+  return 'same';
 }
 
 /** One line with any comment that starts on it cut off, quotes respected. */
@@ -365,7 +415,10 @@ interface DeclarationText { head: string; full: string; whole: boolean }
  */
 function provesEquality(line: string, id: string, lines: readonly string[], index: number): boolean {
   let depth = 0;
-  for (const ch of line) {
+  // Counted on the BLANKED line, never the raw one: a brace inside a string literal (`k: '}'`)
+  // cancelled a real unclosed `{`, and the multi-line declaration then read as closed on its first
+  // line — certified "with the same declaration" on a tree whose consumers stop compiling.
+  for (const ch of lines[index] ?? '') {
     if (ch === '{' || ch === '(' || ch === '[') depth++;
     else if (ch === '}' || ch === ')' || ch === ']') depth--;
   }
@@ -534,7 +587,7 @@ async function buildSurface(
    * from `git ls-files`, and calling it missing certified a `major` break over a tree that compiles.
    */
   moduleAbsent?: (fromFile: string, spec: string) => boolean,
-): Promise<{ exported: SurfaceFn[]; contextExported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; starsByFile: Map<string, ReExport[]>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>> }> {
+): Promise<{ exported: SurfaceFn[]; contextExported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; starsByFile: Map<string, ReExport[]>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>>; ambiguousNames: Set<string> }> {
   const exported: SurfaceFn[] = [];
   /** Exports of a context file: looked up when a definition moved there, never compared. */
   const contextExported: SurfaceFn[] = [];
@@ -561,14 +614,19 @@ async function buildSurface(
   // Every name some head file exports FROM ITS OWN DECLARATIONS — what a relative re-export must
   // resolve to for this reader to call it served.
   const localExportNames = new Set<string>();
+  // `file::name` where this reader read MORE THAN ONE definition under the name and cannot prove
+  // which one the export names — a function-scoped `function run` beside an exported `run`. The
+  // key kept whichever came last, so a change to the PRIVATE one was reported as a `breaking`
+  // change to the public surface, and a change to the public one as no change at all.
+  const ambiguousNames = new Set<string>();
   // Each file's own declared exports, for resolving a re-export chain to the module that serves it.
   let ownExportsByFile = new Map<string, Set<string>>();
-  if (files.length === 0) return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile };
+  if (files.length === 0) return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile, ambiguousNames };
   let snap: SerializedCallGraph | null;
   try {
     snap = serializeCallGraph(await new CallGraphBuilder().build([...files, ...contextFiles]));
   } catch {
-    return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile };
+    return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile, ambiguousNames };
   }
   const contentByFile = new Map([...files, ...contextFiles].map((f) => [f.path, f.content]));
   const exportsByFile = new Map([...files, ...contextFiles].map((f) => [f.path, exportedNames(f.content, f.language)]));
@@ -652,6 +710,27 @@ async function buildSurface(
       }
     } catch { /* a file the export reader cannot read leaves the owner un-proven, so counted */ }
   }
+  const byKey = new Map<string, Array<{ fn: SurfaceFn; topLevel: boolean; compared: boolean }>>();
+  const scans = new Map<string, { depth: readonly number[]; trusted: boolean }>();
+  /** Whether this offset is provably outside every brace, bracket and paren of its file. */
+  const provablyTopLevel = (path: string, index: number): boolean => {
+    let scan = scans.get(path);
+    if (scan === undefined) {
+      const blanked = blankLiterals(contentByFile.get(path) ?? '');
+      const depth: number[] = new Array(blanked.length + 1);
+      let d = 0;
+      let balanced = true;
+      for (let i = 0; i < blanked.length; i++) {
+        const ch = blanked[i];
+        if (ch === '}' || ch === ')' || ch === ']') { if (d === 0) balanced = false; else d--; }
+        depth[i] = d;
+        if (ch === '{' || ch === '(' || ch === '[') d++;
+      }
+      scan = { depth, trusted: balanced && d === 0 };
+      scans.set(path, scan);
+    }
+    return scan.trusted && (scan.depth[index] ?? 1) === 0;
+  };
   for (const node of snap.nodes) {
     if (!node.isExternal && !node.isTest && node.className && node.signature
       // The OWNER must be exported, and the member must not be private. Counting every member of
@@ -676,18 +755,30 @@ async function buildSurface(
     // rename read as a removal plus an unrelated addition.
     if (comparedPaths.has(node.filePath)) normBodyCount.set(nbh, (normBodyCount.get(nbh) ?? 0) + 1);
     if (!(exportsByFile.get(node.filePath)?.has(node.name))) continue;
-    (comparedPaths.has(node.filePath) ? exported : contextExported).push({
-      name: node.name,
-      file: node.filePath,
-      signature: node.signature ?? '',
-      language: node.language,
-      nodeId: node.id,
-      spanText,
-      contentHash: hashSpan(spanText),
-      normBodyHash: nbh,
+    const key = `${node.filePath}::${node.name}`;
+    (byKey.get(key) ?? byKey.set(key, []).get(key)!).push({
+      fn: {
+        name: node.name,
+        file: node.filePath,
+        signature: node.signature ?? '',
+        language: node.language,
+        nodeId: node.id,
+        spanText,
+        contentHash: hashSpan(spanText),
+        normBodyHash: nbh,
+      },
+      topLevel: provablyTopLevel(node.filePath, node.startIndex),
+      compared: comparedPaths.has(node.filePath),
     });
   }
-  return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile };
+  // One entry per name per file. Where several definitions share one, the TOP-LEVEL one is the
+  // export — and where that does not single one out, which one the export names is not assessed.
+  for (const [key, group] of byKey) {
+    const top = group.filter((g) => g.topLevel);
+    const pick = group.length === 1 ? group[0] : top.length === 1 ? top[0] : (ambiguousNames.add(key), group[group.length - 1]);
+    (pick.compared ? exported : contextExported).push(pick.fn);
+  }
+  return { exported, contextExported, normBodyCount, allFnNames, memberSigs, reExportsByFile, starsByFile, localExportNames, ownExportsByFile, ambiguousNames };
 }
 
 /**
@@ -1245,7 +1336,21 @@ async function diffSurface(
   for (const f of changed) if (f.oldPath) headPathOf.set(f.oldPath, f.path);
 
   const importersOf = await loadImporterLookup(absDir);
-  const { extraCrossings, disclosures, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix, contextFiles, moduleAbsent);
+  // The consumer index is built at some past commit. A file it names is checked against the file as
+  // it is NOW: a by-name consumer writes the name (an alias writes it too, in its import clause), so
+  // a file that does not write it is not one. A file this reader cannot read stays listed.
+  const consumerText = new Map<string, string | undefined>();
+  const consumerWritesName = (file: string, name: string): boolean => {
+    if (!consumerText.has(file)) {
+      let text: string | undefined;
+      try { text = readFileSync(safeJoin(absDir, file), 'utf8'); } catch { text = undefined; }
+      consumerText.set(file, text);
+    }
+    const text = consumerText.get(file);
+    if (text === undefined) return true;
+    return new RegExp(`(?<![\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`).test(text);
+  };
+  const { extraCrossings, disclosures, ...diff } = await assembleSurfaceDiff(baseFiles, headFiles, headPathOf, ctx?.edgeStore as EdgeStoreLike | undefined, unassessedCodeFiles, importersOf, rootPrefix, contextFiles, moduleAbsent, consumerWritesName);
 
   // Consumer census: in-repo always; indexed sibling repos too under federation scope.
   const fedScope = resolveFederationScope(absDir, federation);
@@ -1595,6 +1700,14 @@ export async function assembleSurfaceDiff(
   contextFiles: Array<{ path: string; content: string; language: string }> = [],
   /** Whether a relative specifier names no module at all — see {@link buildSurface}. */
   moduleAbsent?: (fromFile: string, spec: string) => boolean,
+  /**
+   * Whether a file this index calls a consumer still writes the name. The index is built at some
+   * past commit: it named a test file that no longer mentions the symbol at all as broken by it,
+   * which is a false statement of fact however stale the index is disclosed to be. Reading the
+   * file refutes it. Undefined, or true, leaves the consumer listed — a file this reader could not
+   * read is not proof of anything.
+   */
+  consumerWritesName?: (file: string, name: string) => boolean,
 ): Promise<{
   overall: ChangeClass;
   summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed: number; notAssessedBreakdown: { codeFiles: number; signatures: number; memberDeclarations: number }; breakingConsumed: number; breakingUnconsumedInIndex: number };
@@ -1623,6 +1736,8 @@ export async function assembleSurfaceDiff(
   const addedFns: SurfaceFn[] = [];
 
   let markedSignatures = 0;
+  // This reader's OWN gap in the overload check, disclosed: a silent skip would read as a clean bill.
+  let unreadableDeclarations = 0;
   // Symbols present on both sides → signature classification.
   for (const [key, head] of headByKey) {
     const base = baseByKey.get(key);
@@ -1633,10 +1748,9 @@ export async function assembleSurfaceDiff(
     if (isShortenedSignature(base.signature) || isShortenedSignature(head.signature)) markedSignatures++;
     // An OVERLOAD SET changed IN PLACE: the graph holds one signature for the name, so a removed
     // overload left the compared signatures equal and the answer reported no change at all.
-    if (overloadsDiffer(
-      baseFiles.find((f) => f.path === base.file)?.content, base.name,
-      headFiles.find((f) => f.path === head.file)?.content, head.name,
-    )) {
+    // Which definition the export names is not proven: saying anything about the signature would
+    // be saying it about a definition this reader only guessed at.
+    if (headSurface.ambiguousNames.has(key) || baseSurface.ambiguousNames.has(keyBase(base))) {
       changes.push({
         changeKind: 'signature',
         class: 'potentially-breaking',
@@ -1645,7 +1759,28 @@ export async function assembleSurfaceDiff(
         kind: kindFromSignature(head.signature),
         before: base.signature,
         after: head.signature,
-        reasons: ['the name is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same; this pass compares one signature, so the change is not assessed'],
+        reasons: [`more than one definition in ${head.file} is named "${head.name}" and this reader cannot prove which one the export names, so the change is not assessed`],
+        ruleCodes: ['signature-unprovable'],
+      });
+      continue;
+    }
+    const skew = overloadSkew(
+      baseFiles.find((f) => f.path === base.file)?.content, base.name,
+      headFiles.find((f) => f.path === head.file)?.content, head.name,
+    );
+    if (skew !== 'same') {
+      if (skew === 'unreadable') unreadableDeclarations++;
+      changes.push({
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name: head.name,
+        file: head.file,
+        kind: kindFromSignature(head.signature),
+        before: base.signature,
+        after: head.signature,
+        reasons: [skew === 'differ'
+          ? 'the name is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same; this pass compares one signature, so the change is not assessed'
+          : UNREADABLE_DECLARATIONS_REASON],
         ruleCodes: ['signature-unprovable'],
       });
       continue;
@@ -1850,8 +1985,8 @@ export async function assembleSurfaceDiff(
    * under one name and the graph holds ONE signature for it, so comparing that one certified a
    * lost overload as `non-breaking` on a tree the compiler rejects.
    */
-  const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): boolean =>
-    overloadsDiffer(
+  const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): SkewVerdict =>
+    overloadSkew(
       baseFiles.find((f) => f.path === base.file)?.content, base.name,
       [...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name,
     );
@@ -1859,8 +1994,23 @@ export async function assembleSurfaceDiff(
     const headPath = headPathOf.get(base.file) ?? base.file;
     const head = state === 'served' ? soleHeadDefinition(base.file, base.name) : undefined;
     movedNames.add(`${headPath}::${base.name}`);
-    const overloaded = head !== undefined && isOverloadMove(base, head);
-    if (head && !overloaded) {
+    if (head !== undefined && headSurface.ambiguousNames.has(`${head.file}::${head.name}`)) {
+      movedNames.add(`${head.file}::${head.name}`);
+      movedTargets.add(head.nodeId);
+      return {
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name: base.name,
+        file: headPath,
+        kind: kindFromSignature(base.signature),
+        before: base.signature,
+        reasons: [`definition moved to ${head.file}; more than one definition there is named "${head.name}" and this reader cannot prove which one the export names, so the change is not assessed`],
+        ruleCodes: ['signature-unprovable'],
+      };
+    }
+    const overloaded: SkewVerdict = head === undefined ? 'same' : isOverloadMove(base, head);
+    if (overloaded === 'unreadable') unreadableDeclarations++;
+    if (head && overloaded === 'same') {
       movedNames.add(`${head.file}::${head.name}`);
       movedTargets.add(head.nodeId);
       const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
@@ -1877,7 +2027,7 @@ export async function assembleSurfaceDiff(
         ruleCodes,
       };
     }
-    if (head && overloaded) {
+    if (head && overloaded !== 'same') {
       movedNames.add(`${head.file}::${head.name}`);
       movedTargets.add(head.nodeId);
       return {
@@ -1888,7 +2038,9 @@ export async function assembleSurfaceDiff(
         kind: kindFromSignature(base.signature),
         before: base.signature,
         after: head.signature,
-        reasons: [`definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`],
+        reasons: [overloaded === 'differ'
+          ? `definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
+          : `definition moved to ${head.file}; the name is still exported from the same module path, but ${UNREADABLE_DECLARATIONS_REASON}`],
         ruleCodes: ['signature-unprovable'],
       };
     }
@@ -1919,7 +2071,7 @@ export async function assembleSurfaceDiff(
       // even where `soleHeadDefinition` cannot pick one out by name.
       const paired = headSurface.exported.find((f) => f.nodeId === pair.to.id);
       movedNames.add(`${headPathOf.get(base.file) ?? base.file}::${base.name}`);
-      if (movedState === 'served' && paired && !isOverloadMove(base, paired)) {
+      if (movedState === 'served' && paired && isOverloadMove(base, paired) === 'same') {
         movedNames.add(`${paired.file}::${paired.name}`);
         movedTargets.add(paired.nodeId);
         const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, paired.signature, paired.language);
@@ -2128,7 +2280,12 @@ export async function assembleSurfaceDiff(
         ...(gone ? { unresolvedName: c.name } : {}),
         ...(c.changeKind === 'visibility-reduced' ? { crossFileOnly: true } : {}),
       }, importersOf);
-      return weigh({ ...c, consumers, consumersTruncated: truncated });
+      // A whole-module import may use the symbol without writing its name, so only a by-name
+      // consumer is refutable by the text.
+      const written = consumerWritesName === undefined
+        ? consumers
+        : consumers.filter((x) => x.via === 'module-import' || x.file === '' || consumerWritesName(x.file, c.name));
+      return weigh({ ...c, consumers: written, consumersTruncated: truncated });
     });
 
   // A changed file in a language whose signatures are not classified means the answer is not an
@@ -2179,6 +2336,9 @@ export async function assembleSurfaceDiff(
       ...(bump.suggestedBumpWithheld ? [`No version bump is suggested: ${bump.suggestedBumpWithheld}.`] : []),
       ...(markedSignatures > 0
         ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
+        : []),
+      ...(unreadableDeclarations > 0
+        ? [`${unreadableDeclarations} compared symbol(s) sit in a file whose declarations this reader could not read (past its scan cap, or braces that did not balance), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
         ? [`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
