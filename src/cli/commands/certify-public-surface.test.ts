@@ -15,7 +15,7 @@ vi.mock('../../core/services/tool-dispatch.js', () => ({ dispatchTool: vi.fn() }
 
 const { dispatchTool } = await import('../../core/services/tool-dispatch.js');
 const { runCertifyPublicSurfaceCli } = await import('./certify-public-surface.js');
-const { renderDiff } = await import('./certify-public-surface.js');
+const { renderDiff, renderSurface } = await import('./certify-public-surface.js');
 
 const breakingFinding = (subject: string, code = 'export-removed') =>
   ({ code, severity: 'error', source: 'public-surface', subject, message: `${code} ${subject}` });
@@ -32,6 +32,31 @@ function diff(extra: Record<string, unknown> = {}) {
   };
 }
 
+describe('certify-public-surface — the surface listing shows its own boundary', () => {
+  it('prints every reason the listing is incomplete', () => {
+    // It was carried in `--json` only, so on the terminal a listing that enumerates no Go, C++ or
+    // Lua export read as the whole public surface — the very thing the disclosure prevents.
+    const out = renderSurface({
+      mode: 'surface', total: 1, truncated: null,
+      surface: [{ name: 'handle', file: 'api.ts', kind: 'function' }],
+      confidenceBoundary: {
+        complete: false,
+        incompleteBecause: [{ channel: 'disclosures', detail: 'this listing covers TypeScript, JavaScript and Python; 3 further code file(s) hold exports it does not list.' }],
+      },
+    } as never);
+    expect(out).toContain('3 further code file(s) hold exports it does not list');
+  });
+
+  it('prints nothing extra when the listing is complete', () => {
+    const out = renderSurface({
+      mode: 'surface', total: 1, truncated: null,
+      surface: [{ name: 'handle', file: 'api.ts', kind: 'function' }],
+      confidenceBoundary: { complete: true },
+    } as never);
+    expect(out).not.toContain('⚠');
+  });
+});
+
 describe('certify-public-surface — the verdict line and the counts line agree', () => {
   const base = {
     mode: 'diff' as const, base: 'main', head: 'working tree',
@@ -47,6 +72,29 @@ describe('certify-public-surface — the verdict line and the counts line agree'
       suggestedBumpWithheld: 'a signature was stored only up to a cut',
     } as never);
     expect(out).toContain('0 breaking · 0 potentially-breaking · 0 non-breaking · 1 not assessed');
+  });
+
+  it('names the not-assessed count by unit', () => {
+    // `3 not assessed` summed a file, a symbol and a declaration under a heading whose other
+    // counts are changes, and named none of them.
+    const out = renderDiff({
+      ...base, overall: 'potentially-breaking',
+      summary: {
+        breaking: 0, potentiallyBreaking: 0, nonBreaking: 1, notAssessed: 3,
+        notAssessedBreakdown: { codeFiles: 1, signatures: 1, memberDeclarations: 1 },
+      },
+      suggestedBumpWithheld: 'several reasons',
+    } as never);
+    expect(out).toContain('3 not assessed (1 file(s), 1 symbol(s), 1 member declaration(s))');
+  });
+
+  it('says no change instead of printing a verdict over three zeros', () => {
+    const out = renderDiff({
+      ...base, overall: 'non-breaking', suggestedBump: 'patch',
+      summary: { breaking: 0, potentiallyBreaking: 0, nonBreaking: 0, notAssessed: 0 },
+    } as never);
+    expect(out).toContain('no change to the public surface');
+    expect(out).not.toContain('0 breaking');
   });
 
   it('says nothing extra when everything was assessed', () => {

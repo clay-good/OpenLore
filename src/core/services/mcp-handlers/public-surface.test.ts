@@ -380,9 +380,11 @@ describe('surface mode — one entry per name, and never complete over a languag
     expect(r.surface).toHaveLength(1);
   });
 
-  it('is not complete when a source file is in a language whose exports are not read', async () => {
+  it('is not complete when a code file holds exports it does not list', async () => {
     // A Go, C++ or Lua file contributes no exports because none are looked for. `complete: true`
-    // beside that tells an agent the list is the whole surface and not to look further.
+    // beside that tells an agent the list is the whole surface and not to look further. The reason
+    // says "does not list": Java and Kotlin exports ARE read by the parser and still not listed,
+    // so "does not read" would be a false statement about half the cases.
     vi.mocked(readCachedContext).mockResolvedValue({ callGraph: { nodes: [] } } as never);
     await writeDepGraph([
       { file: { path: 'api.ts' }, exports: [{ name: 'handle', kind: 'function' }] },
@@ -391,7 +393,7 @@ describe('surface mode — one entry per name, and never complete over a languag
     const r = (await computeCertifyPublicSurface({ directory: dir })) as { total: number; confidenceBoundary: { complete: boolean; incompleteBecause?: Array<{ detail: string }> } };
     expect(r.total).toBe(1);
     expect(r.confidenceBoundary.complete).toBe(false);
-    expect(JSON.stringify(r.confidenceBoundary.incompleteBecause)).toMatch(/exports are not read/);
+    expect(JSON.stringify(r.confidenceBoundary.incompleteBecause)).toMatch(/does not list/);
   });
 
   it('is complete when every source file is in a language whose exports are read', async () => {
@@ -537,6 +539,44 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     // The count is stated beside the three class counts, so a non-zero verdict is never printed
     // over three zeros with nothing to say which to believe.
     expect(r.summary.notAssessed).toBeGreaterThan(0);
+  });
+
+  it('counts no member gap for a private member, an unexported owner, or reformatting', async () => {
+    // Counting every member of every class withheld the verdict and the bump for the whole
+    // repository's public surface on most real TypeScript diffs — a gap nobody can act on. The
+    // comparison is also TEXT, so a reflowed parameter list or prettier's trailing comma read as a
+    // changed declaration while `review` on the same tree said the edits were formatting only.
+    const cases: Array<[string, string]> = [
+      // A private member of an exported class.
+      ['export class C { private go(a: number) { return a; } }\n',
+        'export class C { private go(a: number) { return a; } private extra() { return 1; } }\n'],
+      // Any member of a class the file does not export.
+      ['class Helper { go(a: number) { return a; } }\n',
+        'class Helper { go(a: number, b: number) { return a + b; } }\n'],
+      // Formatting only, on a public member of an exported class.
+      ['export class C { send(path: string, body: string) { return path + body; } }\n',
+        'export class C {\n  send(\n    path: string,\n    body: string,\n  ) { return path + body; }\n}\n'],
+    ];
+    for (const [before, after] of cases) {
+      const base = [ts('api.ts', `${before}export function f(a: string): void {}\n`)];
+      const head = [ts('api.ts', `${after}export function f(a: string, b?: number): void {}\n`)];
+      const r = await assembleSurfaceDiff(base, head, noRename);
+      expect(r.summary.notAssessed).toBe(0);
+      expect(r.overall).toBe('non-breaking');
+      expect(r.suggestedBump).toBe('patch');
+    }
+  });
+
+  it('names every reason the bump is withheld, not only the first', async () => {
+    // An if/else chain named the language gap and left the member gap to a caveat further down,
+    // so the one line a reader acts on under-reported why the bump was withheld.
+    const base = [ts('api.ts', 'export interface Repo { find(id: string, scope: string): string; }\n')];
+    const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
+    expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
+    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) changed/);
+    expect(r.summary.notAssessedBreakdown).toMatchObject({ codeFiles: 2, signatures: 0 });
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
 
   it('counts no member gap when no member declaration changed', async () => {

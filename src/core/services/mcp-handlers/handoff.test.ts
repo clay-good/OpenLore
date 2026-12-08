@@ -158,6 +158,11 @@ describe('get_handoff_briefing', () => {
     expect(fresh).toContain('not fully assessed: a dynamic-dispatch site in src/config.ts');
     expect(await run({ complete: true })).not.toContain('lower bound');
     expect(await run({ complete: false, staleness: { stale: true } })).toContain('The index is behind the working tree');
+    // A reason is a whole sentence of its own and may already end in `.`, so appending one
+    // printed `… is not assessed..`.
+    const ended = await run({ complete: false, incompleteBecause: [{ channel: 'disclosures', detail: 'spec drift is not assessed.' }] });
+    expect(ended).toContain('spec drift is not assessed.');
+    expect(ended).not.toContain('assessed..');
   });
 
   it('memory text pushed into context is screened', async () => {

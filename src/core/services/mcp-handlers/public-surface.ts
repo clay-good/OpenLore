@@ -316,8 +316,15 @@ async function buildSurface(
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
   for (const node of snap.nodes) {
-    if (!node.isExternal && !node.isTest && node.className && node.signature) {
-      memberSigs.set(`${node.filePath}::${node.className}.${node.name}`, node.signature);
+    if (!node.isExternal && !node.isTest && node.className && node.signature
+      // The OWNER must be exported, and the member must not be private. Counting every member of
+      // every class made adding a private helper to an internal class withhold the verdict and the
+      // bump for the whole repository's public surface — which is most real TypeScript diffs. A
+      // gap nobody can act on is noise, and noise is what the north star's "nothing new means
+      // nothing said" forbids.
+      && exportsByFile.get(node.filePath)?.has(node.className)
+      && !/^\s*(?:private\b|#)/.test(node.signature)) {
+      memberSigs.set(`${node.filePath}::${node.className}.${node.name}`, normalizeMemberDeclaration(node.signature));
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
     const content = contentByFile.get(node.filePath);
@@ -351,6 +358,22 @@ async function buildSurface(
  * classify them; it makes the answer say it did not assess them, which is the one honest option
  * short of classifying. Quiet by construction: a member nobody touched counts for nothing.
  */
+/**
+ * A member declaration with the formatting taken out: collapsed whitespace, and no trailing comma
+ * before a closer. The count below compares TEXT, not a parse, so a line-reflowed parameter list
+ * or a trailing comma prettier added read as a changed declaration and withheld the verdict —
+ * while `openlore review` on the same tree said the edits were formatting only. Two commands, one
+ * tree, opposite conclusions.
+ */
+function normalizeMemberDeclaration(signature: string): string {
+  return signature
+    .replace(/\s+/g, ' ')
+    .replace(/,\s*([)\]}>])/g, '$1')
+    .replace(/([([{<])\s+/g, '$1')
+    .replace(/\s+([)\]}>])/g, '$1')
+    .trim();
+}
+
 function changedMemberCount(
   base: Map<string, string>,
   head: Map<string, string>,
@@ -648,9 +671,10 @@ async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCa
   // its implementation — pushed one entry per occurrence, all carrying the implementation's
   // signature, so one symbol was listed as three and `total` counted it three times.
   const seenKeys = new Set<string>();
-  // Source files whose language the export reader does not read at all. Their exports are not
-  // "absent", they were never looked for: a Go, C++ or Lua file contributed nothing and the
-  // listing still read `complete: true`, which tells an agent not to look further.
+  // Code files this listing does not enumerate. Their exports are not "absent", they are not
+  // listed: a Go, C++ or Lua file contributed nothing and the listing still read `complete: true`,
+  // which tells an agent not to look further. Java and Kotlin exports ARE read by the parser and
+  // still not listed, so the reason says "does not list", not "does not read".
   let unreadFiles = 0;
   // Signatures of current top-level functions, keyed by `${file}::${name}`.
   const sigByKey = new Map<string, string>();
@@ -700,7 +724,7 @@ async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCa
       staleness: await computeStaleness(absDir),
       integrity: ctx?.integrity,
       disclosures: unreadFiles > 0
-        ? [`${unreadFiles} source file(s) are in a language whose exports are not read (for example Go, C++ or Lua), so their exported symbols are not in this list — "not listed", NOT "none".`]
+        ? [`this listing covers TypeScript, JavaScript and Python; ${unreadFiles} further code file(s) hold exports it does not list — "not listed", NOT "none".`]
         : [],
     }),
   };
@@ -1115,7 +1139,7 @@ export async function assembleSurfaceDiff(
   rootPrefix = '',
 ): Promise<{
   overall: ChangeClass;
-  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed: number; breakingConsumed: number; breakingUnconsumedInIndex: number };
+  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed: number; notAssessedBreakdown: { codeFiles: number; signatures: number; memberDeclarations: number }; breakingConsumed: number; breakingUnconsumedInIndex: number };
   changes: SurfaceChange[];
   breaking: WeightedBreakingChange[];
   suggestedBump: SuggestedBump | null;
@@ -1124,7 +1148,7 @@ export async function assembleSurfaceDiff(
   /** Live disclosures this diff made, for the confidence boundary (never standing methodology). */
   disclosures: string[];
   findings: GovernanceFinding[];
-  soundness: { posture: string; languages: string };
+  soundness: { posture: string; languages: string; members: string };
   extraCrossings: Array<{ kind: 'unindexed-repo'; count: number; detail: string }>;
 }> {
   const baseSurface = await buildSurface(baseFiles);
@@ -1334,8 +1358,15 @@ export async function assembleSurfaceDiff(
       potentiallyBreaking: changes.filter((c) => c.class === 'potentially-breaking').length,
       nonBreaking: changes.filter((c) => c.class === 'non-breaking').length,
       // Stated beside the three counts so a non-zero VERDICT is never printed over three zeros:
-      // the gap that drove the verdict is a count of its own, not an invisible one.
+      // the gap that drove the verdict is a count of its own, not an invisible one. Broken down by
+      // UNIT, because the three causes are a file, a symbol and a declaration — summing them under
+      // a heading whose other counts are changes said `3` and named nothing.
       notAssessed: notAssessedCount,
+      notAssessedBreakdown: {
+        codeFiles: unassessedCodeFiles,
+        signatures: markedSignatures,
+        memberDeclarations: changedMembers,
+      },
       ...weightSummary(breaking),
     },
     changes,
@@ -1358,6 +1389,7 @@ export async function assembleSurfaceDiff(
         ? 'Compatibility is classified from statically-available signatures; anything unprovable is potentially-breaking, never silently safe.'
         : 'No classifiable-language changes in the diff; signature compatibility was not assessed.',
       languages: 'Signature classification supported for TypeScript, JavaScript, Python; other languages fail-soft (surface membership only).',
+      members: 'A class, interface or abstract member is not classified: a change to one is counted and disclosed, never classified. A class method\'s overload heads are not separate declarations in the graph, so a change to one of them is not counted either.',
     },
     extraCrossings,
   };
@@ -1369,18 +1401,26 @@ const BREAKING_CODE_SET: ReadonlySet<string> = new Set(BREAKING_SURFACE_RULE_COD
 function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: boolean, unassessedCodeFiles: number, markedSignatures = 0, changedMembers = 0): { suggestedBump: SuggestedBump | null; suggestedBumpWithheld?: string } {
   const bump = suggestedBump(changes, signaturesAssessed);
   if (bump !== null) return { suggestedBump: bump };
+  // EVERY firing cause, not the first one. An if/else chain named the language gap and left the
+  // cut signature and the changed member to a caveat further down the page, so the one line a
+  // reader acts on under-reported why the bump was withheld.
+  const causes: string[] = [];
   const unproven = changes.filter((c) => c.class === 'potentially-breaking').length;
+  if (unproven > 0) causes.push(`${unproven} change(s) could not be proven compatible (potentially-breaking)`);
+  if (unassessedCodeFiles > 0) {
+    causes.push(`${unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified (for example Go or Rust), so compatibility was not assessed`);
+  }
+  if (markedSignatures > 0) {
+    causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`);
+  }
+  if (changedMembers > 0) {
+    causes.push(`${changedMembers} class, interface or abstract member declaration(s) changed, and members are not in the compared set, so compatibility was not assessed`);
+  }
   return {
     suggestedBump: null,
-    suggestedBumpWithheld: unproven > 0
-      ? `${unproven} change(s) could not be proven compatible (potentially-breaking)`
-      : unassessedCodeFiles > 0
-        ? `${unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified (for example Go or Rust), so compatibility was not assessed`
-        : markedSignatures > 0
-          ? `${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`
-          : changedMembers > 0
-            ? `${changedMembers} class, interface or abstract member declaration(s) changed, and members are not in the compared set, so compatibility was not assessed`
-            : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
+    suggestedBumpWithheld: causes.length > 0
+      ? causes.join('; ')
+      : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
   };
 }
 

@@ -273,3 +273,24 @@ sibling repositories are checked.
 - **THEN** the answer is not complete, and names how many files hold exports it did not read
 - **AND** a name written more than once in one file, such as an overload head above its
   implementation, is listed once
+
+#### Scenario: A member change nobody can act on
+
+- **GIVEN** a diff that adds a private member, changes a member of a class the file does not
+  export, or only reformats a member declaration
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** nothing is counted as not assessed, and the bump is suggested as usual: the member
+  count covers members of exported owners, read past their formatting
+
+#### Scenario: Every reason the bump is withheld
+
+- **GIVEN** a diff where more than one gap fires at once
+- **WHEN** the bump is withheld
+- **THEN** the reason names every firing cause, and the not-assessed count is named by unit —
+  files, symbols and member declarations counted apart
+
+#### Scenario: A listing that shows its own boundary
+
+- **GIVEN** a public surface listing that is not complete
+- **WHEN** it is printed by the CLI, not only as JSON
+- **THEN** each reason it is incomplete is printed with it

@@ -235,6 +235,30 @@ function withoutLeadingDecorators(text: string): string {
   }
 }
 
+/** The last non-whitespace character before `i`, or `''`. */
+function prevSignificantChar(s: string, i: number): string {
+  for (let j = i - 1; j >= 0; j--) if (!/\s/.test(s[j])) return s[j];
+  return '';
+}
+
+/**
+ * Whether a `>` at `i` can CLOSE a type-argument list, judged by what follows it. After a real
+ * list comes a closer, a separator, another `>`, a type operator, `(`, `[`, or one of the type
+ * keywords — never a bare identifier. Without this test an unrelated `>` cancelled a `<` that was
+ * really a comparison (`a = x<y, b: string, c = p>q`), the angle count reconciled to zero, the
+ * split declared itself PROVEN, and the comma between them had been swallowed: a removed required
+ * parameter read `non-breaking` with a green `patch`.
+ */
+const TYPE_TAIL_WORDS = new Set(['extends', 'is', 'in', 'keyof', 'as', 'asserts', 'satisfies', 'infer', 'readonly']);
+function closesTypeArguments(s: string, i: number): boolean {
+  let j = i + 1;
+  while (j < s.length && /\s/.test(s[j])) j++;
+  if (j >= s.length) return true;
+  if ('),]}>|&=;:?([,.'.includes(s[j])) return true;
+  const word = /^[A-Za-z_$][\w$]*/.exec(s.slice(j));
+  return word ? TYPE_TAIL_WORDS.has(word[0]) : false;
+}
+
 /**
  * Split on top-level separators, respecting nested `()` `[]` `{}` and type-argument `<>`.
  *
@@ -270,8 +294,13 @@ function splitTopLevelChecked(s: string, sep: string): { parts: string[]; angles
     // A `<` opens a type-argument list only when it sits directly against what it parameterizes
     // (`Map<`, `Array<Array<`, `)<`). With a space in front it is a COMPARISON — counting
     // `lo < hi` as an opener swallowed every later comma in the list.
-    else if (ch === '<' && /[\w$>)\]]/.test(s[i - 1] ?? '')) angle++;
-    else if (ch === '>' && angle > 0) angle--;
+    // A `<` opens a type-argument list when it sits directly against what it parameterizes
+    // (`Map<`, `Array<Array<`), or when it follows a `:` — after an annotation's colon a `<` can
+    // only begin a type-parameter list (`cb: <T, U>(x: T) => void`), never a comparison. With a
+    // space in front and no colon it IS a comparison: counting `lo < hi` as an opener swallowed
+    // every later comma in the list.
+    else if (ch === '<' && (/[\w$>)\]]/.test(s[i - 1] ?? '') || prevSignificantChar(s, i) === ':')) angle++;
+    else if (ch === '>' && angle > 0 && closesTypeArguments(s, i)) angle--;
     if (ch === sep && depth === 0 && angle === 0) {
       out.push(cur);
       cur = '';
@@ -298,7 +327,12 @@ function findParamGroup(sig: string): { inner: string; end: number } | null {
     if (quoted !== -1) { i = quoted - 1; continue; }
     const ch = sig[i];
     const next = sig[i + 1];
-    if ((ch === '=' || ch === '-' || ch === '<' || ch === '>' || ch === '!') && (next === '>' || next === '=' || next === ch)) { i++; continue; }
+    // `>>` closes TWO type-parameter lists while one is open (`<T extends Array<string>>`).
+    // Consuming it as a shift left both open, so the `(` was never reached at angle zero and the
+    // whole declaration parsed as `unparsed` — a withheld verdict on a plainly readable parameter
+    // list. This repository's own `fitPayloadToBudget<T extends Record<string, unknown>>` was one.
+    if ((ch === '=' || ch === '-' || ch === '<' || ch === '>' || ch === '!') && (next === '>' || next === '=' || next === ch)
+      && !(ch === '>' && angle > 0)) { i++; continue; }
     if (ch === '<') { angle++; continue; }
     if (ch === '>') { angle = Math.max(0, angle - 1); continue; }
     if (ch === '(' && angle === 0) { open = i; break; }

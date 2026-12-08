@@ -336,6 +336,21 @@ syntax SHALL be applied to that language only.
 - **THEN** the `#` is kept: a percent, regex or character literal is not read, so blanking from
   the `#` would cut the declaration inside a literal
 
+#### Scenario: One stray angle cancelling another
+
+- **GIVEN** `export function f(a = x<y, b: string, c = p>q)`
+- **WHEN** the parameter list is split
+- **THEN** the split is not proven and no verdict is claimed: a `>` closes a type-argument list
+  only where what follows it can follow one, so a comparison's `>` does not cancel a comparison's
+  `<` and make a swallowed comma look accounted for
+
+#### Scenario: A generic constraint that is itself generic
+
+- **GIVEN** `export function f<T extends Array<string>>(x: T, y: number): void`
+- **WHEN** the signature is read
+- **THEN** both parameters are read: `>>` closes two type-parameter lists, so the parameter list
+  is found
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open

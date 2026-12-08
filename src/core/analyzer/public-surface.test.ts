@@ -113,6 +113,51 @@ describe('classifySignatureChange', () => {
   // whole tail for it in every language handed a TypeScript return type that merely CONTAINED
   // `->` to the Python rule, which cut it at the first `{` or `;`: two different return types
   // collapsed to the same fragment and compared equal.
+  // `anglesReconciled` was "the count is zero at the end", which a stray `>` satisfies by
+  // cancelling a stray `<`. The comma between them had already been swallowed, so both sides
+  // collapsed to one parameter, the split declared itself PROVEN, and a removed required
+  // parameter read `non-breaking` with a green `patch`.
+  it('does not call a split proven when one stray angle cancelled another', () => {
+    const r = classifySignatureChange(
+      'export function f(a = x<y, b: string, c = p>q)',
+      'export function f(a = x<y, c = p>q)', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toContain('signature-unprovable');
+  });
+
+  // A `>` can only close a type-argument list when what follows it can follow one. Every real
+  // shape must still split, and a `<` after an annotation's colon begins a type-parameter list.
+  it('still splits every real type-argument list, and a generic function-type parameter', () => {
+    for (const [before, after] of [
+      ['export function ok(a: Map<string, Array<number>>, b: string): void', 'export function ok(a: Map<string, Array<number>>): void'],
+      ['export function ok(a: Array<number>[], b: string): void', 'export function ok(a: Array<number>[]): void'],
+      ['export function ok(a: Foo<Bar> & Baz, b: string): void', 'export function ok(a: Foo<Bar> & Baz): void'],
+      ['export function ok(a: Foo<Bar> extends Baz ? X : Y, b: string): void', 'export function ok(a: Foo<Bar> extends Baz ? X : Y): void'],
+      // `cb: <T, U>(x: T) => void` — after a colon a `<` cannot be a comparison, so its comma is
+      // not a parameter separator. Read as one, `cb` and `U>(x: T) => void` were two parameters.
+      ['export function h(cb: <T, U>(x: T) => void, b: string): void', 'export function h(cb: <T, U>(x: T) => void): void'],
+    ]) {
+      expect(classifySignatureChange(before, after, TS).ruleCodes).toContain('param-removed');
+    }
+  });
+
+  // `>>` closes two type-PARAMETER lists. Consumed as a shift, the `(` was never reached at angle
+  // zero, so the whole declaration parsed as `unparsed` — a withheld verdict on a readable
+  // parameter list. This repository's own `fitPayloadToBudget<T extends Record<…>>` was one.
+  it('reads a parameter list behind a generic constraint that is itself generic', () => {
+    for (const sig of [
+      'export function f<T extends Array<string>>(x: T, y: number): void',
+      'export function keyOf<T extends Record<string, unknown>>(o: T, k: keyof T): void',
+      'export function fitPayloadToBudget<T extends Record<string, unknown>>(payload: T, budget: number): T',
+    ]) {
+      expect(parseSignature(sig, TS).params.map(p => p.name)).toHaveLength(2);
+    }
+    const r = classifySignatureChange(
+      'export function f<T extends Array<string>>(x: T, y: number): void',
+      'export function f<T extends Array<string>>(x: T): void', TS);
+    expect(r.ruleCodes).toContain('param-removed');
+  });
+
   it('does not read a TypeScript return type with the Python arrow rule', () => {
     const tpl = classifySignatureChange(
       'export function f(a: number): `x->${string}`',
