@@ -446,6 +446,32 @@ export function cutAtBodyBrace(text: string, language = 'TypeScript'): string {
 }
 
 /**
+ * Whether a `;` is the next code after `at`, on the SAME line. Blanks and block comments may
+ * come between; a newline may not — a `;` on a later line belongs to the next statement
+ * (semicolon-less style), not to this declaration.
+ *
+ * Written as a scan rather than a regular expression: the pattern that expresses it
+ * (`(?:[^\S\n]|\/\*[^\n]*?\*\/)*;`) backtracks exponentially on a run of `*//*`.
+ */
+function semicolonFollows(source: string, at: number): boolean {
+  const limit = Math.min(source.length, at + 512);
+  let i = at;
+  while (i < limit) {
+    const c = source[i];
+    if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2);
+      // An unterminated comment, one running past the window, or one spanning a line: stop.
+      if (close === -1 || close + 2 > limit || source.lastIndexOf('\n', close) > i) return false;
+      i = close + 2;
+      continue;
+    }
+    return c === ';';
+  }
+  return false;
+}
+
+/**
  * Extract the function declaration (signature without body) from
  * `source.slice(startIndex, endIndex)`.
  *
@@ -507,13 +533,7 @@ export function extractDeclaration(
     // `interface Repo { find(id: string): Dog; }`. Without this the `;` — the only record
     // that an implementer must match the declaration — is dropped for exactly the members the
     // rule is written for (`isImplementableDeclaration` in public-surface.ts).
-    if (stop === slice.length) {
-      // A comment may sit between the span and the `;`. A NEWLINE may not: a `;` on a later
-      // line belongs to the next statement (semicolon-less style), not to this declaration.
-      const next = source.slice(endIndex, endIndex + 512)
-        .match(/^(?:[^\S\n]|\/\*[^\n]*?\*\/)*;/);
-      if (next) decl += ';';
-    }
+    if (stop === slice.length && semicolonFollows(source, endIndex)) decl += ';';
   }
 
   // Normalize whitespace

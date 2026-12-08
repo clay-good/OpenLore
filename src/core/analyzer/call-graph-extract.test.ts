@@ -237,6 +237,19 @@ describe('extractDeclaration', () => {
     });
   });
 
+  describe('the lookahead for a trailing semicolon is linear', () => {
+    it('returns at once on a long run of comment openers', () => {
+      // The pattern that expressed this rule backtracked exponentially on `*//*` repeated.
+      const source = 'find(id: string): Dog' + '/*'.repeat(40) + '*//*'.repeat(200) + ';';
+      const start = 0;
+      const end = 'find(id: string): Dog'.length;
+      const began = Date.now();
+      const got = extractDeclaration(source, start, end, 'TypeScript');
+      expect(Date.now() - began).toBeLessThan(200);
+      expect(got).toBe('find(id: string): Dog');
+    });
+  });
+
   describe('shortening', () => {
     it('marks a signature it had to shorten, and leaves a long-but-fitting one unmarked', () => {
       const long = `function f(${'a: string, '.repeat(200)}z: number): void {\n}`;
