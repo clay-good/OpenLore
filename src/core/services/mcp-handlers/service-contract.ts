@@ -643,7 +643,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
   if (!ops.length) return { assessed: false, reason: 'no operation requires request-body properties' };
   const stats = { capped: false, totals: new Map<string, number>() };
   const sites = await callSitesFor(root, ops, [], stats, true, onlyFiles);
-  const { readCallBody, insideLiteral } = await import('../contract/payload-literal.js');
+  const { readCallBody } = await import('../contract/payload-literal.js');
   const kept = [...sites.values()].reduce((n, l) => n + l.length, 0);
   const total = [...stats.totals.values()].reduce((n, v) => n + v, 0);
   if (total > kept) boundaries.push(`Request bodies were read at ${kept} of ${total} matched call sites (at most ${MAX_CONSUMERS_PER_ELEMENT} per operation).`);
@@ -663,13 +663,31 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
       if (onLine && !onLine(site.file, site.line)) continue; // not a line the diff added or changed
       if (checked >= MAX_PAYLOAD_SITES) { capped = true; break; }
       checked++;
+      // A call whose method is UNKNOWN matches EVERY method declared on the path, so the operation
+      // this site was paired with is not proven to be the one it calls. Reading a body against that
+      // operation's requirements states a verdict about a call that may not be this operation's at
+      // all — the very over-approximation `UNKNOWN` exists to disclose.
+      //
+      // The reason names the reader's limit, NOT a shape of the source: the method is withheld
+      // for several different causes (a method that is not a literal, a config object a spread may
+      // override, a client whose options this reader does not model), and a reason that named only
+      // the first was false about the other two — it told the agent to make the method a literal
+      // where it already was one.
+      if (site.method === 'UNKNOWN') {
+        notAssessed.push({ file: site.file, line: site.line, operation: emittedText(address),
+          reason: "this operation is not proven to be the one this call reaches: the client reader withheld the call's method, because the callee is a binding this file declares, or its receiver is not a client the reader knows, or the options are not a literal object, or the method is not a static string" });
+        continue;
+      }
       if (!texts.has(site.file)) texts.set(site.file, await readFileConfined(root, site.file, MAX_SPEC_BYTES).catch(() => null));
       const text = texts.get(site.file);
+      // No `insideLiteral` guard: every call reaching here was read from a SYNTAX TREE, which
+      // already excludes a call written inside a string. The text scan behind that guard read a
+      // lone `'` — in a regex literal, or in JSX text such as `don't` — as opening a string,
+      // and then reported "the call is inside a string" about a real call, skipping its payload
+      // check (change: parse-clients-and-types-from-syntax).
       const body = text == null || site.offset === undefined || !site.client
         ? { kind: 'not-literal' as const, reason: 'the call could not be read' }
-        // A call written inside a string (an example, generated text) is not a call.
-        : insideLiteral(text, site.offset) ? { kind: 'not-literal' as const, reason: 'the call is inside a string' }
-          : readCallBody(text, site.offset, site.client);
+        : readCallBody(text, site.offset, site.client);
       // The specification makes the body optional: a call without one conforms.
       if (body.kind === 'absent' && !o.op.body!.required) { conforming++; continue; }
       if (body.kind === 'absent') {
@@ -691,7 +709,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
     assessed: true, callSites: checked, conforming,
     notAssessed: notAssessed.length,
     ...(notAssessed.length ? { notAssessedSites: notAssessed.slice(0, MAX_PAYLOAD_LISTED).map(n => ({ ...n, file: emittedText(n.file) })) } : {}),
-    note: 'Only literal bodies (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) are checked; a required body not sent is a finding; any other body, and calls in other languages, are not assessed, never called conforming.',
+    note: 'Only a literal body (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) at a call whose method this reader reads as a literal is checked; a required body not sent is a finding. Of the calls the client reader RECORDS, every other one is listed as not assessed with its own reason, and never called conforming. A request sent through a wrapper the file defines, or through a client this reader does not know, is not among the call sites at all: this list is a lower bound on the calls that exist, never a proven absence.',
   };
 }
 
@@ -874,7 +892,7 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
     return { assessed: false, reason };
   });
   if (typeof payload.notAssessed === 'number' && payload.notAssessed > 0) {
-    disclosures.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y was' : 'ies were'} not checked (not a literal) — read \`payload.notAssessedSites\`.`);
+    disclosures.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y was' : 'ies were'} not checked — each site names its own reason in \`payload.notAssessedSites\`.`);
   }
 
   // ── Breaking-change verdicts against the merge-base ──

@@ -609,7 +609,7 @@ export async function computeBlastRadius(
   if (granularityNote) caveats.push(granularityNote);
   const importsNote = changeGranularity && importsAddedCaveat(changeGranularity);
   if (importsNote) caveats.push(importsNote);
-  if (changeGranularity && seeds.length === 0) caveats.push(noChangeClaim(changeGranularity).text);
+  if (changeGranularity && seeds.length === 0) caveats.push(noChangeClaim(changeGranularity, changedFiles.length).text);
   const seededNote = seededUnchangedCaveat(narrowed.seededUnchanged ?? 0);
   if (seededNote) caveats.push(seededNote);
   const carriedNote = narrowed.set && carriedCaveat(narrowed.set.carried);
@@ -835,7 +835,7 @@ function renderHeadline(b: BlastRadiusBriefing): string {
   // Zero symbols over changed code files means every code edit hashed as formatting or comments.
   // Straight from the claim, never a second rendering of it: a headline that writes its own prose
   // from the same receipt is how "formatting or comments only" outlived the caveat that fixed it.
-  if (b.changed.symbols === 0 && b.changeGranularity) parts.push(noChangeClaim(b.changeGranularity).headline);
+  if (b.changed.symbols === 0 && b.changeGranularity) parts.push(noChangeClaim(b.changeGranularity, b.changed.files).headline);
   if ((b.changed.alsoSeeded ?? 0) > 0) {
     parts.push(`${b.changed.alsoSeeded} more analyzed but unchanged`);
   }

@@ -22,6 +22,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isShortenedSignature } from '../analyzer/call-graph-extract.js';
 import { readdirSync, readFileSync, unlinkSync, appendFileSync, mkdirSync, openSync, fstatSync, closeSync, realpathSync, writeFileSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -87,16 +88,16 @@ export interface ChangeKinds {
 }
 
 /**
- * A declaration line the parser may have cut or overrun: it stops at the first `{` (an object type,
- * a destructured parameter, a Go `interface{}`) and keeps an arrow function's expression body.
- * Such a line is not compared.
+ * A declaration line that may not be the one written, so it is not compared: one the extractor
+ * had to shorten, or an arrow function's, which keeps its expression body (so an edit to the
+ * body alone reads as a signature change).
+ *
+ * The brackets no longer have to be counted: a declaration is read with balanced brackets and is
+ * marked when it is shortened (change: parse-clients-and-types-from-syntax), so an object type, a
+ * destructured parameter and a Go `interface{}` now arrive whole and ARE compared.
  */
 function reliableSignature(sig: string): boolean {
-  if (sig.includes('=>')) return false;
-  const t = sig.replace(/->/g, ''); // a Python return arrow
-  const count = (c: string) => t.split(c).length - 1;
-  if (count('(') !== count(')') || count('[') !== count(']') || count('<') !== count('>')) return false;
-  return !/\b(?:interface|struct|func)\s*$/.test(t.trim()) && !/[:,(<|&]\s*$/.test(t.trim());
+  return !isShortenedSignature(sig) && !sig.includes('=>');
 }
 
 export interface BackgroundChange { id: string; name: string; file: string; servedAt: string; changedAt: string }

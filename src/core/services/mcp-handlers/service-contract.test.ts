@@ -238,6 +238,64 @@ paths:
     expect(missing[0].message).toContain('customerId');
   });
 
+  // Change: parse-clients-and-types-from-syntax, analyzer/HttpClientMethodAndPayloadRules. The
+  // nested-headers client was not extracted at all, so none of this ran for it; and options the
+  // reader cannot list give `UNKNOWN`, which names a consumer and makes no payload finding.
+  it('checks a client whose options hold nested headers, and assesses no body behind unreadable options', async () => {
+    const POST = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId, items], properties: {customerId: {type: string}, items: {type: array}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = [
+      "export const a = (items: unknown) => fetch('/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items }) });",
+      "export const b = (customerId: string, items: unknown) => fetch('/orders', { headers: { a: 'b' }, method: 'POST', body: JSON.stringify({ customerId, items }) });",
+      "export const c = (opts: RequestInit) => fetch('/orders', opts);",
+      "export const d = (body: string) => fetch('/orders', { method: 'POST', headers: { a: 'b' }, body });",
+    ].join('\n') + '\n';
+    const root = repo({ 'api/openapi.yaml': POST, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { callSites: number; conforming: number; notAssessed: number; notAssessedSites: Array<{ line: number }> }; findings: Array<{ code: string; subject: string; message: string }> };
+    // Four sites: the nested-headers pair, the one behind a parameter, and the shorthand body.
+    expect(r.payload).toMatchObject({ callSites: 4, conforming: 1, notAssessed: 2 });
+    expect(r.payload.notAssessedSites.map(s => s.line).sort()).toEqual([3, 4]);
+    const missing = r.findings.filter(f => f.code === 'contract-payload-missing-required');
+    expect(missing.map(f => f.subject)).toEqual(['src/client.ts:1']);
+    expect(missing[0].message).toContain('customerId');
+  });
+
+  // Reported by a fourth adversarial review: the payload path does not gate on a concrete
+  // method, so a call whose method is UNKNOWN was paired with EVERY operation on the path and
+  // its body read against each one's requirements — a hard finding about a call that may not be
+  // that operation's at all.
+  it('states no payload verdict for a call whose method the reader withholds', async () => {
+    const SPEC2 = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    get:\n      responses: {'200': {description: ok}}\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId], properties: {customerId: {type: string}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = "async function fetch(u: string, o?: { verb?: string }) { return o; }\nexport const a = () => fetch('/orders', { verb: 'POST' });\n";
+    const root = repo({ 'api/openapi.yaml': SPEC2, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { notAssessedSites: Array<{ line: number; reason: string }> }; findings: Array<{ code: string }> };
+    expect(r.findings.filter(f => f.code === 'contract-payload-missing-required')).toEqual([]);
+    expect(r.payload.notAssessedSites).toEqual([
+      expect.objectContaining({ line: 2, reason: expect.stringContaining('not proven to be the one this call reaches') }),
+    ]);
+    // The reason names the READER's limit, not a shape of the source: the method is withheld for
+    // several causes, and here it IS written as a literal (`{ verb: 'POST' }` is the wrapper's
+    // own options object). A reason blaming the source told the agent to fix what was not broken.
+    expect(r.payload.notAssessedSites[0]?.reason).toContain('the callee is a binding this file declares');
+  });
+
+  // Reported by an adversarial review: a text scan read the lone `'` of a regex literal (or of
+  // JSX text such as `don't`) as opening a string, then said "the call is inside a string"
+  // about a REAL call and skipped its payload check. Every call reaching the check now comes
+  // from a syntax tree, which already excludes a call written inside a string.
+  it('checks a payload in a file that holds an earlier apostrophe outside a string', async () => {
+    const POST = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId], properties: {customerId: {type: string}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = [
+      "const re = /['\\w]+/;",
+      "export const a = (items: unknown) => fetch('/orders', { method: 'POST', body: JSON.stringify({ items }) });",
+    ].join('\n') + '\n';
+    const root = repo({ 'api/openapi.yaml': POST, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { callSites: number; notAssessed: number }; findings: Array<{ code: string; subject: string; message: string }> };
+    expect(r.payload).toMatchObject({ callSites: 1, notAssessed: 0 });
+    const missing = r.findings.filter(f => f.code === 'contract-payload-missing-required');
+    expect(missing.map(f => f.subject)).toEqual(['src/client.ts:2']);
+    expect(missing[0].message).toContain('customerId');
+  });
+
   it('a call without a body conforms when the specification makes the body optional; two calls on a line are two sites', async () => {
     const OPT = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array}}}}}\n      responses: {'201': {description: created}}\n`;
     const client = "export const a = () => { fetch('/orders', { method: 'POST' }); fetch('/orders', { method: 'POST', body: JSON.stringify({ x: 1 }) }); };\n";

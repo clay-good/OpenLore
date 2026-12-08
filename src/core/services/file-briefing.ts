@@ -30,6 +30,7 @@ import { join, posix } from 'node:path';
 import { ARTIFACT_REPO_STRUCTURE, ARTIFACT_ROUTE_INVENTORY, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
 import type { CallEdge, EdgeConfidence, FunctionNode } from '../analyzer/call-graph-types.js';
 import { isTestFile } from '../analyzer/test-file.js';
+import { isProjectedLanguage } from '../analyzer/projected-language.js';
 import type { PushedKind, PushedRefs } from './hook-session.js';
 import type { EdgeStore } from './edge-store.js';
 
@@ -603,7 +604,10 @@ async function testsLine(root: string, file: string, builtAt: number, store: Pic
   const ctx = await readCachedContext(root).catch(() => null);
   const cg = ctx?.callGraph;
   if (!cg) return { kind: 'tests', text: 'Asserting tests are not assessed for it: the test evidence in the index could not be read.' };
-  const seeds = cg.nodes.filter(n => n.filePath === file && !n.isExternal && !n.isTest).sort((a, b) => cmp(a.id, b.id));
+  // Only CODE symbols can have a test that asserts on them. A projected declaration (an OpenAPI
+  // operation, a Terraform resource) rides on the same node primitives, so counting it said "no
+  // test asserts on its symbols" before an edit to `openapi.yaml` — a line about nothing.
+  const seeds = cg.nodes.filter(n => n.filePath === file && !n.isExternal && !n.isTest && !isProjectedLanguage(n.language)).sort((a, b) => cmp(a.id, b.id));
   if (!seeds.length) return undefined;
   const { symbolTestEvidence, newEvidenceCache } = await import('../analyzer/test-evidence.js');
   const cache = newEvidenceCache();

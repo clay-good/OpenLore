@@ -134,7 +134,9 @@ describe('doctor command', () => {
     // history but NOT implementations, so a test that pointed readFile at a config
     // would otherwise leak that resolution into later tests (Config schema check).
     const { readFile } = await import('node:fs/promises');
-    vi.mocked(readFile).mockRejectedValue(new Error('ENOENT'));
+    // Carry the `code` a real absent-file rejection carries: readers distinguish "the file is
+    // absent" from "the file could not be read", and a message-only Error reads as the latter.
+    vi.mocked(readFile).mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     // Restore default LLM mock after clearAllMocks
     const llmService = await import('../../core/services/llm-service.js');
     vi.mocked(llmService.createLLMService).mockReturnValue({

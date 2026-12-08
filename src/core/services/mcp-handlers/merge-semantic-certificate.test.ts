@@ -26,6 +26,26 @@ describe('changedSymbols', () => {
     expect(changedSymbols(base, side)).toEqual([]);
   });
 
+  // Change: parse-clients-and-types-from-syntax. This is the production reader that classifies a
+  // MEMBER of an interface or abstract class — the public surface holds exported top-level
+  // symbols only — so the implementable-member rule is reached here.
+  it('calls a narrowed return type on a member an implementer must match breaking', () => {
+    const base = graph([node({ id: 'a.ts::R.read', name: 'read', signature: 'read(): string | number;' })]);
+    const side = graph([node({ id: 'a.ts::R.read', name: 'read', signature: 'read(): string;' })]);
+    expect(changedSymbols(base, side)).toEqual([
+      { id: 'a.ts::R.read', name: 'read', kind: 'breaking', ruleCodes: ['return-type-narrowed'] },
+    ]);
+  });
+
+  it('calls the same narrowing on an ordinary function compatible, and its widening breaking', () => {
+    const fn = (signature: string) => graph([node({ id: 'a.ts::f', name: 'f', signature })]);
+    // Non-breaking changes are not reported at all: a caller only reads the result.
+    expect(changedSymbols(fn('function f(): string | number'), fn('function f(): string'))).toEqual([]);
+    expect(changedSymbols(fn('function f(): string'), fn('function f(): string | number'))).toEqual([
+      { id: 'a.ts::f', name: 'f', kind: 'breaking', ruleCodes: ['return-type-widened'] },
+    ]);
+  });
+
   it('ignores external nodes', () => {
     const base = graph([node({ id: 'external::x', name: 'x', isExternal: true })]);
     expect(changedSymbols(base, graph([]))).toEqual([]);

@@ -157,6 +157,12 @@ describe('renderFileBriefing on an analyzed fixture', () => {
     expect(line(await renderFileBriefing(root, 'src/lonely.ts', 'before-edit'), 'tests')).toBe('No test the index links asserts on its symbols (1 symbol checked; a test importing them through a re-export is not linked). Proof: test evidence from the index.');
   });
 
+  // Change: parse-clients-and-types-from-syntax, TestBriefingsCoverOnlyCode.
+  it('says nothing about asserting tests before an edit to a projected declaration file', async () => {
+    const lines = await renderFileBriefing(root, 'openapi.yaml', 'before-edit');
+    expect(kinds(lines)).not.toContain('tests');
+  });
+
   it('a file with nothing to say returns nothing', async () => {
     expect(await renderFileBriefing(root, 'src/lonely.ts', 'after-read')).toEqual([]);
   });

@@ -810,7 +810,24 @@ export interface NoChangeClaim {
  * no changed symbol. A symbol that changed but is absent from the index is "not indexed", never
  * "unchanged" — that is the stale-index case, and it is the most common one.
  */
-export function noChangeClaim(receipt: ChangeGranularityReceipt): NoChangeClaim {
+export function noChangeClaim(
+  receipt: ChangeGranularityReceipt,
+  /**
+   * How many files the diff touched, when the caller knows. The receipt alone cannot tell an
+   * EMPTY diff from one that touched only files the changed-set declines to assess — both leave
+   * it at zero — and the "touched only files this changed-set does not assess" sentence
+   * contradicted the caller's own "no changes" line and sent the agent looking for file kinds
+   * that were not there.
+   */
+  changedFiles?: number,
+): NoChangeClaim {
+  if (changedFiles === 0) {
+    return {
+      kind: 'unchanged',
+      headline: 'the diff touched no file',
+      text: 'The diff touched no file at all, so there is nothing to assess.',
+    };
+  }
   if (receipt.changedSymbolsNotIndexed > 0) {
     return {
       kind: 'not-indexed',

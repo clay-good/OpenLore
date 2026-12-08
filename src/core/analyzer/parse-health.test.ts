@@ -12,7 +12,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkParseHealth } from '../../cli/commands/doctor.js';
-import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_PARSE_HEALTH } from '../../constants.js';
+import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_PARSE_HEALTH, ARTIFACT_REPO_STRUCTURE } from '../../constants.js';
 import {
   tallyParseHealth,
   isLossyUtf8,
@@ -269,11 +269,12 @@ describe('doctor reports exclusions from the shared record, behaviorally', () =>
   // prevent. These drive the real check over a real artifact.
   const withReport = (report: ParseHealthReport | null): string => {
     const dir = mkdtempSync(join(tmpdir(), 'doc-'));
-    if (report) {
-      const analysisDir = join(dir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
-      mkdirSync(analysisDir, { recursive: true });
-      writeFileSync(join(analysisDir, ARTIFACT_PARSE_HEALTH), JSON.stringify(report));
-    }
+    const analysisDir = join(dir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
+    mkdirSync(analysisDir, { recursive: true });
+    // An analyzed repository, whether or not the parse report exists: the absent report means a
+    // clean parse only because the analysis itself ran.
+    writeFileSync(join(analysisDir, ARTIFACT_REPO_STRUCTURE), '{}');
+    if (report) writeFileSync(join(analysisDir, ARTIFACT_PARSE_HEALTH), JSON.stringify(report));
     return dir;
   };
   const excludedReport = buildParseHealthReport([{
@@ -306,9 +307,29 @@ describe('doctor reports exclusions from the shared record, behaviorally', () =>
     expect(r.fix).toContain('tree-sitter');
   });
 
-  it('reports a clean repository as clean', async () => {
+  it('reports an analyzed repository with no parse report as clean', async () => {
     const r = await checkParseHealth(withReport(null));
     expect(r.status).toBe('ok');
+  });
+
+  it('says parse health is NOT ASSESSED when the report cannot be read', async () => {
+    // "Absent" was the only cause the catch considered; a report that exists and does not parse
+    // was read as a clean one, which is the same false claim on the other branch.
+    const dir = withReport(null);
+    writeFileSync(join(dir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_PARSE_HEALTH), '{ not json');
+    const r = await checkParseHealth(dir);
+    expect(r.status).toBe('warn');
+    expect(r.detail).toContain('not assessed');
+  });
+
+  it('says parse health is NOT ASSESSED when no analysis has been run', async () => {
+    // A clean analyze writes no report — and neither does a repository that was never analyzed.
+    // Reading the absent artifact as "no files parsed with errors" blessed a repository whose
+    // files were never read at all, beside this same report's own "No analysis found".
+    const r = await checkParseHealth(mkdtempSync(join(tmpdir(), 'doc-')));
+    expect(r.status).toBe('warn');
+    expect(r.detail).toContain('not assessed');
+    expect(r.detail).toContain('no analysis has been run');
   });
 });
 

@@ -275,7 +275,10 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
     const cb = br.confidenceBoundary;
     if (cb?.staleness) boundaries.push('The index is behind the working tree; touched symbols and tests are a lower bound until re-analyze.');
     else if (cb && !cb.complete && cb.incompleteBecause?.length) {
-      const parts = [...new Set(cb.incompleteBecause.map(r => r.detail))].slice(0, 3);
+      // A reason is a whole sentence of its own and may already end in `.`, so appending one
+      // printed `… is not assessed..`.
+      const parts = [...new Set(cb.incompleteBecause.map(r => r.detail.trim()))].slice(0, 3)
+        .map(d => d.replace(/\.$/, ''));
       boundaries.push(`Touched symbols and tests are a lower bound; not fully assessed: ${parts.join('; ')}.`);
     }
   }

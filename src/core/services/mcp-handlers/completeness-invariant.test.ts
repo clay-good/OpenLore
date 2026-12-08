@@ -268,6 +268,7 @@ describe('every incomplete answer names WHICH part is incomplete', () => {
       checksIncomplete: ['import_cycles'],
       incomplete: { envDeclarations: 'the env check threw' },
       'checkWeakening.incomplete': ['file cap'],
+      'summary.signatureUnassessed': 2,
       notAssessedFiles: ['deploy/main.tf'],
       notFoundMessage: 'The text of a source file git tracks that the index does not hold contains this name: `pkg/build/http.ts:3`.',
     };

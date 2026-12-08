@@ -1637,6 +1637,98 @@ export function test() {}
 // EXPORT-PARSER FIDELITY (change: fix-export-parser-fidelity)
 // ============================================================================
 
+describe('parseJSExports — a statement that ends inside its own initializer', () => {
+  const names = (src: string): string[] =>
+    parseJSExports(src).filter(e => e.kind === 'variable').map(e => e.name).sort();
+
+  // The statement's end was read at any depth, so a `;` inside an arrow's block body and a
+  // newline inside a multi-line object both ended the scan early and dropped every later
+  // declarator — and a declarator this scan misses is an export whose later removal reads as a
+  // BREAKING change nobody can trace to a name.
+  it('reads a later declarator past a multi-line or semicolon-bearing initializer', () => {
+    expect(names('export const cfg = {\n  x: 1,\n}, other = 2;\n')).toEqual(['cfg', 'other']);
+    expect(names('export const f = (a) => { go(); }, g = (b) => b;\n')).toEqual(['f', 'g']);
+    expect(names('export const f = (a) => {\n  return a;\n}, g = 2;\n')).toEqual(['f', 'g']);
+    // Comma-first style puts the comma on the next line.
+    expect(names('export const a = 1\n  , b = 2;\n')).toEqual(['a', 'b']);
+  });
+
+  it('still stops at the statement, and still reads no declarator out of a literal', () => {
+    expect(names('export const a = 1\nconst b = 2, c = 3\n')).toEqual(['a']);
+    expect(names("export const msg = 'hello, world';\n")).toEqual(['msg']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+  });
+});
+
+describe('parseJSExports — an ambient declaration', () => {
+  // `export declare` is the whole surface of a `.d.ts`. None of the per-keyword patterns allowed
+  // `declare` between `export` and the keyword, so such a file read as having NO exports — and
+  // the public-surface face gates membership on this set, so a break on any of those names was
+  // reported nowhere at all.
+  it('reads every name an export declare statement declares', () => {
+    const src = [
+      'export declare const a = 1, b = 2;',
+      'export declare function f(x: number): void;',
+      'export declare class C {}',
+      'export declare abstract class D {}',
+      'export declare type T = string;',
+      'export declare interface I { x: number }',
+    ].join('\n');
+    expect(parseJSExports(src).map(e => e.name).sort())
+      .toEqual(['C', 'D', 'I', 'T', 'a', 'b', 'f']);
+  });
+});
+
+describe('parseJSExports — every declarator of one statement', () => {
+  const names = (src: string): string[] => parseJSExports(src).map(e => e.name);
+
+  it('reads each name a const/let/var statement declares, not only the first', () => {
+    // The public-surface face gates membership on this set, so a removed parameter on `g` — or
+    // `g` deleted outright — was reported nowhere at all.
+    expect(names('export const f = (a: number) => a, g = (b: string, c: string) => b + c;\n'))
+      .toEqual(['f', 'g']);
+    expect(names('export const a = 1, b = 2, c = 3;\n')).toEqual(['a', 'b', 'c']);
+    expect(names('export let x, y;\n')).toEqual(['x', 'y']);
+  });
+
+  it('reads no declarator out of a comma inside an initializer', () => {
+    expect(names('export const o = { a: 1, b: 2 };\n')).toEqual(['o']);
+    expect(names('export const arr = [1, 2, 3];\n')).toEqual(['arr']);
+    expect(names('export const k = f(1, 2);\n')).toEqual(['k']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+    expect(names('export const t: Record<string, number> = {}, u = 1;\n')).toEqual(['t', 'u']);
+  });
+
+  it('stops at the statement, so a later unexported declaration is not an export', () => {
+    expect(names('export const only = 1;\nconst internal = 2, alsoInternal = 3;\n')).toEqual(['only']);
+    // Semicolon-free style: the scan ran into the NEXT statement and took its declarators, so an
+    // internal `c` became an exported symbol — and a reformat that split the line then read as
+    // `export-removed`, a false breaking verdict.
+    expect(names('export const a = 1\nconst b = 2, c = 3\n')).toEqual(['a']);
+    expect(names('export const a = 1, b = 2\nconst c = 3, d = 4\n')).toEqual(['a', 'b']);
+    // A declarator list may still wrap, when the line ends on the comma.
+    expect(names('export const a = 1,\n  b = 2;\n')).toEqual(['a', 'b']);
+  });
+
+  it('reads no declarator out of a comma inside a literal', () => {
+    // `cleanContent` blanks comments only, so a comma inside a string, template or regex was
+    // still there: `export const msg = 'hello, world'` declared an export named `world`.
+    expect(names("export const msg = 'hello, world';\n")).toEqual(['msg']);
+    expect(names('export const t = `a, b`;\n')).toEqual(['t']);
+    expect(names("export const sep = ', boom'\n")).toEqual(['sep']);
+    expect(names('export const re = /a,b/, s = 1;\n')).toEqual(['re', 's']);
+  });
+
+  it('is not silenced by a comparison, and takes no type argument for a name', () => {
+    // Counting `<`/`>` as depth let one comparison skip every later declarator — so a deleted
+    // export was reported nowhere. Not counting them needs the declarator test below.
+    expect(names('export const a = x < y, b = 2;\n')).toEqual(['a', 'b']);
+    expect(names('export const gt = x > 1, lt = x < 1, done = true;\n')).toEqual(['gt', 'lt', 'done']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+    expect(names('export const t: Record<string, number> = {}, u = 1;\n')).toEqual(['t', 'u']);
+  });
+});
+
 describe('parseJSExports — modifier-prefixed exports', () => {
   const namesOf = (src: string) => parseJSExports(src).map((e) => e.name);
 
@@ -1816,5 +1908,33 @@ describe('import/export line numbers match the original source', () => {
 
     expect(analysis.imports.find((i) => i.source === 'foo')?.line).toBe(1);
     expect(analysis.imports.find((i) => i.source === 'os')?.line).toBe(8);
+  });
+});
+
+describe('type-only export clauses (adversarial round 13)', () => {
+  it('reads `export type { X }` and its re-export form', () => {
+    // Requiring `export {` read a type-only re-export as no export at all, so a type moved
+    // behind a barrel looked removed from the public surface.
+    const local = parseJSExports('export type { Opts };\n');
+    expect(local.map((e) => [e.name, e.isType, e.isReExport])).toEqual([['Opts', true, false]]);
+    const re = parseJSExports("export type { Opts } from './b.js';\n");
+    expect(re.map((e) => [e.name, e.isType, e.isReExport, e.reExportSource])).toEqual([['Opts', true, true, './b.js']]);
+  });
+});
+
+describe('`$` is an identifier character (adversarial round 15)', () => {
+  it('reads an export whose name starts with `$`', () => {
+    // `\w` excludes `$`, so `export function $fetch` was read as NO export at all — and the
+    // public-surface reader, which gates on this set, called removing one "no change".
+    for (const [src, name] of [
+      ['export function $x(): void {}\n', '$x'],
+      ['export const $y = 1;\n', '$y'],
+      ['export class $Z {}\n', '$Z'],
+      ['export type $T = 1;\n', '$T'],
+      ['export interface $I {}\n', '$I'],
+      ['export enum $E { a }\n', '$E'],
+    ] as Array<[string, string]>) {
+      expect(parseJSExports(src).map((e) => e.name)).toEqual([name]);
+    }
   });
 });

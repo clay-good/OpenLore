@@ -77,6 +77,23 @@ describe('handleStructuralDiff', () => {
     expect(r.summary.signatureChanges).toBe(1);
   });
 
+  it('counts a symbol whose stored signature is cut, so its silence is not read as unchanged', async () => {
+    // Both sides of an over-long declaration are cut at the same offset, so they compare EQUAL
+    // and land in neither count. `review` then printed its affirmative "No structural changes
+    // detected." over a parameter removed past the cut.
+    const params = Array.from({ length: 90 }, (_, i) => `param${i}: string`).join(', ');
+    write(repo, 'src/big.ts', `export function big(${params}, lastParam: number): string { return ''; }\n`);
+    git(repo, ['add', '.']); git(repo, ['commit', '-q', '-m', 'big', '--no-gpg-sign']);
+    write(repo, 'src/big.ts', `export function big(${params}): string { return ''; }\n`);
+    const r = await handleStructuralDiff({ directory: repo, baseRef: 'HEAD' }) as {
+      summary: Record<string, number>;
+    };
+    expect(r.summary.signatureChanges).toBe(0);
+    // `summary.signatureUnassessed` is a registered disclosure channel, so the dispatch boundary
+    // derives `complete: false` from it and names it — see `completeness-invariant.test.ts`.
+    expect(r.summary.signatureUnassessed).toBe(1);
+  });
+
   // #807: a file that does not parse is named with its revision and cause, never silent.
   it('names each file revision that did not parse, with the error lines', async () => {
     write(repo, 'src/mod.ts', V2.replace('export function delta', '<<<<<<< HEAD\nexport function delta'));

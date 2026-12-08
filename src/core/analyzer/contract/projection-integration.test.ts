@@ -90,6 +90,32 @@ describe('contract projection through the builder', () => {
     expect(result.contracts?.unreadSpecifications.items[0]?.file).toBe('openapi.yaml');
   });
 
+  // Change: parse-clients-and-types-from-syntax, task 1.2. A client whose options carry a nested
+  // `headers` object was not extracted at all, so the operation it posts to read as consumed by
+  // no one, and the route that serves it as called by no one. Every reader that shares these
+  // calls is checked here at once: the contract consumer, the HTTP edge, and route liveness.
+  it('binds a client whose options hold a nested headers object, and its route is not dead', async () => {
+    const handlers = `${HANDLERS}export function createOrder(req, res) { return res.json({}); }\napp.post('/v1/orders', createOrder);\n`;
+    const client = `export async function placeOrder(sku) {
+  return fetch('/v1/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sku }) });
+}
+`;
+    const builder = new CallGraphBuilder({ contractFiles: [{ path: 'openapi.yaml', content: SPEC }] });
+    const result = await builder.build([
+      { path: 'src/handlers.ts', content: handlers, language: 'TypeScript' },
+      { path: 'src/client.ts', content: client, language: 'TypeScript' },
+    ]);
+
+    const consumes = result.edges.filter(e => e.kind === 'consumes_endpoint'
+      && result.nodes.get(e.calleeId)?.name === 'POST /v1/orders');
+    expect(consumes.map(e => e.callerId)).toEqual(['src/client.ts::placeOrder']);
+    // The POST route the client calls now has an HTTP edge.
+    expect(result.edges.some(e => e.calleeId === 'src/handlers.ts::createOrder'
+      && e.callerId === 'src/client.ts::placeOrder')).toBe(true);
+    // The handler now has a caller, so no reader can offer it as unused code.
+    expect(result.nodes.get('src/handlers.ts::createOrder')?.fanIn).toBeGreaterThan(0);
+  });
+
   it('projects nothing when the build is given no specification', async () => {
     const result = await new CallGraphBuilder().build([
       { path: 'src/handlers.ts', content: HANDLERS, language: 'TypeScript' },
@@ -208,7 +234,7 @@ paths:
 
     expect(result.edges.filter(e => e.kind === 'consumes_endpoint')).toHaveLength(1);
     // Bound by a generated client IS consumed; reporting it unmatched contradicted the edge.
-    expect(result.contracts?.unmatchedOperations.items ?? []).toEqual([]);
+    expect(result.contracts?.unmatchedOperations.items).toEqual([]);
   });
 
   it('marks the binding provenance so a reader does not read it as a stale index', async () => {

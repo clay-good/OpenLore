@@ -208,3 +208,78 @@ describe('buildGraphPromptSection', () => {
     expect(section).toContain('Main entry');
   });
 });
+
+describe('extracting a subgraph for every god function in a repository-sized graph', () => {
+  /**
+   * One index per graph, not one per extraction. The handler behind `get_god_functions` calls
+   * `extractSubgraph` once per candidate, and a repository-sized graph has hundreds of them. While
+   * each call rebuilt the id→node map and scanned every edge per visited node, the whole answer
+   * cost over 60 s on a 1,351-file repository and the MCP request timed out.
+   */
+  function syntheticGraph(roots: number, calleesPerRoot: number): SerializedCallGraph {
+    const nodes: SerializedCallGraph['nodes'] = [];
+    const edges: SerializedCallGraph['edges'] = [];
+    for (let r = 0; r < roots; r++) {
+      nodes.push({
+        id: `src/m${r}.ts::root${r}`, name: `root${r}`, filePath: `src/m${r}.ts`,
+        fanIn: 0, fanOut: calleesPerRoot, isAsync: false, language: 'TypeScript',
+        className: undefined, startIndex: 0, endIndex: 10,
+      });
+      for (let c = 0; c < calleesPerRoot; c++) {
+        nodes.push({
+          id: `src/m${r}.ts::leaf${r}_${c}`, name: `leaf${r}_${c}`, filePath: `src/m${r}.ts`,
+          fanIn: 1, fanOut: 0, isAsync: false, language: 'TypeScript',
+          className: undefined, startIndex: 11 + c, endIndex: 12 + c,
+        });
+        edges.push({
+          callerId: `src/m${r}.ts::root${r}`, calleeId: `src/m${r}.ts::leaf${r}_${c}`,
+          calleeName: `leaf${r}_${c}`, confidence: 'name_only' as const,
+        });
+      }
+    }
+    return {
+      nodes, edges, classes: [], inheritanceEdges: [], hubFunctions: [], entryPoints: [],
+      layerViolations: [],
+      stats: { totalNodes: nodes.length, totalEdges: edges.length, avgFanIn: 1, avgFanOut: 1 },
+    };
+  }
+
+  it('answers for every root well under the MCP request timeout, with the same neighbourhoods', () => {
+    const graph = syntheticGraph(2_000, 20);
+    const roots = graph.nodes.filter(n => n.name.startsWith('root'));
+    expect(roots.length).toBe(2_000);
+
+    const started = Date.now();
+    const sizes = roots.map(r => extractSubgraph(graph, r).nodes.length);
+    const elapsed = Date.now() - started;
+
+    // Every root still reports its own 20 callees and nobody else's.
+    expect(new Set(sizes)).toEqual(new Set([20]));
+    for (const r of roots.slice(0, 3)) {
+      const sub = extractSubgraph(graph, r);
+      expect(sub.nodes.every(n => n.name.startsWith(`leaf${r.name.slice(4)}_`))).toBe(true);
+    }
+    // Per-extraction indexing made this scan 40,000 edges 60,000 times (tens of seconds).
+    expect(elapsed).toBeLessThan(5_000);
+  });
+
+  it('indexes each graph object separately, and keeps edge order, duplicates and self-edges', () => {
+    // The index is keyed on the graph OBJECT. A second graph must not be answered from the
+    // first one's index, and the grouped edges must be exactly what a full scan would return —
+    // including a self-edge and a duplicate, which a Set-based grouping would have dropped.
+    const one = syntheticGraph(2, 2);
+    const two = syntheticGraph(2, 3);
+    expect(extractSubgraph(one, one.nodes[0]).nodes.length).toBe(2);
+    expect(extractSubgraph(two, two.nodes[0]).nodes.length).toBe(3);
+    expect(extractSubgraph(one, one.nodes[0]).nodes.length).toBe(2);
+
+    const odd = syntheticGraph(1, 1);
+    const root = odd.nodes[0];
+    const leaf = odd.nodes[1];
+    odd.edges.push({ callerId: root.id, calleeId: root.id, calleeName: root.name, confidence: 'name_only' as const });
+    odd.edges.push({ callerId: root.id, calleeId: leaf.id, calleeName: leaf.name, confidence: 'name_only' as const });
+    const sub = extractSubgraph(odd, root);
+    const naive = odd.edges.filter(e => e.callerId === root.id && e.calleeId).map(e => e.calleeName);
+    expect(sub.edges.map(([, to]) => to)).toEqual(naive);
+  });
+});

@@ -14,6 +14,7 @@ export type BodyRead =
   | { kind: 'not-literal'; reason: string }
   | { kind: 'absent' };
 
+
 /** The longest argument list scanned. */
 const MAX_SCAN = 20_000;
 
@@ -67,17 +68,6 @@ function hasComment(text: string): boolean {
     if (text[i] === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) return true;
     const q = skipQuoted(text, i);
     if (q !== -1) i = q - 1;
-  }
-  return false;
-}
-
-/** Whether `offset` lies inside a string, template, or comment of `text` (a call written as text). */
-export function insideLiteral(text: string, offset: number): boolean {
-  for (let i = 0; i < offset && i < text.length; i++) {
-    const q = skipQuoted(text, i, text.length);
-    if (q === -1) continue;
-    if (q > offset) return true;
-    i = q - 1;
   }
   return false;
 }
@@ -146,10 +136,17 @@ export function readCallBody(text: string, offset: number, client: string): Body
   if (hasComment(inner)) return { kind: 'not-literal', reason: 'the call holds a comment or a regular expression' };
   const args = splitTop(inner);
   if (client === 'fetch') {
-    // The platform `fetch` only: a wrapper (`api.fetch`, `$fetch`) may take the body under another key.
-    const before = text.slice(Math.max(0, offset - 12), offset);
-    const bare = !/[\w$]$/.test(before) && (!/\.$/.test(before) || /(?:^|[^\w$.])(?:window|globalThis|self)\.$/.test(before));
-    if (!bare) return { kind: 'not-literal', reason: 'the call is a fetch wrapper' };
+    // Whether this call is the PLATFORM `fetch` or a wrapper is decided by the extractor, which
+    // has the syntax tree: a wrapper, or a receiver that is not the platform's, is recorded with
+    // the method `UNKNOWN`, and `checkPayloads` states no verdict for such a site at all. This
+    // reader does NOT scan the text for a receiver of its own. It did, and the two layers
+    // contradicted each other: a comment above a real `fetch`, or a `//` inside a string earlier
+    // on the line, made the text scan call it a wrapper and killed a true finding — with the
+    // reason "the call is a fetch wrapper" about a file that holds no wrapper.
+    // `$fetch` is an ofetch-style client, not the platform `fetch`. ofetch happens to take the
+    // body under `body` too, but nothing here PROVES the callee is ofetch rather than a
+    // file-local `const $fetch = …`, so its body is not assessed.
+    if (callee.trimStart().startsWith('$')) return { kind: 'not-literal', reason: "the callee is not proven to be ofetch rather than a local `$fetch`, so which key carries its body is not proven" };
     if (args.length < 2) return { kind: 'absent' };
     const opts = objectKeys(args[1]);
     if (opts.kind !== 'literal') return { kind: 'not-literal', reason: 'the fetch options are not an object literal' };
@@ -160,7 +157,10 @@ export function readCallBody(text: string, offset: number, client: string): Body
     if (!member) return { kind: 'not-literal', reason: 'the body is a shorthand reference' };
     return bodyExpression(member.slice(member.indexOf(':') + 1));
   }
-  if (client === 'axios' && /\.(?:post|put|patch)\s*$/.test(callee)) {
+  // `axios.post<Resp>(…)` is the same call: a type argument is not part of the callee's name,
+  // and without this an explicitly typed axios call could never have its body read at all.
+  // One level of nesting inside the type argument too: `axios.post<Array<string>>(…)`.
+  if (client === 'axios' && /\.(?:post|put|patch)\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*$/.test(callee)) {
     return args.length < 2 ? { kind: 'absent' } : bodyExpression(args[1]);
   }
   return { kind: 'not-literal', reason: `the body of this ${client} call is not read (fetch, and axios post/put/patch, only)` };

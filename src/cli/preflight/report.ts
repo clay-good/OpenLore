@@ -144,13 +144,17 @@ export function renderHuman(s: PreflightSummary): string {
     `${pad('Working tree:', 15)}${new Date().toISOString()}` +
       (s.workingCommit ? `   commit ${s.workingCommit}` : '')
   );
+  // How the list was produced belongs in the TEXT, not only in the JSON: a `mtime` list counts a
+  // file whose bytes never changed (`touch`, `git checkout -- .`, a fresh clone), so "3 changed
+  // files" read as a statement about content that the measurement cannot support.
+  const by = s.mechanism === 'mtime' ? ' — modified since the graph build, by file timestamp' : '';
   if (s.changedFiles.length === 0) {
     lines.push(`${pad('Changed files:', 15)}0`);
   } else {
     lines.push(
       `${pad('Changed files:', 15)}${s.changedFiles.length} (${s.hubCount} hub, ${s.leafCount} leaf` +
         (s.unknownFiles.length ? `, ${s.unknownFiles.length} new/untracked` : '') +
-        `)`
+        `)${by}`
     );
   }
   lines.push(

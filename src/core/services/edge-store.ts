@@ -228,8 +228,12 @@ async function runTransactionAsync<T>(db: DatabaseSync, fn: () => Promise<T>): P
  * v17 is the same case once more: the projected node language `GraphQL` (root fields and named
  * types read from a schema-first SDL), which a v16 reader would rank as code (change:
  * add-contract-graph-projection, GraphQL phase).
+ *
+ * v18 rebuilds every stored signature: a declaration is now read with balanced brackets and is
+ * no longer cut at 300 characters, so a v17 index holds signatures (`Promise<`) that a v18
+ * reader would compare against complete ones (change: parse-clients-and-types-from-syntax).
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /**
  * Bound on the number of bound parameters in one generated `IN (…)` list.

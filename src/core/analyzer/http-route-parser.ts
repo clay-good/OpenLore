@@ -212,122 +212,34 @@ export async function extractHttpCalls(
     return extractGoHttpCalls(filePath, content, onDegraded);
   }
 
-  const calls: HttpCall[] = [];
-
-  // Mask comments (to avoid false matches) LENGTH-PRESERVINGLY: blank them to spaces
-  // and keep newlines, so `clean` stays byte-aligned with `content` and every
-  // regex `m.index` below feeds getLine() the correct line. Removing comment text
-  // instead (the old behavior) shifted offsets, so a call AFTER any comment got a
-  // wrong (earlier) line — which then mis-resolved or dropped its enclosing-function
-  // edge in the call-graph HTTP pass. The line-comment regex must NOT match `://`
-  // inside URLs — only `//` preceded by whitespace, punctuation, brackets, or the
-  // start of line (the prefix char is preserved; only the comment body is blanked).
-  const clean = content
-    .replace(/\/\*[\s\S]*?\*\//g, blankKeepNewlines)
-    .replace(/(^|[\s,;()[\]{}])(\/\/.*)$/gm, (_m, prefix, comment) => prefix + ' '.repeat(comment.length));
-
-  const lines = content.split('\n'); // keep original for line numbers
-
-  // ── fetch ──────────────────────────────────────────────────────────────────
-  // fetch('/api/search')
-  // fetch(`/api/search/${id}`, { method: 'POST' })
-  const fetchRegex = /\bfetch\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")\s*(?:,\s*\{([^}]{0,4000})\})?\s*\)/g;
-  let m: RegExpExecArray | null;
-  while ((m = fetchRegex.exec(clean)) !== null) {
-    const rawUrl = m[1].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    const optionsBlock = m[2] ?? '';
-    const methodMatch = optionsBlock.match(/method\s*:\s*['"`](\w+)['"`]/i);
-    const method = methodMatch ? methodMatch[1].toUpperCase() : 'GET';
-
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'fetch',
-    });
+  // Nothing to find without a client name: a repository-wide pass should not parse every
+  // unrelated file. The check may over-admit (a name in a string or a comment only costs a
+  // parse); it can never create an edge, because the syntax reader still decides.
+  if (!JS_CLIENT_NAME_PATTERN.test(content)) return [];
+  // Only the extensions admitted above reach here; `.tsx`/`.jsx` select the TSX grammar inside
+  // `getExceptionParser`, which reads the path.
+  const language = ext === '.ts' || ext === '.tsx' ? 'TypeScript' : 'JavaScript';
+  const parser = await getExceptionParser(language, filePath);
+  if (!parser) return [];
+  let root: SyntaxNode;
+  try {
+    root = parseWithBudget(parser as unknown as BudgetableParser<Parser.Tree>, content).rootNode;
+  } catch (error) {
+    const budgetMs = extractionBudgetOverrunMs((error as Error).message);
+    onDegraded?.({ file: filePath, reason: budgetMs === undefined ? 'parse-failure' : 'budget-exceeded', ...(budgetMs === undefined ? {} : { budgetMs }) });
+    return [];
   }
-
-  // ── axios (method shorthands + generic) ────────────────────────────────────
-  // axios.get('/api/items')
-  // axios.post('/api/items', data)
-  // axios({ method: 'post', url: '/api/items' })
-  // axios.request({ method: 'DELETE', url: '/api/items/1' })
-  const axiosMethodRegex = /\baxios\.(get|post|put|patch|delete|head|options)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = axiosMethodRegex.exec(clean)) !== null) {
-    const method = m[1].toUpperCase();
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'axios',
-    });
-  }
-
-  // axios({ url: '...', method: '...' })  or  axios.request({ ... })
-  const axiosConfigRegex = /\baxios(?:\.request)?\s*\(\s*\{([^}]{0,400})\}/g;
-  while ((m = axiosConfigRegex.exec(clean)) !== null) {
-    const block = m[1];
-    const urlMatch = block.match(/url\s*:\s*(`[^`]+`|'[^']+'|"[^"]+")/);
-    if (!urlMatch) continue;
-    const rawUrl = urlMatch[1].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    const methodMatch = block.match(/method\s*:\s*['"`](\w+)['"`]/i);
-    const method = methodMatch ? methodMatch[1].toUpperCase() : 'UNKNOWN';
-    calls.push({
-      file: filePath,
-      method,
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'axios',
-    });
-  }
-
-  // ── ky ─────────────────────────────────────────────────────────────────────
-  // ky.get('/api/items')  ky.post('/api/items', { json: data })
-  const kyRegex = /\bky\.(get|post|put|patch|delete|head)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = kyRegex.exec(clean)) !== null) {
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method: m[1].toUpperCase(),
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'ky',
-    });
-  }
-
-  // ── got ────────────────────────────────────────────────────────────────────
-  // got.get('/api/items')
-  const gotRegex = /\bgot\.(get|post|put|patch|delete|head)\s*\(\s*(`[^`]+`|'[^']+'|"[^"]+")/g;
-  while ((m = gotRegex.exec(clean)) !== null) {
-    const rawUrl = m[2].replace(/^[`'"]/,'').replace(/[`'"]$/,'');
-    calls.push({
-      file: filePath,
-      method: m[1].toUpperCase(),
-      url: rawUrl,
-      normalizedUrl: normalizeUrl(rawUrl),
-      line: getLine(lines, m.index),
-      offset: m.index,
-      client: 'got',
-    });
-  }
-
-  // ── React Query / SWR convenience wrappers ─────────────────────────────────
-  // useQuery(['key', id], () => fetch('/api/items'))   — already caught above
-  // useMutation(() => axios.post('/api/items'))        — already caught above
-
-  return calls;
+  return extractJsHttpCallsFromRoot(filePath, root, onDegraded);
 }
+
+/**
+ * The only names {@link extractJsHttpCallsFromRoot} can match, as a text test. A file without
+ * one cannot hold a client call, so a caller that already has the file's text may skip the
+ * reader's three tree walks entirely — ~4x the reader's cost over a whole repository. The test
+ * is a safe SUPERSET: it may admit a name in a string or a comment (costing only a walk), and
+ * can never hide a call, because every branch of the reader keys on one of these identifiers.
+ */
+export const JS_CLIENT_NAME_PATTERN = /\b(?:fetch|axios|ky|got)\b/;
 
 type SyntaxNode = Parser.SyntaxNode;
 const MAX_HTTP_AST_DEPTH = 512;
@@ -547,6 +459,442 @@ export function extractPythonHttpCallsFromRoot(filePath: string, root: SyntaxNod
     for (const child of node.namedChildren) visit(child, active);
   };
   visit(root, rootScope);
+  return calls;
+}
+
+// ── JS / TS client calls, read from the syntax tree ─────────────────────────
+// (change: parse-clients-and-types-from-syntax, analyzer/HttpClientCallsAreReadFromSyntax)
+//
+// The text rules this replaces read a `fetch` options object as `[^}]{0,4000}` and an axios
+// config as `[^}]{0,400}`, so the first nested brace ended the options: a call with a
+// `headers: { … }` object was not found AT ALL, and an agent asked who calls an endpoint was
+// told, four times out of four, that nothing did. Parsing also keeps a call written inside an
+// ordinary string or a comment out of the stream, which a mask over text cannot do.
+
+/** Objects whose HTTP-method members are a client call: `axios.get(…)`, `ky.post(…)`. */
+const JS_CLIENT_RECEIVERS = new Set(['axios', 'ky', 'got']);
+
+/** What a reader could learn about a call's options object. */
+type JsOptions =
+  | { kind: 'absent' }
+  | { kind: 'unreadable' }
+  /**
+   * `incomplete`: a spread dropped the keys before it, so a MISSING key proves nothing.
+   * `shadowable`: the keys written before that spread — named, but not proven.
+   */
+  | { kind: 'object'; props: ReadonlyMap<string, SyntaxNode>; shadowable: ReadonlyMap<string, SyntaxNode>; incomplete: boolean };
+
+/** The literal text of a string or template-literal node, as written; undefined otherwise. */
+function jsLiteralText(node: SyntaxNode | null | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type !== 'string' && node.type !== 'template_string') return undefined;
+  if (node.text.length < 2) return undefined;
+  const inner = node.text.slice(1, -1);
+  // An escape would have to be decoded to know the path, and decoding it wrongly would invent
+  // one. A `${…}` hole is kept as written: `normalizeUrl` turns it into a path parameter.
+  return inner.includes('\\') ? undefined : inner;
+}
+
+/** A string whose value is fully static (no interpolation), for a method name. */
+function jsStaticString(node: SyntaxNode | null | undefined): string | undefined {
+  const text = jsLiteralText(node);
+  return text === undefined || text.includes('${') ? undefined : text;
+}
+
+/** An expression with its type-only and grouping wrappers removed. */
+function unwrapJsExpression(node: SyntaxNode | null | undefined): SyntaxNode | null | undefined {
+  let current = node;
+  // `as const`, `satisfies RequestInit`, `(…)` and `…!` do not change the value, and all four
+  // are the idiomatic way to write a typed options object.
+  const wrappers = new Set(['as_expression', 'satisfies_expression', 'parenthesized_expression', 'non_null_expression']);
+  for (let depth = 0; current && wrappers.has(current.type) && depth < 8; depth++) {
+    current = readNamedChildren(current)[0];
+  }
+  return current;
+}
+
+/**
+ * The top-level properties of an object literal, or undefined when a reader cannot list them.
+ * A spread is not fatal — a later literal key wins over anything the spread could have set — so
+ * the keys AFTER the last spread are definitive and the keys before it are dropped. `incomplete`
+ * then says the absence of a key proves nothing, so a missing `method` is UNKNOWN rather than the
+ * standard's GET default. A computed key (`{ [k]: v }`) is read the same way: it is not a key
+ * until it runs, and it could set any key, so it shadows what came before it instead of throwing
+ * the whole config away — which used to drop an axios config call with no disclosure at all.
+ */
+function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string, SyntaxNode>; shadowable: Map<string, SyntaxNode>; incomplete: boolean } | undefined {
+  if (node?.type !== 'object') return undefined;
+  let props = new Map<string, SyntaxNode>();
+  const shadowable = new Map<string, SyntaxNode>();
+  let incomplete = false;
+  for (const member of readNamedChildren(node)) {
+    if (member.type === 'comment') continue;
+    const shadowEverythingSoFar = (): void => {
+      // The spread (or computed key) could replace any key written before it, so those keys move
+      // to `shadowable`: not proven, but still the only URL the file names. Dropping them
+      // silently lost the whole call — the very loss this reader exists to fix.
+      for (const [k, v] of props) shadowable.set(k, v);
+      props = new Map();
+      incomplete = true;
+    };
+    if (member.type === 'spread_element') {
+      shadowEverythingSoFar();
+      continue;
+    }
+    if (member.type === 'shorthand_property_identifier' || member.type === 'shorthand_property_identifier_pattern') {
+      props.set(member.text, member);
+      continue;
+    }
+    if (member.type !== 'pair' && member.type !== 'method_definition') return undefined;
+    const key = member.childForFieldName('key');
+    if (!key) return undefined;
+    // A computed key whose expression is a static string IS that key: `{ ['url']: '/x' }` is
+    // `{ url: '/x' }`, and dropping it lost the whole call with no disclosure.
+    const keyNode = key.type === 'computed_property_name' ? readNamedChildren(key)[0] ?? key : key;
+    const name = keyNode.type === 'property_identifier' || keyNode.type === 'number'
+      ? keyNode.text
+      // A template with no `${…}` hole is a static string (`jsStaticString` rejects one that has
+      // a hole), so `` { [`url`]: '/x' } `` is `{ url: '/x' }` — dropping it lost the whole call.
+      : keyNode.type === 'string' || keyNode.type === 'template_string' ? jsStaticString(keyNode) : undefined;
+    if (name === undefined) { shadowEverythingSoFar(); continue; }
+    props.set(name, member.childForFieldName('value') ?? member);
+  }
+  return { props, shadowable, incomplete };
+}
+
+/** Every binding of a name in the file, and the `const name = { … }` objects among them. */
+interface JsBindings {
+  /** How many times a name is bound anywhere in the file (a parameter counts). */
+  counts: ReadonlyMap<string, number>;
+  /** `const name = { … }`, by name. */
+  constObjects: ReadonlyMap<string, SyntaxNode>;
+  /**
+   * Where the file declares a name as its own function, class or variable: the source range of the
+   * scope each declaration governs, by name. An IMPORT is not a declaration of this kind (ofetch's
+   * `$fetch` is the client, not a wrapper), and neither is an AMBIENT declaration
+   * (`declare const $fetch` is the ordinary way to name an existing global, and treating it as the
+   * file's own wrapper suppressed a real finding).
+   *
+   * A file that declares `fetch` or `$fetch` over the range a call sits in calls ITS OWN wrapper,
+   * whose options are not proven to be `RequestInit`, so that call's method is not read. The RANGE
+   * is what makes the answer right in both directions: a file-wide name count made an unrelated
+   * `function helper(fetch)` demote a real platform `fetch` elsewhere in the file, and a
+   * module-level-only test let a wrapper declared AND called inside one function read as the
+   * platform `fetch` — stating a method the wrapper never sends.
+   */
+  declarationScopes: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
+}
+
+/** The node types that open a lexical scope in JavaScript and TypeScript. */
+const JS_SCOPE_NODES = new Set([
+  'program', 'statement_block', 'function_declaration', 'function_expression', 'generator_function',
+  'generator_function_declaration', 'arrow_function', 'method_definition', 'class_body',
+  'for_statement', 'for_in_statement', 'catch_clause', 'switch_body',
+]);
+
+/**
+ * The scopes a `var` reaches: it is FUNCTION-scoped, so a `var` written inside an `if` block, a
+ * loop or a `switch` is in scope for the whole function, including the lines before it. Reading it
+ * as block-scoped left a hoisted wrapper looking like the platform `fetch` on the line that calls
+ * it — the standard's method stated as fact about a wrapper that never sends it.
+ */
+const JS_FUNCTION_SCOPE_NODES = new Set([
+  'program', 'function_declaration', 'function_expression', 'generator_function',
+  'generator_function_declaration', 'arrow_function', 'method_definition',
+  // A `var` is hoisted to its enclosing FUNCTION, and a namespace body or a `static {}` block is
+  // one such boundary: without them the walk ran to `program` and gave the binding whole-file
+  // scope, so a genuine platform `fetch` elsewhere in the file read as that wrapper.
+  'internal_module', 'module', 'class_static_block',
+]);
+
+function collectJsBindings(root: SyntaxNode): JsBindings {
+  const counts = new Map<string, number>();
+  const constObjects = new Map<string, SyntaxNode>();
+  const declarationScopes = new Map<string, Array<readonly [number, number]>>();
+  const bind = (name: string): void => { counts.set(name, (counts.get(name) ?? 0) + 1); };
+  const bindPattern = (node: SyntaxNode | null | undefined): void => {
+    if (!node) return;
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { bind(node.text); return; }
+    for (const child of readNamedChildren(node)) bindPattern(child);
+  };
+  /**
+   * The range of the scope a declaration at `node` governs, or undefined for an ambient one.
+   * A `declare const` / `declare function` names a global that already exists; it is not a
+   * wrapper the file wrote.
+   */
+  const scopeRangeFrom = (
+    start: SyntaxNode,
+    scopes: ReadonlySet<string> = JS_SCOPE_NODES,
+  ): readonly [number, number] | undefined => {
+    for (let p: SyntaxNode | null = start; p; p = p.parent) {
+      if (p.type === 'ambient_declaration') return undefined;
+      if (scopes.has(p.type)) return [p.startIndex, p.endIndex] as const;
+    }
+    return [root.startIndex, root.endIndex] as const;
+  };
+  const declare = (
+    node: SyntaxNode | null | undefined,
+    /**
+     * Where to start walking UP for the scope the declaration governs, inclusive. A binding's own
+     * node is the right place to start — a catch parameter's scope IS the catch clause, a
+     * parameter's is the function — while a function or class declaration's NAME belongs to the
+     * scope AROUND it (it is hoisted), so those pass the declaration's parent.
+     */
+    owner: SyntaxNode,
+    scopes?: ReadonlySet<string>,
+  ): void => {
+    if (!node) return;
+    const range = scopeRangeFrom(owner, scopes);
+    if (!range) return;
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') {
+      const at = declarationScopes.get(node.text);
+      if (at) at.push(range); else declarationScopes.set(node.text, [range]);
+      return;
+    }
+    for (const child of readNamedChildren(node)) declare(child, owner, scopes);
+  };
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'variable_declarator') {
+      const name = node.childForFieldName('name');
+      const value = unwrapJsExpression(node.childForFieldName('value'));
+      bindPattern(name);
+      // `var` reaches the whole function; `let` and `const` only their block.
+      declare(name, node, node.parent?.type === 'variable_declaration' ? JS_FUNCTION_SCOPE_NODES : undefined);
+      // `const` only: a `let`/`var` of the same shape can be reassigned before the call.
+      if (name?.type === 'identifier' && value?.type === 'object' && node.parent?.type === 'lexical_declaration'
+        && node.parent.text.startsWith('const')) {
+        constObjects.set(name.text, value);
+      }
+    } else if (node.type === 'required_parameter' || node.type === 'optional_parameter') {
+      // A PARAMETER named `fetch` is a wrapper for every call inside its own function: its
+      // argument is whatever the caller passed, never proven to be `RequestInit`. Counting it
+      // without declaring it left `wrapper(fetch) { fetch('/orders', { method: 'POST' }) }`
+      // reported as a platform POST, and its body checked against that operation.
+      const pattern = node.childForFieldName('pattern');
+      bindPattern(pattern);
+      declare(pattern, pattern ?? node);
+    } else if (node.type === 'formal_parameters' || node.type === 'arrow_function') {
+      // An arrow's single unparenthesized parameter is an identifier child of the arrow.
+      for (const child of readNamedChildren(node)) {
+        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') {
+          bindPattern(child);
+          declare(child, child);
+        }
+      }
+    } else if (node.type === 'assignment_expression') {
+      bindPattern(node.childForFieldName('left'));
+    } else if (node.type === 'for_in_statement') {
+      // `for (const x of xs)` and `for (const [x] of xs)` hold no `variable_declarator`, so
+      // without this the loop variable is invisible and an unrelated module `const` of the
+      // same name reads as the only binding — which would invent the method of `fetch(u, x)`.
+      const left = node.childForFieldName('left');
+      bindPattern(left);
+      declare(left, left ?? node);
+    } else if (node.type === 'catch_clause') {
+      const caught = node.childForFieldName('parameter');
+      bindPattern(caught);
+      declare(caught, caught ?? node);
+      for (const child of readNamedChildren(node)) {
+        if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') {
+          bindPattern(child);
+          declare(child, child);
+        }
+      }
+    } else if (node.type === 'import_specifier' || node.type === 'namespace_import' || node.type === 'import_clause') {
+      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text);
+    } else if (node.type === 'function_declaration' || node.type === 'class_declaration') {
+      const name = node.childForFieldName('name');
+      if (name) { bind(name.text); declare(name, node.parent ?? node); }
+    }
+    for (const child of readNamedChildren(node)) visit(child);
+  };
+  visit(root);
+  return { counts, constObjects, declarationScopes };
+}
+
+/**
+ * The options an argument holds. An identifier is followed only when the file binds that name
+ * exactly once, as a `const` object literal — so the object read IS the object passed.
+ */
+function jsOptionsOf(rawArg: SyntaxNode | null | undefined, bindings: JsBindings): JsOptions {
+  if (!rawArg) return { kind: 'absent' };
+  const arg = unwrapJsExpression(rawArg);
+  if (arg?.type === 'object') {
+    const read = jsObjectProps(arg);
+    return read ? { kind: 'object', props: read.props, shadowable: read.shadowable, incomplete: read.incomplete } : { kind: 'unreadable' };
+  }
+  if (arg?.type === 'identifier') {
+    const target = bindings.counts.get(arg.text) === 1 ? bindings.constObjects.get(arg.text) : undefined;
+    const read = target ? jsObjectProps(target) : undefined;
+    return read ? { kind: 'object', props: read.props, shadowable: read.shadowable, incomplete: read.incomplete } : { kind: 'unreadable' };
+  }
+  return { kind: 'unreadable' };
+}
+
+/**
+ * The method a call's options declare. No options, or options without a `method`, is `GET` —
+ * the Fetch standard's default, and axios's. Options a reader cannot list, or a `method` that
+ * is not a static string, is `UNKNOWN`: it names a consumer, matches any method of the path,
+ * and makes no payload finding.
+ */
+function jsMethodOf(options: JsOptions): string {
+  if (options.kind === 'absent') return 'GET';
+  if (options.kind === 'unreadable') return 'UNKNOWN';
+  const method = options.props.get('method');
+  // A spread dropped the keys before it, so a missing `method` is not a proven absence.
+  if (!method) return options.incomplete ? 'UNKNOWN' : 'GET';
+  const text = jsStaticString(method);
+  return text && HTTP_METHODS.has(text.toLowerCase()) ? text.toUpperCase() : 'UNKNOWN';
+}
+
+/**
+ * The URL an axios config names, and whether the config PROVES it.
+ *
+ * A `url` written before a spread is not proven — the spread may replace it — so it is read only
+ * to NAME the consumer, and the whole call is then `UNKNOWN`: a `method` written after the spread
+ * IS proven, but stating it beside an unproven URL would read as a proven call to a path the file
+ * does not prove. A `url` written after the spread that is not a literal proves the URL is
+ * something else, so the shadowed literal is dead and NO url is returned — reading it would state
+ * a path the file itself rules out.
+ */
+function jsConfigUrl(options: JsOptions): { url: string; proven: boolean } | undefined {
+  if (options.kind !== 'object') return undefined;
+  if (options.props.has('url')) {
+    const text = jsLiteralText(options.props.get('url'));
+    return text === undefined ? undefined : { url: text, proven: true };
+  }
+  const shadowed = jsLiteralText(options.shadowable.get('url'));
+  return shadowed === undefined ? undefined : { url: shadowed, proven: false };
+}
+
+/** The receiver and member of `a.b`, when the member is a plain property name. */
+function jsMember(node: SyntaxNode | null | undefined): { receiver: string; member: string } | undefined {
+  // `window['fetch'](…)` and `` window[`fetch`](…) `` are the same call written with an index. A
+  // STATIC string index names the member exactly, and dropping the whole call lost a provable
+  // platform `fetch` with a literal body — reported as nothing at all.
+  if (node?.type === 'subscript_expression') {
+    const object = node.childForFieldName('object');
+    const index = node.childForFieldName('index');
+    const name = index && (index.type === 'string' || index.type === 'template_string')
+      ? jsStaticString(index) : undefined;
+    return object && name !== undefined ? { receiver: object.text, member: name } : undefined;
+  }
+  if (node?.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (!object || property?.type !== 'property_identifier') return undefined;
+  return { receiver: object.text, member: property.text };
+}
+
+/**
+ * The client a receiver names, or undefined. A receiver need not be one token: `this.$axios`
+ * (Vue/Nuxt), `$axios`, `client.axios` and `this.axios` are all the client, and the plain-text
+ * regexes this reader replaced matched every one of them. Only a dotted path of plain names is
+ * accepted — a call or an index in the receiver is not a name this reader can resolve.
+ */
+function jsClientOf(rawReceiver: string): string | undefined {
+  // A formatter breaks a long chain right at the dot, and the node's text keeps the newline.
+  const receiver = rawReceiver.replace(/\s+/g, '');
+  if (!/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(receiver)) return undefined;
+  const last = receiver.split('.').at(-1)!.replace(/^\$/, '');
+  return JS_CLIENT_RECEIVERS.has(last) ? last : undefined;
+}
+
+/**
+ * The receivers of the PLATFORM `fetch`. The payload reader keeps the same list under the same
+ * name, and `payload-literal.test.ts` fails if the two ever differ: this reader states a method
+ * by reading the second argument as `RequestInit`, and a reader that called the same argument a
+ * wrapper's would show the agent a false reason. The list is NOT imported across the two,
+ * because Pass-1 extraction's import closure is what keys the fact cache (`STAMP_ROOTS` in
+ * `pass1-fact-cache.ts`), and reaching into the contract services would put every edit there in
+ * every repository's re-extract.
+ */
+export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 'globalThis', 'self', 'global']);
+
+/** AST-backed `fetch` / axios / ky / got extraction for one parsed JS or TS file. */
+export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, onDegraded?: HttpDegradationObserver): HttpCall[] {
+  // A syntax error does NOT throw the file away. The grammar in use reports `hasError` on
+  // ordinary code — an `import('./m.js').T` type query, and every JSX element in a plain `.js`
+  // file, which is parsed with the non-JSX grammar — and the rest of Pass-1 reads those trees
+  // happily. Returning [] here zeroed the HTTP facts of 4.7% of this repository's own `.ts`
+  // files. What is recovered is every call OUTSIDE the unparsed region; a call written inside
+  // it (a `fetch` inside JSX in a `.js` file) is still not seen, which is why the error is
+  // DISCLOSED: the list is a lower bound, never a proven absence.
+  if (root.hasError) onDegraded?.({ file: filePath, reason: 'parse-failure' });
+  if (!httpAstWithinTraversalBudget(root)) { onDegraded?.({ file: filePath, reason: 'traversal-budget' }); return []; }
+  // Deferred: this walk costs about as much as the call walk, and over this repository only 15
+  // of the 161 files a client name admits hold a client call at all — the rest never need it.
+  let memo: JsBindings | undefined;
+  const bindings = (): JsBindings => (memo ??= collectJsBindings(root));
+  const calls: HttpCall[] = [];
+  /**
+   * `anchor` is the token the call's offset must point at, because a later reader scans the
+   * source text from it: `readCallBody` reads the characters BEFORE the offset to tell the
+   * platform `fetch` from a wrapper, and the characters after it to read `axios.post`. So a
+   * `fetch` call is anchored at its own `fetch` token (`window.fetch` at `fetch`), and an
+   * `axios`/`ky`/`got` call at its receiver.
+   */
+  const record = (anchor: SyntaxNode, client: string, method: string, rawUrl: string): void => {
+    calls.push({
+      file: filePath,
+      method,
+      url: rawUrl,
+      normalizedUrl: normalizeUrl(rawUrl),
+      line: anchor.startPosition.row + 1,
+      offset: anchor.startIndex,
+      client,
+    });
+  };
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'call_expression') {
+      const callee = node.childForFieldName('function');
+      const args = readNamedChildren(node.childForFieldName('arguments') ?? node).filter(a => a.type !== 'comment');
+      const member = jsMember(callee);
+      // `$fetch` is Nuxt 3 / ofetch's client and takes the same `{ method }` options. Without
+      // it a whole framework's calls were lost with no disclosure, because the plain-text rules
+      // this reader replaced matched `fetch(` across the `$`.
+      const fetchName = (text: string | undefined): boolean => text === 'fetch' || text === '$fetch';
+      // A file that declares `fetch`/`$fetch` at MODULE LEVEL calls ITS OWN wrapper, whose
+      // options are not proven to be `RequestInit`: `fetch(u, { verb: 'POST' })` used to be
+      // recorded as `GET` as fact, by applying the standard's default to an object that is not
+      // the standard's. An IMPORT of the name (ofetch's `$fetch`) is the client, not a wrapper,
+      // and neither is a parameter or a local of some other function in the same file.
+      const ownWrapper = (text: string | undefined, at: number): boolean =>
+        text !== undefined
+        && (bindings().declarationScopes.get(text) ?? []).some(([from, to]) => at >= from && at < to);
+      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text)
+        && !ownWrapper(callee.text, node.startIndex);
+      const globalFetch = fetchName(member?.member) && PLATFORM_FETCH_RECEIVERS.has(member!.receiver.replace(/\s+/g, ''));
+      const fetchToken = fetchName(member?.member) ? callee?.childForFieldName('property') : callee;
+      if (bareFetch || globalFetch) {
+        const url = jsLiteralText(args[0]);
+        if (url !== undefined) record(fetchToken ?? node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings())), url);
+      } else if (fetchName(member?.member) || (callee?.type === 'identifier' && fetchName(callee.text))) {
+        // A wrapper around `fetch`: its second argument is not proven to be `RequestInit` and
+        // the wrapper may send a method of its own, so the method is NOT read. It still names
+        // a consumer of the path. `UNKNOWN` then matches every method declared on that path,
+        // which is a disclosed over-approximation — not a method stated as fact.
+        const url = jsLiteralText(args[0]);
+        if (url !== undefined) record(fetchToken ?? node, 'fetch', 'UNKNOWN', url);
+      } else if (callee?.type === 'identifier' && callee.text === 'axios') {
+        const options = jsOptionsOf(args[0], bindings());
+        const config = jsConfigUrl(options);
+        if (config) record(node, 'axios', config.proven ? jsMethodOf(options) : 'UNKNOWN', config.url);
+      } else if (member && jsClientOf(member.receiver) !== undefined) {
+        const client = jsClientOf(member.receiver)!;
+        if (client === 'axios' && member.member === 'request') {
+          const options = jsOptionsOf(args[0], bindings());
+          const config = jsConfigUrl(options);
+          if (config) record(node, 'axios', config.proven ? jsMethodOf(options) : 'UNKNOWN', config.url);
+        } else if (HTTP_METHODS.has(member.member.toLowerCase())) {
+          const url = jsLiteralText(args[0]);
+          if (url !== undefined) record(node, client, member.member.toUpperCase(), url);
+        }
+      }
+    }
+    for (const child of readNamedChildren(node)) visit(child);
+  };
+  visit(root);
   return calls;
 }
 

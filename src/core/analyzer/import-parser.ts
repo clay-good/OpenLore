@@ -423,6 +423,74 @@ export function parseJSImports(content: string): ImportInfo[] {
 /**
  * Parse exports from JavaScript/TypeScript content
  */
+/**
+ * The names a `const`/`let`/`var` statement declares AFTER its first one, read from `at` (just
+ * past the first name).
+ *
+ * Three rules keep a name out that the statement does not declare — each one was a phantom
+ * export, and a phantom export's removal reads as a BREAKING change:
+ *   - the statement ends at a `;`, and also at a newline that is not preceded by a `,`
+ *     (semicolon-free style: `export const a = 1\nconst b = 2, c = 3` declared `c`);
+ *   - a comma inside a string, template, regex, call, object or array belongs to an initializer,
+ *     never to the declarator list (`export const msg = 'hello, world'` declared `world`);
+ *   - a name is a declarator only when `=`, `,`, `;`, `:` or the statement's end follows it, which
+ *     is what tells `n` in `new Map<string, number>(), n = 2` from the type argument `number`.
+ *     Angle brackets are deliberately NOT counted as depth: a comparison (`x < y, b = 2`) then
+ *     raised the depth for the rest of the statement and silenced every later declarator.
+ */
+function siblingDeclarators(text: string, at: number): string[] {
+  const names: string[] = [];
+  let depth = 0;
+  let afterComma = false;
+  let lastSig = '';
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    // The statement's end is read at BRACKET DEPTH 0 only. A `;` inside an arrow's block body
+    // (`export const f = (a) => { go(); }, g = …`) and a newline inside a multi-line object or
+    // body (`export const cfg = {\n  x: 1,\n}, other = …`) belong to the initializer, not to the
+    // statement — ending there dropped every later declarator, and a declarator this scan misses
+    // is an export whose later removal reads as a BREAKING change nobody can trace.
+    if (depth === 0) {
+      if (c === ';') break;
+      if (c === '\n') {
+        // Comma-first style puts the comma on the NEXT line, so look ahead as well as behind.
+        if (lastSig !== ',' && !/^[^\S\n]*,/.test(text.slice(i + 1))) break;
+        continue;
+      }
+    }
+    if (/\s/.test(c)) continue;
+    // Literals: `cleanContent` blanks comments only, so a comma inside one of these is still here.
+    if (c === '"' || c === "'" || c === '`') {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+      lastSig = c; afterComma = false; continue;
+    }
+    if (c === '/' && (lastSig === '=' || lastSig === ',' || lastSig === '(')) {
+      for (i++; i < text.length && text[i] !== '/' && text[i] !== '\n'; i++) if (text[i] === '\\') i++;
+      lastSig = '/'; afterComma = false; continue;
+    }
+    if (c === '(' || c === '[' || c === '{') { depth++; lastSig = c; afterComma = false; continue; }
+    if (c === ')' || c === ']' || c === '}') { depth = Math.max(0, depth - 1); lastSig = c; afterComma = false; continue; }
+    if (depth > 0) { lastSig = c; continue; }
+    if (c === ',') { afterComma = true; lastSig = c; continue; }
+    if (afterComma) {
+      const m = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+      if (m) {
+        // Horizontal whitespace only, and no `m` flag: with it, `^` matched after the file's
+        // last newline and `$` there too, so EVERY name passed — `number` in
+        // `new Map<string, number>()` became an exported declarator.
+        if (/^[^\S\n]*(?:[=,;:]|\n|$)/.test(text.slice(i + m[0].length))) names.push(m[0]);
+        i += m[0].length - 1;
+        lastSig = 'x';
+      } else lastSig = c;
+      afterComma = false;
+      continue;
+    }
+    lastSig = c;
+    afterComma = false;
+  }
+  return names;
+}
+
 export function parseJSExports(content: string): ExportInfo[] {
   const exports: ExportInfo[] = [];
 
@@ -457,15 +525,19 @@ export function parseJSExports(content: string): ExportInfo[] {
   // export { X, Y } or export { X } from 'module'
   // Brace-excluded for the same reason as namedImportRegex above (and, like it,
   // deliberately NOT length-bounded).
-  const namedExportRegex = /export\s+\{([^{}]+)\}(?:\s+from\s+['"]([^'"]+)['"])?/g;
+  // `export type { X }` and `export type { X } from '…'` are exports too. Requiring `export {`
+  // read a type-only re-export as no export at all, so a type moved behind a barrel looked
+  // removed from the surface.
+  const namedExportRegex = /export\s+(type\s+)?\{([^{}]+)\}(?:\s+from\s+['"]([^'"]+)['"])?/g;
   while ((match = namedExportRegex.exec(cleanContent)) !== null) {
-    const names = parseNamedImports(match[1]);
-    const reExportSource = match[2];
+    const names = parseNamedImports(match[2]);
+    const reExportSource = match[3];
+    const typeOnlyClause = !!match[1];
     for (const name of names) {
       exports.push({
         name,
         isDefault: false,
-        isType: false,
+        isType: typeOnlyClause,
         isReExport: !!reExportSource,
         reExportSource,
         kind: 'unknown',
@@ -476,22 +548,29 @@ export function parseJSExports(content: string): ExportInfo[] {
 
   // export const/let/var — but NOT `export const enum X` (a TS const-enum,
   // recovered with its real name by the enum regex below).
-  const varExportRegex = /export\s+(?:const|let|var)\s+(?!enum\b)(\w+)/g;
+  //
+  // ONE statement may declare several names (`export const f = …, g = …;`). Taking only the
+  // first left every later declarator out of the export set, and the public-surface face gates
+  // membership on that set: a removed parameter on `g` — or `g` deleted outright — was reported
+  // nowhere at all. The declarator list is read after the first name, up to the `;` or the end
+  // of the line, and only names that follow a `,` at the outer level are taken.
+  // `declare` may stand between `export` and the keyword. Without it an ambient declaration
+  // file's ENTIRE surface read as empty, and the public-surface face gates membership on this
+  // set — so a break on any of those names, or the name deleted outright, was reported nowhere.
+  // `$` is a legal identifier character in JavaScript (`$fetch`, `$store`), and `\w` excludes
+  // it: such an export was read as no export at all, so removing one read as no change.
+  const varExportRegex = /export\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([\w$]+)/g;
   while ((match = varExportRegex.exec(cleanContent)) !== null) {
-    exports.push({
-      name: match[1],
-      isDefault: false,
-      isType: false,
-      isReExport: false,
-      kind: 'variable',
-      line: getLineNumber(content, match.index),
-    });
+    const line = getLineNumber(content, match.index);
+    for (const name of [match[1], ...siblingDeclarators(cleanContent, match.index + match[0].length)]) {
+      exports.push({ name, isDefault: false, isType: false, isReExport: false, kind: 'variable', line });
+    }
   }
 
   // export function — tolerate `async` and a generator `*` so
   // `export async function`, `export function* gen`, and
   // `export async function* agen` are not silently dropped.
-  const funcExportRegex = /export\s+(?:async\s+)?function\s*\*?\s*(\w+)/g;
+  const funcExportRegex = /export\s+(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)/g;
   while ((match = funcExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -504,7 +583,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export class — tolerate the `abstract` modifier.
-  const classExportRegex = /export\s+(?:abstract\s+)?class\s+(\w+)/g;
+  const classExportRegex = /export\s+(?:declare\s+)?(?:abstract\s+)?class\s+([\w$]+)/g;
   while ((match = classExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -517,7 +596,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export type
-  const typeExportRegex = /export\s+type\s+(\w+)/g;
+  const typeExportRegex = /export\s+(?:declare\s+)?type\s+([\w$]+)/g;
   while ((match = typeExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -530,7 +609,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export interface
-  const interfaceExportRegex = /export\s+interface\s+(\w+)/g;
+  const interfaceExportRegex = /export\s+(?:declare\s+)?interface\s+([\w$]+)/g;
   while ((match = interfaceExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -544,7 +623,7 @@ export function parseJSExports(content: string): ExportInfo[] {
 
   // export enum — tolerate `declare` and `const` (a TS const-enum) so the real
   // enum name is captured instead of the bare `enum` glitch.
-  const enumExportRegex = /export\s+(?:declare\s+)?(?:const\s+)?enum\s+(\w+)/g;
+  const enumExportRegex = /export\s+(?:declare\s+)?(?:const\s+)?enum\s+([\w$]+)/g;
   while ((match = enumExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],

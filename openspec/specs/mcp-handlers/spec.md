@@ -2974,18 +2974,19 @@ Every breaking or potentially-breaking change, and every added export, produced 
 `certify_public_surface` in diff mode SHALL carry stable rule codes from a closed, documented set
 (`export-removed`, `export-renamed`, `export-visibility-reduced`, `export-added`, `param-removed`,
 `param-required-added`, `param-became-required`, `param-type-narrowed`, `return-type-narrowed`,
-`signature-unprovable`), in addition to its human-readable reasons; a non-breaking change with no
-contract effect carries none. The eight breaking-classed codes and `signature-unprovable` SHALL be
-registered in `FINDING_CODE_REGISTRY` with source `public-surface` and default class `advisory`,
-and the diff verdict SHALL include one governance finding per such code per changed export —
-severity `error` for a breaking-classed code and `warning` for `signature-unprovable` — so the
-caller that runs the tool can gate an individual rule with an `enforcement.policy`. The
-`potentially-breaking` class SHALL keep its meaning: `signature-unprovable` SHALL NOT be a
-breaking-classed code. The verdict SHALL include a `suggestedBump`: `major` when any change is
-`breaking`; otherwise withheld (`null`, with a reason) when any change is `potentially-breaking` or
-any changed code file is in a language whose signatures are not classified; otherwise `minor` when an export was
-added, else `patch`. The consumer disclosure SHALL state that only in-repo consumers were checked
-and SHALL NOT claim that sibling repositories are checked.
+`return-type-widened`, `signature-unprovable`), in addition to its human-readable reasons; a
+non-breaking change with no contract effect carries none. The nine breaking-classed codes and
+`signature-unprovable` SHALL be registered in `FINDING_CODE_REGISTRY` with source `public-surface`
+and default class `advisory`, and the diff verdict SHALL include one governance finding per such
+code per changed export — severity `error` for a breaking-classed code and `warning` for
+`signature-unprovable` — so the caller that runs the tool can gate an individual rule with an
+`enforcement.policy`. The `potentially-breaking` class SHALL keep its meaning:
+`signature-unprovable` SHALL NOT be a breaking-classed code. The verdict SHALL include a
+`suggestedBump`: `major` when any change is `breaking`; otherwise withheld (`null`, with a reason)
+when any change is `potentially-breaking` or any changed code file is in a language whose
+signatures are not classified; otherwise `minor` when an export was added, else `patch`. The
+consumer disclosure SHALL state that only in-repo consumers were checked and SHALL NOT claim that
+sibling repositories are checked.
 
 #### Scenario: A removed export carries its rule code and a finding
 
@@ -3015,6 +3016,225 @@ and SHALL NOT claim that sibling repositories are checked.
 - **WHEN** the verdict is assembled
 - **THEN** `suggestedBump` is withheld with a reason, even if the TypeScript part alone would be
   `minor` or `patch`; a changed test, Terraform, or config file does not withhold it
+
+#### Scenario: A widened return type carries its own rule code
+
+- **GIVEN** a diff that widens an exported function's return type
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change carries rule code `return-type-widened`, registered in
+  `FINDING_CODE_REGISTRY` as a breaking-classed `public-surface` code
+
+#### Scenario: An ambient declaration has no implementer
+
+- **GIVEN** a diff that narrows the return type of `declare function f(): string | number;`
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is `non-breaking` and carries no rule code, because an ambient declaration
+  describes code that already exists and has no implementer to break
+
+#### Scenario: An optional parameter admits undefined
+
+- **GIVEN** a diff that rewrites `f(x: number | undefined)` as `f(x?: number)`
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is `non-breaking`: an optional parameter's type IS `T | undefined`, so
+  every existing call site still compiles
+
+#### Scenario: A narrowing that cannot be called safe
+
+- **GIVEN** a diff that narrows a return type away from `any`, or narrows the element type of a
+  mutable array, or narrows a `Generator`'s third type argument
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** each is `potentially-breaking` with rule code `signature-unprovable`, never
+  `non-breaking`: a caller may already assign an `any` result anywhere, a holder may write into an
+  array, and `Generator`'s `TNext` is a parameter of `next`
+- **AND** the same holds inside a covariant generic: `Promise<any>` to `Promise<number>` is
+  `potentially-breaking`, because the comparison descends there and the check must too
+- **AND** an `any` that did NOT change does not make an unrelated narrowing unprovable:
+  `Record<string, any> | undefined` to `Record<string, any>` stays a plain narrowing
+
+#### Scenario: A rest parameter is its own contract
+
+- **GIVEN** a diff that turns `f(...rest: number[])` into `f(rest?: number[])`, or the reverse
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** it is `potentially-breaking` with rule code `signature-unprovable` and a reason
+  naming the rest parameter, never a change reported to have no observable effect
+
+#### Scenario: A changed member the compared set does not hold
+
+- **GIVEN** a diff that changes a class, interface or abstract member METHOD declaration
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the verdict is not `non-breaking`: the count of changed member method declarations is
+  stated, the suggested bump is withheld, and the answer says their compatibility was not assessed,
+  and the soundness note says a property, field or enum member is not a declaration the graph holds
+  at all, so a change to one is neither counted nor assessed
+
+#### Scenario: The counts line beside a withheld verdict
+
+- **GIVEN** a verdict driven by something not assessed rather than by a counted change
+- **WHEN** the certificate is printed
+- **THEN** the not-assessed count is stated beside the breaking, potentially-breaking and
+  non-breaking counts, so a non-zero verdict never appears over three zeros
+
+#### Scenario: The surface listing and what it did not read
+
+- **GIVEN** a repository holding code in a language whose exports are not read, for example Go,
+  C++ or Lua
+- **WHEN** the public surface is listed
+- **THEN** the answer is not complete, and names how many files hold exports it did not read
+- **AND** a name written more than once in one file, such as an overload head above its
+  implementation, is listed once
+
+#### Scenario: A member change nobody can act on
+
+- **GIVEN** a diff that adds a private member, changes a member of a class the file does not
+  export, or only reformats a member declaration
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** nothing is counted as not assessed, and the bump is suggested as usual: the member
+  count covers members of exported owners, read past their formatting
+
+#### Scenario: An owner this reader cannot prove private
+
+- **GIVEN** a class exported only through a barrel (`export { Client } from './c.js'`), whose
+  method loses a required parameter
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the change is counted and the verdict is not an all-clear: a name absent from a file's
+  own export set is not thereby private
+- **AND** reading past formatting never erases a difference inside a string literal, and a member
+  named `private` is not read as a private member
+
+#### Scenario: Every reason the bump is withheld
+
+- **GIVEN** a diff where more than one gap fires at once
+- **WHEN** the bump is withheld
+- **THEN** the reason names every firing cause, and the not-assessed count is named by unit —
+  files, symbols and member declarations counted apart
+
+#### Scenario: A listing that shows its own boundary
+
+- **GIVEN** a public surface listing that is not complete
+- **WHEN** it is printed by the CLI, not only as JSON
+- **THEN** each reason it is incomplete is printed with it
+
+#### Scenario: A definition that moves behind a re-export
+
+- **GIVEN** an exported symbol whose definition moves to another file, while the original module
+  path keeps exporting the name (`export { x }`, `export { x } from './b.js'`, or
+  `export { nx as x } from './b.js'`, which keeps the public name behind an alias)
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the move is not reported as a rename or as a removal, because no consumer's import
+  changed, and the symbol's contract is classified against the definition the re-export now names
+  — a move that also changes the signature is classified by that change, and is never silenced
+- **AND** the moved definition is not also reported as a new export at its new path
+- **AND** the re-export is credited only for the MODULE it names: the specifier is resolved to a
+  file in the analyzed set and that file, or a module it re-exports from, must serve the name —
+  so a re-export of a module that does not exist, or that does not hold the name, is the removal
+  it is, even where an unrelated file declares the same name
+- **AND** EVERY `export *` clause in a file is read, not only the last one, and each is followed
+  where its target is in the analyzed set; a chain of barrels is followed to the module that
+  serves the name
+- **AND** a specifier this reader did not resolve to a file it read is a file NOT READ, so the
+  verdict is withheld; it is a provable removal only where the specifier is relative and names no
+  module ON DISK (a file git does not list, such as generated code, is still a module) WHERE THIS
+  READER COULD LOOK — a path that leaves the analyzed directory, such as a sibling package in a
+  monorepo, is a path it did not probe and so is not proof — or where the file it names was read
+  and does not serve the name — and this holds for `export *` as it does
+  for a named clause
+- **AND** where a cap of this reader's own stopped the pre-reading, the answer says so, rather than
+  reporting its own limit as a fact about the code
+- **AND** the reader may read a module OUTSIDE the compared set so a re-export's target can be
+  looked at — a definition de-duplicated into an untouched module is a move, not a removal — and
+  such a module is never itself reported as a change
+- **AND** where the chain leaves the analyzed set — a package this reader does not read — or
+  cycles, the verdict is withheld rather than called breaking or called safe, and the reason names
+  which of those it found AT THE HOP THAT STOPPED THE ANSWER, not at the first hop
+- **AND** a re-export read from text inside a string literal is not a re-export
+- **AND** a name the head file declares itself at TOP LEVEL governs it: a function replaced by a
+  constant of the same name is still a change to the surface, while a nested binding of that name
+  inside some other function is not a declaration of the module's export
+- **AND** a declaration is TOP LEVEL by brace depth, not by column: a binding at column zero
+  inside a block is not the module's declaration of that name
+- **AND** for a symbol with no signature to classify — a class, const, type or interface — the
+  DECLARATION TEXT is compared: the same declaration proves the move changed nothing, and a
+  different one is disclosed as not assessed rather than called non-breaking
+- **AND** the comparison is of ONE line, so a declaration whose contract is not CLOSED on that line
+  — a body on the lines below, or a statement that does not end there — is disclosed as not
+  assessed, never as "the same declaration"; the line must DECLARE the name — an `export { X };`
+  list is not a declaration — and where MORE THAN ONE line declares it, as merged `interface`
+  blocks do, one line is not the declaration either; a comment and a regex literal on the line are
+  read as such, a line without a terminating semicolon proves the statement ended only where the
+  line ends where an expression can end AND the next line of CODE — comments and a literal's body
+  are not code — cannot continue it, and an un-annotated
+  variable is compared by its initializer, the only contract it has
+- **AND** a name declared MORE THAN ONCE at top level on either side — an overload set, or merged
+  declaration blocks — is not classified by the one signature the graph holds for it: where those
+  declarations are not the same text on both sides the change is not assessed, whether the
+  definition moved or changed in place, and where they are the same nothing is said. A declaration
+  inside a function body is not one of them, and declarations are counted PER MEANING — a value, a
+  type and a namespace under one name are one declaration each, so the companion-type and
+  static-property idioms are classified rather than withheld. The compared signature speaks for the
+  VALUE declaration only: a change to any other EXPORTED meaning under the same name is not assessed
+  and is named as a sibling, never reported as nothing and never called an overload set; a
+  module-private declaration is not on the surface, so changing one says nothing, and a declaration
+  the file exports in a list (`export { run };`, `export default run`) is public however its own
+  line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword,
+  however far above — while `o.export` is a property of the expression above, not this
+  declaration's keyword, while a `.` closing a run of digits that BEGINS with a digit (`3.`, `1_0.`)
+  is read as the end of a number rather than as naming a property — a receiver that merely ends in
+  a digit or an underscore run (`obj2.`, `0.1.`, `_1.`) is a property access, and a run reached
+  through a letter (`0x1.`, `1e3.`) is read as a property access too, which withholds a verdict it
+  could have given but states nothing false
+- **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
+  begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
+  can continue the statement — so a wrapped overload head and a member dropped from a multi-line
+  interface are both read. A `}` at depth zero closes a type literal in a generic constraint as
+  often as a body, so the brace alone does not end the declaration: what follows it carries it on
+  where that could not begin a statement of its own (`>(x: T): void;`, `| null`, `as const`,
+  `.bind(null)`), and ends it where it could (`register(N);`, an IIFE, a `[1, 2].forEach(…)`), so
+  the statement below a body that needs no semicolon is not read as part of it. In Python the unit
+  is the `def` or `class` head — `async` included — which ends at the `:` outside every bracket, and
+  column zero IS top level because indentation is the nesting; its mask erases `#` comments and
+  single- and triple-quoted strings, so a `def` written in a docstring is not a declaration,
+  `a / b / c` is not read as a regex literal, and a `#` inside a default string does not cut the
+  declaration short — the mask KEEPS the `#` that opens a comment and erases its body, which is how
+  the reader tells the two apart, so a comment inside a declaration's head is not compared while a
+  parameter beside it is. Where a declaration runs past the span this pass reads, or
+  the span stopped before the name, matching text proves nothing and the change is not assessed
+- **AND** no answer states a before or after signature it did not READ WHOLE: where the pair was
+  not compared — a declaration read only as far as its first line, a module the reader did not
+  read, an overload set no single signature speaks for — neither side is stated, in place or after
+  a move, because two truncated prefixes are equal and read as proof the declaration did not
+  change. There is then no contract to pin, so the finding's discriminator names the rule code that
+  withheld the verdict; no acceptance can be recorded for it either way, since an unprovable
+  signature change is advisory and not an acceptable break. A REMOVAL is acceptable, and where its
+  declaration was not read whole it now carries no discriminator rather than a truncated first
+  line, so an entry accepted against that prefix re-fires once for review. A pair that WAS read
+  whole is still stated: the
+  graph holds one signature per name, so for an overload set the pair can be identical beside a
+  sentence saying the declarations differ
+- **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the
+  literal it is, so its braces are not counted as the file's own, while a property or identifier
+  spelled like one (`o.of / 2`) is division: read as a keyword, the regex it opened ate the rest of
+  the line and the `export` after it was certified removed
+- **AND** every withheld verdict here is gated on the name's declarations having CHANGED: an
+  untouched symbol in a file this reader could not read, or whose definitions it cannot tell apart,
+  says nothing at all rather than flipping the verdict and withholding the bump; and an answer that
+  says it cannot tell which definition the export names states no before or after signature, which
+  would be the signature of whichever definition it guessed
+- **AND** where this reader cannot read a file's declarations — it is past the size this pass scans,
+  or its braces do not balance because a literal went unrecognized, so no declaration's nesting is
+  proven — the overload check is NOT read as "nothing is declared more than once": the change is not
+  assessed and the gap is disclosed. A silent skip of this reader's own check certified a removed
+  public overload as `non-breaking` with a `patch` bump
+- **AND** where more than one definition in a file carries the compared name, the one at TOP LEVEL
+  is the export; where that does not single one out, which definition the export names is not
+  assessed, so a change to a function-scoped definition is never reported as a change to the
+  surface and a change to the exported one is never read as no change at all
+- **AND** the answer states that a type is compared as the TEXT of its annotation, so two
+  identical annotations resolving to different types read as unchanged: type identity is not
+  assessed
+- **AND** where the name's new home cannot be read, the reason names which cause was found: a
+  specifier outside the analyzed set, a package, an `export *`, or more than one candidate
+- **AND** a genuinely new export of a name that moved at another path is still reported
+- **AND** a symbol that is genuinely gone from the surface is still breaking
 
 ### Requirement: AcceptedBreakageBaselineRequiresJustification
 
@@ -3118,6 +3338,15 @@ checked.
 - **GIVEN** a removed export whose caller still calls it, in an index rebuilt after the removal
 - **WHEN** the diff verdict is assembled
 - **THEN** the change is `breaking-consumed`, citing the caller as an unresolved call
+
+#### Scenario: A consumer that no longer writes the name is not listed
+
+- **GIVEN** an index built at a past commit that names a file as a consumer of the symbol, and that
+  file as it is now does not write the name anywhere
+- **WHEN** the diff verdict is assembled
+- **THEN** the file is not listed as a consumer, because a by-name consumer writes the name — an
+  alias writes it in its import clause — while a whole-module consumer, and a file this reader
+  could not read, stay listed
 
 #### Scenario: Zero indexed consumers is not "safe"
 
@@ -5836,6 +6065,163 @@ Every git command the provenance check runs SHALL carry a time budget.
 - **WHEN** provenance is classified
 - **THEN** the command is given up on, the affected paths are `local-unreviewed`, and the request
   does not wait without bound
+
+### Requirement: ReturnTypeChangesAreClassifiedByPosition
+
+A wider return type SHALL be breaking. A narrower return type SHALL NOT be breaking for a function
+or class method, and SHALL be breaking for a member of an interface or abstract class. `unknown`
+and `any` SHALL count as the widest types.
+
+#### Scenario: A wider return type
+
+- **GIVEN** an exported function changes from `string` to `string | null`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `return-type-widened`
+
+#### Scenario: A narrower return type
+
+- **GIVEN** an exported function changes from `Promise<unknown>` to `Promise<{ total: number }>`
+- **WHEN** its signature change is classified
+- **THEN** it is non-breaking
+
+#### Scenario: An interface member narrows
+
+- **GIVEN** an exported interface method changes from `string | number` to `string`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking
+
+#### Scenario: An interface member widens
+
+- **GIVEN** an exported interface method changes from `string` to `string | null`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `return-type-widened`
+
+### Requirement: ASignatureIsParsedAsWrittenOrNotAtAll
+
+A signature SHALL be split into parameters and a return type with string and template literals
+skipped, exactly as the extractor that stores it skips them: a `)`, `,` or `<` inside `')'` is not
+a bracket. A parameter group that belongs to the declaration's TYPE ANNOTATION
+(`const f: (q: string) => T = …`) SHALL NOT be read as the declaration's own — unless the
+declaration is an arrow function, whose parameters are written plainly after the `=`. A leading
+decorator's argument list SHALL NOT be read as the parameter list. A function-type alias's return
+type SHALL be read after its arrow; any other alias body SHALL be reported unparsed. An arrow
+function's one-line body SHALL NOT be stored as its return type, and where SEVERAL top-level
+arrows could be the body separator — an unparenthesized function-type return, a curried body — the
+signature SHALL be reported unparsed rather than cut at a guess. A `${…}` hole in a template is
+code and SHALL NOT end the template; a `//` comment, whose extent a one-line signature does not
+record, SHALL make the signature unparsed.
+
+Where several top-level arrows could be the body separator, or the body is a type alias this
+reader does not model, the PARAMETERS SHALL still be compared and only the return type withheld —
+and a change behind that withholding SHALL be disclosed, never passed over as no change. The
+declaration's own TYPE ANNOTATION SHALL be compared: a change to it is unprovable, because the
+named type is not resolved here, but it SHALL NOT be invisible.
+
+Two signatures that are equal SHALL report no change, marked or not: equal text is not evidence of
+a change, and a reason here would record a surface change for a byte-identical signature. A
+signature stored only up to a cut SHALL instead be disclosed on the confidence boundary.
+
+Mutual containment SHALL be the same type unless exactly one of the two proofs leans on `any`, in
+which case the other names the direction: `any` to `unknown` is a widening, breaking for a caller,
+while the reverse and two spellings of one type are the same type. Unsoundness through a writable
+container is SYMMETRIC and SHALL NOT be read as a direction — reading it as one reported `any[]` to
+`unknown[]` as the same type. For a PARAMETER, a
+narrowing SHALL be breaking however its containment was proven; the soundness rule is a
+return-position rule. A rest parameter SHALL absorb the positional parameters from its own index
+on, so none of them is reported removed, and its element type SHALL NOT be compared against a
+positional type.
+
+Not assessed, each the behaviour before this change and not fixed here: the members of an exported
+interface are not themselves compared — only the interface's own declaration line is — so a change
+to a member produces no change at all; an exported type alias is not part of the compared surface
+at all; and a property's getter and setter share one node id, so only the later of the two is
+stored and a change to the other reads as no change.
+
+#### Scenario: A parameter removed behind a string-literal default
+
+- **GIVEN** `function wrap(close: string = ')', extra: number): string` loses `extra`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `param-removed`
+
+#### Scenario: A hardening edit from any
+
+- **GIVEN** an exported function's return type changes from `any` to `unknown`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `return-type-widened`
+
+#### Scenario: Two spellings of one type
+
+- **GIVEN** a parameter changes from `Array<string>` to `string[]`
+- **WHEN** its signature change is classified
+- **THEN** it is non-breaking, and the version bump is not withheld
+
+#### Scenario: A return type that could be read two ways
+
+- **GIVEN** `const f = (a: number, c: number): (x: number) => void => cb` loses `c`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking with code `param-removed`, and the unread return type is disclosed as not assessed
+
+#### Scenario: A declared type replaced
+
+- **GIVEN** `const handler: RequestHandler = (req, res) =>` becomes `const handler: ErrorRequestHandler = (req, res) =>`
+- **WHEN** its signature change is classified
+- **THEN** it is potentially-breaking, with code `signature-unprovable`
+
+#### Scenario: A hardening edit inside an array
+
+- **GIVEN** an exported function's return type changes from `any[]` to `unknown[]`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `return-type-widened`
+
+#### Scenario: A changed file in a language the classifier does not read
+
+- **GIVEN** a diff that changes an exported Go function
+- **WHEN** the public surface is certified
+- **THEN** the verdict is not `non-breaking`, the bump is withheld, and `confidenceBoundary.complete` is false
+
+#### Scenario: A narrowed array parameter
+
+- **GIVEN** a parameter changes from `(string | number)[]` to `string[]`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `param-type-narrowed`
+
+#### Scenario: Positional parameters replaced by a rest parameter
+
+- **GIVEN** `f(a: number, b: number)` becomes `f(...args: number[])`
+- **WHEN** its signature change is classified
+- **THEN** no parameter is reported removed, and the rest-parameter change is disclosed as unprovable
+
+### Requirement: APayloadVerdictNeedsAProvenOperation
+
+A client call whose HTTP method the reader withholds matches every method declared on its path, so
+the operation it was paired with is not proven to be the one it calls. Its request body SHALL NOT
+be read against that operation's requirements, and the site SHALL be disclosed as not assessed.
+The stated reason SHALL name the READER's limit, not a shape of the source: the method is withheld
+for several different causes, and a reason naming only one of them told the agent to make the
+method a literal where it already was one.
+
+Not assessed: a call whose url is not a literal, and a call through a wrapper the file defines or a
+client this reader does not know, are not counted among the call sites at all. The stated note
+SHALL say so — the list of call sites is a lower bound on the calls that exist, never a proven
+absence. The plain-text rendering SHALL carry the not-assessed sites and the boundary, so the
+findings never read as the whole answer.
+
+#### Scenario: A call through the file's own wrapper
+
+- **GIVEN** a file declares `fetch` itself and calls `fetch('/orders', { verb: 'POST' })`, and the specification declares `GET /orders` and `POST /orders`
+- **WHEN** the service contract is certified
+- **THEN** no payload finding is made, and the site is listed as not assessed because the reader does not read that call's method as a literal
+
+### Requirement: TestBriefingsCoverOnlyCode
+
+The line that says no test asserts on a file's symbols SHALL count only code symbols. A file that
+holds only contract or infrastructure declarations SHALL NOT produce the line.
+
+#### Scenario: An API specification
+
+- **GIVEN** an agent is about to edit `openapi.yaml`
+- **WHEN** the before-edit hook runs
+- **THEN** it prints no line about tests that assert on its symbols
 
 ## Decisions
 

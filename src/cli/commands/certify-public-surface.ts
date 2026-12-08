@@ -54,6 +54,10 @@ interface SurfaceResult {
   surface: Array<{ name: string; file: string; kind: string; signature?: string }>;
   total: number;
   truncated: { omitted: number } | null;
+  confidenceBoundary?: {
+    complete?: boolean;
+    incompleteBecause?: Array<{ channel: string; detail: string }>;
+  };
 }
 
 interface DiffResult {
@@ -62,7 +66,7 @@ interface DiffResult {
   head: string;
   baseRefFallback?: { requested: string; resolved: string };
   overall: 'breaking' | 'non-breaking' | 'potentially-breaking';
-  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; breakingConsumed?: number; breakingUnconsumedInIndex?: number; accepted?: number };
+  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed?: number; notAssessedBreakdown?: { codeFiles: number; signatures: number; memberDeclarations: number }; breakingConsumed?: number; breakingUnconsumedInIndex?: number; accepted?: number };
   changes: SurfaceChangeOut[];
   breaking: SurfaceChangeOut[];
   suggestedBump?: 'major' | 'minor' | 'patch' | null;
@@ -77,8 +81,14 @@ interface DiffResult {
     stale: Array<AcceptedOut & { reason: string; supersededBy?: string }>;
     unmatched: Array<{ code: string; subject: string }>;
   };
-  soundness: { posture: string; languages: string };
-  confidenceBoundary?: { knownUnknowable?: Array<{ detail: string }>; integrity?: { verdict?: string; detail?: string }; staleness?: { detail?: string } };
+  soundness?: { posture: string; languages: string; types?: string };
+  confidenceBoundary?: {
+    knownUnknowable?: Array<{ detail: string }>;
+    integrity?: { verdict?: string; detail?: string };
+    staleness?: { detail?: string };
+    /** Every cause the boundary names, the handler's live disclosures included. */
+    incompleteBecause?: Array<{ channel: string; detail: string }>;
+  };
 }
 
 /** Repository-controlled text on one line: a newline must never forge a line of this report. */
@@ -88,21 +98,51 @@ function oneLine(text: string): string {
 
 const ICON: Record<string, string> = { breaking: '🛑', 'potentially-breaking': '⚠️', 'non-breaking': '✅' };
 
-function renderSurface(r: SurfaceResult): string {
+/** Exported for the renderer tests: the listing must show its own boundary, not only `--json`. */
+export function renderSurface(r: SurfaceResult): string {
   const lines: string[] = ['', `📦 Public API surface — ${r.total} exported symbol(s)`];
   for (const s of r.surface) {
     lines.push(`   • ${s.name}  [${s.kind}]  ${s.file}${s.signature ? `\n        ${s.signature}` : ''}`);
   }
   if (r.truncated) lines.push(`   … and ${r.truncated.omitted} more (raise --max to see them)`);
+  // The listing's own boundary. Printed only in `--json`, a listing that does not enumerate Go,
+  // C++ or Lua exports read on the terminal as the whole surface — which is the very thing the
+  // disclosure exists to prevent.
+  for (const why of r.confidenceBoundary?.incompleteBecause ?? []) {
+    lines.push(`   ⚠ ${oneLine(why.detail)}`);
+  }
   lines.push('');
   return lines.join('\n');
 }
 
-function renderDiff(r: DiffResult): string {
+/**
+ * Exported for the renderer tests: the verdict line and the counts line must agree, which only a
+ * rendering assertion can hold (a ⚠️ verdict printed over three zeros shipped once).
+ */
+export function renderDiff(r: DiffResult): string {
   const lines: string[] = ['', `📐 Public API surface contract — verdict: ${ICON[r.overall]} ${r.overall.toUpperCase()}`];
   lines.push(`   base: ${r.base} → ${r.head}`);
   if (r.baseRefFallback) lines.push(`   ⚠ requested base "${r.baseRefFallback.requested}" did not resolve — certified against "${r.baseRefFallback.resolved}" (--allow-base-fallback)`);
-  lines.push(`   ${r.summary.breaking} breaking · ${r.summary.potentiallyBreaking} potentially-breaking · ${r.summary.nonBreaking} non-breaking`);
+  // The not-assessed count belongs on this line. Without it a ⚠️ POTENTIALLY-BREAKING verdict
+  // printed over `0 breaking · 0 potentially-breaking · 0 non-breaking` — the headline and the
+  // tally disagreeing on one screen, with nothing to say which to believe.
+  const notAssessed = r.summary.notAssessed ?? 0;
+  // Named by UNIT: the three causes are a file, a symbol and a declaration, while the counts
+  // beside them are changes. `3 not assessed` alone told a reader nothing about what the 3 were.
+  const b = r.summary.notAssessedBreakdown;
+  const units = b
+    ? [
+      ...(b.codeFiles ? [`${b.codeFiles} file(s)`] : []),
+      ...(b.signatures ? [`${b.signatures} symbol(s)`] : []),
+      ...(b.memberDeclarations ? [`${b.memberDeclarations} member method declaration(s)`] : []),
+    ].join(', ')
+    : '';
+  const counted = r.summary.breaking + r.summary.potentiallyBreaking + r.summary.nonBreaking;
+  // Three zeros under a verdict say nothing a reader can act on, whichever icon stands above them.
+  lines.push(counted === 0 && notAssessed === 0
+    ? '   no change to the public surface'
+    : `   ${r.summary.breaking} breaking · ${r.summary.potentiallyBreaking} potentially-breaking · ${r.summary.nonBreaking} non-breaking`
+      + (notAssessed > 0 ? ` · ${notAssessed} not assessed${units ? ` (${units})` : ''}` : ''));
   if (r.summary.breaking > 0 && r.summary.breakingConsumed !== undefined) {
     const scope = r.consumerCensus?.reposConsulted?.length ? 'in this repo or a federated repo' : 'in this repo';
     lines.push(`   breaking: ${r.summary.breakingConsumed} consumed, ${r.summary.breakingUnconsumedInIndex ?? 0} with no indexed consumer ${scope} (not "safe")`);
@@ -116,6 +156,13 @@ function renderDiff(r: DiffResult): string {
   else if (r.suggestedBump === null) lines.push(`   suggested version bump: withheld (${r.suggestedBumpWithheld ?? 'compatibility not proven'})`);
   if (r.confidenceBoundary?.integrity?.detail) lines.push(`   ⚠ index integrity ${r.confidenceBoundary.integrity.verdict}: ${r.confidenceBoundary.integrity.detail}`);
   if (r.confidenceBoundary?.staleness?.detail) lines.push(`   ⚠ ${r.confidenceBoundary.staleness.detail}`);
+  // Every other cause the boundary names, which this renderer used to drop: a signature stored
+  // only up to a cut arrived on the handler's `disclosures` channel and was printed nowhere, so
+  // the only ⚠ a reader saw was about index staleness.
+  for (const why of r.confidenceBoundary?.incompleteBecause ?? []) {
+    if (why.channel === 'integrity' || why.channel === 'staleness') continue;
+    lines.push(`   ⚠ ${oneLine(why.detail)}`);
+  }
   const ranked = [...r.changes].sort((a, b) => order(a.class) - order(b.class));
   for (const c of ranked) {
     lines.push(`   ${ICON[c.class]} ${c.class}  ${c.name}  (${c.changeKind})  ${c.file}${c.ruleCodes?.length ? `  [${c.ruleCodes.join(', ')}]` : ''}`);
@@ -137,6 +184,10 @@ function renderDiff(r: DiffResult): string {
     }
   }
   for (const ku of r.confidenceBoundary?.knownUnknowable ?? []) lines.push(`   ⚠ ${ku.detail}`);
+  // A signature verdict rests on the TEXT of a type annotation; say so where the verdict is read.
+  // A green `patch` over a type that resolves differently is the one false "proven" this pass can
+  // still reach, and it reached the terminal unlabelled.
+  if (r.soundness?.types && r.changes.some((c) => c.changeKind === 'signature')) lines.push(`   ⚠ ${oneLine(r.soundness.types)}`);
   lines.push('');
   return lines.join('\n');
 }

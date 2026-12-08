@@ -217,8 +217,13 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
   },
   'return-type-narrowed': {
     defaultClass: 'advisory', source: 'public-surface',
-    description: 'The return type of an exported signature was narrowed.',
-    remediation: 'Return type narrowed: {subject}; keep the wider return type, or release as a major version.',
+    description: 'The return type of a declaration an implementer must match (an interface or abstract member, or an overload) was narrowed.',
+    remediation: 'Return type narrowed on an implementable member: {subject}; keep the wider return type, or release as a major version.',
+  },
+  'return-type-widened': {
+    defaultClass: 'advisory', source: 'public-surface',
+    description: 'The return type of an exported signature was widened, so a caller may receive a value its own type does not hold.',
+    remediation: 'Return type widened: {subject}; keep the narrower return type, or release as a major version.',
   },
   'signature-unprovable': {
     defaultClass: 'advisory', source: 'public-surface',

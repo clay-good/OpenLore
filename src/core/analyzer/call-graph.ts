@@ -34,7 +34,8 @@ import {
   extractTsRouteDefinitions,
   extractRouteDefinitions,
   extractJavaRouteDefinitions,
-  extractHttpCalls,
+  extractJsHttpCallsFromRoot,
+  JS_CLIENT_NAME_PATTERN,
   extractPythonHttpCallsFromRoot,
   extractGoHttpCallsFromRoot,
   type HttpCall,
@@ -1364,6 +1365,20 @@ async function extractTSGraph(
       ? nameCapture.node.text.replace(/\s+/g, '')
       : nameCapture.node.text;
     const fnNode = nodeCapture.node;
+    // `const f = (a) => a, g = (b, c) => b + c;` is ONE declaration node, captured whole for both
+    // declarators, so reading the signature from the node gave `g` the text of `f` — every
+    // declarator of such a statement stored the FIRST one's parameter list, identical on both
+    // sides of a diff, so a removed parameter was reported as no change at all. A declarator of a
+    // multi-declarator statement is read on its own (`g = (b, c)`).
+    const declarator = nameCapture.node.parent;
+    const multiDeclarator = declarator?.type === 'variable_declarator'
+      && (fnNode.type === 'lexical_declaration' || fnNode.type === 'variable_declaration')
+      && fnNode.namedChildren.filter(c => c?.type === 'variable_declarator').length > 1;
+    const sigStart = multiDeclarator && declarator ? declarator.startIndex : fnNode.startIndex;
+    const sigEnd = multiDeclarator && declarator ? declarator.endIndex : fnNode.endIndex;
+    // The declarator alone carries no `const`/`let`/`var`, and readers of the signature text
+    // (the kind reader, the stable id) expect the keyword a declaration is written with.
+    const sigKind = multiDeclarator ? `${/^\s*(const|let|var)\b/.exec(fnNode.text)?.[1] ?? ''} ` : '';
     // The arrow/function-expression RHS for binding/assignment/field shapes
     // (`const f = async …`, `exports.h = async function …`, `x = async () => …`).
     // For function_declaration / method_definition arms there is no value capture
@@ -1441,7 +1456,7 @@ async function extractTSGraph(
       fanOut: 0,
       docstring: extractDocstringBefore(content, fnNode.startIndex, 'TypeScript'),
       ...deprecationOf(content, fnNode.startIndex, language),
-      signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, 'TypeScript'),
+      signature: sigKind + extractDeclaration(content, sigStart, sigEnd, 'TypeScript'),
       ...(language === 'TypeScript'
         ? { callArity: declarationCallArity(valueNode ?? nameCapture.node.parent ?? fnNode, 'TypeScript') }
         : {}),
@@ -1535,10 +1550,17 @@ async function extractTSGraph(
       safeQuery(lang, source, tree.rootNode) as unknown as TsMatch[])
     : [];
   const dynamicDispatch = collectPass1DynamicDispatch('TypeScript', content, tree.rootNode as unknown as TsNodeLike, nodes, filePath);
-  const httpCalls = await extractHttpCalls(filePath, content);
+  // The Pass-1 tree, not a second parse of the same file: the reader needs the same syntax the
+  // extractors already have (change: parse-clients-and-types-from-syntax).
+  const httpDegradations: HttpExtractionDegradation[] = [];
+  // The name test first: without it Pass-1 paid for three tree walks of every file, and only
+  // ~10% of a repository's files can hold a client call at all.
+  const httpCalls = JS_CLIENT_NAME_PATTERN.test(content)
+    ? extractJsHttpCallsFromRoot(filePath, tree.rootNode, d => httpDegradations.push(d))
+    : [];
   const logTemplates = collectLogTemplates(language, lang, tree.rootNode, nodes, content);
   const contentHashes = contentHashesFor(tree.rootNode, nodes, content, language);
-  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
+  return { nodes: callers.withModule(), rawEdges, cfg, style, parseHealth, dynamicBoundary, classRelationships, receiverFields, dynamicDispatch, httpCalls, httpDegradations, ...(logTemplates ? { logTemplates } : {}), ...(contentHashes ? { contentHashes } : {}) };
 }
 
 // ============================================================================

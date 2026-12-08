@@ -772,4 +772,64 @@ describe('headline (the bolded first line of the PR comment)', () => {
     const md = line({ base: 'main', head: 'working tree', structural: cleanStructural, blast, caveats: [], status: 'ok' });
     expect(md).toContain('No structural changes detected.');
   });
+
+  it('does NOT claim an all-clear over a signature stored only up to a cut', () => {
+    // Both sides of an over-long declaration are cut at the same offset, so they compare equal
+    // and land in neither count — and the headline printed the affirmative all-clear over a
+    // parameter removed past the cut.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 0, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const structural = { ...cleanStructural, summary: { ...cleanStructural.summary, signatureUnassessed: 1 } };
+    const md = line({ base: 'main', head: 'working tree', structural, blast, caveats: [], status: 'ok' });
+    expect(md).not.toContain('No structural changes detected.');
+    expect(md).toMatch(/not assessed \(stored only up to a cut\)/);
+  });
+
+  it('composes the cut-signature clause with the clauses beside it', () => {
+    // It read "This change has 1 signature stored only up to a cut, so a change past it is not
+    // assessed, has 1 test to run." — a clause carrying its own comma and subordinate clause does
+    // not compose into the comma-joined sentence. The reason belongs in the caveats.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 1, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const structural = { ...cleanStructural, summary: { ...cleanStructural.summary, signatureUnassessed: 1 } };
+    const md = line({ base: 'main', head: 'working tree', structural, blast, caveats: [], status: 'ok' });
+    expect(md).toContain('This change has 1 signature not assessed (stored only up to a cut), has 1 test to run.');
+  });
+
+  it('phrases a test count as a clause', () => {
+    // It read "This change 257 tests to run." — a sentence with no verb.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 257, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const md = line({ base: 'main', head: 'working tree', structural: cleanStructural, blast, caveats: [], status: 'ok' });
+    expect(md).toContain('This change has 257 tests to run.');
+  });
+});
+
+describe('the weakened-checks baseline is named when it differs (adversarial round 13)', () => {
+  const withWeakening = (ref: string): ReviewBriefing => ({
+    base: 'HEAD',
+    head: 'working tree',
+    status: 'ok',
+    caveats: [],
+    blast: { error: 'not computed' },
+    structural: {
+      base: 'HEAD',
+      head: 'working tree',
+      message: 'No changed code files between the two states (only non-code or no changes).',
+      checkWeakening: {
+        baseline: { ref },
+        findings: [{ code: 'error-swallowed', severity: 'warning', message: 'An error from f() **is now** caught and only logged (src/a.ts:7).' }],
+      },
+    } as never,
+  });
+
+  it('says which ref the findings are measured against', () => {
+    // 71 findings baselined on the default branch were printed under "No structural changes
+    // detected", so the reader was told nothing changed and then handed dozens of "is now" claims.
+    const md = renderMarkdown(withWeakening('origin/main'));
+    expect(md).toContain('Measured against');
+    expect(md).toContain('origin/main');
+    expect(renderHuman(withWeakening('origin/main'))).toContain('measured against origin/main, not HEAD');
+  });
+
+  it('says nothing extra when the baseline IS the briefing base', () => {
+    expect(renderMarkdown(withWeakening('HEAD'))).not.toContain('Measured against');
+  });
 });

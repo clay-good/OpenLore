@@ -636,10 +636,13 @@ describe('extractHttpCalls', () => {
       expect(calls[0].normalizedUrl).toBe('/api/items');
     });
 
-    it('should default to UNKNOWN method for axios({ url }) without method', async () => {
+    // Change: parse-clients-and-types-from-syntax. Readable options without a `method` are a
+    // GET — axios's default, as the Fetch standard's — not an unknown method. `UNKNOWN` is
+    // reserved for options a reader cannot list, which is a different fact.
+    it('reads axios({ url }) without a method as GET', async () => {
       const filePath = await createFile(tempDir, 'api.ts', AXIOS_FIXTURES.axiosGenericNoMethod);
       const calls = await extractHttpCalls(filePath);
-      expect(calls[0].method).toBe('UNKNOWN');
+      expect(calls[0].method).toBe('GET');
     });
 
     it('should detect axios.request() config form', async () => {
@@ -654,6 +657,338 @@ describe('extractHttpCalls', () => {
       const filePath = await createFile(tempDir, 'api.ts', AXIOS_FIXTURES.axiosTemplateLiteral);
       const calls = await extractHttpCalls(filePath);
       expect(calls[0].normalizedUrl).toBe('/api/items/:param');
+    });
+  });
+
+  // ── options of any depth, read from the syntax tree ───────────────────────
+  // Change: parse-clients-and-types-from-syntax. The text rules read a `fetch` options object
+  // as `[^}]{0,4000}`, so a nested `headers: { … }` ended the match and the call was not found
+  // at all: an agent asked who calls the endpoint was told nothing did.
+
+  describe('options read from the syntax tree', () => {
+    const forms: Array<[string, string, string]> = [
+      ['a bare call', "fetch('/v1/orders')", 'GET'],
+      ['flat options', "fetch('/v1/orders', { method: 'POST' })", 'POST'],
+      ['a JSON.stringify body', "fetch('/v1/orders', { method: 'POST', body: JSON.stringify({ sku: 1 }) })", 'POST'],
+      ['nested headers', "fetch('/v1/orders', { method: 'POST', headers: { a: 'b' }, body: JSON.stringify({ sku: 1 }) })", 'POST'],
+      ['headers before the method', "fetch('/v1/orders', { headers: { a: 'b' }, method: 'PUT' })", 'PUT'],
+      ['a same-file const options object', "const opts = { method: 'DELETE', headers: { a: 'b' } };\nfetch('/v1/orders', opts);", 'DELETE'],
+      ['a template-literal URL with options', "fetch(`/v1/orders`, { method: 'PATCH', headers: { a: 'b' } })", 'PATCH'],
+      ['an axios config with nested headers', "axios({ url: '/v1/orders', method: 'post', headers: { a: 'b' }, data: { sku: 1 } })", 'POST'],
+      ['an axios.request config with nested headers', "axios.request({ url: '/v1/orders', method: 'delete', headers: { a: 'b' } })", 'DELETE'],
+    ];
+    it.each(forms)('reads %s', async (_label, source, method) => {
+      const filePath = await createFile(tempDir, 'client.ts', source);
+      const calls = await extractHttpCalls(filePath);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ method, normalizedUrl: '/v1/orders' });
+    });
+
+    const unknowns: Array<[string, string]> = [
+      ['options from a parameter', "export async function send(opts: RequestInit) {\n  return fetch('/v1/orders', opts);\n}"],
+      ['options spread from another object', "fetch('/v1/orders', { ...base, headers: { a: 'b' } })"],
+      ['a method that is not a static string', "fetch('/v1/orders', { method: verb })"],
+      ['a method read from a variable template', 'fetch(\'/v1/orders\', { method: `${verb}` })'],
+      ['a let options object', "let opts = { method: 'POST' };\nfetch('/v1/orders', opts);"],
+      ['a const options name bound twice', "const opts = { method: 'POST' };\nexport function f(opts: RequestInit) {\n  return fetch('/v1/orders', opts);\n}"],
+    ];
+    it.each(unknowns)('names the consumer and no method for %s', async (_label, source) => {
+      const filePath = await createFile(tempDir, 'client.ts', source);
+      const calls = await extractHttpCalls(filePath);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ method: 'UNKNOWN', normalizedUrl: '/v1/orders' });
+    });
+
+    // Every case below was reported by an adversarial review of the first implementation.
+    describe('cases an adversarial review found', () => {
+      it('still reads a call from a file the grammar could not fully parse', async () => {
+        // The grammar in use reports `hasError` on ordinary code — an `import('./m.js').T`
+        // type query and every JSX element in a plain `.js` file among it — and returning []
+        // there zeroed the HTTP facts of 4.7% of this repository's own `.ts` files.
+        const source = "const broken = = 1;\nfetch('/v1/orders', { method: 'POST' });";
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const degradations: unknown[] = [];
+        const calls = await extractHttpCalls(filePath, undefined, d => degradations.push(d));
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+        // The unparsed region may hide another call, so the gap is still disclosed.
+        expect(degradations).toMatchObject([{ file: filePath, reason: 'parse-failure' }]);
+      });
+
+      it('still reads a call from a plain .js file that holds JSX', async () => {
+        const source = "export default function App() {\n  fetch('/v1/orders');\n  return <div className=\"x\">hi</div>;\n}";
+        const filePath = await createFile(tempDir, 'App.js', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const invented: Array<[string, string]> = [
+        ['a for-of loop variable shadowing a module const',
+          "const payload = { method: 'POST' };\nexport async function f(all: RequestInit[]) {\n  for (const payload of all) { await fetch('/v1/orders', payload); }\n}"],
+        ['a destructured for-of target shadowing a module const',
+          "const cfg = { method: 'PUT' };\nexport async function f(all: RequestInit[][]) {\n  for (const [cfg] of all) { await fetch('/v1/orders', cfg); }\n}"],
+        ['a catch parameter shadowing a module const',
+          "const opts = { method: 'DELETE' };\nexport async function f() {\n  try { return 1; } catch (opts) { return fetch('/v1/orders', opts); }\n}"],
+      ];
+      it.each(invented)('invents no method for %s', async (_label, source) => {
+        // The loop or catch variable is unknowable. Counting only `variable_declarator`s left
+        // the unrelated module `const` as the single binding of the name, and the reader
+        // served ITS method as the method of a call that never used it.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const receivers: Array<[string, string, string]> = [
+        ['this.$axios (Vue/Nuxt)', "export default { methods: { load() { return this.$axios.get('/v1/orders'); } } }", 'GET'],
+        ['$axios', "export function load() { return $axios.get('/v1/orders'); }", 'GET'],
+        ['this.axios', "export default { methods: { load() { return this.axios.get('/v1/orders'); } } }", 'GET'],
+        ['a nested client field', "export function load(client: any) { return client.axios.post('/v1/orders', {}); }", 'POST'],
+      ];
+      it.each(receivers)('reads a client written as %s', async (_label, source, method) => {
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a literal method written after a spread', async () => {
+        // A later literal key wins over anything the spread could have set, so the keys AFTER
+        // the last spread are definitive.
+        const filePath = await createFile(tempDir, 'client.ts', "fetch('/v1/orders', { ...base, method: 'POST' })");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('invents no GET when a spread could have set the method', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "fetch('/v1/orders', { ...base, headers: { a: 'b' } })");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const frameworkClients: Array<[string, string, string]> = [
+        ['$fetch (Nuxt 3 / ofetch)', "export const load = () => $fetch('/v1/orders', { method: 'POST' });", 'POST'],
+        ['global.fetch', "export const load = () => global.fetch('/v1/orders', { method: 'PUT' });", 'PUT'],
+      ];
+      it.each(frameworkClients)('reads %s', async (_label, source, method) => {
+        // `$fetch` is the HTTP client of a whole framework. The plain-text rules this reader
+        // replaced matched it across the `$`; losing it was a silent regression.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('names the consumer when a spread could replace the config url', async () => {
+        // The spread may overwrite `url`, so the method is not proven — but the URL is still
+        // the only one the file names, and dropping the call lost the consumer entirely.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('states no url a later key rules out', async () => {
+        // `url` written AFTER the spread is the url. It is not a literal, so the file proves the
+        // path is something else and the shadowed `/v1/orders` is dead: reading it would state a
+        // path this very call rules out.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base, url: dyn });");
+        expect(await extractHttpCalls(filePath)).toEqual([]);
+      });
+
+      it('states no method beside a url a spread could replace', async () => {
+        // The `method` after the spread IS proven; the url is not. Stating `POST /v1/orders`
+        // would read as a proven call to a path the file does not prove.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base, method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('names the consumer of a config a computed key could rewrite', async () => {
+        // A computed key could set any key, so it shadows what came before it. Throwing the
+        // whole config away dropped this consumer with no disclosure at all.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', [k]: v });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a computed key written as a static string', async () => {
+        // `{ ['url']: '/x' }` IS `{ url: '/x' }`; dropping it lost the whole call.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ ['url']: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a config key written after a computed key', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ [k]: v, url: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const ownWrappers: Array<[string, string]> = [
+        ['a function the file declares',
+          "function fetch(u: string, o: { verb?: string }) { return o; }\nexport const load = () => fetch('/v1/orders', { verb: 'POST' });"],
+        ['a const the file declares',
+          "const $fetch = (u: string, o: unknown) => o;\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });"],
+      ];
+      it.each(ownWrappers)('reads no method out of %s', async (_label, source) => {
+        // The standard's GET default belongs to the standard's `fetch`. Applied to a wrapper's
+        // own options object, `fetch('/v1/orders', { verb: 'POST' })` was recorded as GET — a
+        // method stated as fact that the file contradicts.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+      });
+
+      const notWrappers: Array<[string, string]> = [
+        ['a parameter of another function',
+          "export function helper(fetch: unknown) { return fetch; }\nexport const load = () => fetch('/v1/orders');"],
+        ['a catch parameter',
+          "export const load = () => fetch('/v1/orders');\nexport function h() { try { g(); } catch (fetch) { void fetch; } }"],
+        ['a local of another function',
+          "export function h() { const fetch = myWrapper; return fetch; }\nexport const load = () => fetch('/v1/orders');"],
+      ];
+      it.each(notWrappers)('still reads the platform fetch when %s shares its name', async (_label, source) => {
+        // A file-wide name count made an unrelated binding demote a real platform `fetch` call
+        // to `UNKNOWN`, and an `UNKNOWN` method matches EVERY method declared on the path — so
+        // a GET was carried into a POST operation's payload check and failed it.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads no method out of a wrapper declared and called inside one function', async () => {
+        // A module-level-only test let this read as the PLATFORM fetch, so the standard's GET
+        // default was stated as the method of a wrapper that never sends it — and an operation
+        // the file does not call was then checked against the call's body.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "export function load() {\n  const fetch = (u: string, o: { verb?: string }) => o;\n  return fetch('/v1/orders', { verb: 'POST' });\n}");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('still reads the platform fetch outside the block that shadows it', async () => {
+        // The declaration governs ITS OWN scope, not the file: a shadowing local in one function
+        // must not demote a real platform call in another.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "export function h() { const fetch = wrap; return fetch('/v1/items', { verb: 'PUT' }); }\n"
+          + "export const load = () => fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toEqual(expect.arrayContaining([
+          expect.objectContaining({ normalizedUrl: '/v1/orders', method: 'POST' }),
+          expect.objectContaining({ normalizedUrl: '/v1/items', method: 'UNKNOWN' }),
+        ]));
+      });
+
+      it('still reads an ambient $fetch as the client', async () => {
+        // `declare const $fetch` is the ordinary way to name an EXISTING global (Nuxt writes it
+        // in a `.d.ts`), not a wrapper the file wrote. Treating it as one withheld the method and
+        // suppressed a real payload finding on that call.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "declare const $fetch: <T>(u: string, o?: unknown) => Promise<T>;\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a computed key written as a static template', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ [`url`]: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const scoped: Array<[string, string, string]> = [
+        ['a var hoisted out of an if block',
+          "export async function go(c: boolean) {\n  if (c) { var fetch = (u: string, o?: any) => o; }\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a parameter of the function that calls it',
+          "export async function wrap(fetch: (u: string, o?: unknown) => unknown) {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a destructured parameter',
+          "export async function go({ fetch }: { fetch: (u: string, o?: unknown) => unknown }) {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'UNKNOWN'],
+        ['a catch binding',
+          "export async function go() {\n  try { g(); } catch (fetch) { return fetch('/v1/orders', { method: 'POST' }); }\n}", 'UNKNOWN'],
+        ['a for-of binding',
+          "export async function go(fs: any[]) {\n  for (const fetch of fs) { await fetch('/v1/orders', { method: 'POST' }); }\n}", 'UNKNOWN'],
+        ['a const scoped to a switch case',
+          "switch (1) { case 1: const fetch = (u: string) => u; }\nexport const a = () => fetch('/v1/orders', { method: 'POST' });", 'POST'],
+        // A `var` is hoisted to its enclosing FUNCTION, and a namespace body or a `static {}`
+        // block is one such boundary: the walk ran past both to `program`, which gave the binding
+        // whole-file scope and demoted a genuine platform `fetch` written outside it.
+        ['a var inside a namespace, from outside that namespace',
+          "namespace Inner { var fetch = wrap; }\nexport async function go() {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'POST'],
+        ['a var inside a static block, from outside that block',
+          "class C { static { var fetch = wrap; } }\nexport async function go() {\n  return fetch('/v1/orders', { method: 'POST' });\n}", 'POST'],
+      ];
+      it.each(scoped)('reads %s correctly', async (_label, source, method) => {
+        // The standard's method belongs to the standard's `fetch`. A binding the file introduces
+        // over the line that calls it is a wrapper, whose argument is not proven to be
+        // `RequestInit`; a binding that does NOT reach that line must not demote it.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a client called through a static index', async () => {
+        // `window['fetch'](…)` is the same call written with an index. Dropping it lost a provable
+        // platform fetch with a literal body — reported as nothing at all.
+        for (const src of [
+          "export const a = () => window['fetch']('/v1/orders', { method: 'POST' });",
+          'export const a = () => window[`fetch`](\'/v1/orders\', { method: \'POST\' });',
+        ]) {
+          const filePath = await createFile(tempDir, `idx${src.length}.ts`, src);
+          expect(await extractHttpCalls(filePath)).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+        }
+        // A dynamic index names no member, so it is not read as one.
+        const dyn = await createFile(tempDir, 'dyn.ts', "export const a = () => window[k]('/v1/orders', { method: 'POST' });");
+        expect(await extractHttpCalls(dyn)).toEqual([]);
+      });
+
+      it('still reads an imported $fetch as the client', async () => {
+        // An import of the name is ofetch, not a wrapper the file wrote.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "import { $fetch } from 'ofetch';\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a client whose chain a formatter broke across lines', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "export const load = (self: any) => self\n  .axios.get('/v1/orders');");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const typed: Array<[string, string, string]> = [
+        ['as const', "const opts = { method: 'POST' } as const;\nfetch('/v1/orders', opts);", 'POST'],
+        ['satisfies', "const opts = { method: 'PUT' } satisfies RequestInit;\nfetch('/v1/orders', opts);", 'PUT'],
+      ];
+      it.each(typed)('reads an options object written with %s', async (_label, source, method) => {
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method, normalizedUrl: '/v1/orders' }]);
+      });
+    });
+
+    it('does not read a method out of a wrapper around fetch', async () => {
+      const filePath = await createFile(tempDir, 'client.ts', "api.fetch('/v1/orders', { method: 'POST' })");
+      const calls = await extractHttpCalls(filePath);
+      expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+    });
+
+    it('reads window.fetch as the platform fetch', async () => {
+      const filePath = await createFile(tempDir, 'client.ts', "window.fetch('/v1/orders', { method: 'POST', headers: { a: 'b' } })");
+      const calls = await extractHttpCalls(filePath);
+      expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+    });
+
+    it('makes no call for a dynamic URL', async () => {
+      const filePath = await createFile(tempDir, 'client.ts', "fetch(base + '/v1/orders', { method: 'POST' });\nfetch(url);");
+      expect(await extractHttpCalls(filePath)).toEqual([]);
+    });
+
+    it('does not read a call written inside a string or a comment', async () => {
+      const source = [
+        "const sample = \"fetch('/v1/ghost', { method: 'POST' })\";",
+        "// fetch('/v1/commented')",
+        "/* fetch('/v1/blocked') */",
+        "fetch('/v1/orders');",
+      ].join('\n');
+      const filePath = await createFile(tempDir, 'client.ts', source);
+      const calls = await extractHttpCalls(filePath);
+      expect(calls.map(c => c.normalizedUrl)).toEqual(['/v1/orders']);
     });
   });
 
