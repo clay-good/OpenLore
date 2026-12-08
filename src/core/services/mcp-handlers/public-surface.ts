@@ -324,8 +324,12 @@ const DECLARATION_SPAN_LIMIT = 20_000;
  *  brace alone proves nothing: ending there lost a changed overload head and reported `non-breaking`.
  *  Only a token that could not start a statement proves the declaration runs on, which is why `(`,
  *  `[`, `` ` ``, `+`, `-` and `<` are NOT here: a line opening with one is read as the next
- *  statement, so an IIFE or a `[1, 2].forEach(…)` under a body is not read into the declaration. */
-const CONTINUES_AFTER_BODY = /^\s*(?:as\b|satisfies\b|extends\b|instanceof\b|in\b|=>|[.|&?:,)\]}>=])/;
+ *  statement, so an IIFE or a `[1, 2].forEach(…)` under a body is not read into the declaration.
+ *  `as` and `satisfies` are contextual keywords, so `satisfies(N);` is a CALL of a function with
+ *  that name: they continue a declaration only where no `(` follows them. A `}`, `)` or `]` opening
+ *  a line is no continuation either — at depth zero there is nothing for it to close, and reading
+ *  it as one carried a nested declaration's text over the brace that ended its enclosing one. */
+const CONTINUES_AFTER_BODY = /^\s*(?:(?:as|satisfies)\b(?!\s*\()|extends\b|instanceof\b|in\b|=>|[.|&?:,>=])/;
 
 function canContinueStatement(line: string): boolean {
   return !/^\s*(?:\}|@|export\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(line);
@@ -2456,8 +2460,11 @@ export async function assembleSurfaceDiff(
           name,
           file: path,
           kind: 'unknown',
-          ...(declared ? { before: declared.head } : {}),
-          ...(headDecl ? { after: headDecl.head } : {}),
+          // Only where BOTH declarations were read WHOLE is there a pair to state. Stating the
+          // first LINE of each otherwise printed two identical truncated prefixes beside a reason
+          // saying nothing was compared — read as proof the declaration did not change — and gave
+          // three different unprovable changes to one symbol the same acceptance discriminator.
+          ...(comparable ? { before: declared!.head, after: headDecl!.head } : {}),
           reasons: [same
             ? `definition moved to ${server!.file}; the name is still exported from the same module path, with the same declaration`
             : reState !== 'served'
@@ -2477,7 +2484,9 @@ export async function assembleSurfaceDiff(
         name,
         file: path,
         kind: 'unknown',
-        ...(declared ? { before: declared.head } : {}),
+        // The first line of a declaration that does not end on it is a prefix, not the contract
+        // that was removed, and two different removals would share it.
+        ...(declared?.whole === true ? { before: declared.head } : {}),
         reasons: ['exported symbol was removed from the public surface (no signature available — non-function or aliased export)'],
         ruleCodes: ['export-removed'],
       });

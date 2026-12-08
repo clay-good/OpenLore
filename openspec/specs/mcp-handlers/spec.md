@@ -3187,10 +3187,14 @@ sibling repositories are checked.
   triple-quoted strings, so a `def` written in a docstring is not a declaration and `a / b / c` is
   not read as a regex literal. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
-- **AND** no answer that says it could not prove the change states a before or after signature —
-  in place or after a move — and because there is then no contract to pin, such a change is
-  discriminated for the acceptance baseline by the rule code that withheld the verdict, so
-  accepting one covers any later unprovable change to that symbol and no proven break: the
+- **AND** no answer states a before or after signature it did not READ WHOLE: where the pair was
+  not compared — a declaration read only as far as its first line, a module the reader did not
+  read, an overload set no single signature speaks for — neither side is stated, in place or after
+  a move, because two truncated prefixes are equal and read as proof the declaration did not
+  change. There is then no contract to pin, so such a change is discriminated for the acceptance
+  baseline by the rule code that withheld the verdict: accepting one covers any later unprovable
+  change to that symbol and no proven break, and an acceptance recorded before this rule, which
+  carried no discriminator, re-fires once for review. A pair that WAS read whole is still stated: the
   graph holds one signature per name, so for an overload set the pair can be identical beside a
   sentence saying the declarations differ
 - **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the

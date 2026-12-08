@@ -2333,3 +2333,44 @@ describe('a Python overload set (adversarial round 28)', () => {
     expect(maskPython('s = """\ndef n(x): ...\n"""\n')).not.toMatch(/def/);
   });
 });
+
+describe('what an unprovable move states, and what continues a body (adversarial round 29)', () => {
+  it('states no pair for a declaration it did not read whole, on the move path too', async () => {
+    // It stated the first LINE of each side: two identical truncated prefixes beside a reason
+    // saying nothing was compared, and one acceptance discriminator for every change to the name.
+    const verdicts = [];
+    for (const t of ['number', 'boolean']) {
+      const r = await assembleSurfaceDiff(
+        [ts('a.ts', 'export type T = {\n  a: string;\n};\n')],
+        [ts('a.ts', "export type { T } from './b.js';\n"), ts('b.ts', `export type T = {\n  a: ${t};\n};\n`)],
+        noRename,
+      );
+      const c = change(r, 'T')!;
+      expect([c.class, c.before, c.after]).toEqual(['potentially-breaking', undefined, undefined]);
+      verdicts.push(breakDiscriminator(c));
+    }
+    // Both read "not assessed": an acceptance pins that the symbol is not assessed, which is what
+    // the operator accepted, and never matches a proven break.
+    expect(verdicts).toEqual(['not assessed: signature-unprovable', 'not assessed: signature-unprovable']);
+  });
+
+  it('reads `satisfies(N);` under a body as the call it is', async () => {
+    // `as` and `satisfies` are contextual keywords, so a module-level call to a function with that
+    // name was read as a continuation of the declaration above it and the bump was withheld.
+    const base = 'export function N(a: string): void;\nexport function N(a: unknown): void { void a; }\nsatisfies(N);\ndeclare function satisfies(x: unknown, y?: number): void;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('satisfies(N);', 'satisfies(N, 1);'))],
+      noRename,
+    );
+    expect([change(r, 'N'), r.overall, r.suggestedBump]).toEqual([undefined, 'non-breaking', 'patch']);
+    // `as const` and a union tail still carry a declaration on.
+    const tail = 'export function C(): void {}\nexport type C = {\n  a: 1;\n}\n  | null;\n';
+    const carried = await assembleSurfaceDiff(
+      [ts('a.ts', tail)],
+      [ts('a.ts', tail.replace('| null', '| undefined'))],
+      noRename,
+    );
+    expect(change(carried, 'C')?.class).toBe('potentially-breaking');
+  });
+});
