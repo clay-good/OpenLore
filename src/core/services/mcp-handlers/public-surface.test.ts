@@ -2453,4 +2453,27 @@ describe('a dot is not always a property (adversarial round 31)', () => {
     );
     expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
   });
+
+  it('asks that the digits BEGIN the literal, so a receiver ending in one is still a property', async () => {
+    // `obj2.` and `0.1.` end with a digit before the dot but are property accesses: read as
+    // numbers, the `export` below them marked a module-private declaration as exported and
+    // withheld a bump over a change no consumer can see.
+    const shapes: Array<[string, 'exported' | 'private']> = [
+      ['const x = 3.', 'exported'],
+      ['const x = 1_0.', 'exported'],
+      ['const v = obj2.', 'private'],
+      ['const v = 0.1.', 'private'],
+      ['const v = 0x1.', 'private'],
+      ['const v = 1e3.', 'private'],
+    ];
+    for (const [above, expected] of shapes) {
+      const base = `export const run = (a: number): void => {};\nconst obj2 = { export: 1 };\n${above}\nexport\ntype run = (a: number) => void;\nexport const keep = 1;\n`;
+      const r = await assembleSurfaceDiff(
+        [ts('a.ts', base)],
+        [ts('a.ts', base.replace('type run = (a: number)', 'type run = (a: string)'))],
+        noRename,
+      );
+      expect([above, r.suggestedBump]).toEqual([above, expected === 'exported' ? null : 'patch']);
+    }
+  });
 });

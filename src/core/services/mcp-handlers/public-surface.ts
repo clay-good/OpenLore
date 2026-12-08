@@ -455,10 +455,16 @@ function exportsAbove(blanked: string, at: number): boolean {
   if (j >= 0 && /[\p{L}\p{N}_$]/u.test(blanked[j])) return false;
   while (j >= 0 && /\s/.test(blanked[j])) j--;
   if (j < 0) return true;
-  // A `.` after a DIGIT ends a numeric literal (`const x = 3.`), so the statement above simply
-  // ended with one: read as a property access, the `export` below it was thrown away and the
-  // declaration it exports read as module-private, which reported `non-breaking`.
-  if (blanked[j] === '.') return j > 0 && /[0-9]/.test(blanked[j - 1]);
+  // A `.` that CLOSES an integer ends a numeric literal (`const x = 3.`), so the statement above
+  // simply ended with one: read as a property access, the `export` below it was thrown away and
+  // the declaration it exports read as module-private, which reported `non-breaking`. Asking only
+  // whether a digit precedes the dot is not enough — `obj2.` and `0.1.` are property accesses on a
+  // receiver that happens to end in one, so the run of digits must itself begin the literal.
+  if (blanked[j] === '.') {
+    let k = j - 1;
+    while (k >= 0 && /[0-9_]/.test(blanked[k])) k--;
+    return k < j - 1 && (k < 0 || !(blanked[k] === '.' || /[\p{L}$_]/u.test(blanked[k])));
+  }
   return blanked[j] !== '?';
 }
 
