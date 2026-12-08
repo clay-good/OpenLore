@@ -402,7 +402,7 @@ export function maskPython(content: string): string {
 }
 
 /** The Python mask, once per file: it was rebuilt for every compared symbol. */
-const maskedPython = new WeakMap<object, string>();
+const maskedPython = new WeakMap<object, { content: string; masked: string }>();
 
 /** Python declarations of `name`: every `def` and every `class`, each the text of its head, which
  *  ends at the `:` outside every bracket. A `@overload` stub set is several of them, so no single
@@ -410,7 +410,11 @@ const maskedPython = new WeakMap<object, string>();
  *  the pass reported `non-breaking`. Column zero IS top level here: indentation is the nesting. */
 function readPythonDeclarations(file: { content: string }, name: string): Declarations | undefined {
   const content = file.content;
-  const masked = maskedPython.get(file) ?? ((): string => { const m = maskPython(content); maskedPython.set(file, m); return m; })();
+  const cachedMask = maskedPython.get(file);
+  // Same reason as `fileScans`: the mask is only the mask of the text it was made from.
+  const masked = cachedMask && cachedMask.content === content
+    ? cachedMask.masked
+    : ((): string => { const m = maskPython(content); maskedPython.set(file, { content, masked: m }); return m; })();
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // `async` sits before the keyword, and the two sibling readers in this file both allow it: without
   // it an `async def` name matched nothing, so an `@overload` set of them read as one declaration
@@ -481,6 +485,7 @@ function exportsAbove(blanked: string, at: number): boolean {
  * file was not read or is past this reader's cap: a file not read declares nothing it can count.
  */
 interface FileScan {
+  content: string;
   blanked: string;
   raw: readonly string[];
   blankedLines: readonly string[];
@@ -495,12 +500,16 @@ interface FileScan {
  *  depth and line arrays, the export lists — which made a file of N exports cost O(N·file): 2,000
  *  declarations in one file took ten times as long as before the reader existed. Keyed on the file
  *  OBJECT, so nothing hashes a megabyte of source to find the cache. */
+/** Keyed on the file OBJECT, so nothing hashes a megabyte of source to find the cache — and the
+ *  content it was read from is kept, because a caller may hand the same object back with its
+ *  `content` replaced. Serving the old scan for the new text would report a dropped overload as
+ *  `non-breaking`. The check costs a reference comparison on the hit path. */
 const fileScans = new WeakMap<object, FileScan>();
 
 function scanFile(file: { content: string }): FileScan {
-  const hit = fileScans.get(file);
-  if (hit) return hit;
   const content = file.content;
+  const hit = fileScans.get(file);
+  if (hit && hit.content === content) return hit;
   const blanked = blankLiterals(content);
   const depth: number[] = new Array(blanked.length + 1);
   const lineOf: number[] = new Array(blanked.length + 1);
@@ -533,6 +542,7 @@ function scanFile(file: { content: string }): FileScan {
   }
   for (const m of blanked.matchAll(/export\s+default\s+([A-Za-z_$][\w$]*)/g)) listed.add(m[1]);
   const scan: FileScan = {
+    content,
     blanked,
     raw: content.split('\n'),
     blankedLines: blanked.split('\n'),
@@ -552,7 +562,8 @@ function scanFile(file: { content: string }): FileScan {
  *  reader existed. The declarations a diff never asks about cost one span each, which is bounded. */
 function declarationsByName(file: { content: string }): ReadonlyMap<string, Declarations['matches']> {
   const hit = declarationIndex.get(file);
-  if (hit) return hit;
+  // Same reason as `fileScans`: a file object handed back with replaced `content` must be re-read.
+  if (hit && hit.content === file.content) return hit.byName;
   const { blanked, raw, blankedLines, depth, lineOf, lineStart, listed } = scanFile(file);
   const byName = new Map<string, Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }>>();
   // `function* N` has the star between the keyword and the name; requiring whitespace first missed
@@ -600,12 +611,20 @@ function declarationsByName(file: { content: string }): ReadonlyMap<string, Decl
     };
     const list = byName.get(name);
     if (list) list.push(entry); else byName.set(name, [entry]);
+    // Resume AT the name, not past it: the word read as a name may itself be the next statement's
+    // declaration keyword. `const C = {…} as const` ends in `const`, and `obj.type` in `type`, so
+    // `as const\nfunction parse(a: string): void;` read `function` as the name of a declaration
+    // called `const` and swallowed the real head — a changed overload head then reported
+    // `non-breaking` with a green `patch`. Progress is guaranteed: the name starts after the
+    // keyword. (The per-name pattern this replaced was re-anchored at every offset, so it never
+    // had this hole.)
+    pattern.lastIndex = nameAt;
   }
-  declarationIndex.set(file, byName);
+  declarationIndex.set(file, { content: file.content, byName });
   return byName;
 }
 
-const declarationIndex = new WeakMap<object, ReadonlyMap<string, Declarations['matches']>>();
+const declarationIndex = new WeakMap<object, { content: string; byName: ReadonlyMap<string, Declarations['matches']> }>();
 
 function readDeclarations(file: { content: string } | undefined, name: string, path: string): Declarations | undefined {
   if (file === undefined || file.content.length > DECLARATION_SCAN_LIMIT) return undefined;

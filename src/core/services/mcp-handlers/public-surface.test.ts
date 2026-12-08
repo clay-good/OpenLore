@@ -2495,3 +2495,43 @@ describe('a dot is not always a property (adversarial round 31)', () => {
     }
   });
 });
+
+describe('a keyword can end a statement and begin the next (adversarial round 33)', () => {
+  it('reads the declaration under a line that ends in a declaration keyword', async () => {
+    // Collecting every declaration in ONE pass captures a generic name, and the scan resumed past
+    // it: `as const` ends in `const`, `obj.type` in `type`, so the NEXT line's `function` was read
+    // as the name of a declaration called `const` and the real head was swallowed. The pattern it
+    // replaced was built from the compared name, so it was re-anchored at every offset and had no
+    // such hole. A changed overload head under such a line reported `non-breaking` + `patch`;
+    // tsc rejects the consumer (TS2345).
+    for (const above of [
+      'export const cfg = { a: 1 } as const',
+      'export const cfg = 1 as const',
+      'const t = obj.type',
+      'const t = obj.class',
+      'const t = obj.interface',
+      'const t = obj.enum',
+      'const t = obj.namespace',
+    ]) {
+      const mk = (t: string) => `const obj = { type: 1, class: 1, interface: 1, enum: 1, namespace: 1 };\n${above}\nfunction parse(input: ${t}): string;\nfunction parse(input: unknown): unknown { return input; }\nexport { parse };\n`;
+      const r = await assembleSurfaceDiff([ts('api.ts', mk('string'))], [ts('api.ts', mk('number'))], noRename);
+      expect([above, change(r, 'parse')?.class, r.suggestedBump]).toEqual([above, 'potentially-breaking', null]);
+    }
+  });
+});
+
+describe('a cached scan belongs to the text it was read from (adversarial round 33)', () => {
+  it('re-reads a file object whose content was replaced between calls', async () => {
+    // Each file is scanned once and the scan kept against the file OBJECT, so nothing hashes a
+    // megabyte of source to find it. A caller that hands the same object back with new `content`
+    // would otherwise be answered from the old text: here the second call drops an overload head,
+    // and the stale scan reported `non-breaking` with a green `patch`.
+    const base = { path: 'api.ts', content: 'export function run(a: string): void;\nexport function run(a: unknown): void {}\n', language: 'TypeScript' };
+    const head = { path: 'api.ts', content: base.content, language: 'TypeScript' };
+    const first = await assembleSurfaceDiff([base] as never, [head] as never, noRename);
+    expect(first.overall).toBe('non-breaking');
+    head.content = 'export function run(a: unknown): void {}\n';
+    const second = await assembleSurfaceDiff([base] as never, [head] as never, noRename);
+    expect(second.overall).not.toBe('non-breaking');
+  });
+});
