@@ -207,6 +207,48 @@ describe('classifySignatureChange', () => {
     expect(r.class).toBe('potentially-breaking');
   });
 
+  // A third adversarial review found that checking the whole before-type made an `any` that did
+  // not change poison an unrelated narrowing — and "drop the `| null`" is the commonest API
+  // tightening there is. Soundness now travels WITH the containment proof, so it is positional.
+  const soundNarrowings: Array<[string, string]> = [
+    ['Record<string, any> | undefined', 'Record<string, any>'],
+    ['Promise<any> | null', 'Promise<any>'],
+    ['Set<any> | undefined', 'Set<any>'],
+    ['Promise<Record<string, any>> | null', 'Promise<Record<string, any>>'],
+  ];
+  it.each(soundNarrowings)('reads %s to %s as a plain narrowing', (before, after) => {
+    expect(compareTypes(before, after)).toBe('narrowed');
+  });
+
+  it('an any DROPPED from a union is still unsound', () => {
+    expect(compareTypes('string | any', 'string')).toBe('incomparable');
+  });
+
+  it('a parameter that became required and also narrowed carries both rule codes', () => {
+    // Keeping it optional would not restore `number`, so one code does not describe the break.
+    const r = classifySignatureChange('function f(x?: string | number): void', 'function f(x: string): void', TS);
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes.sort()).toEqual(['param-became-required', 'param-type-narrowed']);
+  });
+
+  it('does not report a parameter twice when becoming required IS the narrowing', () => {
+    const r = classifySignatureChange('function f(x?: string): void', 'function f(x: string): void', TS);
+    expect(r.ruleCodes).toEqual(['param-became-required']);
+  });
+
+  it('does not call a rest parameter change a change with no effect', () => {
+    // `f(1, 2)` against `f([1, 2])`: every call site changes shape.
+    const r = classifySignatureChange('function f(...rest: number[]): void;', 'function f(rest?: number[]): void;', TS);
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    expect(r.reasons.join(' ')).toMatch(/rest parameter/);
+  });
+
+  it('a generator function has no implementer', () => {
+    const r = classifySignatureChange('export function* gen(): Iterable<string | number>;', 'export function* gen(): Iterable<string>;', TS);
+    expect(r.class).toBe('non-breaking');
+  });
+
   it('still reads a nested narrowing of an immutable type as narrowed', () => {
     expect(compareTypes('Promise<Iterable<string | number>>', 'Promise<Iterable<string>>')).toBe('narrowed');
   });

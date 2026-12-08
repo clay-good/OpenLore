@@ -210,6 +210,8 @@ function charLiteralAt(text: string, i: number, end: number): boolean {
 
 /** Characters after which a `/` opens a REGEX literal, not a division or a comment. */
 const REGEX_POSITION = new Set(['=', '(', ',', '[', ':', '?', '|', '&', '!', '{', ';', '>', '']);
+/** Languages that have a regular-expression literal at all. */
+const REGEX_LITERAL_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
 
 /** Index just past the regex literal opening at `i`, or -1 when none does. */
 function skipRegex(text: string, i: number, end: number): number {
@@ -233,7 +235,9 @@ function skipLiteral(text: string, i: number, end: number, language: string, dep
   if (!hash && c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); return e === -1 || e + 2 > end ? end : e + 2; }
   if (hash && c === '#') { const e = text.indexOf('\n', i); return e === -1 || e > end ? end : e; }
   // A default value may be a regex, and `/['"]/` holds quotes that are not string quotes.
-  if (c === '/' && !hash && REGEX_POSITION.has(prevSignificant(text, i))) {
+  // Only the JS family HAS regex literals: reading `p<q>/r` in C++ as one consumed the closing
+  // paren and the body brace.
+  if (c === '/' && REGEX_LITERAL_LANGUAGES.has(language) && REGEX_POSITION.has(prevSignificant(text, i))) {
     const r = skipRegex(text, i, end);
     if (r !== -1) return r;
   }
@@ -294,7 +298,35 @@ function prevWord(text: string, i: number): string {
  * depth-tracked, because `<` is also a comparison; this one-character test decides the same
  * cases without having to tell them apart.
  */
-const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', '|', '&', ',', '=', '(', '[']);
+const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', ',', '(', '[']);
+
+/**
+ * Characters after which a `{` opens a type only INSIDE a type: `<T = { a: 1 }>` (a generic
+ * default) and `A | { b: 2 }` / `A & { b: 2 }` (a union or intersection in an annotation).
+ * Outside one, each precedes a BODY: Scala's `def f(x: Int) = { … }`, JavaScript's
+ * `const o = { … }`, C++'s ref-qualified `int size() const & { … }`. Reading those as types
+ * stored the whole function as its own signature.
+ */
+const TYPE_POSITION_INSIDE_A_TYPE = new Set(['=', '|', '&']);
+
+/**
+ * Whether a type-argument list is open at `i`: more `<` than `>` before it, counting neither
+ * as part of `=>`, `->`, `<=`, `>=`, `<<` or `>>`. Approximate by nature — `<` is also a
+ * comparison — and used ONLY to decide the characters above, never to end a declaration.
+ */
+function insideTypeArguments(text: string, i: number, language: string): boolean {
+  let open = 0;
+  for (let j = 0; j < i; j++) {
+    const q = skipLiteral(text, j, i, language);
+    if (q !== -1) { j = q - 1; continue; }
+    const c = text[j];
+    const next = text[j + 1];
+    if ((c === '=' || c === '-' || c === '<' || c === '>' || c === '!') && (next === '>' || next === '=' || next === c)) { j++; continue; }
+    if (c === '<') open++;
+    else if (c === '>') open--;
+  }
+  return open > 0;
+}
 
 /**
  * `?` belongs to the set above only in TypeScript, where it opens a conditional type's branch.
@@ -357,17 +389,29 @@ function declarationEnd(text: string, end: number, language: string): number {
   // parameter list opened before it.
   let returnTypeFrom = -1;
   let lastGroupOpenedAt = -1;
+  // Where the declaration's FIRST top-level group closed. A `:` whose preceding `)` is any
+  // other group's is not a return type — a ternary's `:` in `const f = g() ? h() : (a) => {…}`
+  // follows the `)` of `h()`, and taking it for one made the arrow's body read as a type.
+  let firstGroupClosedAt = -1;
+  let lastGroupClosedAt = -1;
   const openStack: number[] = [];
   for (let i = 0; i < end; i++) {
     const q = skipLiteral(text, i, end, language);
     if (q !== -1) { i = q - 1; continue; }
     const ch = text[i];
     if (ch === '(' || ch === '[') { parens++; openStack.push(i); continue; }
-    if (ch === ')' || ch === ']') { parens = Math.max(0, parens - 1); lastGroupOpenedAt = openStack.pop() ?? -1; continue; }
+    if (ch === ')' || ch === ']') {
+      parens = Math.max(0, parens - 1);
+      lastGroupOpenedAt = openStack.pop() ?? -1;
+      lastGroupClosedAt = i;
+      if (parens === 0 && firstGroupClosedAt === -1) firstGroupClosedAt = i;
+      continue;
+    }
     // Only a `:` that follows a parameter list begins a RETURN type. `const h: Handler = …`
     // puts the variable's own annotation at depth 0 too, and taking that for a return type
     // made the arrow's BODY brace read as a type — storing the whole function as its signature.
-    if (ch === ':' && parens === 0 && returnTypeFrom === -1 && prevSignificant(text, i) === ')') returnTypeFrom = i;
+    if (ch === ':' && parens === 0 && returnTypeFrom === -1
+      && prevSignificant(text, i) === ')' && lastGroupClosedAt === firstGroupClosedAt) returnTypeFrom = i;
     // The `;` is KEPT: a declaration written without a body is a contract an implementer or a
     // declaration-merge must match, and that is the only record of it (see
     // `isImplementableDeclaration` in public-surface.ts).
@@ -375,10 +419,13 @@ function declarationEnd(text: string, end: number, language: string): number {
     if (ch !== '{') continue;
     const typePosition = parens > 0
       || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
+      || (TYPE_POSITION_INSIDE_A_TYPE.has(prevSignificant(text, i))
+        && (returnTypeFrom !== -1 || insideTypeArguments(text, i, language)))
       || (prevSignificant(text, i) === '?' && CONDITIONAL_TYPE_LANGUAGES.has(language))
       // `(): () => { a: number } {` — the brace after the arrow opens the RETURN type, but
       // only when the arrow belongs to that annotation rather than to the function itself.
       || (prevTwoSignificant(text, i) === '=>' && returnTypeFrom !== -1
+        && CONDITIONAL_TYPE_LANGUAGES.has(language)
         && prevSignificantBeforeArrow(text, i) === ')' && lastGroupOpenedAt > returnTypeFrom)
       // `T extends { a: 1 }`, `keyof { a: 1 }`.
       || TYPE_KEYWORD_BEFORE_BRACE.has(prevWord(text, i))
@@ -399,12 +446,15 @@ function declarationEnd(text: string, end: number, language: string): number {
  * bad cut than counting `<` against `>`: a `<` may be a comparison in a default value, and a
  * `>>` may be two closers of a nested generic.
  */
-const DANGLING_CUT_TOKENS = new Set(['<', ',', '|', '&', ':', '=', '+', '*', '.']);
-/** `?` ends a cut conditional type in TypeScript, but a complete nullable return in Kotlin/Swift. */
-const DANGLING_CUT_TOKENS_CONDITIONAL = new Set(['?']);
+const DANGLING_CUT_TOKENS = new Set(['<', ',', '|', ':', '+', '*', '.']);
+/**
+ * `?` ends a cut conditional type in TypeScript, but a complete nullable return in
+ * Kotlin/Swift; `=` ends a cut generic default in TypeScript, but a COMPLETE declaration in
+ * Scala and Kotlin, where `=` is the body separator the way `{` is elsewhere.
+ */
+const DANGLING_CUT_TOKENS_CONDITIONAL = new Set(['?', '=']);
 const DANGLING_CUT_WORDS = new Set([
-  'extends', 'keyof', 'typeof', 'infer', 'asserts', 'satisfies', 'as', 'in', 'is', 'implements',
-  'new', 'readonly', 'const', 'let', 'var', 'function', 'class', 'return', 'await', 'yield',
+  'extends', 'keyof', 'typeof', 'infer', 'asserts', 'satisfies', 'as', 'implements',
 ]);
 
 /**
@@ -519,10 +569,16 @@ export function extractDeclaration(
     // the end of the method and stored the body as the signature. The `def` line IS the
     // declaration: stop at the first newline outside a literal.
     let stop = slice.length;
+    let depth = 0;
     for (let i = 0; i < slice.length; i++) {
       const q = skipLiteral(slice, i, slice.length, 'Ruby');
       if (q !== -1) { i = q - 1; continue; }
-      if (slice[i] === '\n') { stop = i; break; }
+      const ch = slice[i];
+      if (ch === '(' || ch === '[' || ch === '{') { depth++; continue; }
+      if (ch === ')' || ch === ']' || ch === '}') { depth = Math.max(0, depth - 1); continue; }
+      // `def initialize(name); @name = name; end` is one line, and the `;` ends the
+      // declaration exactly as it does in a brace language.
+      if ((ch === '\n' || (ch === ';' && depth === 0))) { stop = i; break; }
     }
     decl = slice.slice(0, stop);
   } else {

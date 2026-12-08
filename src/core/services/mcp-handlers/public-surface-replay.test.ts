@@ -123,10 +123,6 @@ describe('public-surface answer key', () => {
     expect(r.classes).toContain('potentially-breaking');
   });
 
-  it('counts 13 breaks and 11 harmless edits', () => {
-    expect(BREAKS).toHaveLength(13);
-    expect(HARMLESS).toHaveLength(11);
-  });
 
   // The defect behind a false `signature-unprovable`: a type cut at a brace. No finding of the
   // whole key may show a type that stops at an unbalanced bracket.

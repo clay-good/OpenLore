@@ -125,3 +125,12 @@ sibling repositories are checked.
   array, and `Generator`'s `TNext` is a parameter of `next`
 - **AND** the same holds inside a covariant generic: `Promise<any>` to `Promise<number>` is
   `potentially-breaking`, because the comparison descends there and the check must too
+- **AND** an `any` that did NOT change does not make an unrelated narrowing unprovable:
+  `Record<string, any> | undefined` to `Record<string, any>` stays a plain narrowing
+
+#### Scenario: A rest parameter is its own contract
+
+- **GIVEN** a diff that turns `f(...rest: number[])` into `f(rest?: number[])`, or the reverse
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** it is `potentially-breaking` with rule code `signature-unprovable` and a reason
+  naming the rest parameter, never a change reported to have no observable effect

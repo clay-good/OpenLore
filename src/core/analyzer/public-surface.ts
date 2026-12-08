@@ -291,27 +291,56 @@ function genericView(type: string): { head: string; args: string[] } | null {
   return { head, args: splitTopLevel(t.slice(open + 1, -1), ',') };
 }
 
+/**
+ * A containment proof. `fits` is whether every value of the narrower type is a value of the
+ * wider one. `unsound` says the proof LEANED on something a consumer can break through: `any`,
+ * which admits everything a type checker will let the consumer do with it, or covariance
+ * through a container the consumer may write into. Carrying soundness WITH the proof is what
+ * keeps it positional — an `any` that did not change cannot make an unrelated narrowing
+ * unprovable, and a nested one cannot slip past.
+ */
+interface Containment { fits: boolean; unsound: boolean }
+const NO_FIT: Containment = { fits: false, unsound: false };
+
 /** Whether every value of `narrower` is a value of `wider`, under the proven fragment below. */
-function memberFits(narrower: string, wider: string, depth: number): boolean {
+function memberFits(narrower: string, wider: string, depth: number): Containment {
   const n = normalizeType(narrower);
   const w = normalizeType(wider);
-  if (n === w) return true;
-  if (TOP_TYPES.has(w)) return true;
-  if (TOP_TYPES.has(n)) return false;
-  if (depth >= MAX_TYPE_DEPTH) return false;
+  if (n === w) return { fits: true, unsound: false };
+  // `unknown` admits every value and permits nothing without a narrowing, so a consumer cannot
+  // have relied on more. `any` admits every value AND permits everything, so it can.
+  if (w === 'unknown') return { fits: true, unsound: false };
+  if (w === 'any') return { fits: true, unsound: true };
+  if (TOP_TYPES.has(n)) return NO_FIT;
+  if (depth >= MAX_TYPE_DEPTH) return NO_FIT;
   const gn = genericView(n);
   const gw = genericView(w);
   if (gn && gw && gn.head === gw.head && gn.args.length === gw.args.length && COVARIANT_GENERIC_HEADS.has(gn.head)
     && !(gn.args.length > 1 && COVARIANT_IN_FIRST_ARGUMENT_ONLY.has(gn.head))) {
-    return gn.args.every((arg, i) => subsumes(gw.args[i], arg, depth + 1));
+    let unsound = MUTABLE_CONTAINER_HEADS.has(gn.head);
+    for (let i = 0; i < gn.args.length; i++) {
+      const inner = subsumes(gw.args[i], gn.args[i], depth + 1);
+      if (!inner.fits) return NO_FIT;
+      unsound = unsound || inner.unsound;
+    }
+    return { fits: true, unsound };
   }
-  return false;
+  return NO_FIT;
 }
 
 /** Whether `wider` admits every value `narrower` does (union by union). */
-function subsumes(wider: string, narrower: string, depth = 0): boolean {
+function subsumes(wider: string, narrower: string, depth = 0): Containment {
   const ws = unionMembers(wider);
-  return unionMembers(narrower).every((n) => ws.some((w) => memberFits(n, w, depth)));
+  const ns = unionMembers(narrower);
+  // An `any` member DROPPED from the union is the same unsoundness one level up: the wider type
+  // let a consumer do anything, and the narrower one no longer does.
+  let unsound = ws.includes('any') && !ns.includes('any');
+  for (const n of ns) {
+    const best = ws.map((w) => memberFits(n, w, depth)).filter((c) => c.fits);
+    if (best.length === 0) return NO_FIT;
+    unsound = unsound || best.every((c) => c.unsound);
+  }
+  return { fits: true, unsound };
 }
 
 /**
@@ -326,32 +355,12 @@ export function compareTypes(before: string, after: string): TypeRelation {
   if (b === a) return 'same';
   const aFitsB = subsumes(b, a);
   const bFitsA = subsumes(a, b);
-  if (aFitsB && bFitsA) return 'same';
-  if (aFitsB) return narrowingIsProvablySafe(b) ? 'narrowed' : 'incomparable';
-  if (bFitsA) return 'widened';
+  if (aFitsB.fits && bFitsA.fits) return 'same';
+  // A narrowing is safe for a consumer only when its proof is sound. A WIDENING is breaking
+  // whichever way it was proven, so its soundness does not change the verdict.
+  if (aFitsB.fits) return aFitsB.unsound ? 'incomparable' : 'narrowed';
+  if (bFitsA.fits) return 'widened';
   return 'incomparable';
-}
-
-/**
- * Whether NARROWING away from `before` can be called safe for a consumer. Two cases cannot:
- * `any`, which a consumer may already be assigning to anything (`const n: number = f()`
- * compiled and now does not), and a mutable container, whose holder may write into it.
- * Both answer `incomparable` instead — potentially-breaking, the honest verdict.
- */
-function narrowingIsProvablySafe(before: string, depth = 0): boolean {
-  if (depth >= MAX_TYPE_DEPTH) return false;
-  for (const member of unionMembers(before)) {
-    if (member === 'any') return false;
-    const view = genericView(member);
-    if (!view) continue;
-    if (MUTABLE_CONTAINER_HEADS.has(view.head)) return false;
-    // `memberFits` descends into a covariant generic's arguments, so this guard must descend
-    // too. Checking only the top level let `Promise<any>` → `Promise<number>` and
-    // `Promise<any[]>` → `Promise<number[]>` through as "safe" — and `Promise<any>` is the
-    // return type of every un-annotated async function.
-    for (const arg of view.args) if (!narrowingIsProvablySafe(arg, depth + 1)) return false;
-  }
-  return true;
 }
 
 /**
@@ -377,8 +386,10 @@ export function isImplementableDeclaration(signature: string): boolean {
   // no implementer to break. A keyword-led declaration (`function`, `const`, `class`, …) is a
   // function or an overload head of one, whose consumers only ever read the result.
   // A NAME must follow the keyword: `function(): T;` is a member literally named `function`,
-  // not a function declaration, and reading it as one dropped its implementer protection.
-  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s|(?:async\s+)?function\s+[\w$]|const\s+[\w$]|let\s+[\w$]|var\s+[\w$]|class\s+[\w$])/.test(s)) return false;
+  // not a function declaration, and reading it as one dropped its implementer protection. The
+  // only nameless form is an `export default`, which says so.
+  if (/^(?:export\s+)?default\s+(?:async\s+)?function\s*\*?\s*[(<]/.test(s)) return false;
+  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s|(?:async\s+)?function\s*\*?\s*[\w$]|const\s+[\w$]|let\s+[\w$]|var\s+[\w$]|class\s+[\w$])/.test(s)) return false;
   return !s.includes('=>') && splitTopLevel(s, '=').length === 1;
 }
 
@@ -447,6 +458,15 @@ export function classifySignatureChange(
       continue;
     }
     if (!b || !a) continue;
+    if ((b.rest ?? false) !== (a.rest ?? false)) {
+      // Every existing call site changes shape — `f(1, 2)` against `f([1, 2])` — so this is not
+      // a declaration change without an observable effect, which is what reporting nothing
+      // asserted. There is no breaking-classed rule code for it, so it is disclosed as
+      // unprovable rather than silently called safe.
+      cls = worst(cls, 'potentially-breaking');
+      reasons.push(`parameter "${a.name}" ${a.rest ? 'became' : 'is no longer'} a rest parameter; every call site changes shape`);
+      codes.add('signature-unprovable');
+    }
     if (b.optional && !a.optional) {
       cls = worst(cls, 'breaking');
       reasons.push(`parameter "${a.name}" became required`);
@@ -458,8 +478,11 @@ export function classifySignatureChange(
       // Comparing the WRITTEN types called that provably safe change a break.
       const rel = compareTypes(withOptionality(b.type, b.optional), withOptionality(a.type, a.optional));
       // Becoming required IS the narrowing (the type stops admitting `undefined`), and it is
-      // already reported above. Reporting it twice would make one edit two gated rules.
-      const narrowingIsTheOptionalityChange = b.optional === true && a.optional !== true;
+      // already reported above. Reporting it twice would make one edit two gated rules — but
+      // only when the written types are otherwise the same: `x?: string | number` → `x: string`
+      // is TWO breaks, and the second one has its own policy rule.
+      const narrowingIsTheOptionalityChange = b.optional === true && a.optional !== true
+        && compareTypes(b.type, a.type) === 'same';
       if (rel === 'narrowed' && narrowingIsTheOptionalityChange) {
         // nothing further: `param-became-required` already names this change
       } else if (rel === 'narrowed') {

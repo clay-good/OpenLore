@@ -95,7 +95,12 @@ literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written
 the declaration's own span SHALL be kept, because it is the only record that the declaration has no
 body. A declaration stored WITHOUT a body SHALL hold no body text: a brace that opens a body is
 not read as a type because a keyword, an arrow, or a postfix `?` precedes it, and a language whose
-body has no opening brace SHALL be cut at the end of its declaration line.
+body has no opening brace SHALL be cut at the end of its declaration line or at its first
+top-level `;`. A rule written for one language's syntax SHALL be applied to that language only.
+
+Not assessed: a declaration whose body is an EXPRESSION with no separator the reader knows — an
+endless Ruby method, a Kotlin or Scala `=` body, a C# `=>` body — still stores its expression,
+which is body text. That is the behaviour before this change and is not fixed here.
 
 #### Scenario: An object type inside a generic
 

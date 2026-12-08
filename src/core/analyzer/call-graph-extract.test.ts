@@ -191,6 +191,45 @@ describe('extractDeclaration', () => {
     });
   });
 
+  // A third adversarial review found the pattern behind the previous two rounds: each fix added
+  // a one-TOKEN discriminator where the distinction is grammatical, and it then misfired on a
+  // neighbouring form in another language. Each case below is one of those.
+  describe('a token that opens a type in TypeScript, in another language', () => {
+    it('cuts a Scala method at its body', () => {
+      // `=` opens a type only inside one (`<T = { a: 1 }>`); here it precedes the body.
+      expect(decl('def f(x: Int) = {\n  compute(x)\n}', 'Scala')).toBe('def f(x: Int) =');
+    });
+
+    it('cuts a ref-qualified C++ member at its body', () => {
+      expect(decl('int size() const & {\n  return n_;\n}', 'C++')).toBe('int size() const &');
+    });
+
+    it('cuts a JavaScript object-literal binding at its brace', () => {
+      expect(decl('const o = { a: g(), b: (x) => { return x; } }', 'JavaScript').startsWith('const o =')).toBe(true);
+    });
+
+    it('still keeps a generic parameter default whole', () => {
+      expect(decl('function f<T = { a: 1 }>(x: T): T {\n}')).toBe('function f<T = { a: 1 }>(x: T): T');
+    });
+
+    it('still keeps an intersection type in a return position whole', () => {
+      expect(decl('function f(): A & { b: 2 } {\n  return x;\n}')).toBe('function f(): A & { b: 2 }');
+    });
+
+    it("cuts an arrow in a ternary at its body, not at the ternary's colon", () => {
+      expect(decl('const f = g() ? h() : (a) => {\n  return a;\n}'))
+        .toBe('const f = g() ? h() : (a) =>');
+    });
+
+    it('cuts a one-line Ruby method at its semicolon', () => {
+      expect(decl('def initialize(name); @name = name; end', 'Ruby')).toBe('def initialize(name)');
+    });
+
+    it('does not read a C++ division after a generic as a regex', () => {
+      expect(decl('void f(int a = p<q>/r) {\n  int x = 1/2;\n}', 'C++')).toBe('void f(int a = p<q>/r)');
+    });
+  });
+
   describe('a complete declaration is never marked', () => {
     const complete: Array<[string, string, string]> = [
       ['a line comment between parameters', 'function f(\n  a: number, // count\n  b: string,\n) { return a; }', 'TypeScript'],
@@ -200,6 +239,10 @@ describe('extractDeclaration', () => {
       ['a left shift in a default value', 'function f(a = 1 << 3) { return a; }', 'TypeScript'],
       ['a nested generic ending in three closers', 'function f(): Promise<Array<Map<string, Set<number>>>> {\n}', 'TypeScript'],
       ['a Java nested generic', 'public Map<String, List<Integer>> f() {\n}', 'Java'],
+      ['a const-qualified C++ member', 'int size() const {\n  return n_;\n}', 'C++'],
+      ['a ref-qualified C++ member', 'int size() &', 'C++'],
+      ['a C# class constraint', 'void F<T>() where T : class {\n}', 'C#'],
+      ['a C# struct constraint', 'void F<T>() where T : struct {\n}', 'C#'],
     ];
     it.each(complete)('does not mark %s', (_label, source, language) => {
       expect(isShortenedSignature(decl(source, language))).toBe(false);
