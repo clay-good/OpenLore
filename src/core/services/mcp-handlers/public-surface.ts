@@ -115,8 +115,10 @@ const REGEX_PRECEDERS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?'
 
 /** A `/` may also begin a regex literal after one of these KEYWORDS, which expect a value next.
  *  Read as division, `return /{/.test(s)` left the regex's brace in the blanked copy, and every
- *  depth below it was wrong — which is how one line turned a whole file's declarations unreadable. */
-const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'await', 'yield', 'new', 'do', 'else', 'instanceof', 'throw', 'default']);
+ *  depth below it was wrong — which is how one line turned a whole file's declarations unreadable.
+ *  RESERVED words only: `of`, `await` and `yield` are legal identifiers, so `of / 2` is division.
+ *  Any of them can still be a PROPERTY name, which is why a preceding `.` disqualifies it. */
+const REGEX_PRECEDING_KEYWORDS = new Set(['return', 'typeof', 'case', 'in', 'instanceof', 'void', 'delete', 'new', 'do', 'else', 'throw', 'default']);
 
 /**
  * Blank out the CONTENT of string/template/regex literals and line/block comments so the export
@@ -142,8 +144,13 @@ export function blankLiterals(content: string): string {
   /** Whether a value — and so a regex literal — may begin here: after a token, or after a keyword. */
   const valueExpected = (): boolean => {
     if (REGEX_PRECEDERS.has(lastSig)) return true;
-    const word = /[A-Za-z_$][\w$]*$/.exec(out.slice(-64).replace(/\s+$/, ''));
-    return word !== null && REGEX_PRECEDING_KEYWORDS.has(word[0]);
+    const tail = out.slice(-64).replace(/\s+$/, '');
+    const word = /[A-Za-z_$][\w$]*$/.exec(tail);
+    if (word === null || !REGEX_PRECEDING_KEYWORDS.has(word[0])) return false;
+    // `o.return / 2` and `map.delete / n` are division: a property spelled like a keyword is a
+    // property. Read as a keyword, the `/` opened a regex that ate the rest of the line — an
+    // `export` after it vanished from the surface and was certified removed.
+    return !/[.?]$/.test(tail.slice(0, tail.length - word[0].length).replace(/\s+$/, ''));
   };
   while (i < n) {
     const c = content[i];
@@ -204,7 +211,9 @@ function hasClosingSlashOnLine(s: string, from: number, n: number): boolean {
     if (s[j] === '\\') { j++; continue; }
     if (s[j] === '[') inClass = true;
     else if (s[j] === ']') inClass = false;
-    else if (s[j] === '/' && !inClass) return true;
+    // A `/` that OPENS A COMMENT is not a regex's close: taken as one, `a / b // note` read as a
+    // regex and the comment's own text — its braces and backticks included — was emitted as code.
+    else if (s[j] === '/' && !inClass && s[j + 1] !== '/' && s[j + 1] !== '*') return true;
   }
   return false;
 }
@@ -293,9 +302,9 @@ function declarationLine(rawContent: string, name: string, language: string): De
 /** What a declaration under the name declares: one meaning each, so two of ONE group is a skew. */
 type DeclGroup = 'value' | 'type' | 'namespace';
 
-/** Every line of a file that declares a name: what it declares, its text, and whether it is top level. */
+/** Every line of a file that declares a name: what it declares, its text, and what it proves. */
 interface Declarations {
-  matches: ReadonlyArray<{ group: DeclGroup; text: string; topLevel: boolean }>;
+  matches: ReadonlyArray<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }>;
   /** False when the brace scan did not balance, so no offset's nesting depth is proven. */
   trusted: boolean;
 }
@@ -334,13 +343,21 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
     if (ch === '\n') ln++;
     if (ch === '{' || ch === '(' || ch === '[') d++;
   }
-  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean }> = [];
+  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
+  const blankedLines = blanked.split('\n');
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
+    const line = lineOf[m.index] ?? 0;
+    const text = codeOnly(raw[line] ?? '').replace(/\s+/g, ' ').trim();
     matches.push({
       group: m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value',
-      text: codeOnly(raw[lineOf[m.index] ?? 0] ?? '').replace(/\s+/g, ' ').trim(),
+      text,
       topLevel: (depth[m.index] ?? 1) === 0,
+      // Whether this ONE line states the whole declaration. It is the unit compared, so a
+      // declaration that continues below it — a wrapped overload head, a multi-line interface —
+      // can change out of sight while the compared line stays identical.
+      closed: provesEquality(text, id, blankedLines, line),
+      exported: /\bexport\b/.test(text),
     });
   }
   return { matches, trusted: balanced && d === 0 };
@@ -360,42 +377,50 @@ function sameDeclarations(base: Declarations | undefined, head: Declarations | u
 }
 
 /** What is said when this reader could not read a file's declarations at all. */
-const UNREADABLE_DECLARATIONS_REASON = 'this reader could not read that file\'s declarations (it was not read, is past the size this pass scans, or its braces did not balance, so no declaration\'s nesting is proven), so whether the name is an overload set — and with it whether one signature speaks for it — is not assessed';
+const UNREADABLE_DECLARATIONS_REASON = 'this reader could not read that file\'s declarations whole (it was not read, is past the size this pass scans, its braces did not balance so no declaration\'s nesting is proven, or a declaration does not end on the one line compared), so whether the name is an overload set — and with it whether one signature speaks for it — is not assessed';
 
-/** Whether the name's declarations are an overload set that changed, are unchanged, or are unread. */
-type SkewVerdict = 'same' | 'differ' | 'unreadable';
+/** What is said when a declaration of another meaning under the name changed. */
+const SIBLING_DECLARATION_REASON = 'another declaration under this name — a type, an interface or a namespace — changed, and the signature compared here does not speak for it, so the change is not assessed';
 
 /**
- * Whether the name's declarations hold a change the compared signature does not speak for. The
- * graph holds ONE signature per name, so comparing that one certified a lost overload as
+ * Whether the name's declarations hold a change the compared signature does not speak for:
+ * `differ` an overload set (or merged blocks) that changed, `sibling` a declaration of another
+ * meaning that changed, `unreadable` this reader's own gap, `same` nothing to say.
+ */
+type SkewVerdict = 'same' | 'differ' | 'sibling' | 'unreadable';
+
+/**
+ * The graph holds ONE signature per name, so comparing that one certified a lost overload as
  * `non-breaking` on a tree the compiler rejects — and a declaration of ANOTHER meaning under the
- * same name (a type alias beside a const) is not in that signature at all. `unreadable` is this
- * reader's own gap — a file it did not read, one past its cap, or one whose braces did not balance
- * — and is never read as "same": that is how a single `return /{/` elsewhere in a file turned the
- * whole rule off in silence. Where every declaration line matches, nothing changed and nothing is
- * said.
+ * same name (an exported type alias beside a const) is not in that signature at all. `unreadable`
+ * is this reader's own gap — a file it did not read, one past its cap, one whose braces did not
+ * balance, or a declaration that does not end on the line compared — and is never read as "same":
+ * that is how a single `return /{/` elsewhere in a file turned the whole rule off in silence.
+ * Where every declaration is closed on its line and matches, nothing changed and nothing is said.
  */
 function overloadSkew(base: Declarations | undefined, head: Declarations | undefined): SkewVerdict {
   if (base === undefined || head === undefined) return 'unreadable';
-  // Nothing about the name's declarations changed: whatever this reader could not read about them,
-  // it is the same on both sides, so there is nothing here to withhold.
-  if (sameDeclarations(base, head)) return 'same';
-  // With no trusted depth, the name's nesting is unknown, so only its TOTAL count can be read: one
-  // declaration in the whole file cannot be an overload set however it nests.
-  if (!base.trusted || !head.trusted) {
-    return base.matches.length <= 1 && head.matches.length <= 1 ? 'same' : 'unreadable';
-  }
   const groups: DeclGroup[] = ['value', 'type', 'namespace'];
+  // Depth is only proven where the scan balanced; the TEXTS are readable either way, so an
+  // untrusted scan narrows which declarations can be told apart, not whether they changed.
+  const trusted = base.trusted && head.trusted;
+  const gap: SkewVerdict = trusted ? 'differ' : 'unreadable';
   for (const g of groups) {
-    const a = base.matches.filter((x) => x.topLevel && x.group === g).map((x) => x.text);
-    const b = head.matches.filter((x) => x.topLevel && x.group === g).map((x) => x.text);
+    const of = (d: Declarations): typeof d.matches => d.matches.filter((x) => (trusted ? x.topLevel : true) && x.group === g);
+    const a = of(base);
+    const b = of(head);
     // A name declared once per MEANING is not an overload set: `const run` beside
     // `type run = typeof run`, and `function run` beside `namespace run`, are everyday TypeScript
     // with ONE value declaration — and THAT is the one the compared signature describes, so a
-    // change to it is classified rather than withheld. A change to a declaration of any OTHER
-    // meaning is not in that signature, so it is not assessed rather than reported as nothing.
-    if (g === 'value' && a.length <= 1 && b.length <= 1) continue;
-    if (a.length !== b.length || a.some((l, i) => l !== b[i])) return 'differ';
+    // change to it is classified rather than withheld. A change to a declaration of another
+    // meaning is not in that signature; a module-private one is not on the surface at all.
+    const set = a.length > 1 || b.length > 1;
+    if (!set && g === 'value') continue;
+    if (!set && !a.some((x) => x.exported) && !b.some((x) => x.exported)) continue;
+    if (a.length !== b.length || a.some((x, i) => x.text !== b[i].text)) return set ? gap : trusted ? 'sibling' : 'unreadable';
+    // The lines match, but a declaration that does not END on its line can change out of sight:
+    // an overload head wrapped over three lines kept its first line and widened its return type.
+    if (a.some((x) => !x.closed) || b.some((x) => !x.closed)) return 'unreadable';
   }
   return 'same';
 }
@@ -1821,11 +1846,13 @@ export async function assembleSurfaceDiff(
         name: head.name,
         file: head.file,
         kind: kindFromSignature(head.signature),
-        before: base.signature,
-        after: head.signature,
+        // Only the overload case is ABOUT these two signatures. For the others they would be shown
+        // identical beside a sentence saying something changed, or be the signature of a definition
+        // this reader could not single out.
+        ...(skew === 'differ' ? { before: base.signature, after: head.signature } : {}),
         reasons: [skew === 'differ'
           ? 'the name is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same; this pass compares one signature, so the change is not assessed'
-          : UNREADABLE_DECLARATIONS_REASON],
+          : skew === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON],
         ruleCodes: ['signature-unprovable'],
       });
       continue;
@@ -2085,7 +2112,7 @@ export async function assembleSurfaceDiff(
         after: head.signature,
         reasons: [overloaded === 'differ'
           ? `definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
-          : `definition moved to ${head.file}; the name is still exported from the same module path, but ${UNREADABLE_DECLARATIONS_REASON}`],
+          : `definition moved to ${head.file}; the name is still exported from the same module path, but ${overloaded === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],
         ruleCodes: ['signature-unprovable'],
       };
     }
@@ -2134,7 +2161,7 @@ export async function assembleSurfaceDiff(
           after: paired.signature,
           reasons: [pairedSkew === 'differ'
             ? `definition moved to ${paired.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
-            : `definition moved to ${paired.file}; the name is still exported from the same module path, but ${UNREADABLE_DECLARATIONS_REASON}`],
+            : `definition moved to ${paired.file}; the name is still exported from the same module path, but ${pairedSkew === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],
           ruleCodes: ['signature-unprovable'],
         });
         continue;
@@ -2406,7 +2433,7 @@ export async function assembleSurfaceDiff(
         ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(unreadableDeclarations > 0
-        ? [`${unreadableDeclarations} compared symbol(s) sit in a file whose declarations this reader could not read (past its scan cap, or braces that did not balance), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration that does not end on the one line compared), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
         ? [`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]

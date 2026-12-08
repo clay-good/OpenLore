@@ -1949,3 +1949,97 @@ describe('the overload rule under verification (adversarial round 20)', () => {
     expect(kept.breaking[0]?.consumers.map((c) => c.file)).toEqual(['d.ts']);
   });
 });
+
+describe('the declaration rule under verification (adversarial round 22)', () => {
+  it('reads a property spelled like a keyword as division, so the export after it survives', async () => {
+    // Read as a keyword, `o.of /` opened a regex that ate the rest of the line: the export after
+    // it vanished from the surface and was certified removed, with a `major` bump.
+    const lines = [
+      'const x = (o as Rec).of / 2; export const Y = 1; // ratio',
+      'const q = it.return / 2; export const Y = 1; // p',
+      'const d = reg.delete / n; export const Y = 1; /* note */',
+    ];
+    for (const line of lines) {
+      const head = `type Rec = Record<string, number>;\nconst o: Rec = {};\nconst it = { return: 2 };\nconst reg = { delete: 4 };\nconst n = 2;\nexport function keep(): void {}\n${line}\n`;
+      const base = head.replace(`${line}\n`, 'export const Y = 1;\n');
+      const r = await assembleSurfaceDiff([ts('a.ts', base)], [ts('a.ts', head)], noRename);
+      expect([line, change(r, 'Y'), r.overall]).toEqual([line, undefined, 'non-breaking']);
+    }
+  });
+
+  it('does not read a comment as code because a division looked like a regex', async () => {
+    // The regex close landed on the first `/` of `//`, so the rest of the comment — its braces and
+    // all — was emitted as code, and one trailing comment turned a provable break into "not assessed".
+    const tail = 'function wrap(): void {\n  function run(a: number): void { void a; }\n  run(1);\n}\n';
+    const lead = 'export function share(r: { of: number; total: number }): number {\n  return r.of / r.total; /* shape note: r is { of, total\n   */\n}\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `${lead}export function run(a: string): void { void a; }\n${tail}`)],
+      [ts('a.ts', `${lead}export function run(a: string, b: number): void { void a; void b; }\n${tail}`)],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, change(r, 'run')?.ruleCodes, r.suggestedBump]).toEqual(['breaking', ['param-required-added'], 'major']);
+  });
+
+  it('counts declarations per meaning even where the brace scan did not balance', async () => {
+    // A value declaration beside a type declaration cannot be an overload set however they nest,
+    // so an untrusted scan is no reason to withhold a provable break.
+    const UNBALANCED_22 = 'const text = "a";\nif (text) { void text; }\n} // a closer with nothing open\n';
+    const base = `${UNBALANCED_22}export function run(a: string): void { void a; }\ntype run = string;\n`;
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('run(a: string): void { void a; }', 'run(a: string, b: number): void { void a; void b; }'))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['breaking', 'major']);
+  });
+
+  it('says nothing about a module-private declaration under the same name', async () => {
+    // A private sibling is not on the public surface, so changing it withheld the whole
+    // repository's bump for a change nobody can import.
+    const base = 'export function run(a: string): void { void a; }\ntype run = { keep: number; drop: string };\nexport const other = 1;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('{ keep: number; drop: string }', '{ keep: number }').replace('other = 1', 'other = 2'))],
+      noRename,
+    );
+    expect(change(r, 'run')).toBeUndefined();
+    expect(r.suggestedBump).toBe('patch');
+  });
+
+  it('does not prove an overload set unchanged by a first line that does not end it', async () => {
+    // Every declaration LINE matched, and the widened return type sat on the line below.
+    const base = 'export function N(\n  a: string\n): string;\nexport function N(\n  a: number\n): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('): string;', '): string | null;'))],
+      noRename,
+    );
+    expect(change(r, 'N')?.class).toBe('potentially-breaking');
+    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/does not end on the one line compared/);
+    expect(r.suggestedBump).toBeNull();
+  });
+
+  it('withholds a member dropped from a multi-line sibling, and names the right cause', async () => {
+    const base = 'export function run(a: string): void { void a; }\nexport interface run {\n  extra: number;\n  keep: string;\n}\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('  keep: string;\n', ''))],
+      noRename,
+    );
+    const c = change(r, 'run');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).not.toMatch(/an overload set, or merged declaration blocks/);
+    expect([c?.before, c?.after]).toEqual([undefined, undefined]);
+  });
+
+  it('names a changed sibling as a sibling, not as an overload set', async () => {
+    const base = 'export function run(a: string): void { void a; }\nexport type run = { keep: number; drop: string };\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('{ keep: number; drop: string }', '{ keep: number }'))],
+      noRename,
+    );
+    expect(change(r, 'run')?.reasons.join(' ')).toMatch(/another declaration under this name/);
+    expect(change(r, 'run')?.class).toBe('potentially-breaking');
+  });
+});
