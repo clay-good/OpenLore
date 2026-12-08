@@ -3131,8 +3131,10 @@ sibling repositories are checked.
   serves the name
 - **AND** a specifier this reader did not resolve to a file it read is a file NOT READ, so the
   verdict is withheld; it is a provable removal only where the specifier is relative and names no
-  module ON DISK (a file git does not list, such as generated code, is still a module), or where
-  the file it names was read and does not serve the name — and this holds for `export *` as it does
+  module ON DISK (a file git does not list, such as generated code, is still a module) WHERE THIS
+  READER COULD LOOK — a path that leaves the analyzed directory, such as a sibling package in a
+  monorepo, is a path it did not probe and so is not proof — or where the file it names was read
+  and does not serve the name — and this holds for `export *` as it does
   for a named clause
 - **AND** where a cap of this reader's own stopped the pre-reading, the answer says so, rather than
   reporting its own limit as a fact about the code
@@ -3153,8 +3155,11 @@ sibling repositories are checked.
   different one is disclosed as not assessed rather than called non-breaking
 - **AND** the comparison is of ONE line, so a declaration whose contract is not CLOSED on that line
   — a body on the lines below, or a statement that does not end there — is disclosed as not
-  assessed, never as "the same declaration"; a comment on the line is not part of the declaration,
-  and an un-annotated variable is compared by its initializer, which is the only contract it has
+  assessed, never as "the same declaration"; the line must DECLARE the name — an `export { X };`
+  list is not a declaration — and where MORE THAN ONE line declares it, as merged `interface`
+  blocks do, one line is not the declaration either; a comment and a regex literal on the line are
+  read as such, a missing semicolon is not read as a continuation unless the next line continues
+  it, and an un-annotated variable is compared by its initializer, the only contract it has
 - **AND** the answer states that a type is compared as the TEXT of its annotation, so two
   identical annotations resolving to different types read as unchanged: type identity is not
   assessed

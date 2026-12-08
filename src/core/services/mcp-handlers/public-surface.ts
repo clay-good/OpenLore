@@ -256,8 +256,10 @@ function declarationLine(rawContent: string, name: string, language: string): De
     ? new RegExp(`^\\s*(?:async\\s+)?(?:def|class)\\s+${id}\\b`)
     : new RegExp(`\\bexport\\b.*(?:\\b(?:const|let|var|class|interface|type|enum|function|namespace)\\s+${id}\\b|[{,]\\s*${id}\\s*[,}]|\\bas\\s+${id}\\b)`);
   // Bounded per line: a minified line is not a declaration worth quadratic regex work.
-  const index = blanked.findIndex((line) => line.length <= 2_000 && pattern.test(line));
-  if (index < 0) return undefined;
+  const hits: number[] = [];
+  for (let i = 0; i < blanked.length; i++) if (blanked[i].length <= 2_000 && pattern.test(blanked[i])) hits.push(i);
+  const index = hits[0];
+  if (index === undefined) return undefined;
   // A trailing comment is not part of the declaration: `// v1` → `// v2` reported the declaration
   // as changed. (The blanked copy cannot locate it: it blanks a comment and a string alike.)
   const line = codeOnly(raw[index]).replace(/\s+/g, ' ').trim();
@@ -267,7 +269,11 @@ function declarationLine(rawContent: string, name: string, language: string): De
   // Equality is still decided on the FULL line, because for an un-annotated const the initializer
   // is the only contract there is.
   const head = (isVar ? line.replace(/\s*=(?!>).*$/, '') : line).slice(0, 300);
-  return { head, full: line.slice(0, 300), whole: provesEquality(line, isVar) };
+  // MORE THAN ONE line mentions the name: TypeScript MERGES interface blocks, and a declaration
+  // plus its separate `export { X };` are two lines, of which this pass reads the first. Either
+  // way one line is not the declaration, and comparing it certified a lost member as "the same".
+  const whole = hits.length === 1 && provesEquality(line, id, raw, index);
+  return { head, full: line.slice(0, 300), whole };
 }
 
 /** One line with any comment that starts on it cut off, quotes respected. */
@@ -282,6 +288,14 @@ function codeOnly(line: string): string {
     }
     if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
     if (ch === '/' && (line[i + 1] === '/' || line[i + 1] === '*')) return line.slice(0, i);
+    // A regex literal is neither a comment nor division: cutting `= /\//` in half left a line that
+    // read as a continued statement, so an unchanged const was withheld.
+    if (ch === '/' && /[=(,:[!&|?{;]\s*$/.test(line.slice(0, i))) {
+      for (let j = i + 1; j < line.length; j++) {
+        if (line[j] === '\\') { j++; continue; }
+        if (line[j] === '/') { i = j; break; }
+      }
+    }
   }
   return line;
 }
@@ -297,20 +311,27 @@ interface DeclarationText { head: string; full: string; whole: boolean }
  * "with the same declaration" — on a tree whose consumers stop compiling. The construct's contract
  * must be CLOSED on the line: a body between braces, or a statement terminated.
  */
-function provesEquality(line: string, isVar: boolean): boolean {
+function provesEquality(line: string, id: string, lines: readonly string[], index: number): boolean {
   let depth = 0;
   for (const ch of line) {
     if (ch === '{' || ch === '(' || ch === '[') depth++;
     else if (ch === '}' || ch === ')' || ch === ']') depth--;
   }
   if (depth !== 0 || line.length >= 300 || /[,([{<+|&=:]$/.test(line.trim())) return false;
-  // A body states the contract of these, so it must be on the line.
-  if (/\b(?:interface|class|enum|namespace|module)\s/.test(line)) return /\{.*\}/.test(line);
-  // A type alias's right-hand side states its contract, so the statement must be terminated.
-  if (/\btype\s/.test(line)) return line.trim().endsWith(';');
-  // A var's initializer or annotation states its contract; either way the statement must end here.
-  if (isVar) return line.trim().endsWith(';');
-  return true;
+  // The KIND comes from the line's declaration of THIS name, never from the line at large: a local
+  // called `module` made a const read as an ambient module, and an `export { X };` list — which
+  // states nothing at all about the contract — passed as a declaration.
+  const kind = new RegExp(`\\b(interface|class|enum|namespace|module|type|const|let|var|function)\\s+${id}(?![\\w$])`).exec(line)?.[1];
+  if (kind === undefined) return false;
+  // A body states the contract of these, so it must be closed on the line.
+  if (kind === 'interface' || kind === 'class' || kind === 'enum' || kind === 'namespace' || kind === 'module') return /\{.*\}/.test(line);
+  if (kind === 'function') return true;
+  // A type alias's right-hand side and a variable's initializer state their contract, so the
+  // statement must end on this line. A missing semicolon is not proof that it continues: look at
+  // the next line, or a repository that omits semicolons withholds every verdict.
+  if (line.trim().endsWith(';')) return true;
+  const next = lines.slice(index + 1).find((l) => l.trim() !== '');
+  return next === undefined || !/^\s*(?:[|&?:,.)\]}]|=>|extends\b|implements\b)/.test(next);
 }
 
 /**
@@ -1098,35 +1119,54 @@ async function diffSurface(
     if (tracked.length > 0) {
       const onDisk = new Set(repoPathOf.keys());
       // The DISK is the authority: a file git does not list (generated, ignored) is still a module.
+      // But this reader can only look INSIDE the analyzed directory, so a path that leaves it — a
+      // sibling package in a monorepo — is a path it did not probe, not a module that is nowhere.
+      // Calling those missing certified `major` over trees that compile.
       moduleAbsent = (fromFile, spec): boolean => {
+        if (spec.includes('\\')) return false; // an escape this reader does not decode
         if (resolveModulePath(fromFile, spec, onDisk) !== undefined) return false;
-        for (const cand of moduleCandidates(fromFile, spec)) {
-          const abs = ((): string | undefined => {
-            try { return safeJoin(absDir, cand.startsWith(rootPrefix) ? cand.slice(rootPrefix.length) : cand); } catch { return undefined; }
-          })();
-          if (abs !== undefined && existsSync(abs)) return false;
+        const candidates = moduleCandidates(fromFile, spec);
+        if (candidates.length === 0) return false; // the path climbs out of the root: never probed
+        let probedEvery = true;
+        for (const cand of candidates) {
+          if (!cand.startsWith(rootPrefix)) { probedEvery = false; continue; }
+          try {
+            if (existsSync(safeJoin(absDir, cand.slice(rootPrefix.length)))) return false;
+          } catch { probedEvery = false; }
         }
-        return true;
+        return probedEvery;
       };
     }
     const have = new Set(headFiles.map((f) => f.path));
     let frontier = headFiles;
+    const resolveTarget = (fromFile: string, spec: string): string | undefined =>
+      resolveModulePath(fromFile, spec, new Set(repoPathOf.keys()))
+      ?? moduleCandidates(fromFile, spec).find((cand) => {
+        if (!cand.startsWith(rootPrefix)) return false;
+        try { return existsSync(safeJoin(absDir, cand.slice(rootPrefix.length))); } catch { return false; }
+      });
     for (let hop = 0; frontier.length > 0; hop++) {
-      if (hop >= 4) { contextTruncated = true; break; }
+      if (hop >= 4) {
+        // Truncated only where a file on the frontier really does re-export something unread: the
+        // flag fired on a frontier that re-exported nothing, disclosing a cap that cut nothing.
+        contextTruncated = frontier.some((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)
+          && reExportSpecifiers(f.content).some((spec) => {
+            const t = resolveTarget(f.path, spec);
+            return t !== undefined && !have.has(t);
+          }));
+        break;
+      }
       const next: typeof contextFiles = [];
       for (const f of frontier) {
         if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)) continue;
         for (const spec of reExportSpecifiers(f.content)) {
           // Tracked first, then the DISK: generated code is in the repository and readable while
           // absent from `git ls-files`, and leaving it unread withheld a provable verdict.
-          const target = resolveModulePath(f.path, spec, new Set(repoPathOf.keys()))
-            ?? moduleCandidates(f.path, spec).find((cand) => {
-              try { return existsSync(safeJoin(absDir, cand.startsWith(rootPrefix) ? cand.slice(rootPrefix.length) : cand)); } catch { return false; }
-            });
+          const target = resolveTarget(f.path, spec);
           if (!target || have.has(target)) continue;
           if (contextFiles.length >= 400) { contextTruncated = true; continue; }
           have.add(target);
-          const content = await readFileConfined(absDir, repoPathOf.get(target) ?? (target.startsWith(rootPrefix) ? target.slice(rootPrefix.length) : target)).catch(() => '');
+          const content = await readFileConfined(absDir, repoPathOf.get(target) ?? target.slice(rootPrefix.length)).catch(() => '');
           if (!content) continue;
           const rec = { path: target, content, language: detectLanguage(target) };
           contextFiles.push(rec);
@@ -1684,10 +1724,12 @@ export async function assembleSurfaceDiff(
     // ambiguity branch at all — a reason that states a cause this reader did not find.
     let file = headPath;
     let local = name;
+    // Keyed by file AND name: a diamond that re-enters a barrel under another local name is not a
+    // cycle, and reporting one named a file that plainly declares the name.
     const seen = new Set<string>();
     for (let hop = 0; hop < 16; hop++) {
-      if (seen.has(file)) return `the re-export chain from ${target ?? file} returns to a file it has already passed through, so where the name is served cannot be read`;
-      seen.add(file);
+      if (seen.has(`${file}::${local}`)) return `the re-export chain through ${file} returns to a file it has already passed through, so where the name is served cannot be read`;
+      seen.add(`${file}::${local}`);
       const entry = headSurface.reExportsByFile.get(file)?.get(local);
       if (entry === undefined) {
         const stars = headSurface.starsByFile.get(file) ?? [];
@@ -1718,7 +1760,7 @@ export async function assembleSurfaceDiff(
       file = entry.target;
       local = entry.local;
     }
-    return `the re-export chain from ${target ?? headPath} is longer than this reader follows, so where the name is served is not assessed`;
+    return `the re-export chain from ${headPath} is longer than this reader follows (it stopped at ${file}), so where the name is served is not assessed`;
   };
   /** The change to report for a base symbol whose path re-exports its name from elsewhere. */
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {

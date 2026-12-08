@@ -1601,3 +1601,69 @@ describe('the move rule under verification (adversarial round 16)', () => {
     expect(resolveModulePath('a.ts', 'some-pkg', new Set(['some-pkg.ts']))).toBeUndefined();
   });
 });
+
+// Adversarial round 17. Two of these were green on a tree the compiler rejects; the rest withheld a
+// verdict that was there to prove, or named a cause the reader had not found.
+describe('the move rule under verification (adversarial round 17)', () => {
+  const F = 'export function x(a: number): string { return String(a); }\n';
+
+  it('does not compare the FIRST of two merged interface blocks as the declaration', async () => {
+    // TypeScript merges `interface` blocks. The first block is identical on both sides while the
+    // second — holding a required member — is gone, and one `{…}`-closed line read as proof.
+    const base = [ts('a.ts', 'export interface Opts { a: string }\nexport interface Opts { b: string }\n')];
+    const head = [
+      ts('a.ts', "export { Opts } from './b.js';\n"),
+      ts('b.ts', 'export interface Opts { a: string }\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'Opts');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+  });
+
+  it('does not accept an `export { X };` list line as X\'s declaration', async () => {
+    const base = [ts('a.ts', 'interface Opts { a: string; b: string }\nexport { Opts };\n')];
+    const head = [
+      ts('a.ts', "export { Opts } from './b.js';\n"),
+      ts('b.ts', 'interface Opts { a: string }\nexport { Opts };\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'Opts');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+  });
+
+  it('proves an identical declaration that omits its semicolon, or holds a regex literal', async () => {
+    // Requiring a terminating `;` withheld every moved const and type in a repository that omits
+    // them, and cutting a regex literal as if it were a comment withheld the rest.
+    for (const decl of ['export const N = 1', 'export type N = string', 'export const N = /\\//;', 'export const N = 1; const module = 2;']) {
+      const r = await assembleSurfaceDiff(
+        [ts('a.ts', `${decl}\n`)],
+        [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', `${decl}\n`)],
+        noRename,
+      );
+      expect([decl, change(r, 'N')?.class]).toEqual([decl, 'non-breaking']);
+    }
+  });
+
+  it('still withholds where the declaration really does continue on the next line', async () => {
+    const base = [ts('a.ts', 'export type U = A\n  | B;\n')];
+    const head = [
+      ts('a.ts', "export { U } from './b.js';\n"),
+      ts('b.ts', 'export type U = A\n  | C;\n'),
+    ];
+    expect(change(await assembleSurfaceDiff(base, head, noRename), 'U')?.class).toBe('potentially-breaking');
+  });
+
+  it('does not call a diamond a cycle, and names the file the walk stopped at', async () => {
+    // `seen` was keyed on the file alone, so a barrel re-entered under another local name read as
+    // a cycle — and the sentence named the file that declares the name.
+    const base = [ts('a.ts', F)];
+    const head = [
+      ts('a.ts', "export { x } from './b.js';\n"),
+      ts('b.ts', "export { y as x } from './c.js';\n"),
+      ts('c.ts', "export { y } from 'some-pkg';\n"),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'x');
+    expect(c?.reasons.join(' ')).toMatch(/package some-pkg/);
+    expect(c?.reasons.join(' ')).not.toMatch(/already passed through/);
+  });
+});
