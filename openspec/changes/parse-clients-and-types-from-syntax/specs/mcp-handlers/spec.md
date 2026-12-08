@@ -37,20 +37,33 @@ and `any` SHALL count as the widest types.
 A signature SHALL be split into parameters and a return type with string and template literals
 skipped, exactly as the extractor that stores it skips them: a `)`, `,` or `<` inside `')'` is not
 a bracket. A parameter group that belongs to the declaration's TYPE ANNOTATION
-(`const f: (q: string) => T = …`) SHALL NOT be read as the declaration's own, and the change SHALL
-be reported unprovable rather than non-breaking. A function-type alias's return type SHALL be read
-after its arrow. An arrow function's one-line body SHALL NOT be stored as its return type. Two
-signatures that are equal SHALL be non-breaking only when neither is marked as not stored whole.
+(`const f: (q: string) => T = …`) SHALL NOT be read as the declaration's own — unless the
+declaration is an arrow function, whose parameters are written plainly after the `=`. A leading
+decorator's argument list SHALL NOT be read as the parameter list. A function-type alias's return
+type SHALL be read after its arrow; any other alias body SHALL be reported unparsed. An arrow
+function's one-line body SHALL NOT be stored as its return type, and where SEVERAL top-level
+arrows could be the body separator — an unparenthesized function-type return, a curried body — the
+signature SHALL be reported unparsed rather than cut at a guess. A `${…}` hole in a template is
+code and SHALL NOT end the template; a `//` comment, whose extent a one-line signature does not
+record, SHALL make the signature unparsed.
 
-Mutual containment SHALL be the same type only when both proofs are sound: `any` to `unknown` is
-not sameness, because every use a consumer made of `any` stops compiling. For a PARAMETER, a
+Two signatures that are equal and whole SHALL be non-breaking with no reason. Two that are equal
+and MARKED SHALL be non-breaking with the limit stated: they are not evidence of a change, and
+withholding the version bump on every later diff that touches the file would say nothing.
+
+Mutual containment SHALL be the same type unless exactly one of the two proofs is unsound, in
+which case the sound one names the direction: `any` to `unknown` is a widening, breaking for a
+caller, while the reverse and two spellings of one type are the same type. For a PARAMETER, a
 narrowing SHALL be breaking however its containment was proven; the soundness rule is a
 return-position rule. A rest parameter SHALL absorb the positional parameters from its own index
-on, so none of them is reported removed.
+on, so none of them is reported removed, and its element type SHALL NOT be compared against a
+positional type.
 
-Not assessed: the members of an exported interface are not themselves compared — only the
-interface's own declaration line is — so a change to a member produces no change at all. That is
-the behaviour before this change and is not fixed here.
+Not assessed, each the behaviour before this change and not fixed here: the members of an exported
+interface are not themselves compared — only the interface's own declaration line is — so a change
+to a member produces no change at all; an exported type alias is not part of the compared surface
+at all; and a property's getter and setter share one node id, so only the later of the two is
+stored and a change to the other reads as no change.
 
 #### Scenario: A parameter removed behind a string-literal default
 
@@ -62,7 +75,19 @@ the behaviour before this change and is not fixed here.
 
 - **GIVEN** an exported function's return type changes from `any` to `unknown`
 - **WHEN** its signature change is classified
-- **THEN** it is potentially-breaking, with code `signature-unprovable`
+- **THEN** it is breaking, with code `return-type-widened`
+
+#### Scenario: Two spellings of one type
+
+- **GIVEN** a parameter changes from `Array<string>` to `string[]`
+- **WHEN** its signature change is classified
+- **THEN** it is non-breaking, and the version bump is not withheld
+
+#### Scenario: A return type that could be read two ways
+
+- **GIVEN** `const f = (a: number): (x: number) => void => cb`
+- **WHEN** its signature change is classified
+- **THEN** it is potentially-breaking, because which arrow ends the return type is not proven
 
 #### Scenario: A narrowed array parameter
 
@@ -78,16 +103,21 @@ the behaviour before this change and is not fixed here.
 
 ### Requirement: APayloadVerdictNeedsAProvenOperation
 
-A client call whose own HTTP method is not a literal matches every method declared on its path, so
+A client call whose HTTP method the reader withholds matches every method declared on its path, so
 the operation it was paired with is not proven to be the one it calls. Its request body SHALL NOT
-be read against that operation's requirements, and the site SHALL be disclosed as not assessed
-with that reason.
+be read against that operation's requirements, and the site SHALL be disclosed as not assessed.
+The stated reason SHALL name the READER's limit, not a shape of the source: the method is withheld
+for several different causes, and a reason naming only one of them told the agent to make the
+method a literal where it already was one.
+
+Not assessed: a call whose url is not a literal, and a call through a client this reader does not
+know, are not counted among the call sites at all.
 
 #### Scenario: A call through the file's own wrapper
 
 - **GIVEN** a file declares `fetch` itself and calls `fetch('/orders', { verb: 'POST' })`, and the specification declares `GET /orders` and `POST /orders`
 - **WHEN** the service contract is certified
-- **THEN** no payload finding is made, and the site is listed as not assessed because the call's method is not a literal
+- **THEN** no payload finding is made, and the site is listed as not assessed because the reader does not read that call's method as a literal
 
 ### Requirement: TestBriefingsCoverOnlyCode
 

@@ -62,6 +62,22 @@ describe('literal request bodies at a call site', () => {
     expect(readCallBody(optional, optional.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
   });
 
+  it('does not read a comment as the token before the call', () => {
+    // A receiver separated from its call by a comment is ordinary formatting; reading the
+    // comment's last character as the preceding token made `api.fetch` read as the bare
+    // platform fetch, and a wrapper's own options object was then checked as `RequestInit`.
+    const blocked = "return api /* why */ . /* here */ fetch('/orders', { body: JSON.stringify({ sku }) })";
+    expect(readCallBody(blocked, blocked.indexOf('fetch('), 'fetch'))
+      .toEqual({ kind: 'not-literal', reason: 'the call is a fetch wrapper' });
+    // A line comment's text cannot be told from code by scanning backwards, so the receiver is
+    // reported unreadable rather than guessed at.
+    const lined = "return api.\n// not the receiver\nfetch('/orders', { body: JSON.stringify({ sku }) })";
+    expect(readCallBody(lined, lined.indexOf('fetch('), 'fetch').kind).toBe('not-literal');
+    // A comment BEFORE a real platform call still leaves it readable.
+    const ok = "/* send it */ fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(ok, ok.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+  });
+
   it('keeps the same platform receivers as the extractor', () => {
     // Two lists, one truth. The extractor states a method by reading the second argument as
     // `RequestInit`; while `global` was in one list and not the other, this reader called the

@@ -553,7 +553,9 @@ function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string
     const keyNode = key.type === 'computed_property_name' ? readNamedChildren(key)[0] ?? key : key;
     const name = keyNode.type === 'property_identifier' || keyNode.type === 'number'
       ? keyNode.text
-      : keyNode.type === 'string' ? jsStaticString(keyNode) : undefined;
+      // A template with no `${…}` hole is a static string (`jsStaticString` rejects one that has
+      // a hole), so `` { [`url`]: '/x' } `` is `{ url: '/x' }` — dropping it lost the whole call.
+      : keyNode.type === 'string' || keyNode.type === 'template_string' ? jsStaticString(keyNode) : undefined;
     if (name === undefined) { shadowEverythingSoFar(); continue; }
     props.set(name, member.childForFieldName('value') ?? member);
   }
@@ -567,42 +569,60 @@ interface JsBindings {
   /** `const name = { … }`, by name. */
   constObjects: ReadonlyMap<string, SyntaxNode>;
   /**
-   * Names the file declares AT MODULE LEVEL as its own function, class or variable — an import is
-   * not one, and neither is a parameter or a block-scoped binding inside some other function. A
-   * file that declares `fetch` or `$fetch` at module level has its own wrapper of that name, and
-   * the wrapper's options are not proven to be `RequestInit`, so its method is not read.
+   * Where the file declares a name as its own function, class or variable: the source range of the
+   * scope each declaration governs, by name. An IMPORT is not a declaration of this kind (ofetch's
+   * `$fetch` is the client, not a wrapper), and neither is an AMBIENT declaration
+   * (`declare const $fetch` is the ordinary way to name an existing global, and treating it as the
+   * file's own wrapper suppressed a real finding).
    *
-   * The scope limit matters: a file-wide name count made an unrelated `function helper(fetch)`
-   * demote a real platform `fetch` call elsewhere in the file to `UNKNOWN`.
+   * A file that declares `fetch` or `$fetch` over the range a call sits in calls ITS OWN wrapper,
+   * whose options are not proven to be `RequestInit`, so that call's method is not read. The RANGE
+   * is what makes the answer right in both directions: a file-wide name count made an unrelated
+   * `function helper(fetch)` demote a real platform `fetch` elsewhere in the file, and a
+   * module-level-only test let a wrapper declared AND called inside one function read as the
+   * platform `fetch` — stating a method the wrapper never sends.
    */
-  declaredLocally: ReadonlySet<string>;
+  declarationScopes: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>;
 }
+
+/** The node types that open a lexical scope in JavaScript and TypeScript. */
+const JS_SCOPE_NODES = new Set([
+  'program', 'statement_block', 'function_declaration', 'function_expression', 'generator_function',
+  'generator_function_declaration', 'arrow_function', 'method_definition', 'class_body',
+  'for_statement', 'for_in_statement', 'catch_clause',
+]);
 
 function collectJsBindings(root: SyntaxNode): JsBindings {
   const counts = new Map<string, number>();
   const constObjects = new Map<string, SyntaxNode>();
-  const declaredLocally = new Set<string>();
+  const declarationScopes = new Map<string, Array<readonly [number, number]>>();
   const bind = (name: string): void => { counts.set(name, (counts.get(name) ?? 0) + 1); };
   const bindPattern = (node: SyntaxNode | null | undefined): void => {
     if (!node) return;
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { bind(node.text); return; }
     for (const child of readNamedChildren(node)) bindPattern(child);
   };
-  /** Whether no function, method or block body encloses this node. */
-  const atModuleLevel = (node: SyntaxNode): boolean => {
-    const enclosing = new Set([
-      'statement_block', 'function_declaration', 'function_expression', 'generator_function',
-      'generator_function_declaration', 'arrow_function', 'method_definition', 'class_body',
-    ]);
+  /**
+   * The range of the scope a declaration at `node` governs, or undefined for an ambient one.
+   * A `declare const` / `declare function` names a global that already exists; it is not a
+   * wrapper the file wrote.
+   */
+  const scopeRangeOf = (node: SyntaxNode): readonly [number, number] | undefined => {
     for (let p = node.parent; p; p = p.parent) {
-      if (p.type === 'program') return true;
-      if (enclosing.has(p.type)) return false;
+      if (p.type === 'ambient_declaration') return undefined;
+      if (JS_SCOPE_NODES.has(p.type)) return [p.startIndex, p.endIndex] as const;
     }
-    return true;
+    return [root.startIndex, root.endIndex] as const;
   };
   const declare = (node: SyntaxNode | null | undefined, owner: SyntaxNode): void => {
-    if (!node || !atModuleLevel(owner)) return;
-    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { declaredLocally.add(node.text); return; }
+    if (!node) return;
+    const range = scopeRangeOf(owner);
+    if (!range) return;
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') {
+      const at = declarationScopes.get(node.text);
+      if (at) at.push(range); else declarationScopes.set(node.text, [range]);
+      return;
+    }
     for (const child of readNamedChildren(node)) declare(child, owner);
   };
   const visit = (node: SyntaxNode): void => {
@@ -644,7 +664,7 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
     for (const child of readNamedChildren(node)) visit(child);
   };
   visit(root);
-  return { counts, constObjects, declaredLocally };
+  return { counts, constObjects, declarationScopes };
 }
 
 /**
@@ -784,9 +804,11 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
       // recorded as `GET` as fact, by applying the standard's default to an object that is not
       // the standard's. An IMPORT of the name (ofetch's `$fetch`) is the client, not a wrapper,
       // and neither is a parameter or a local of some other function in the same file.
-      const ownWrapper = (text: string | undefined): boolean =>
-        text !== undefined && bindings().declaredLocally.has(text);
-      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text) && !ownWrapper(callee.text);
+      const ownWrapper = (text: string | undefined, at: number): boolean =>
+        text !== undefined
+        && (bindings().declarationScopes.get(text) ?? []).some(([from, to]) => at >= from && at < to);
+      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text)
+        && !ownWrapper(callee.text, node.startIndex);
       const globalFetch = fetchName(member?.member) && PLATFORM_FETCH_RECEIVERS.has(member!.receiver.replace(/\s+/g, ''));
       const fetchToken = fetchName(member?.member) ? callee?.childForFieldName('property') : callee;
       if (bareFetch || globalFetch) {

@@ -144,9 +144,75 @@ function skipQuoted(s: string, i: number): number {
   if (q !== '"' && q !== "'" && q !== '`') return -1;
   for (let j = i + 1; j < s.length; j++) {
     if (s[j] === '\\') { j++; continue; }
+    // A template's `${…}` hole is CODE, not text: it may hold a quote of its own (`${o["a"]}`),
+    // and reading that quote as the template's end desynchronized every later literal, which
+    // merged two parameters into one and reported a removed parameter as non-breaking.
+    if (q === '`' && s[j] === '$' && s[j + 1] === '{') {
+      let depth = 0;
+      for (let k = j + 1; k < s.length; k++) {
+        const quoted = skipQuoted(s, k);
+        if (quoted !== -1) { k = quoted - 1; continue; }
+        if (s[k] === '{') depth++;
+        else if (s[k] === '}' && --depth === 0) { j = k; break; }
+        if (k === s.length - 1) return -1;
+      }
+      continue;
+    }
     if (s[j] === q) return j + 1;
   }
   return -1;
+}
+
+/**
+ * `text` with its block comments removed, or `undefined` when a `//` comment survives whitespace
+ * collapsing. The stored signature is one line, so a `//` comment's end is UNKNOWABLE there — the
+ * rest of the declaration sits behind it, and an apostrophe inside it (`// don't`) desynchronized
+ * the literal scan and merged two parameters. A signature like that is not parsed at all.
+ */
+function withoutComments(text: string): string | undefined {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const quoted = skipQuoted(text, i);
+    if (quoted !== -1) { out += text.slice(i, quoted); i = quoted - 1; continue; }
+    if (text[i] === '/' && text[i + 1] === '/') return undefined;
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const close = text.indexOf('*/', i + 2);
+      if (close === -1) return undefined;
+      out += ' ';
+      i = close + 1;
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
+/**
+ * `text` with any leading decorators removed: Python stores `@app.route("/x", methods=["GET"]) def
+ * handler(req)`, and the decorator's own argument list is the FIRST `(` in the text. Reading it as
+ * the parameter list compared one decorator's arguments against the other's, so a real parameter
+ * break was reported non-breaking.
+ */
+function withoutLeadingDecorators(text: string): string {
+  let s = text.trimStart();
+  for (;;) {
+    const m = /^@[\w$.]+/.exec(s);
+    if (!m) return s;
+    let rest = s.slice(m[0].length).trimStart();
+    if (rest.startsWith('(')) {
+      let depth = 0;
+      let end = -1;
+      for (let i = 0; i < rest.length; i++) {
+        const quoted = skipQuoted(rest, i);
+        if (quoted !== -1) { i = quoted - 1; continue; }
+        if (rest[i] === '(') depth++;
+        else if (rest[i] === ')' && --depth === 0) { end = i; break; }
+      }
+      if (end === -1) return s;
+      rest = rest.slice(end + 1).trimStart();
+    }
+    s = rest;
+  }
 }
 
 /** Split a parameter list on top-level commas, respecting nested () [] {} <> brackets. */
@@ -219,26 +285,37 @@ function annotatedBeforeParams(sig: string, open: number): boolean {
 const TYPE_ALIAS = /^(?:export\s+)?(?:declare\s+)?type\s/;
 
 /**
- * The text before a top-level `=>`, for an ARROW-FUNCTION declaration whose body is an
- * expression: `const f = (a: number): string => a` stored `string => a` as its return type, so
- * two different one-line bodies read as two different return types — body text in a type again.
- * An arrow INSIDE brackets belongs to a function type (`: ((x: number) => void) => T`) and stays.
+ * The text before the top-level `=>` that starts an ARROW-FUNCTION's expression body, or
+ * `undefined` when which arrow that is cannot be told.
+ *
+ * `const f = (a: number): string => a` stored `string => a` as its return type, so two different
+ * one-line bodies read as two different return types — body text in a type again. An arrow INSIDE
+ * brackets belongs to a function type (`: ((x: number) => void) => T`) and stays.
+ *
+ * With ONE top-level arrow the answer is certain: it separates the annotation from the body. With
+ * more than one — an unparenthesized function-type return (`: (x: number) => void => cb`) or a
+ * curried body (`: Fn => (b) => b`) — the two readings are both grammatical, and this reader has
+ * no way to choose. Cutting at either end stored one side's body text as the other's type, so the
+ * signature is reported unparsed instead and the change stays unprovable.
  */
-function cutAtTopLevelArrow(t: string): string {
+function cutAtTopLevelArrow(t: string): string | undefined {
   let depth = 0;
+  const arrows: number[] = [];
   for (let i = 0; i < t.length; i++) {
     const quoted = skipQuoted(t, i);
     if (quoted !== -1) { i = quoted - 1; continue; }
     const ch = t[i];
     if (ch === '=' && t[i + 1] === '>') {
-      if (depth === 0) return t.slice(0, i).trim();
+      if (depth === 0) arrows.push(i);
       i++;
       continue;
     }
     if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
     else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
   }
-  return t.trim();
+  if (arrows.length === 0) return t.trim();
+  if (arrows.length > 1) return undefined;
+  return t.slice(0, arrows[0]).trim();
 }
 
 /** `const f = (…)` / `export const f = async (…)`: the param group is the arrow's own. */
@@ -269,10 +346,19 @@ function parseParam(raw: string): ParsedParam {
  * then unprovable → potentially-breaking), never a guessed shape.
  */
 export function parseSignature(signature: string, language: string): ParsedSignature {
-  const sig = signature.trim();
+  const stripped = withoutComments(signature.trim());
+  if (stripped === undefined) return { params: [], confidence: 'unparsed' };
+  const sig = withoutLeadingDecorators(stripped);
   const group = findParamGroup(sig);
   if (!group) return { params: [], confidence: 'unparsed' };
-  if (annotatedBeforeParams(sig, group.end - group.inner.length - 1)) return { params: [], confidence: 'unparsed' };
+  const open = group.end - group.inner.length - 1;
+  // An annotation's own parameter group is not the declaration's — UNLESS the declaration is an
+  // arrow function, where the group after the `=` IS the arrow's and its parameters are written
+  // plainly (`const search: SearchFn = (q: string, limit: number): Promise<number> => …`).
+  // Treating that as unparsed discarded a provable parameter break.
+  if (annotatedBeforeParams(sig, open) && !ARROW_DECLARATION.test(sig.slice(0, open))) {
+    return { params: [], confidence: 'unparsed' };
+  }
   const params = splitTopLevel(group.inner, ',').map(parseParam);
   // Return type: TS uses `): T`, Python uses `) -> T`. Capture up to the body/overload terminator.
   const after = sig.slice(group.end + 1).trim();
@@ -283,6 +369,11 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // `type Search = (q: string) => Promise<T>` — the alias body is a function type, so the text
     // after the arrow IS the return type. Without this a change to it was invisible.
     returnType = after.slice(2).replace(/;\s*$/, '').trim() || undefined;
+  } else if (TYPE_ALIAS.test(sig)) {
+    // `type Pred = { (q: string): boolean }`, a union, a conditional: the alias body is a type
+    // this reader does not model, so nothing about it is proven. (The surface handler does not
+    // compare type aliases at all today — see the analyzer spec's stated limit.)
+    return { params: [], confidence: 'unparsed' };
   } else if (arrow >= 0) {
     // Python `) -> T:` — stop at the body colon or an overload `;`.
     returnType = after.slice(arrow + 2).replace(/[{;].*$/, '').replace(/:\s*$/, '').trim() || undefined;
@@ -295,8 +386,11 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // The colon is kept while the body is cut: a `{` right after it opens a TYPE (`: { total:
     // number }`), and without the colon in front there is nothing to tell it from a body.
     const written = cutAtBodyBrace(after).replace(/^:\s*/, '').replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim();
-    const open = group.end - group.inner.length - 1;
-    returnType = (ARROW_DECLARATION.test(sig.slice(0, open)) ? cutAtTopLevelArrow(written) : written) || undefined;
+    if (ARROW_DECLARATION.test(sig.slice(0, open))) {
+      const cut = cutAtTopLevelArrow(written);
+      if (cut === undefined) return { params: [], confidence: 'unparsed' };
+      returnType = cut || undefined;
+    } else returnType = written || undefined;
   }
   const allTyped = params.every((p) => p.rest || p.type !== undefined) && (params.length === 0 || returnType !== undefined);
   return { params, ...(returnType ? { returnType } : {}), confidence: allTyped ? 'typed' : 'untyped' };
@@ -456,8 +550,13 @@ export function relateTypes(before: string, after: string): { relation: TypeRela
   // fits both ways, and calling it `same` reported the most common hardening edit in TypeScript
   // as non-breaking, though every `parse(s).foo` a consumer wrote stops compiling.
   if (aFitsB.fits && bFitsA.fits) {
-    return aFitsB.unsound || bFitsA.unsound
-      ? { relation: 'incomparable', narrowedUnsoundly: false }
+    // Only an ASYMMETRY tells the two apart: `any` → `unknown` leans on `any` in one direction
+    // and is sound in the other, which names the real direction (a widening, breaking for a
+    // caller). When both proofs are unsound (`Array<string>` against `string[]`) or both sound,
+    // nothing distinguishes the types, and calling that `incomparable` withheld the version bump
+    // on a pure rewrite.
+    return aFitsB.unsound && !bFitsA.unsound
+      ? { relation: 'widened', narrowedUnsoundly: false }
       : { relation: 'same', narrowedUnsoundly: false };
   }
   // A narrowing is safe for a consumer only when its proof is sound. A WIDENING is breaking
@@ -529,9 +628,18 @@ export function classifySignatureChange(
   // Two signatures that are equal AND whole are the same declaration. Two that are equal and
   // MARKED were both cut at the same point, which proves nothing: the mark means "never
   // compare", and returning `non-breaking` here would have bypassed the guard below.
-  if (beforeSig.replace(/\s+/g, ' ').trim() === afterSig.replace(/\s+/g, ' ').trim()
-    && !isShortenedSignature(beforeSig) && !isShortenedSignature(afterSig)) {
-    return { class: 'non-breaking', reasons: [], ruleCodes: [] };
+  const beforeFlat = beforeSig.replace(/\s+/g, ' ').trim();
+  const afterFlat = afterSig.replace(/\s+/g, ' ').trim();
+  if (beforeFlat === afterFlat) {
+    // Equal and WHOLE is the same declaration. Equal and MARKED proves nothing — both sides were
+    // cut at the same point, and a change beyond the cut is invisible — but it is not evidence of
+    // a change either, so saying "signature changed" would be false and withholding the version
+    // bump on every later diff that touches the file would be unusable. The limit is disclosed
+    // instead, and the class stays non-breaking.
+    const marked = isShortenedSignature(beforeSig) || isShortenedSignature(afterSig);
+    return marked
+      ? { class: 'non-breaking', reasons: ['both sides were stored only up to the length limit and are identical there, so a change past it is not assessed'], ruleCodes: [] }
+      : { class: 'non-breaking', reasons: [], ruleCodes: [] };
   }
   if (!signatureClassifiable(language)) {
     return { class: 'potentially-breaking', reasons: [`signature changed in ${language}; compatibility not statically classifiable`], ruleCodes: ['signature-unprovable'] };
@@ -576,7 +684,8 @@ export function classifySignatureChange(
       continue;
     }
     if (!b || !a) continue;
-    if ((b.rest ?? false) !== (a.rest ?? false)) {
+    const restMismatch = (b.rest ?? false) !== (a.rest ?? false);
+    if (restMismatch) {
       // Every existing call site changes shape — `f(1, 2)` against `f([1, 2])` — so this is not
       // a declaration change without an observable effect, which is what reporting nothing
       // asserted. There is no breaking-classed rule code for it, so it is disclosed as
@@ -590,7 +699,9 @@ export function classifySignatureChange(
       reasons.push(`parameter "${a.name}" became required`);
       codes.add('param-became-required');
     }
-    if (b.type !== undefined && a.type !== undefined) {
+    // `a: string` against `...args: string[]` is an ELEMENT type against its array: comparing
+    // them positionally produced a junk reason (`string → string[]`) beside the disclosure above.
+    if (b.type !== undefined && a.type !== undefined && !restMismatch) {
       // Optionality folded in: in TypeScript an optional parameter's type IS `T | undefined`,
       // so `x: number | undefined` → `x?: number` changes nothing for any existing call site.
       // Comparing the WRITTEN types called that provably safe change a break.
@@ -614,7 +725,7 @@ export function classifySignatureChange(
         reasons.push(`parameter "${a.name}" type changed (${b.type} → ${a.type}); compatibility unprovable`);
         codes.add('signature-unprovable');
       }
-    } else if ((b.type ?? '') !== (a.type ?? '')) {
+    } else if ((b.type ?? '') !== (a.type ?? '') && !restMismatch) {
       cls = worst(cls, 'potentially-breaking');
       reasons.push(`parameter "${a.name}" changed but is untyped; compatibility unprovable`);
       codes.add('signature-unprovable');

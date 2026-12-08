@@ -853,6 +853,45 @@ describe('extractHttpCalls', () => {
         expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
       });
 
+      it('reads no method out of a wrapper declared and called inside one function', async () => {
+        // A module-level-only test let this read as the PLATFORM fetch, so the standard's GET
+        // default was stated as the method of a wrapper that never sends it — and an operation
+        // the file does not call was then checked against the call's body.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "export function load() {\n  const fetch = (u: string, o: { verb?: string }) => o;\n  return fetch('/v1/orders', { verb: 'POST' });\n}");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('still reads the platform fetch outside the block that shadows it', async () => {
+        // The declaration governs ITS OWN scope, not the file: a shadowing local in one function
+        // must not demote a real platform call in another.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "export function h() { const fetch = wrap; return fetch('/v1/items', { verb: 'PUT' }); }\n"
+          + "export const load = () => fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toEqual(expect.arrayContaining([
+          expect.objectContaining({ normalizedUrl: '/v1/orders', method: 'POST' }),
+          expect.objectContaining({ normalizedUrl: '/v1/items', method: 'UNKNOWN' }),
+        ]));
+      });
+
+      it('still reads an ambient $fetch as the client', async () => {
+        // `declare const $fetch` is the ordinary way to name an EXISTING global (Nuxt writes it
+        // in a `.d.ts`), not a wrapper the file wrote. Treating it as one withheld the method and
+        // suppressed a real payload finding on that call.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "declare const $fetch: <T>(u: string, o?: unknown) => Promise<T>;\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a computed key written as a static template', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ [`url`]: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
       it('still reads an imported $fetch as the client', async () => {
         // An import of the name is ofetch, not a wrapper the file wrote.
         const filePath = await createFile(tempDir, 'client.ts',

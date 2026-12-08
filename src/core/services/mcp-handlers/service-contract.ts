@@ -663,13 +663,19 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
       if (onLine && !onLine(site.file, site.line)) continue; // not a line the diff added or changed
       if (checked >= MAX_PAYLOAD_SITES) { capped = true; break; }
       checked++;
-      // A call whose own method is not a literal matches EVERY method declared on the path, so
-      // the operation this site was paired with is not proven to be the one it calls. Reading a
-      // body against that operation's requirements states a verdict about a call that may not be
-      // this operation's at all — the very over-approximation `UNKNOWN` exists to disclose.
+      // A call whose method is UNKNOWN matches EVERY method declared on the path, so the operation
+      // this site was paired with is not proven to be the one it calls. Reading a body against that
+      // operation's requirements states a verdict about a call that may not be this operation's at
+      // all — the very over-approximation `UNKNOWN` exists to disclose.
+      //
+      // The reason names the reader's limit, NOT a shape of the source: the method is withheld
+      // for several different causes (a method that is not a literal, a config object a spread may
+      // override, a client whose options this reader does not model), and a reason that named only
+      // the first was false about the other two — it told the agent to make the method a literal
+      // where it already was one.
       if (site.method === 'UNKNOWN') {
         notAssessed.push({ file: site.file, line: site.line, operation: emittedText(address),
-          reason: "the call's method is not a literal, so this operation is not proven to be the one it calls" });
+          reason: "this call's method is not read as a literal by the client reader, so this operation is not proven to be the one it calls" });
         continue;
       }
       if (!texts.has(site.file)) texts.set(site.file, await readFileConfined(root, site.file, MAX_SPEC_BYTES).catch(() => null));
@@ -703,7 +709,7 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
     assessed: true, callSites: checked, conforming,
     notAssessed: notAssessed.length,
     ...(notAssessed.length ? { notAssessedSites: notAssessed.slice(0, MAX_PAYLOAD_LISTED).map(n => ({ ...n, file: emittedText(n.file) })) } : {}),
-    note: 'Only literal bodies (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) are checked; a required body not sent is a finding; any other body, and calls in other languages, are not assessed, never called conforming.',
+    note: 'Only a literal body (an object, or JSON.stringify of one, in the platform fetch or axios post/put/patch) at a call whose method this reader reads as a literal is checked; a required body not sent is a finding. Every other call — another body shape, a method the reader withholds, another language — is not assessed, with its own reason, and never called conforming.',
   };
 }
 
@@ -886,7 +892,7 @@ export async function handleCertifyServiceContract(input: CertifyServiceContract
     return { assessed: false, reason };
   });
   if (typeof payload.notAssessed === 'number' && payload.notAssessed > 0) {
-    disclosures.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y was' : 'ies were'} not checked (not a literal) — read \`payload.notAssessedSites\`.`);
+    disclosures.push(`${payload.notAssessed} request bod${payload.notAssessed === 1 ? 'y was' : 'ies were'} not checked — each site names its own reason in \`payload.notAssessedSites\`.`);
   }
 
   // ── Breaking-change verdicts against the merge-base ──

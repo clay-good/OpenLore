@@ -233,6 +233,42 @@ describe('extractDeclaration', () => {
 
   // A fourth adversarial review found these: each is a `=` or a `:` that belongs to a NAME, a
   // DEFAULT VALUE or an initializer list rather than to the body.
+  describe('a brace that follows a comma', () => {
+    it('keeps a Rust where-clause body out of the signature', () => {
+      // Rust allows a trailing comma after the last where-clause bound, and a `,` was read as a
+      // type position, so `matchBrace` skipped the WHOLE BODY into the stored signature. The
+      // result was balanced, so nothing marked it, and a pure body edit read as a signature
+      // change — the first of the two harms a stored signature has.
+      const body = (note: string) =>
+        `pub fn r<T>(x: T) -> T where T: Clone + Default, { let n = "${note}"; x }`;
+      const one = decl(body('first'), 'Rust');
+      const two = decl(body('second'), 'Rust');
+      expect(one).toBe('pub fn r<T>(x: T) -> T where T: Clone + Default,');
+      expect(two).toBe(one);
+      // A complete declaration, so no reader is told to stop comparing it.
+      expect(isShortenedSignature(one)).toBe(false);
+      // A real parameter change is still visible.
+      expect(decl('pub fn r<T>(x: T, y: T) -> T where T: Clone, { x }', 'Rust')).not.toBe(one);
+    });
+
+    it('still keeps a type brace that follows a comma inside a type-argument list', () => {
+      expect(decl('function f(): Map<string, { x: 1 }> { return m; }'))
+        .toBe('function f(): Map<string, { x: 1 }>');
+      expect(decl('function g(): [A, { b: 1 }] { return t; }'))
+        .toBe('function g(): [A, { b: 1 }]');
+    });
+
+    it('does not mark a complete C++ pointer return type shortened', () => {
+      // `*` ends a cut expression in most languages but a complete pointer return in C++. The
+      // mark means "never compare", so marking it made every edit to such a function
+      // permanently unprovable.
+      const one = decl('auto a() -> int* { return p; }', 'C++');
+      expect(one).toBe('auto a() -> int*');
+      expect(isShortenedSignature(one)).toBe(false);
+      expect(isShortenedSignature(decl('auto b() -> int& { return r; }', 'C++'))).toBe(false);
+    });
+  });
+
   describe('an = or a : that is not the body separator', () => {
     const kept: Array<[string, string, string, string]> = [
       ['a C++ member-initializer list with a brace initializer', 'C++',

@@ -31,15 +31,41 @@ export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 
  * `globalThis?.fetch` is the same call. A fixed-width look-behind missed both, and then named
  * `globalThis\n  .fetch` a wrapper while the extractor was reading it as the platform fetch.
  */
+/**
+ * `from` moved back over whitespace and block comments, or `undefined` when a LINE comment ends
+ * at that point. A comment between a receiver and its call (`api. /* why *\/ fetch(…)`) is
+ * ordinary formatting, and reading its last character as the token before the call made
+ * `api.fetch` read as the bare platform `fetch`. A line comment's own text cannot be told from
+ * code by scanning backwards, so the receiver is reported unreadable rather than guessed.
+ */
+function skipBackOverTrivia(text: string, from: number): number | undefined {
+  let i = from;
+  for (;;) {
+    while (i >= 0 && /\s/.test(text[i])) i--;
+    if (i >= 1 && text[i] === '/' && text[i - 1] === '*') {
+      const open = text.lastIndexOf('/*', i - 1);
+      if (open === -1) return undefined;
+      i = open - 1;
+      continue;
+    }
+    // A non-blank character preceded on its own line by `//` is comment text.
+    const lineStart = text.lastIndexOf('\n', Math.max(0, i)) + 1;
+    if (i >= 0 && text.slice(lineStart, i + 1).includes('//')) return undefined;
+    return i;
+  }
+}
+
 export function receiverBefore(text: string, offset: number): string | undefined {
   // Glued to an identifier is the only `undefined`: the callee is part of a longer name.
   if (offset > 0 && /[\w$]/.test(text[offset - 1])) return undefined;
-  let i = offset - 1;
-  while (i >= 0 && /\s/.test(text[i])) i--;
+  let i = skipBackOverTrivia(text, offset - 1);
+  if (i === undefined) return undefined;
   if (i < 0 || text[i] !== '.') return '';
   i--;
   if (i >= 0 && text[i] === '?') i--;
-  while (i >= 0 && /\s/.test(text[i])) i--;
+  const afterDot = skipBackOverTrivia(text, i);
+  if (afterDot === undefined) return undefined;
+  i = afterDot;
   const end = i + 1;
   while (i >= 0 && /[\w$.]/.test(text[i])) i--;
   return text.slice(i + 1, end).split('.').at(-1) ?? '';

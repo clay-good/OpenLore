@@ -334,7 +334,18 @@ function prevWord(text: string, i: number): string {
  * depth-tracked, because `<` is also a comparison; this one-character test decides the same
  * cases without having to tell them apart.
  */
-const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', ',', '(', '[']);
+const TYPE_POSITION_BEFORE_BRACE = new Set([':', '<', '(', '[']);
+
+/**
+ * A `,` precedes a type brace only while a type-argument list is open (`Map<string, { x: 1 }>`);
+ * a `(` or `[` list is depth-tracked and covered already. At depth zero with no `<` open, the
+ * `,` before a brace is Rust's trailing where-clause comma (`where T: Clone, { … }`), and
+ * reading that brace as a type skipped the WHOLE BODY into the stored signature — balanced, so
+ * never marked shortened, so a pure body edit read as a signature change.
+ */
+function commaInsideATypeArgumentList(text: string, i: number, language: string): boolean {
+  return prevSignificant(text, i) === ',' && insideTypeArguments(text, i, language);
+}
 
 /**
  * Characters after which a `{` opens a type only INSIDE a type: `<T = { a: 1 }>` (a generic
@@ -463,6 +474,7 @@ function declarationEnd(text: string, end: number, language: string): number {
     if (ch !== '{') continue;
     const typePosition = parens > 0
       || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
+      || commaInsideATypeArgumentList(text, i, language)
       || (TYPE_POSITION_INSIDE_A_TYPE.has(prevSignificant(text, i))
         && (returnTypeFrom !== -1 || insideTypeArguments(text, i, language)))
       || (prevSignificant(text, i) === '?' && CONDITIONAL_TYPE_LANGUAGES.has(language))
@@ -497,6 +509,21 @@ const DANGLING_CUT_TOKENS = new Set(['<', ',', '|', ':', '+', '*', '.']);
  * Scala and Kotlin, where `=` is the body separator the way `{` is elsewhere.
  */
 const DANGLING_CUT_TOKENS_CONDITIONAL = new Set(['?', '=']);
+/**
+ * A trailing `*` ends a cut expression in most languages, but a COMPLETE pointer return type in
+ * C and C++ (`auto a() -> int*`). Marking that complete declaration shortened told every reader
+ * never to compare it, so no edit to such a function could ever be classified.
+ */
+const POINTER_RETURN_LANGUAGES = new Set(['C', 'C++']);
+/**
+ * Rust and Swift allow a trailing comma after the last where-clause bound
+ * (`where T: Clone, { … }`), so a declaration ending in `,` after a `where` is COMPLETE. Marking
+ * it shortened would tell every reader never to compare it.
+ */
+function endsAtAWhereClauseComma(tail: string, language: string): boolean {
+  return (language === 'Rust' || language === 'Swift')
+    && tail.endsWith(',') && /\bwhere\b/.test(tail);
+}
 const DANGLING_CUT_WORDS = new Set([
   'extends', 'keyof', 'typeof', 'infer', 'asserts', 'satisfies', 'as', 'implements',
 ]);
@@ -524,8 +551,10 @@ function declarationBalanced(text: string, language: string): boolean {
   const tail = text.trimEnd();
   // `=>` and `->` do end a declaration (an arrow function, a Rust/C++ return type).
   if (tail.endsWith('=>') || tail.endsWith('->')) return true;
+  if (endsAtAWhereClauseComma(tail, language)) return true;
   const last = tail.slice(-1);
-  if (DANGLING_CUT_TOKENS.has(last)) return false;
+  if (DANGLING_CUT_TOKENS.has(last)
+    && !(last === '*' && POINTER_RETURN_LANGUAGES.has(language))) return false;
   if (DANGLING_CUT_TOKENS_CONDITIONAL.has(last) && CONDITIONAL_TYPE_LANGUAGES.has(language)) return false;
   return !DANGLING_CUT_WORDS.has(prevWord(tail, tail.length));
 }

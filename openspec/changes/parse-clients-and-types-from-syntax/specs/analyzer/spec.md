@@ -109,7 +109,12 @@ types. A `'` that opens a lifetime rather than a character literal, and a regula
 literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written immediately past
 the declaration's own span SHALL be kept, because it is the only record that the declaration has no
 body. An `=` or a `:` that belongs to a NAME (a Scala or Ruby setter), to a DEFAULT VALUE, or to a
-constructor's initializer list SHALL NOT be read as the body separator. A declaration stored
+constructor's initializer list SHALL NOT be read as the body separator. A `,` SHALL be read as
+opening a type only while a type-argument list is open: at the outer level it is a trailing
+where-clause comma, and reading the brace after it as a type stored the whole body as the
+signature. A declaration that ends at a where-clause comma, or at a C or C++ pointer return type,
+SHALL NOT be marked — it is complete, and the mark would stop every reader comparing it forever.
+A declaration stored
 WITHOUT a body SHALL hold no body text: a brace that opens a body is
 not read as a type because a keyword, an arrow, or a postfix `?` precedes it; a language whose
 body has no opening brace SHALL be cut at the end of its declaration line or at its first
@@ -158,6 +163,30 @@ syntax SHALL be applied to that language only.
 - **GIVEN** a file that declares `function fetch(u, o)` and calls `fetch('/v1/orders', { verb: 'POST' })`
 - **WHEN** client calls are extracted
 - **THEN** the call is recorded with the method `UNKNOWN`, not the standard's `GET` default
+
+#### Scenario: A brace that follows a where-clause comma
+
+- **GIVEN** `pub fn r<T>(x: T) -> T where T: Clone, { x }`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `pub fn r<T>(x: T) -> T where T: Clone,`, it holds no body text, and it is not marked
+
+#### Scenario: A C++ pointer return type
+
+- **GIVEN** `auto a() -> int* { return p; }`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `auto a() -> int*` and it is not marked
+
+#### Scenario: A wrapper declared inside the function that calls it
+
+- **GIVEN** one function that declares `const fetch = (u, o) => o` and calls `fetch('/v1/orders', { verb: 'POST' })` in its own body
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded with the method `UNKNOWN`, because the declaration governs the scope the call sits in
+
+#### Scenario: A declaration that names an existing global
+
+- **GIVEN** `declare const $fetch: …` and `$fetch('/v1/orders', { method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded as `POST /v1/orders`, because an ambient declaration names a global rather than declaring a wrapper
 
 #### Scenario: A cut the reader could not balance
 

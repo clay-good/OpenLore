@@ -440,16 +440,22 @@ describe('rule codes and suggested bump (refine-public-surface-certification)', 
         .toMatchObject({ returnType: '(x: number) => void' });
     });
 
-    it('does not call any → unknown the same type', () => {
+    it('calls any → unknown a widening, and the reverse the same type', () => {
       // `unknown` admits every value but permits nothing: every `parse(s).foo` a consumer wrote
-      // against `any` stops compiling. Mutual containment proved only through `any` is not
-      // sameness.
-      expect(compareTypes('any', 'unknown')).toBe('incomparable');
-      expect(compareTypes('Promise<any>', 'Promise<unknown>')).toBe('incomparable');
+      // against `any` stops compiling. The containment holds both ways, but only ONE direction
+      // leans on `any`, and that asymmetry names the real direction.
+      expect(compareTypes('any', 'unknown')).toBe('widened');
+      expect(compareTypes('Promise<any>', 'Promise<unknown>')).toBe('widened');
+      // The reverse adds permissiveness, which breaks no consumer and no implementer.
+      expect(compareTypes('unknown', 'any')).toBe('same');
+      expect(compareTypes('Promise<unknown>', 'Promise<any>')).toBe('same');
+      // Two spellings of one type fit both ways through the SAME unsoundness, so nothing
+      // distinguishes them; calling that incomparable withheld the bump on a pure rewrite.
+      expect(compareTypes('Array<string>', 'string[]')).toBe('same');
       const r = classifySignatureChange(
         'export function parse(s: string): any', 'export function parse(s: string): unknown', 'TypeScript');
-      expect(r.class).toBe('potentially-breaking');
-      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['return-type-widened']);
     });
 
     it('calls a narrowed array parameter breaking, not unprovable', () => {
@@ -472,13 +478,95 @@ describe('rule codes and suggested bump (refine-public-surface-certification)', 
       expect(r.ruleCodes).toEqual(['signature-unprovable']);
     });
 
-    it('never calls two equal MARKED signatures non-breaking', () => {
-      // The mark means "not stored whole, never compare". Two sides cut at the same point
-      // compare equal, and the equality short-circuit ran before the guard that says so.
+    it('reads the parameter list of a decorated Python declaration, not the decorator\'s', () => {
+      // The stored signature keeps the decorator, whose own argument list is the FIRST `(` in the
+      // text. Reading that as the parameter list compared one decorator's arguments against the
+      // other's, and a removed parameter was reported non-breaking.
+      expect(parseSignature('@app.route("/x", methods=["GET"]) def handler(req, extra) -> None', 'Python'))
+        .toMatchObject({ params: [{ name: 'req' }, { name: 'extra' }] });
+      const r = classifySignatureChange(
+        '@app.route("/x", methods=["GET"]) def handler(req, extra) -> None',
+        '@app.route("/x", methods=["GET"]) def handler(req) -> None', 'Python');
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['param-removed']);
+    });
+
+    it('states no return type when several top-level arrows could be the body separator', () => {
+      // `: (x: number) => void => cb` (an unparenthesized function-type return) and
+      // `: Fn => (b) => b` (a curried body) are both grammatical, and cutting at either arrow
+      // stored one side's BODY TEXT as the other's type.
+      expect(parseSignature('const f = (a: number): (x: number) => void => cb', 'TypeScript'))
+        .toMatchObject({ confidence: 'unparsed' });
+      expect(classifySignatureChange(
+        'const f = (a: number): (x: number) => void => cb',
+        'const f = (a: number): (x: string) => void => cb', 'TypeScript').class).toBe('potentially-breaking');
+      // One top-level arrow is unambiguous: it separates the annotation from the body.
+      expect(parseSignature('const f = (a: number): ((x: number) => void) => cb', 'TypeScript'))
+        .toMatchObject({ returnType: '((x: number) => void)' });
+      expect(parseSignature('const f = (a: number): Record<string, () => void> => r', 'TypeScript'))
+        .toMatchObject({ returnType: 'Record<string, () => void>' });
+    });
+
+    it('reads the parameters of an annotated arrow declaration', () => {
+      // The annotation's own group is not the declaration's — but an arrow writes its parameters
+      // plainly after the `=`, and calling the whole shape unparsed discarded a provable break.
+      const r = classifySignatureChange(
+        'export const search: SearchFn = (q: string, limit: number): Promise<number> => 1',
+        'export const search: SearchFn = (q: string): Promise<number> => 1', 'TypeScript');
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['param-removed']);
+      // With no arrow of its own, the group IS the annotation's and nothing is proven.
+      expect(parseSignature('export const search: (q: string) => Promise<string[]> = go', 'TypeScript'))
+        .toMatchObject({ confidence: 'unparsed' });
+    });
+
+    it('proves nothing from a type alias whose body is not a plain function type', () => {
+      expect(parseSignature('type Search = (q: string) => Promise<string[]>', 'TypeScript'))
+        .toMatchObject({ returnType: 'Promise<string[]>' });
+      // A call-signature object, a union, a conditional: not a shape this reader models.
+      expect(parseSignature('type Pred = { (q: string): boolean }', 'TypeScript'))
+        .toMatchObject({ confidence: 'unparsed' });
+    });
+
+    it('does not compare a positional type against a rest type', () => {
+      // `a: string` against `...args: string[]` is an element type against its array; comparing
+      // them positionally printed a junk reason beside the rest-parameter disclosure.
+      const r = classifySignatureChange(
+        'export function f(a: string, b: number): void',
+        'export function f(...args: string[]): void', 'TypeScript');
+      expect(r.reasons).toHaveLength(1);
+      expect(r.reasons[0]).toMatch(/rest parameter/);
+      expect(r.reasons.join(' ')).not.toMatch(/string\[\]/);
+    });
+
+    it('parses through a template hole and refuses a line comment', () => {
+      // A `${…}` hole is code and may hold a quote of its own; reading that quote as the
+      // template's end merged two parameters into one.
+      expect(parseSignature('function f(a: `${o["x"]}` | string, b: number): void', 'TypeScript'))
+        .toMatchObject({ params: [{ name: 'a' }, { name: 'b' }] });
+      // A block comment is delimited, so it is simply removed.
+      expect(parseSignature('function f(a: string, /* note */ b: number): void', 'TypeScript'))
+        .toMatchObject({ params: [{ name: 'a' }, { name: 'b' }] });
+      // A `//` comment's end is unknowable once the signature is one line: the rest of the
+      // declaration sits behind it, and an apostrophe in it desynchronized the literal scan.
+      expect(parseSignature("function f(a: string, // don't\n b: number): void", 'TypeScript'))
+        .toMatchObject({ confidence: 'unparsed' });
+    });
+
+    it('discloses the cut when two equal signatures are both MARKED', () => {
+      // The mark means "not stored whole". Two sides cut at the same point prove nothing about
+      // the text beyond the cut — but they are no evidence of a CHANGE either, so claiming
+      // "signature changed" would be false and withholding the version bump on every later diff
+      // that touches the file would be unusable. The limit is stated instead.
       const cut = 'export function f(a: VeryLongTypeName, b: Another…';
       const r = classifySignatureChange(cut, cut, 'TypeScript');
-      expect(r.class).toBe('potentially-breaking');
-      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+      expect(r.class).toBe('non-breaking');
+      expect(r.ruleCodes).toEqual([]);
+      expect(r.reasons.join(' ')).toMatch(/not assessed/);
+      expect(r.reasons.join(' ')).not.toMatch(/signature changed/);
+      // Two DIFFERENT marked signatures stay unprovable: a cut union could read as a narrowed one.
+      const other = 'export function f(a: VeryLongTypeName, b: Differen…';
+      expect(classifySignatureChange(cut, other, 'TypeScript').ruleCodes).toEqual(['signature-unprovable']);
     });
   });
 

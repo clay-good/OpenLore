@@ -489,6 +489,12 @@ describe('computeSymbolChangedSet', () => {
     };
     // Nothing hashed at all: "not assessed", never "unchanged".
     expect(noChangeClaim(base)).toMatchObject({ kind: 'not-assessed' });
+    // An EMPTY diff is a different fact, and the receipt cannot tell the two apart — both leave
+    // it at zero. Where the caller knows, saying "the diff touched only files this changed-set
+    // does not assess" contradicted its own "no changes" line.
+    expect(noChangeClaim(base, 0)).toMatchObject({ kind: 'unchanged' });
+    expect(noChangeClaim(base, 0).text).toContain('touched no file');
+    expect(noChangeClaim(base, 2)).toMatchObject({ kind: 'not-assessed' });
     expect(noChangeClaim(base).text).not.toContain('formatting or comments only');
     // An added import is neither formatting nor a comment.
     const withImport = noChangeClaim({ ...base, symbolExactFiles: 1, importsAddedFiles: 1 });
