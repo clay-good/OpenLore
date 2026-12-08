@@ -589,13 +589,21 @@ const ARROW_BODY_LANGUAGES = new Set(['TypeScript', 'JavaScript']);
  * group depth zero can still be open at the end.
  */
 function openTypeArgumentsOutsideGroups(text: string, language: string): boolean {
+  // Past the parameter list only: a `template <typename T, typename U = std::map<T, T>>` header
+  // is not inside parentheses, and counting its `<` marked a complete declaration.
+  const groups = topLevelGroups(text, language);
+  const from = groups.length ? groups[0].close + 1 : 0;
   let open = 0;
   let depth = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = from; i < text.length; i++) {
     const q = skipLiteral(text, i, text.length, language);
     if (q !== -1) { i = q - 1; continue; }
     const c = text[i];
     const next = text[i + 1];
+    // `>>` closes TWO template arguments in C++ (`std::vector<std::vector<int>>`). Skipping it
+    // whole as a shift operator left both open, so every nested-template pointer return was
+    // marked and could never be compared again.
+    if (c === '>' && next === '>' && depth === 0 && open > 0) { open = Math.max(0, open - 2); i++; continue; }
     if ((c === '=' || c === '-' || c === '<' || c === '>' || c === '!') && (next === '>' || next === '=' || next === c)) { i++; continue; }
     if (c === '(' || c === '[') depth++;
     else if (c === ')' || c === ']') depth = Math.max(0, depth - 1);
@@ -639,10 +647,20 @@ function afterTrivia(text: string, i: number, language: string): number {
  */
 function isAssignedArrowHead(prefix: string, language: string): boolean {
   let eq = -1;
+  let angle = 0;
   for (let i = 0; i < prefix.length; i++) {
     const q = skipLiteral(prefix, i, prefix.length, language);
     if (q !== -1) { i = q - 1; continue; }
-    if (plainAssignmentAt(prefix, i)) eq = i;
+    const c = prefix[i];
+    const next = prefix[i + 1];
+    if ((c === '=' || c === '-' || c === '<' || c === '>' || c === '!') && (next === '>' || next === '=' || next === c)) { i++; continue; }
+    if (c === '<') { angle++; continue; }
+    if (c === '>') { angle = Math.max(0, angle - 1); continue; }
+    // A `=` inside an unclosed type-parameter list is a GENERIC DEFAULT, not the declaration's
+    // assignment: `function c19<T = (a: string) => number>(fn: T)` read `(a: string)` as an
+    // arrow's parameter list and cut the declaration there — balanced, unmarked, so an added
+    // required parameter past the cut compared equal and read `non-breaking`.
+    if (angle === 0 && plainAssignmentAt(prefix, i)) eq = i;
   }
   if (eq === -1) return false;
   let i = afterTrivia(prefix, eq + 1, language);
@@ -822,6 +840,28 @@ function semicolonFollows(source: string, at: number): boolean {
   return false;
 }
 
+/** `text` with every Lua comment (`--[[ … ]]`, `-- … \n`) replaced by spaces, length preserved. */
+function blankLuaComments(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '-' && text[i + 1] === '-') {
+      const long = /^--\[(=*)\[/.exec(text.slice(i));
+      if (long) {
+        const close = text.indexOf(`]${long[1]}]`, i + long[0].length);
+        const end = close === -1 ? text.length : close + long[1].length + 2;
+        for (let j = i; j < end; j++) out += text[j] === '\n' ? '\n' : ' ';
+        i = end - 1;
+        continue;
+      }
+      while (i < text.length && text[i] !== '\n') { out += ' '; i++; }
+      if (i < text.length) out += '\n';
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 /**
  * Extract the function declaration (signature without body) from
  * `source.slice(startIndex, endIndex)`.
@@ -893,11 +933,15 @@ export function extractDeclaration(
     // end of the function and stored the whole body as the signature — balanced text, so it was
     // not even marked, and a body-only edit read as a signature change. The parameter list ends
     // the declaration; where none is written, the first newline does.
-    const group = topLevelGroups(slice, 'Lua')[0];
-    if (group) decl = slice.slice(0, group.close + 1);
+    // Read from a copy whose COMMENTS are blanked (`skipLiteral` knows no Lua comment): a comment
+    // holding parentheses before the parameter list was read as the parameter list itself, which
+    // made a real parameter change compare equal — a false "no change".
+    const scan = blankLuaComments(slice);
+    const group = topLevelGroups(scan, 'Lua')[0];
+    if (group) decl = scan.slice(0, group.close + 1);
     else {
-      const nl = slice.indexOf('\n');
-      decl = nl === -1 ? slice : slice.slice(0, nl);
+      const nl = scan.indexOf('\n');
+      decl = nl === -1 ? scan : scan.slice(0, nl);
     }
   } else {
     const stop = declarationEnd(slice, slice.length, language);

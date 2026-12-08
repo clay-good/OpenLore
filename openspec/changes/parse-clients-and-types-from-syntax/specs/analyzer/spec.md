@@ -275,6 +275,26 @@ syntax SHALL be applied to that language only.
 - **WHEN** the file's exported names are read
 - **THEN** both `f` and `g` are exported, so a break on either reaches the public surface; a comma inside an initializer declares nothing
 
+#### Scenario: A default value in a type-parameter list
+
+- **GIVEN** `export function c19<T = (a: string) => number>(fn: T): T { … }`
+- **WHEN** the declaration is stored and its signature is read
+- **THEN** the parameter list is `(fn: T)`: a parenthesis group inside an unclosed type-parameter
+  list is a default value's type, not the declaration's parameters
+
+#### Scenario: A Lua comment before the parameter list
+
+- **GIVEN** `local function f --[[ (x) ]] (a, b) … end`
+- **WHEN** the declaration is stored
+- **THEN** the stored text is `local function f (a, b)`: a group written inside a Lua comment,
+  long or short, is not the parameter list
+
+#### Scenario: A complete C++ trailing pointer return type
+
+- **GIVEN** `auto f() -> std::vector<std::vector<int>>* { … }`
+- **WHEN** the declaration is stored
+- **THEN** it is not marked: the trailing `*` ends a closed type, so nothing was cut
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open

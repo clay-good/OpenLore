@@ -492,6 +492,18 @@ describe('changed-file plumbing (rename + untracked)', () => {
     expect(opened[0].surfaceSeverity).toBe('critical');
   });
 
+  // OpenLore's own artifacts are untracked files inside the repo. Folding them in made
+  // every analyze() run look like a code change, so a certificate could never be clean.
+  it('untracked files under the OpenLore directory are NOT counted as changed', async () => {
+    write(`${OPENLORE_DIR}/analysis/CODEBASE.md`, '# digest\n');
+    write(`${OPENLORE_DIR}/config.json`, '{}\n');
+    write('src/realchange.ts', 'export function realChange() { return 1; }\n');
+    const entries = await collectChangedFiles(repo, 'HEAD');
+    const paths = entries.map(e => e.path);
+    expect(paths).toContain('src/realchange.ts');
+    expect(paths.filter(p => p.startsWith(`${OPENLORE_DIR}/`))).toEqual([]);
+  });
+
   it('an in-place edit that adds a call into the surface is detected; one that does not opens nothing', async () => {
     // Add a NEW caller in an existing tracked file → newly-opened.
     write('src/lib.ts', 'export function surfaceFn() { return 1; }\nexport function sneaky() { return surfaceFn(); }\n');

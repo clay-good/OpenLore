@@ -78,7 +78,13 @@ interface DiffResult {
     unmatched: Array<{ code: string; subject: string }>;
   };
   soundness: { posture: string; languages: string };
-  confidenceBoundary?: { knownUnknowable?: Array<{ detail: string }>; integrity?: { verdict?: string; detail?: string }; staleness?: { detail?: string } };
+  confidenceBoundary?: {
+    knownUnknowable?: Array<{ detail: string }>;
+    integrity?: { verdict?: string; detail?: string };
+    staleness?: { detail?: string };
+    /** Every cause the boundary names, the handler's live disclosures included. */
+    incompleteBecause?: Array<{ channel: string; detail: string }>;
+  };
 }
 
 /** Repository-controlled text on one line: a newline must never forge a line of this report. */
@@ -116,6 +122,13 @@ function renderDiff(r: DiffResult): string {
   else if (r.suggestedBump === null) lines.push(`   suggested version bump: withheld (${r.suggestedBumpWithheld ?? 'compatibility not proven'})`);
   if (r.confidenceBoundary?.integrity?.detail) lines.push(`   ⚠ index integrity ${r.confidenceBoundary.integrity.verdict}: ${r.confidenceBoundary.integrity.detail}`);
   if (r.confidenceBoundary?.staleness?.detail) lines.push(`   ⚠ ${r.confidenceBoundary.staleness.detail}`);
+  // Every other cause the boundary names, which this renderer used to drop: a signature stored
+  // only up to a cut arrived on the handler's `disclosures` channel and was printed nowhere, so
+  // the only ⚠ a reader saw was about index staleness.
+  for (const why of r.confidenceBoundary?.incompleteBecause ?? []) {
+    if (why.channel === 'integrity' || why.channel === 'staleness') continue;
+    lines.push(`   ⚠ ${oneLine(why.detail)}`);
+  }
   const ranked = [...r.changes].sort((a, b) => order(a.class) - order(b.class));
   for (const c of ranked) {
     lines.push(`   ${ICON[c.class]} ${c.class}  ${c.name}  (${c.changeKind})  ${c.file}${c.ruleCodes?.length ? `  [${c.ruleCodes.join(', ')}]` : ''}`);

@@ -60,7 +60,7 @@ interface StructuralResult {
   error?: string;
   changedFiles?: Array<{ path: string; status: string; oldPath?: string }>;
   summary?: {
-    addedFunctions: number; removedFunctions: number; signatureChanges: number;
+    addedFunctions: number; removedFunctions: number; signatureChanges: number; signatureUnassessed?: number;
     addedEdges: number; removedEdges: number; staleCallers: number; renameCandidates: number;
   };
   added?: SymbolRef[];
@@ -352,6 +352,12 @@ function headline(b: ReviewBriefing): string {
     if (s.removedFunctions) parts.push(`removed ${s.removedFunctions} function${s.removedFunctions === 1 ? '' : 's'}`);
     if (s.addedFunctions) parts.push(`added ${s.addedFunctions} function${s.addedFunctions === 1 ? '' : 's'}`);
     if (s.signatureChanges) parts.push(`changed ${s.signatureChanges} signature${s.signatureChanges === 1 ? '' : 's'}`);
+    // A symbol whose stored signature is cut compares EQUAL on both sides, so it lands in neither
+    // count. Saying "no structural changes" over it read the mark — which exists to stop a reader
+    // comparing a cut — as a clean bill of health for a parameter removed past it.
+    if (s.signatureUnassessed) {
+      parts.push(`has ${s.signatureUnassessed} signature${s.signatureUnassessed === 1 ? '' : 's'} stored only up to a cut, so a change past it is not assessed`);
+    }
     if (s.staleCallers) parts.push(`${s.staleCallers} caller${s.staleCallers === 1 ? '' : 's'} now stale`);
   }
   if (!('error' in blast)) {
@@ -361,7 +367,7 @@ function headline(b: ReviewBriefing): string {
     // rendered "This change tests to run could not be computed." at the top of a PR
     // comment, and displaced the clean "No structural changes detected." headline.
     if (blast.tests.unavailable) parts.push('has a test set that could not be computed');
-    else if (blast.tests.count) parts.push(`${blast.tests.count} test${blast.tests.count === 1 ? '' : 's'} to run`);
+    else if (blast.tests.count) parts.push(`has ${blast.tests.count} test${blast.tests.count === 1 ? '' : 's'} to run`);
   }
   if (parts.length) return `This change ${parts.join(', ')}.`;
   // "No structural changes detected." is an affirmative all-clear, and it is the line

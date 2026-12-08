@@ -21,6 +21,7 @@
  * reported, never silently guessed.
  */
 
+import { isShortenedSignature } from '../../analyzer/call-graph-extract.js';
 import { readFile } from 'node:fs/promises';
 import { validateDirectory, readCachedContext, safeJoin } from './utils.js';
 import { isGitRepository, getRepoPrefix, resolveBaseRef, validateGitRef, getChangedFiles } from '../../drift/git-diff.js';
@@ -313,7 +314,13 @@ export async function handleStructuralDiff(input: StructuralDiffInput): Promise<
   const added = newList.filter(n => !matchedNew.has(n.id));
   const removed = oldList.filter(n => !matchedOld.has(n.id));
   const signatureChanged: Array<{ node: FunctionNode; before: string; after: string }> = [];
+  // A signature stored only up to a cut is not comparable past it, and BOTH sides are cut at the
+  // same offset, so they read as equal. Counting those symbols is the only way a reader can tell
+  // "no signature changed" from "a change past the cut was not assessed": without it the delta
+  // reported an all-clear for a parameter removed past the cut.
+  let signatureUnassessed = 0;
   for (const p of pairs) {
+    if (isShortenedSignature(p.old.signature) || isShortenedSignature(p.cur.signature)) signatureUnassessed++;
     if ((p.old.signature ?? '') !== (p.cur.signature ?? '')) {
       signatureChanged.push({ node: p.cur, before: p.old.signature ?? p.old.name, after: p.cur.signature ?? p.cur.name });
     }
@@ -418,6 +425,7 @@ export async function handleStructuralDiff(input: StructuralDiffInput): Promise<
       addedFunctions: added.length,
       removedFunctions: removed.length,
       signatureChanges: signatureChanged.length,
+      signatureUnassessed,
       addedEdges: addedEdges.length,
       removedEdges: removedEdges.length,
       staleCallers: totalStale,
@@ -651,7 +659,7 @@ function emptyGraph(): SerializedCallGraph {
     stats: { totalNodes: 0, totalEdges: 0, avgFanIn: 0, avgFanOut: 0 } };
 }
 function emptySummary() {
-  return { addedFunctions: 0, removedFunctions: 0, signatureChanges: 0, addedEdges: 0, removedEdges: 0, staleCallers: 0, renameCandidates: 0, deprecatedCallsAdded: 0 };
+  return { addedFunctions: 0, removedFunctions: 0, signatureChanges: 0, signatureUnassessed: 0, addedEdges: 0, removedEdges: 0, staleCallers: 0, renameCandidates: 0, deprecatedCallsAdded: 0 };
 }
 function diffSoundness(empty: boolean, failedSnapshots?: string[], unparsedFiles = 0): { posture: string; caveats: string[] } {
   const caveats = [

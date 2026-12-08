@@ -694,12 +694,15 @@ export async function checkParseHealth(rootPath: string): Promise<CheckResult> {
       detail: parts.join('; '),
       fix: fixes.join('; '),
     };
-  } catch {
-    // A clean analyze writes no artifact — but so does a repo that was never analyzed, a failed
-    // write, and a file that does not parse as JSON. Saying "no files parsed with errors" there
-    // blesses a repo whose files were never read at all, beside this same report's own
-    // "No analysis found". The graph tells the two apart: with it present, the absent artifact
-    // does mean a clean parse.
+  } catch (err) {
+    // A clean analyze writes no report — but so does a repository that was never analyzed, and a
+    // report that exists and does not parse says nothing either. Reading any of the three as "no
+    // files parsed with errors" blessed files that were never read at all, beside this same
+    // report's own "No analysis found". Only one case is a clean parse: the report is ABSENT and
+    // the analysis itself ran.
+    if ((err as { code?: string } | undefined)?.code !== 'ENOENT') {
+      return { name: 'Parse health', status: 'warn', detail: 'not assessed — the parse-health report could not be read', fix: 'run openlore analyze' };
+    }
     const analyzed = await stat(join(rootPath, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_REPO_STRUCTURE))
       .then(() => true).catch(() => false);
     return analyzed

@@ -131,6 +131,11 @@ export interface ParsedSignature {
    */
   returnTypeUnparsed?: true;
   /**
+   * Set beside `returnTypeUnparsed` when the unread text was NOT a return type — a curried
+   * arrow's further parameter lists, say — so the reason can name what was actually not read.
+   */
+  unreadTail?: true;
+  /**
    * `typed`     — params and return carry static types (compatibility is provable);
    * `untyped`   — parsed, but some types are absent (compatibility may be unprovable);
    * `unparsed`  — the param list could not be located (treat any change as unprovable).
@@ -257,10 +262,19 @@ function splitTopLevel(s: string, sep: string): string[] {
 /** Locate the top-level (...) parameter group; returns its inner text and end offset, or null. */
 function findParamGroup(sig: string): { inner: string; end: number } | null {
   let open = -1;
+  // A group inside an unclosed TYPE-PARAMETER LIST is not the declaration's parameter list: a
+  // generic default may hold one (`function f<T = (a: string) => number>(fn: T)`), and reading it
+  // compared the default's parameters instead of the declaration's.
+  let angle = 0;
   for (let i = 0; i < sig.length; i++) {
     const quoted = skipQuoted(sig, i);
     if (quoted !== -1) { i = quoted - 1; continue; }
-    if (sig[i] === '(') { open = i; break; }
+    const ch = sig[i];
+    const next = sig[i + 1];
+    if ((ch === '=' || ch === '-' || ch === '<' || ch === '>' || ch === '!') && (next === '>' || next === '=' || next === ch)) { i++; continue; }
+    if (ch === '<') { angle++; continue; }
+    if (ch === '>') { angle = Math.max(0, angle - 1); continue; }
+    if (ch === '(' && angle === 0) { open = i; break; }
   }
   if (open < 0) return null;
   let depth = 0;
@@ -394,6 +408,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   const after = sig.slice(group.end + 1).trim();
   let returnType: string | undefined;
   let returnTypeUnparsed: true | undefined;
+  let unreadTail: true | undefined;
   const arrow = after.indexOf('->');
   const hasColon = language !== 'Python' && after.startsWith(':');
   if (after.startsWith('=>') && TYPE_ALIAS.test(sig)) {
@@ -427,6 +442,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
       else returnType = cut || undefined;
     } else returnType = written || undefined;
   } else if (TAIL_LANGUAGES.has(language) && after.replace(/;\s*$/, '').trim().length > 0) {
+    unreadTail = true;
     // Text after the parameter list that none of the branches above read — a curried arrow's
     // further parameter lists (`const f = (a) => (b) => a + b`) above all. Dropping it silently
     // left two declarations differing only in that text with IDENTICAL parsed shapes, and the
@@ -439,6 +455,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     params,
     ...(returnType ? { returnType } : {}),
     ...(returnTypeUnparsed ? { returnTypeUnparsed } : {}),
+    ...(unreadTail ? { unreadTail } : {}),
     ...(annotation ? { annotation } : {}),
     confidence: allTyped ? 'typed' : 'untyped',
   };
@@ -734,7 +751,12 @@ export function classifySignatureChange(
   // comparing two absent return types silently reported a changed one as no change.
   if (before.returnTypeUnparsed || after.returnTypeUnparsed) {
     cls = worst(cls, 'potentially-breaking');
-    reasons.push('the return type could not be read as written, so a change to it is not assessed');
+    // Name what was not read. A curried arrow's further parameter lists are not a return type,
+    // and `const y = (a: number) => (b: number): number` has a return annotation that visibly WAS
+    // read — saying it could not be is a false statement about the proof itself.
+    reasons.push(before.unreadTail || after.unreadTail
+      ? 'text past the parameter list — a further parameter list, for instance — could not be read, so a change to it is not assessed'
+      : 'the return type could not be read as written, so a change to it is not assessed');
     codes.add('signature-unprovable');
   }
   const max = Math.max(before.params.length, after.params.length);

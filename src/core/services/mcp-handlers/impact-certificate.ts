@@ -337,6 +337,10 @@ export async function collectChangedFiles(rootPath: string, baseRef: string): Pr
       cwd: rootPath, maxBuffer: 16 * 1024 * 1024,
     });
     for (const path of stdout.split('\n').map(s => s.trim()).filter(Boolean)) {
+      // OpenLore's own analysis directory is never part of the change being certified. A
+      // repository that does not gitignore it had all 46 of those files counted as changed — and
+      // written as the certificate's own lease anchors — on a clean tree.
+      if (path === OPENLORE_DIR || path.startsWith(`${OPENLORE_DIR}/`)) continue;
       if (!seen.has(path)) { seen.add(path); out.push({ path, status: 'added' }); }
     }
   } catch { /* untracked enumeration is best-effort */ }

@@ -312,6 +312,16 @@ describe('doctor reports exclusions from the shared record, behaviorally', () =>
     expect(r.status).toBe('ok');
   });
 
+  it('says parse health is NOT ASSESSED when the report cannot be read', async () => {
+    // "Absent" was the only cause the catch considered; a report that exists and does not parse
+    // was read as a clean one, which is the same false claim on the other branch.
+    const dir = withReport(null);
+    writeFileSync(join(dir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_PARSE_HEALTH), '{ not json');
+    const r = await checkParseHealth(dir);
+    expect(r.status).toBe('warn');
+    expect(r.detail).toContain('not assessed');
+  });
+
   it('says parse health is NOT ASSESSED when no analysis has been run', async () => {
     // A clean analyze writes no report — and neither does a repository that was never analyzed.
     // Reading the absent artifact as "no files parsed with errors" blessed a repository whose

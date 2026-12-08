@@ -355,6 +355,27 @@ describe('a signature whose text the parser did not read whole', () => {
     expect(parseSignature('const f = (a: number) => (b: number)', 'TypeScript').returnTypeUnparsed).toBe(true);
   });
 
+  it('names the text it did not read, instead of blaming the return type', () => {
+    // `const y = (a: number) => (b: number): number` has a return annotation that visibly WAS
+    // read; saying it could not be is a false statement about the proof itself.
+    const v = classifySignatureChange(
+      'const y = (a: number) => (b: number): number', 'const y = (a: number) => (): number', 'TypeScript');
+    expect(v.reasons.join(' ')).toContain('text past the parameter list');
+    expect(v.reasons.join(' ')).not.toContain('the return type could not be read');
+    // A genuinely unreadable return type still says so.
+    const r = classifySignatureChange(
+      'const f = (a: number): // c', 'const f = (b: number): // c', 'TypeScript');
+    expect(r.class).toBe('potentially-breaking');
+  });
+
+  it('reads a parameter group inside a type-parameter list as a type, not as the parameters', () => {
+    const v = classifySignatureChange(
+      'export function c19<T = (a: string) => number>(fn: T): T',
+      'export function c19<T = (a: string) => number>(fn: T, extra: number): T', 'TypeScript');
+    expect(v.class).toBe('breaking');
+    expect(v.ruleCodes).toContain('param-required-added');
+  });
+
   it('still reports no change when only the body of a curried arrow was edited', () => {
     expect(classifySignatureChange(
       'const f = (a: number) => (b: number)', 'const f = (a: number) => (b: number)', 'TypeScript',

@@ -1251,15 +1251,20 @@ export async function assembleSurfaceDiff(
   // A changed file in a language whose signatures are not classified means the answer is not an
   // all-clear: an exported Go function's arity changed and the verdict read `non-breaking`, with a
   // green check, beside a bump withheld for exactly that reason.
+  // A signature stored only up to a cut is the same kind of gap: both sides were cut at the same
+  // offset, so they compare EQUAL and the symbol reports no change. Reading that as `non-breaking`
+  // — with a green check and a suggested bump — turned the mark, which exists to stop a reader
+  // comparing a cut, into a clean bill of health for a removed parameter past the cut.
   const assessedOverall = overallClass(changes);
-  const overall: ChangeClass = unassessedCodeFiles > 0 && assessedOverall !== 'breaking'
+  const notAssessed = unassessedCodeFiles > 0 || markedSignatures > 0;
+  const overall: ChangeClass = notAssessed && assessedOverall !== 'breaking'
     ? 'potentially-breaking'
     : assessedOverall;
   const anyClassifiable = headFiles.some((f) => signatureClassifiable(f.language)) || baseFiles.some((f) => signatureClassifiable(f.language));
 
   // Honesty: consumers in unindexed/external downstreams are never visible.
   const extraCrossings = consumerBoundary(breaking.length, 'in-repo');
-  const bump = bumpVerdict(changes, unassessedCodeFiles === 0 && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles);
+  const bump = bumpVerdict(changes, !notAssessed && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles, markedSignatures);
 
   return {
     overall,
@@ -1294,7 +1299,7 @@ export async function assembleSurfaceDiff(
 const BREAKING_CODE_SET: ReadonlySet<string> = new Set(BREAKING_SURFACE_RULE_CODES);
 
 /** The suggested bump plus, when it is withheld, the reason. */
-function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: boolean, unassessedCodeFiles: number): { suggestedBump: SuggestedBump | null; suggestedBumpWithheld?: string } {
+function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: boolean, unassessedCodeFiles: number, markedSignatures = 0): { suggestedBump: SuggestedBump | null; suggestedBumpWithheld?: string } {
   const bump = suggestedBump(changes, signaturesAssessed);
   if (bump !== null) return { suggestedBump: bump };
   const unproven = changes.filter((c) => c.class === 'potentially-breaking').length;
@@ -1304,7 +1309,9 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
       ? `${unproven} change(s) could not be proven compatible (potentially-breaking)`
       : unassessedCodeFiles > 0
         ? `${unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified (for example Go or Rust), so compatibility was not assessed`
-        : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
+        : markedSignatures > 0
+          ? `${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`
+          : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
   };
 }
 
@@ -1322,7 +1329,12 @@ const MAX_DISCRIMINATOR_LENGTH = 300;
 function canonicalSignature(signature: string, language: string): string {
   const parsed = parseSignature(signature, language);
   const squash = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '');
-  if (parsed.confidence === 'unparsed') return squash(signature.replace(/\/\/[^\n]*/g, ''));
+  // Text the parser did not read is not in the canonical form either, so two DIFFERENT changes in
+  // that text produced the same discriminator — and accepting one silenced the other. The raw text
+  // stands in whenever any part of the signature went unread, not only when all of it did.
+  if (parsed.confidence === 'unparsed' || parsed.returnTypeUnparsed) {
+    return squash(signature.replace(/\/\/[^\n]*/g, ''));
+  }
   const params = parsed.params.map((p) =>
     `${p.rest ? '...' : ''}${squash(p.name)}${p.optional && !p.rest ? '?' : ''}${p.type !== undefined ? `:${squash(p.type)}` : ''}`);
   return `(${params.join(',')})${parsed.returnType !== undefined ? `=>${squash(parsed.returnType)}` : ''}`;

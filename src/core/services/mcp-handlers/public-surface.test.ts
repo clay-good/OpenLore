@@ -461,6 +461,21 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     expect(go.suggestedBumpWithheld).toMatch(/no signature-classifiable language/);
   });
 
+  it('calls nothing non-breaking when a compared signature was stored only up to a cut', async () => {
+    // Both sides of an over-long declaration are cut at the SAME offset, so they compare equal
+    // and the symbol reports no change. Reading that as `non-breaking` — with a suggested bump —
+    // turned the shortened mark, which exists to stop a reader comparing a cut, into a clean bill
+    // of health for a parameter removed past it.
+    const params = Array.from({ length: 90 }, (_, i) => `param${i}: string`).join(', ');
+    const base = [ts('a.ts', `export function big(${params}, lastParam: number): string { return ''; }\n`)];
+    const head = [ts('a.ts', `export function big(${params}): string { return ''; }\n`)];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+    expect(r.suggestedBumpWithheld).toMatch(/stored only up to a cut/);
+    expect(JSON.stringify(r.disclosures)).toMatch(/stored only up to a cut/);
+  });
+
   it('emits one registered finding per breaking rule code, gateable per rule', async () => {
     const base = [ts('a.ts', 'export function gone(): void {}\nexport function keep(a: string | number): void {}\n')];
     const head = [ts('a.ts', 'export function keep(a: string): void {}\n')];
@@ -916,6 +931,14 @@ describe('certify_public_surface diff mode: federation census and accepted basel
 describe('break discriminators (add-public-surface-acceptance-baseline)', () => {
   const sig = (before: string, after: string, file = 'a.js') =>
     breakDiscriminator({ changeKind: 'signature', class: 'breaking', name: 'f', file, kind: 'function', before, after, reasons: [], ruleCodes: [] });
+
+  it('distinguishes two changes in text the parser did not read', () => {
+    // Text past the parameter list is not in the canonical form, so two DIFFERENT curried breaks
+    // produced one discriminator — and accepting one silenced the other.
+    const a = sig('const f = (a: number) => (b: number) => (c: number)', 'const f = (a: number) => (b: number)', 'a.ts');
+    const b = sig('const f = (a: number) => (b: number) => (c: number)', 'const f = (a: number) => (b: string) => (c: number)', 'a.ts');
+    expect(a).not.toBe(b);
+  });
 
   it('keeps parameter names, so different untyped breaks differ', () => {
     expect(sig('function f(a, b)', 'function f(a)')).not.toBe(sig('function f(a, b)', 'function f(b)'));

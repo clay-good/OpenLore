@@ -1659,6 +1659,31 @@ describe('parseJSExports — every declarator of one statement', () => {
 
   it('stops at the statement, so a later unexported declaration is not an export', () => {
     expect(names('export const only = 1;\nconst internal = 2, alsoInternal = 3;\n')).toEqual(['only']);
+    // Semicolon-free style: the scan ran into the NEXT statement and took its declarators, so an
+    // internal `c` became an exported symbol — and a reformat that split the line then read as
+    // `export-removed`, a false breaking verdict.
+    expect(names('export const a = 1\nconst b = 2, c = 3\n')).toEqual(['a']);
+    expect(names('export const a = 1, b = 2\nconst c = 3, d = 4\n')).toEqual(['a', 'b']);
+    // A declarator list may still wrap, when the line ends on the comma.
+    expect(names('export const a = 1,\n  b = 2;\n')).toEqual(['a', 'b']);
+  });
+
+  it('reads no declarator out of a comma inside a literal', () => {
+    // `cleanContent` blanks comments only, so a comma inside a string, template or regex was
+    // still there: `export const msg = 'hello, world'` declared an export named `world`.
+    expect(names("export const msg = 'hello, world';\n")).toEqual(['msg']);
+    expect(names('export const t = `a, b`;\n')).toEqual(['t']);
+    expect(names("export const sep = ', boom'\n")).toEqual(['sep']);
+    expect(names('export const re = /a,b/, s = 1;\n')).toEqual(['re', 's']);
+  });
+
+  it('is not silenced by a comparison, and takes no type argument for a name', () => {
+    // Counting `<`/`>` as depth let one comparison skip every later declarator — so a deleted
+    // export was reported nowhere. Not counting them needs the declarator test below.
+    expect(names('export const a = x < y, b = 2;\n')).toEqual(['a', 'b']);
+    expect(names('export const gt = x > 1, lt = x < 1, done = true;\n')).toEqual(['gt', 'lt', 'done']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+    expect(names('export const t: Record<string, number> = {}, u = 1;\n')).toEqual(['t', 'u']);
   });
 });
 

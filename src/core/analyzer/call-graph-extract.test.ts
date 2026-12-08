@@ -94,6 +94,20 @@ describe('extractDeclaration', () => {
         .toBe("const f = <T extends Cmp<'>'>>(x: T)");
     });
 
+    it('reads a generic default\'s parenthesis group as a type, not as the parameter list', () => {
+      // The arrow-head scan took the LAST plain `=`, which for `<T = (a: string) => number>` is
+      // the generic default's: the declaration was cut at the default's group — balanced and
+      // unmarked — so an added required parameter past the cut read `non-breaking`.
+      const before = decl('export function c19<T = (a: string) => number>(fn: T): T { return fn; }');
+      expect(before).toBe('export function c19<T = (a: string) => number>(fn: T): T');
+      const after = decl('export function c19<T = (a: string) => number>(fn: T, extra: number): T { return fn; }');
+      expect(after).toBe('export function c19<T = (a: string) => number>(fn: T, extra: number): T');
+      expect(isShortenedSignature(before)).toBe(false);
+      // A real arrow is still read: its `=` comes before the type-parameter list.
+      expect(decl('const arrow = <T extends Map<string, T>>(a: T) => a;'))
+        .toBe('const arrow = <T extends Map<string, T>>(a: T)');
+    });
+
     it('keeps an inner parameter list that carries async, a comment or a return type', () => {
       // `isParameterSegment` took only a bare `(b)`, so the chain walk stopped at the first arrow
       // and stored a head both sides of a diff shared: a removed inner parameter compared EQUAL.
@@ -153,6 +167,16 @@ describe('extractDeclaration', () => {
   });
 
   describe('other languages', () => {
+    it('reads no parameter list out of a Lua comment', () => {
+      // `skipLiteral` knows no Lua comment, so a comment holding parentheses before the parameter
+      // list was read as the parameter list — and a real parameter change then compared EQUAL.
+      const two = decl('local function f -- hi (zz)\n (a, b) return a end', 'Lua');
+      const one = decl('local function f -- hi (zz)\n (a) return a end', 'Lua');
+      expect(two).toBe('local function f (a, b)');
+      expect(one).toBe('local function f (a)');
+      expect(decl('local function --[[ (zz) ]] f(a, b) return a end', 'Lua')).toBe('local function f(a, b)');
+    });
+
     it('ends a Lua declaration at its parameter list, not at the end of its body', () => {
       // Lua closes a body with `end`, not a brace, so a brace-seeking scan ran to the end of the
       // function and stored the whole body — balanced text, so it was not even marked, and a
@@ -396,7 +420,17 @@ describe('extractDeclaration', () => {
         'auto f() -> std::pair<std::function<void(int)>, char*',
         'auto f() -> std::map<Key(), int*',
         'auto f(int a) -> std::vector<decltype(a), int*',
+        'void f(std::vector<int*',
       ]) expect(isShortenedSignature(extractDeclaration(cut, 0, cut.length, 'C++'))).toBe(true);
+      // A `template <…>` header is not inside parentheses, and `>>` closes TWO template
+      // arguments: counting the header's `<` and skipping `>>` as a shift marked complete
+      // declarations, which can then never be compared again.
+      for (const whole of [
+        'template <typename T, typename U = std::map<T, T>> auto f(T a) -> T* { return nullptr; }',
+        'template <typename T, typename U = std::vector<std::vector<T>>> auto f(T a) -> T* { return nullptr; }',
+        'auto f() -> std::vector<std::vector<int>>* { return nullptr; }',
+        'auto f() -> std::map<int, std::vector<int>>* { return nullptr; }',
+      ]) expect(isShortenedSignature(decl(whole, 'C++'))).toBe(false);
     });
   });
 

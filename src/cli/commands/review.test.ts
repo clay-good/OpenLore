@@ -772,4 +772,22 @@ describe('headline (the bolded first line of the PR comment)', () => {
     const md = line({ base: 'main', head: 'working tree', structural: cleanStructural, blast, caveats: [], status: 'ok' });
     expect(md).toContain('No structural changes detected.');
   });
+
+  it('does NOT claim an all-clear over a signature stored only up to a cut', () => {
+    // Both sides of an over-long declaration are cut at the same offset, so they compare equal
+    // and land in neither count — and the headline printed the affirmative all-clear over a
+    // parameter removed past the cut.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 0, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const structural = { ...cleanStructural, summary: { ...cleanStructural.summary, signatureUnassessed: 1 } };
+    const md = line({ base: 'main', head: 'working tree', structural, blast, caveats: [], status: 'ok' });
+    expect(md).not.toContain('No structural changes detected.');
+    expect(md).toMatch(/stored only up to a cut/);
+  });
+
+  it('phrases a test count as a clause', () => {
+    // It read "This change 257 tests to run." — a sentence with no verb.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 257, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const md = line({ base: 'main', head: 'working tree', structural: cleanStructural, blast, caveats: [], status: 'ok' });
+    expect(md).toContain('This change has 257 tests to run.');
+  });
 });

@@ -425,28 +425,59 @@ export function parseJSImports(content: string): ImportInfo[] {
  */
 /**
  * The names a `const`/`let`/`var` statement declares AFTER its first one, read from `at` (just
- * past the first name) to the statement's `;`. Only an identifier that follows a `,` at the
- * outer level is a declarator: a comma inside a type, a call, an object or an array belongs to
- * the initializer. Literals are already blanked by the caller's `cleanContent`.
+ * past the first name).
+ *
+ * Three rules keep a name out that the statement does not declare — each one was a phantom
+ * export, and a phantom export's removal reads as a BREAKING change:
+ *   - the statement ends at a `;`, and also at a newline that is not preceded by a `,`
+ *     (semicolon-free style: `export const a = 1\nconst b = 2, c = 3` declared `c`);
+ *   - a comma inside a string, template, regex, call, object or array belongs to an initializer,
+ *     never to the declarator list (`export const msg = 'hello, world'` declared `world`);
+ *   - a name is a declarator only when `=`, `,`, `;`, `:` or the statement's end follows it, which
+ *     is what tells `n` in `new Map<string, number>(), n = 2` from the type argument `number`.
+ *     Angle brackets are deliberately NOT counted as depth: a comparison (`x < y, b = 2`) then
+ *     raised the depth for the rest of the statement and silenced every later declarator.
  */
 function siblingDeclarators(text: string, at: number): string[] {
   const names: string[] = [];
   let depth = 0;
   let afterComma = false;
+  let lastSig = '';
   for (let i = at; i < text.length; i++) {
     const c = text[i];
     if (c === ';') break;
-    if (c === '(' || c === '[' || c === '{' || c === '<') { depth++; afterComma = false; continue; }
-    if (c === ')' || c === ']' || c === '}' || c === '>') { depth = Math.max(0, depth - 1); afterComma = false; continue; }
-    if (depth > 0) continue;
-    if (c === ',') { afterComma = true; continue; }
+    if (c === '\n') {
+      if (lastSig !== ',') break;
+      continue;
+    }
     if (/\s/.test(c)) continue;
+    // Literals: `cleanContent` blanks comments only, so a comma inside one of these is still here.
+    if (c === '"' || c === "'" || c === '`') {
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+      lastSig = c; afterComma = false; continue;
+    }
+    if (c === '/' && (lastSig === '=' || lastSig === ',' || lastSig === '(')) {
+      for (i++; i < text.length && text[i] !== '/' && text[i] !== '\n'; i++) if (text[i] === '\\') i++;
+      lastSig = '/'; afterComma = false; continue;
+    }
+    if (c === '(' || c === '[' || c === '{') { depth++; lastSig = c; afterComma = false; continue; }
+    if (c === ')' || c === ']' || c === '}') { depth = Math.max(0, depth - 1); lastSig = c; afterComma = false; continue; }
+    if (depth > 0) { lastSig = c; continue; }
+    if (c === ',') { afterComma = true; lastSig = c; continue; }
     if (afterComma) {
       const m = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
-      if (m) { names.push(m[0]); i += m[0].length - 1; }
+      if (m) {
+        // Horizontal whitespace only, and no `m` flag: with it, `^` matched after the file's
+        // last newline and `$` there too, so EVERY name passed — `number` in
+        // `new Map<string, number>()` became an exported declarator.
+        if (/^[^\S\n]*(?:[=,;:]|\n|$)/.test(text.slice(i + m[0].length))) names.push(m[0]);
+        i += m[0].length - 1;
+        lastSig = 'x';
+      } else lastSig = c;
       afterComma = false;
       continue;
     }
+    lastSig = c;
     afterComma = false;
   }
   return names;
