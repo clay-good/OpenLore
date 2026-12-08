@@ -211,9 +211,12 @@ function hasClosingSlashOnLine(s: string, from: number, n: number): boolean {
     if (s[j] === '\\') { j++; continue; }
     if (s[j] === '[') inClass = true;
     else if (s[j] === ']') inClass = false;
-    // A `/` that OPENS A COMMENT is not a regex's close: taken as one, `a / b // note` read as a
-    // regex and the comment's own text — its braces and backticks included — was emitted as code.
-    else if (s[j] === '/' && !inClass && s[j + 1] !== '/' && s[j + 1] !== '*') return true;
+    // Any `/` closes it. Refusing one that opens a comment left `/a/*2` — legal JavaScript — with no
+    // close at all, and `blankLiterals` then read its `/*` as a block comment and blanked the REST
+    // OF THE FILE: every export on both sides vanished and a added required parameter read as
+    // nothing. A comment's text is not read back as code because the misfire that leaked it (a
+    // property spelled like a keyword) is gone, not because a close is refused.
+    else if (s[j] === '/' && !inClass) return true;
   }
   return false;
 }
@@ -302,7 +305,7 @@ function declarationLine(rawContent: string, name: string, language: string): De
 /** What a declaration under the name declares: one meaning each, so two of ONE group is a skew. */
 type DeclGroup = 'value' | 'type' | 'namespace';
 
-/** Every line of a file that declares a name: what it declares, its text, and what it proves. */
+/** Every declaration of a name in a file: what it declares, its whole text, and what it proves. */
 interface Declarations {
   matches: ReadonlyArray<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }>;
   /** False when the brace scan did not balance, so no offset's nesting depth is proven. */
@@ -312,11 +315,45 @@ interface Declarations {
 /** This reader's own cap on the text it scans for declarations. */
 const DECLARATION_SCAN_LIMIT = 2_000_000;
 
+/** This reader's own cap on how far ONE declaration may run before its extent is unproven. */
+const DECLARATION_SPAN_LIMIT = 20_000;
+
+/** Whether a line of code can CONTINUE the statement above it, or can only begin a new one. */
+function canContinueStatement(line: string): boolean {
+  return !/^\s*(?:\}|@|export\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(line);
+}
+
 /**
- * Which lines of `content` declare `name`, each with what it declares. Two declarations of ONE
- * meaning means the name's contract is spread over several of them — merged `interface` blocks, an
- * overload set — so no single line or signature speaks for it. Undefined when the file was not read
- * or is past this reader's cap: a file not read declares nothing this reader can count.
+ * Where the declaration starting at `from` ENDS in `blanked`: at a `;` outside every bracket, or at
+ * a line break after which no line of code can continue the statement. `closed` is false when this
+ * reader's own span cap stopped it, so the text it read is not the whole declaration.
+ *
+ * The unit compared used to be one LINE, which proved nothing about a declaration that continued
+ * below it: a wrapped overload head kept its first line while widening its return type, and a
+ * member dropped from a multi-line interface changed nothing this reader read.
+ */
+function declarationSpan(blanked: string, lines: readonly string[], lineOf: readonly number[], from: number): { end: number; closed: boolean } {
+  let depth = 0;
+  for (let i = from; i < blanked.length; i++) {
+    if (i - from > DECLARATION_SPAN_LIMIT) return { end: i, closed: false };
+    const ch = blanked[i];
+    if (ch === '{' || ch === '(' || ch === '[') depth++;
+    else if (ch === '}' || ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && ch === ';') return { end: i + 1, closed: true };
+    else if (depth === 0 && ch === '\n') {
+      let next: string | undefined;
+      for (let n = (lineOf[i] ?? 0) + 1; n < lines.length; n++) if (lines[n].trim() !== '') { next = lines[n]; break; }
+      if (next === undefined || !canContinueStatement(next)) return { end: i, closed: true };
+    }
+  }
+  return { end: blanked.length, closed: true };
+}
+
+/**
+ * Which declarations of `name` a file holds, each with the whole text of the declaration. Two
+ * declarations of ONE meaning means the name's contract is spread over several of them — merged
+ * `interface` blocks, an overload set — so no single signature speaks for it. Undefined when the
+ * file was not read or is past this reader's cap: a file not read declares nothing it can count.
  */
 function readDeclarations(content: string | undefined, name: string): Declarations | undefined {
   if (content === undefined || content.length > DECLARATION_SCAN_LIMIT) return undefined;
@@ -329,6 +366,7 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
   const pattern = new RegExp(`\\b(const|let|var|class|interface|type|enum|namespace|function)(?:\\s+\\*?|\\s*\\*)\\s*${id}(?![\\w$])`, 'g');
   const depth: number[] = new Array(blanked.length + 1);
   const lineOf: number[] = new Array(blanked.length + 1);
+  const lineStart: number[] = [0];
   let d = 0;
   let ln = 0;
   // A closer with nothing open, or a file that does not close what it opened, means a literal this
@@ -340,24 +378,41 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
     if (ch === '}' || ch === ')' || ch === ']') { if (d === 0) balanced = false; else d--; }
     depth[i] = d;
     lineOf[i] = ln;
-    if (ch === '\n') ln++;
+    if (ch === '\n') { ln++; lineStart.push(i + 1); }
     if (ch === '{' || ch === '(' || ch === '[') d++;
   }
-  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
   const blankedLines = blanked.split('\n');
+  // Names the file exports in a list of its OWN bindings (`export { run };`, `export default run`).
+  // Such a list exports EVERY meaning of the name, so a declaration whose own line says nothing is
+  // on the public surface all the same — read from the line alone, a dropped member of an exported
+  // sibling read as "no change to the public surface" on a tree the compiler rejects.
+  const listed = new Set<string>();
+  for (const m of blanked.matchAll(/export\s+(?:type\s+)?\{([^{}]*)\}([^;\n]*)/g)) {
+    if (/^\s*from\b/.test(m[2])) continue; // a re-export of another module's binding, not of this one's
+    for (const part of m[1].split(',')) {
+      const local = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)/.exec(part);
+      if (local) listed.add(local[1]);
+    }
+  }
+  for (const m of blanked.matchAll(/export\s+default\s+([A-Za-z_$][\w$]*)/g)) listed.add(m[1]);
+  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
     const line = lineOf[m.index] ?? 0;
-    const text = codeOnly(raw[line] ?? '').replace(/\s+/g, ' ').trim();
+    const at = lineStart[line] ?? m.index;
+    const span = declarationSpan(blanked, blankedLines, lineOf, at);
+    const text = raw.slice(line, (lineOf[span.end - 1] ?? line) + 1)
+      .map((l) => codeOnly(l)).join(' ').replace(/\s+/g, ' ').trim();
     matches.push({
       group: m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value',
       text,
       topLevel: (depth[m.index] ?? 1) === 0,
-      // Whether this ONE line states the whole declaration. It is the unit compared, so a
-      // declaration that continues below it — a wrapped overload head, a multi-line interface —
-      // can change out of sight while the compared line stays identical.
-      closed: provesEquality(text, id, blankedLines, line),
-      exported: /\bexport\b/.test(text),
+      closed: span.closed,
+      // `export` must stand before the keyword IN THIS STATEMENT, or the file must list the name.
+      // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
+      // module-private declaration as public; read from the line alone, a declaration the file
+      // exports in a list counted as private.
+      exported: /\bexport\b/.test(blanked.slice(Math.max(at, blanked.lastIndexOf(';', m.index) + 1), m.index)) || listed.has(name),
     });
   }
   return { matches, trusted: balanced && d === 0 };
@@ -377,7 +432,7 @@ function sameDeclarations(base: Declarations | undefined, head: Declarations | u
 }
 
 /** What is said when this reader could not read a file's declarations at all. */
-const UNREADABLE_DECLARATIONS_REASON = 'this reader could not read that file\'s declarations whole (it was not read, is past the size this pass scans, its braces did not balance so no declaration\'s nesting is proven, or a declaration does not end on the one line compared), so whether the name is an overload set — and with it whether one signature speaks for it — is not assessed';
+const UNREADABLE_DECLARATIONS_REASON = 'this reader could not read that file\'s declarations whole (it was not read, is past the size this pass scans, its braces did not balance so no declaration\'s nesting is proven, or a declaration runs past the span this pass reads), so whether the name is an overload set — and with it whether one signature speaks for it — is not assessed';
 
 /** What is said when a declaration of another meaning under the name changed. */
 const SIBLING_DECLARATION_REASON = 'another declaration under this name — a type, an interface or a namespace — changed, and the signature compared here does not speak for it, so the change is not assessed';
@@ -418,8 +473,8 @@ function overloadSkew(base: Declarations | undefined, head: Declarations | undef
     if (!set && g === 'value') continue;
     if (!set && !a.some((x) => x.exported) && !b.some((x) => x.exported)) continue;
     if (a.length !== b.length || a.some((x, i) => x.text !== b[i].text)) return set ? gap : trusted ? 'sibling' : 'unreadable';
-    // The lines match, but a declaration that does not END on its line can change out of sight:
-    // an overload head wrapped over three lines kept its first line and widened its return type.
+    // The texts match, but one of them was cut at this reader's own span cap, so what it read is
+    // not the whole declaration and the match proves nothing about the rest.
     if (a.some((x) => !x.closed) || b.some((x) => !x.closed)) return 'unreadable';
   }
   return 'same';
@@ -2108,8 +2163,8 @@ export async function assembleSurfaceDiff(
         name: base.name,
         file: headPath,
         kind: kindFromSignature(base.signature),
-        before: base.signature,
-        after: head.signature,
+        // Only the overload case is about these two signatures (see the in-place branch).
+        ...(overloaded === 'differ' ? { before: base.signature, after: head.signature } : {}),
         reasons: [overloaded === 'differ'
           ? `definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
           : `definition moved to ${head.file}; the name is still exported from the same module path, but ${overloaded === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],
@@ -2157,8 +2212,7 @@ export async function assembleSurfaceDiff(
           name: base.name,
           file: headPathOf.get(base.file) ?? base.file,
           kind: kindFromSignature(base.signature),
-          before: base.signature,
-          after: paired.signature,
+          ...(pairedSkew === 'differ' ? { before: base.signature, after: paired.signature } : {}),
           reasons: [pairedSkew === 'differ'
             ? `definition moved to ${paired.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
             : `definition moved to ${paired.file}; the name is still exported from the same module path, but ${pairedSkew === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],
@@ -2433,7 +2487,7 @@ export async function assembleSurfaceDiff(
         ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(unreadableDeclarations > 0
-        ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration that does not end on the one line compared), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration longer than the span this pass reads), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
         ? [`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]

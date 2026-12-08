@@ -3169,16 +3169,19 @@ sibling repositories are checked.
   inside a function body is not one of them, and declarations are counted PER MEANING — a value, a
   type and a namespace under one name are one declaration each, so the companion-type and
   static-property idioms are classified rather than withheld. The compared signature speaks for the
-  VALUE declaration only: a change to the line declaring any other EXPORTED meaning under the same
-  name is not assessed and is named as a sibling, never reported as nothing and never called an
-  overload set; a module-private declaration is not on the surface, so changing one says nothing
-- **AND** a declaration that does not END on the one line compared — a wrapped overload head, a
-  multi-line interface — is not proved unchanged by that line: it is not assessed, because the
-  change can sit on a line this comparison never read
+  VALUE declaration only: a change to any other EXPORTED meaning under the same name is not assessed
+  and is named as a sibling, never reported as nothing and never called an overload set; a
+  module-private declaration is not on the surface, so changing one says nothing, and a declaration
+  the file exports in a list (`export { run };`, `export default run`) is public however its own
+  line reads
+- **AND** the unit compared is the DECLARATION, not its first line: it runs to the `;` outside every
+  bracket, or to a line break after which no line of code can continue the statement, so a wrapped
+  overload head and a member dropped from a multi-line interface are both read. Where a declaration
+  runs past the span this pass reads, matching text proves nothing and the change is not assessed
 - **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the
-  literal it is, so its braces are not counted as the file's own; a property or identifier spelled
-  like one (`o.of / 2`) is division, and a `/` that opens a comment never closes a literal, so no
-  comment's text is read back as code
+  literal it is, so its braces are not counted as the file's own, while a property or identifier
+  spelled like one (`o.of / 2`) is division: read as a keyword, the regex it opened ate the rest of
+  the line and the `export` after it was certified removed
 - **AND** every withheld verdict here is gated on the name's declarations having CHANGED: an
   untouched symbol in a file this reader could not read, or whose definitions it cannot tell apart,
   says nothing at all rather than flipping the verdict and withholding the bump; and an answer that

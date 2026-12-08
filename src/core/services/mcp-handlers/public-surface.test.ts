@@ -2006,7 +2006,7 @@ describe('the declaration rule under verification (adversarial round 22)', () =>
     expect(r.suggestedBump).toBe('patch');
   });
 
-  it('does not prove an overload set unchanged by a first line that does not end it', async () => {
+  it('reads a wrapped overload head whole, so a widened return type below it is seen', async () => {
     // Every declaration LINE matched, and the widened return type sat on the line below.
     const base = 'export function N(\n  a: string\n): string;\nexport function N(\n  a: number\n): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
     const r = await assembleSurfaceDiff(
@@ -2015,8 +2015,76 @@ describe('the declaration rule under verification (adversarial round 22)', () =>
       noRename,
     );
     expect(change(r, 'N')?.class).toBe('potentially-breaking');
-    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/does not end on the one line compared/);
+    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/declared more than once/);
     expect(r.suggestedBump).toBeNull();
+    // And the same set with nothing touched says nothing at all.
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', `${base}export const other = 1;\n`)],
+      [ts('a.ts', `${base}export const other = 2;\n`)],
+      noRename,
+    );
+    expect(change(quiet, 'N')).toBeUndefined();
+  });
+
+  it('says nothing about an identical merged namespace, however many lines it spans', async () => {
+    // `export declare class X` beside `export declare namespace X` is the shape of whole published
+    // SDKs: vetoing every declaration that opens a body made each of them permanently not assessed.
+    const merged = 'export function go(a: string): void { void a; }\nexport namespace go {\n  export const version = \'1\';\n}\n';
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', `${merged}export const other = 1;\n`)],
+      [ts('a.ts', `${merged}export const other = 2;\n`)],
+      noRename,
+    );
+    expect([change(quiet, 'go'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+    // A required parameter added to the function is still proven breaking beside it.
+    const broke = await assembleSurfaceDiff(
+      [ts('a.ts', merged)],
+      [ts('a.ts', merged.replace('go(a: string)', 'go(a: string, b: number)'))],
+      noRename,
+    );
+    expect([change(broke, 'go')?.class, broke.suggestedBump]).toEqual(['breaking', 'major']);
+    // And a change INSIDE the merged namespace is not assessed, not reported as nothing.
+    const sibling = await assembleSurfaceDiff(
+      [ts('a.ts', merged)],
+      [ts('a.ts', merged.replace("version = '1'", 'version = 1'))],
+      noRename,
+    );
+    expect(change(sibling, 'go')?.class).toBe('potentially-breaking');
+  });
+
+  it('reads an export list as exporting every meaning of the name', async () => {
+    // `export { run };` exports the type too, so the type's own line saying no `export` is not
+    // proof that a member dropped from it is private.
+    const base = 'function run(a: string): void { void a; }\ntype run = { keep: number; drop: string };\nexport { run };\nexport const other = 1;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('{ keep: number; drop: string }', '{ keep: number }').replace('other = 1', 'other = 2'))],
+      noRename,
+    );
+    expect(change(r, 'run')?.class).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+  });
+
+  it('does not read `export … from` on the line as exporting what follows it', async () => {
+    const base = "export { helper } from './b.js'; type run = { keep: number; drop: string };\nexport function run(a: string): void { void a; }\n";
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base), ts('b.ts', 'export const helper = 1;\n')],
+      [ts('a.ts', base.replace('{ keep: number; drop: string }', '{ keep: number }')), ts('b.ts', 'export const helper = 1;\n')],
+      noRename,
+    );
+    expect(change(r, 'run')).toBeUndefined();
+  });
+
+  it('does not blank the rest of the file when a regex closes into a comment', async () => {
+    // Refusing a close that opens a comment left `/a/*2` with none, and the `/*` then blanked to
+    // end of file: every export on both sides vanished and a required parameter read as nothing.
+    const base = 'export const n = /a/*2;\nexport function run(a: string): void { void a; }\nexport const tail = 1;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('run(a: string)', 'run(a: string, b: number)'))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['breaking', 'major']);
   });
 
   it('withholds a member dropped from a multi-line sibling, and names the right cause', async () => {
