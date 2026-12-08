@@ -2374,3 +2374,59 @@ describe('what an unprovable move states, and what continues a body (adversarial
     expect(change(carried, 'C')?.class).toBe('potentially-breaking');
   });
 });
+
+describe('what the readers still could not see (adversarial round 30)', () => {
+  const py = (path: string, content: string): File => ({ path, content, language: 'Python' });
+
+  it('reads an `async def` overload set', async () => {
+    // The pattern had no `async`, so the name matched nothing, one declaration was assumed, and a
+    // dropped stub reported `non-breaking` — mypy fails the consumer on the head.
+    const base = 'from typing import overload\n\n@overload\nasync def run(a: int) -> None: ...\n@overload\nasync def run(a: str) -> None: ...\nasync def run(a) -> None:\n    return None\n';
+    const r = await assembleSurfaceDiff(
+      [py('a.py', base)],
+      [py('a.py', base.replace('@overload\nasync def run(a: str) -> None: ...\n', ''))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+  });
+
+  it('cuts a Python comment where the mask says one begins, not at every `#`', async () => {
+    // `a: str = "#"` truncated the declaration on both sides, so a required keyword-only parameter
+    // added after it compared equal.
+    const base = 'from typing import overload\n\n@overload\ndef run(a: int) -> None: ...\n@overload\ndef run(a: str = "#") -> None: ...\ndef run(a=None, **kw) -> None:\n    return None\n';
+    const r = await assembleSurfaceDiff(
+      [py('a.py', base)],
+      [py('a.py', base.replace('def run(a: str = "#") -> None: ...', 'def run(a: str = "#", *, b: int) -> None: ...'))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    // A real trailing comment is still a comment: editing only that says nothing.
+    const commented = 'from typing import overload\n\n@overload\ndef run(a: int) -> None: ...  # first\n@overload\ndef run(a: str) -> None: ...\ndef run(a) -> None:\n    return None\n';
+    const quiet = await assembleSurfaceDiff(
+      [py('a.py', commented)],
+      [py('a.py', commented.replace('# first', '# the first one'))],
+      noRename,
+    );
+    expect([change(quiet, 'run'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+
+  it('finds an `export` above the keyword past a long comment, and not in `o.export`', async () => {
+    // The word was looked for in a 32-character window, which a comment between the two words
+    // pushed it out of; and the check did not ask that the word begin a statement, so a property
+    // access named `export` marked the next declaration exported and withheld a provable bump.
+    const far = 'export const run = (a: number): void => {};\nexport\n// a comment that is definitely longer than thirty-two characters\ntype run = (a: number) => void;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', far)],
+      [ts('a.ts', far.replace('type run = (a: number)', 'type run = (a: string)'))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    const prop = 'declare const o: { export: number };\nexport function P(a: string): void;\nexport function P(a: unknown): void { void a; }\no.export\ntype P = 1;\n';
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', prop)],
+      [ts('a.ts', prop.replace('type P = 1;', 'type P = 2;'))],
+      noRename,
+    );
+    expect([change(quiet, 'P'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+});

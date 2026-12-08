@@ -405,7 +405,10 @@ export function maskPython(content: string): string {
 function readPythonDeclarations(content: string, name: string): Declarations | undefined {
   const masked = maskPython(content);
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`^([ \\t]*)(def|class)[ \\t]+${id}(?![\\w$])`, 'gm');
+  // `async` sits before the keyword, and the two sibling readers in this file both allow it: without
+  // it an `async def` name matched nothing, so an `@overload` set of them read as one declaration
+  // and a dropped stub reported `non-breaking`.
+  const pattern = new RegExp(`^([ \\t]*)(?:async[ \\t]+)?(def|class)[ \\t]+${id}(?![\\w$])`, 'gm');
   const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
   let balanced = true;
   let m: RegExpExecArray | null;
@@ -420,10 +423,34 @@ function readPythonDeclarations(content: string, name: string): Declarations | u
       else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) { balanced = false; break; } depth--; }
       else if (ch === ':' && depth === 0) { end = i + 1; closed = true; break; }
     }
-    const text = content.slice(m.index, end).split('\n').map((l) => l.replace(/#.*$/, '')).join(' ').replace(/\s+/g, ' ').trim();
+    // The comment is cut where the MASK says a `#` is one. Cutting every `#` in the raw text
+    // truncated a default like `a: str = "#"` on both sides, so a parameter added after it
+    // compared equal and the pass reported `non-breaking`.
+    let text = '';
+    for (let i = m.index; i < end; i++) {
+      if (masked[i] === '#') { while (i < end && content[i] !== '\n') i++; if (i < end) text += '\n'; continue; }
+      text += content[i];
+    }
+    text = text.replace(/\s+/g, ' ').trim();
     matches.push({ group: 'value', text, topLevel: m[1].length === 0, closed, exported: true });
   }
   return { matches, trusted: balanced };
+}
+
+/** Whether the code immediately above `at` is a statement-initial `export` — the keyword may sit on
+ *  the line ABOVE a declaration's own keyword, where the statement's text does not hold it, and read
+ *  that way a changed exported sibling counted as private and the pass said `non-breaking`. The scan
+ *  walks back over whitespace (comments are already blanked) rather than over a fixed window, which
+ *  a long comment between the two words pushed the keyword out of; and `o.export` is a PROPERTY, so
+ *  a `.` or `?.` before the word means it belongs to the expression above, not to this declaration. */
+function exportsAbove(blanked: string, at: number): boolean {
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(blanked[i])) i--;
+  if (i < 5 || blanked.slice(i - 5, i + 1) !== 'export') return false;
+  let j = i - 6;
+  if (j >= 0 && /[\w$]/.test(blanked[j])) return false;
+  while (j >= 0 && /\s/.test(blanked[j])) j--;
+  return j < 0 || (blanked[j] !== '.' && blanked[j] !== '?');
 }
 
 /**
@@ -503,11 +530,8 @@ function readDeclarations(content: string | undefined, name: string, file: strin
       // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
       // module-private declaration as public; read from the line alone, a declaration the file
       // exports in a list counted as private.
-      // `export` may sit on the line ABOVE the keyword, where the statement's own text does not
-      // hold it: read that way, a changed exported sibling counted as private and the pass said
-      // `non-breaking`. Comments are blanked, so only real code precedes the statement here.
       exported: /\bexport\b/.test(blanked.slice(Math.max(at, blanked.lastIndexOf(';', m.index) + 1), m.index))
-        || /\bexport\s*$/.test(blanked.slice(Math.max(0, at - 32), at))
+        || exportsAbove(blanked, at)
         || listed.has(name),
     });
   }
@@ -2225,7 +2249,7 @@ export async function assembleSurfaceDiff(
         name: base.name,
         file: headPath,
         kind: kindFromSignature(base.signature),
-        before: base.signature,
+        // No before/after: which definition the export names was never proven here either.
         reasons: [`definition moved to ${head.file}; more than one definition there is named "${head.name}" and this reader cannot prove which one the export names, so the change is not assessed`],
         ruleCodes: ['signature-unprovable'],
       };
@@ -2670,9 +2694,12 @@ function canonicalSignature(signature: string, language: string): string {
  * a symbol that comes back and is removed again with a different contract is a new break.
  *
  * A signature change this pass could not PROVE states no before and no after, so there is no
- * contract to pin: its discriminator is the rule code that withheld the verdict. An acceptance of
- * one therefore covers any later unprovable change to that symbol — which is what the operator
- * accepted, since no particular break was ever computed — and never covers a proven one.
+ * contract to pin: its discriminator names the rule code that withheld the verdict, which keeps the
+ * finding's identity stable without claiming a contract. No acceptance is recorded for one either
+ * way — `signature-unprovable` is advisory and `isAcceptableFinding` refuses it — so this can never
+ * widen an acceptance. What it does change is a REMOVAL (`export-removed`, which is acceptable):
+ * where the declaration was not read whole it now carries no discriminator rather than a truncated
+ * first line, so an entry accepted against that prefix re-fires once for review.
  */
 export function breakDiscriminator(change: SurfaceChange): string | undefined {
   let text: string | undefined;

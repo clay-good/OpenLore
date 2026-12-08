@@ -3173,7 +3173,9 @@ sibling repositories are checked.
   and is named as a sibling, never reported as nothing and never called an overload set; a
   module-private declaration is not on the surface, so changing one says nothing, and a declaration
   the file exports in a list (`export { run };`, `export default run`) is public however its own
-  line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword
+  line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword,
+  however far above — while `o.export` is a property of the expression above, not this
+  declaration's keyword
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
   begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
   can continue the statement — so a wrapped overload head and a member dropped from a multi-line
@@ -3182,19 +3184,22 @@ sibling repositories are checked.
   where that could not begin a statement of its own (`>(x: T): void;`, `| null`, `as const`,
   `.bind(null)`), and ends it where it could (`register(N);`, an IIFE, a `[1, 2].forEach(…)`), so
   the statement below a body that needs no semicolon is not read as part of it. In Python the unit
-  is the `def` or `class` head, which ends at the `:` outside every bracket, and column zero IS top
-  level because indentation is the nesting; its mask erases `#` comments and single- and
-  triple-quoted strings, so a `def` written in a docstring is not a declaration and `a / b / c` is
-  not read as a regex literal. Where a declaration runs past the span this pass reads, or
+  is the `def` or `class` head — `async` included — which ends at the `:` outside every bracket, and
+  column zero IS top level because indentation is the nesting; its mask erases `#` comments and
+  single- and triple-quoted strings, so a `def` written in a docstring is not a declaration,
+  `a / b / c` is not read as a regex literal, and a `#` inside a default string does not cut the
+  declaration short. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
 - **AND** no answer states a before or after signature it did not READ WHOLE: where the pair was
   not compared — a declaration read only as far as its first line, a module the reader did not
   read, an overload set no single signature speaks for — neither side is stated, in place or after
   a move, because two truncated prefixes are equal and read as proof the declaration did not
-  change. There is then no contract to pin, so such a change is discriminated for the acceptance
-  baseline by the rule code that withheld the verdict: accepting one covers any later unprovable
-  change to that symbol and no proven break, and an acceptance recorded before this rule, which
-  carried no discriminator, re-fires once for review. A pair that WAS read whole is still stated: the
+  change. There is then no contract to pin, so the finding's discriminator names the rule code that
+  withheld the verdict; no acceptance can be recorded for it either way, since an unprovable
+  signature change is advisory and not an acceptable break. A REMOVAL is acceptable, and where its
+  declaration was not read whole it now carries no discriminator rather than a truncated first
+  line, so an entry accepted against that prefix re-fires once for review. A pair that WAS read
+  whole is still stated: the
   graph holds one signature per name, so for an overload set the pair can be identical beside a
   sentence saying the declarations differ
 - **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the
