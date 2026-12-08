@@ -3060,10 +3060,12 @@ sibling repositories are checked.
 
 #### Scenario: A changed member the compared set does not hold
 
-- **GIVEN** a diff that changes a class, interface or abstract member declaration
+- **GIVEN** a diff that changes a class, interface or abstract member METHOD declaration
 - **WHEN** `certify_public_surface` classifies the diff
-- **THEN** the verdict is not `non-breaking`: the count of changed member declarations is stated,
-  the suggested bump is withheld, and the answer says their compatibility was not assessed
+- **THEN** the verdict is not `non-breaking`: the count of changed member method declarations is
+  stated, the suggested bump is withheld, and the answer says their compatibility was not assessed,
+  and the soundness note says a property, field or enum member is not a declaration the graph holds
+  at all, so a change to one is neither counted nor assessed
 
 #### Scenario: The counts line beside a withheld verdict
 
@@ -3175,9 +3177,11 @@ sibling repositories are checked.
   the file exports in a list (`export { run };`, `export default run`) is public however its own
   line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword,
   however far above — while `o.export` is a property of the expression above, not this
-  declaration's keyword, while a `.` that CLOSES an integer literal is read as the end of a number
-  (`const x = 3.`) rather than as naming a property — a receiver that merely ends in a digit
-  (`obj2.`, `0.1.`) is a property access
+  declaration's keyword, while a `.` closing a run of digits that BEGINS with a digit (`3.`, `1_0.`)
+  is read as the end of a number rather than as naming a property — a receiver that merely ends in
+  a digit or an underscore run (`obj2.`, `0.1.`, `_1.`) is a property access, and a run reached
+  through a letter (`0x1.`, `1e3.`) is read as a property access too, which withholds a verdict it
+  could have given but states nothing false
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
   begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
   can continue the statement — so a wrapped overload head and a member dropped from a multi-line

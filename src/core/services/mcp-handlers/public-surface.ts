@@ -401,12 +401,16 @@ export function maskPython(content: string): string {
   return out.join('');
 }
 
+/** The Python mask, once per file: it was rebuilt for every compared symbol. */
+const maskedPython = new WeakMap<object, string>();
+
 /** Python declarations of `name`: every `def` and every `class`, each the text of its head, which
  *  ends at the `:` outside every bracket. A `@overload` stub set is several of them, so no single
  *  signature speaks for the name — read with no reader at all, a dropped stub compared equal and
  *  the pass reported `non-breaking`. Column zero IS top level here: indentation is the nesting. */
-function readPythonDeclarations(content: string, name: string): Declarations | undefined {
-  const masked = maskPython(content);
+function readPythonDeclarations(file: { content: string }, name: string): Declarations | undefined {
+  const content = file.content;
+  const masked = maskedPython.get(file) ?? ((): string => { const m = maskPython(content); maskedPython.set(file, m); return m; })();
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // `async` sits before the keyword, and the two sibling readers in this file both allow it: without
   // it an `async def` name matched nothing, so an `@overload` set of them read as one declaration
@@ -463,7 +467,9 @@ function exportsAbove(blanked: string, at: number): boolean {
   if (blanked[j] === '.') {
     let k = j - 1;
     while (k >= 0 && /[0-9_]/.test(blanked[k])) k--;
-    return k < j - 1 && (k < 0 || !(blanked[k] === '.' || /[\p{L}$_]/u.test(blanked[k])));
+    // The run must BEGIN with a digit: `_1` and `_` are identifiers, and `_1.export` is a property
+    // access, so a run that starts with `_` proved nothing about a literal.
+    return k < j - 1 && /[0-9]/.test(blanked[k + 1]) && (k < 0 || !(blanked[k] === '.' || /[\p{L}$_]/u.test(blanked[k])));
   }
   return blanked[j] !== '?';
 }
@@ -474,16 +480,28 @@ function exportsAbove(blanked: string, at: number): boolean {
  * `interface` blocks, an overload set — so no single signature speaks for it. Undefined when the
  * file was not read or is past this reader's cap: a file not read declares nothing it can count.
  */
-function readDeclarations(content: string | undefined, name: string, file: string): Declarations | undefined {
-  if (content === undefined || content.length > DECLARATION_SCAN_LIMIT) return undefined;
-  if (/\.pyi?$/.test(file)) return readPythonDeclarations(content, name);
+interface FileScan {
+  blanked: string;
+  raw: readonly string[];
+  blankedLines: readonly string[];
+  depth: readonly number[];
+  lineOf: readonly number[];
+  lineStart: readonly number[];
+  trusted: boolean;
+  listed: ReadonlySet<string>;
+}
+
+/** Every file's scan is done ONCE. It was redone for each compared symbol — the blanked copy, the
+ *  depth and line arrays, the export lists — which made a file of N exports cost O(N·file): 2,000
+ *  declarations in one file took ten times as long as before the reader existed. Keyed on the file
+ *  OBJECT, so nothing hashes a megabyte of source to find the cache. */
+const fileScans = new WeakMap<object, FileScan>();
+
+function scanFile(file: { content: string }): FileScan {
+  const hit = fileScans.get(file);
+  if (hit) return hit;
+  const content = file.content;
   const blanked = blankLiterals(content);
-  const raw = content.split('\n');
-  const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // `function* N` has the star between the keyword and the name; requiring whitespace first missed
-  // every generator overload, and allowing NO whitespace (`function\s*`) broke the keyword's own
-  // word boundary, so the identifier `functionName` read as a declaration of `Name`.
-  const pattern = new RegExp(`\\b(const|let|var|class|interface|type|enum|namespace|function)(?:\\s+\\*?|\\s*\\*)\\s*${id}(?![\\w$])`, 'g');
   const depth: number[] = new Array(blanked.length + 1);
   const lineOf: number[] = new Array(blanked.length + 1);
   const lineStart: number[] = [0];
@@ -501,7 +519,6 @@ function readDeclarations(content: string | undefined, name: string, file: strin
     if (ch === '\n') { ln++; lineStart.push(i + 1); }
     if (ch === '{' || ch === '(' || ch === '[') d++;
   }
-  const blankedLines = blanked.split('\n');
   // Names the file exports in a list of its OWN bindings (`export { run };`, `export default run`).
   // Such a list exports EVERY meaning of the name, so a declaration whose own line says nothing is
   // on the public surface all the same — read from the line alone, a dropped member of an exported
@@ -515,14 +532,48 @@ function readDeclarations(content: string | undefined, name: string, file: strin
     }
   }
   for (const m of blanked.matchAll(/export\s+default\s+([A-Za-z_$][\w$]*)/g)) listed.add(m[1]);
-  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
+  const scan: FileScan = {
+    blanked,
+    raw: content.split('\n'),
+    blankedLines: blanked.split('\n'),
+    depth,
+    lineOf,
+    lineStart,
+    trusted: balanced && d === 0,
+    listed,
+  };
+  fileScans.set(file, scan);
+  return scan;
+}
+
+/** EVERY declaration in the file, grouped by name, in one pass. A regex per compared name scanned
+ *  the whole file again for each of them, and so did the search for the statement's start, so a file
+ *  of N exports cost O(N·file): 2,000 declarations in one file took ten times as long as before this
+ *  reader existed. The declarations a diff never asks about cost one span each, which is bounded. */
+function declarationsByName(file: { content: string }): ReadonlyMap<string, Declarations['matches']> {
+  const hit = declarationIndex.get(file);
+  if (hit) return hit;
+  const { blanked, raw, blankedLines, depth, lineOf, lineStart, listed } = scanFile(file);
+  const byName = new Map<string, Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }>>();
+  // `function* N` has the star between the keyword and the name; requiring whitespace first missed
+  // every generator overload, and allowing NO whitespace (`function\s*`) broke the keyword's own
+  // word boundary, so the identifier `functionName` read as a declaration of `Name`.
+  // The name class is UNICODE: `[A-Za-z_$]` would not have matched `ñoño`, and a declaration the
+  // reader cannot see reads as one that did not change. The export parser upstream is still
+  // ASCII-only, so such a name does not reach this reader at all yet (#890).
+  const pattern = /\b(const|let|var|class|interface|type|enum|namespace|function)(?:\s+\*?|\s*\*)\s*([\p{L}_$][\p{L}\p{N}_$]*)/gu;
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
+    const name = m[2];
+    const nameAt = m.index + m[0].length - name.length;
     const line = lineOf[m.index] ?? 0;
+    const ls = lineStart[line] ?? m.index;
     // The STATEMENT's start, not the line's: a `;` earlier on the line ended the span before the
     // declaration had begun, and the text read — which stopped short of the name — then matched on
-    // both sides and was taken as proof that a wrapped declaration below it was unchanged.
-    const at = Math.max(lineStart[line] ?? m.index, blanked.lastIndexOf(';', m.index) + 1);
+    // both sides and was taken as proof that a wrapped declaration below it was unchanged. The
+    // search stays INSIDE the line, since a `;` on an earlier line could never move the start.
+    const semi = blanked.slice(ls, m.index).lastIndexOf(';');
+    const at = semi < 0 ? ls : ls + semi + 1;
     const span = declarationSpan(blanked, blankedLines, lineOf, at);
     // The declaration's OWN characters, clipped to its span. Reading whole lines instead pulled in
     // whatever else shared the first or last line, so editing a NEIGHBOUR on that line read as a
@@ -530,27 +581,36 @@ function readDeclarations(content: string | undefined, name: string, file: strin
     const endLine = lineOf[span.end - 1] ?? line;
     const text = raw.slice(line, endLine + 1)
       .map((l, i) => {
-        const from = i === 0 ? at - (lineStart[line] ?? 0) : 0;
+        const from = i === 0 ? at - ls : 0;
         const to = line + i === endLine ? span.end - (lineStart[endLine] ?? 0) : l.length;
         return codeOnly(l.slice(Math.max(0, from), Math.max(0, to)));
       })
       .join(' ').replace(/\s+/g, ' ').trim();
-    matches.push({
-      group: m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value',
+    const entry = {
+      group: (m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value') as DeclGroup,
       text,
       topLevel: (depth[m.index] ?? 1) === 0,
       // A span that stops before the name was never this declaration's.
-      closed: span.closed && span.end > m.index,
+      closed: span.closed && span.end > nameAt,
       // `export` must stand before the keyword IN THIS STATEMENT, or the file must list the name.
       // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
       // module-private declaration as public; read from the line alone, a declaration the file
       // exports in a list counted as private.
-      exported: /\bexport\b/.test(blanked.slice(Math.max(at, blanked.lastIndexOf(';', m.index) + 1), m.index))
-        || exportsAbove(blanked, at)
-        || listed.has(name),
-    });
+      exported: /\bexport\b/.test(blanked.slice(at, m.index)) || exportsAbove(blanked, at) || listed.has(name),
+    };
+    const list = byName.get(name);
+    if (list) list.push(entry); else byName.set(name, [entry]);
   }
-  return { matches, trusted: balanced && d === 0 };
+  declarationIndex.set(file, byName);
+  return byName;
+}
+
+const declarationIndex = new WeakMap<object, ReadonlyMap<string, Declarations['matches']>>();
+
+function readDeclarations(file: { content: string } | undefined, name: string, path: string): Declarations | undefined {
+  if (file === undefined || file.content.length > DECLARATION_SCAN_LIMIT) return undefined;
+  if (/\.pyi?$/.test(path)) return readPythonDeclarations(file, name);
+  return { matches: declarationsByName(file).get(name) ?? [], trusted: scanFile(file).trusted };
 }
 
 /** Every declaration line under the name, in file order, wherever it sits. */
@@ -685,21 +745,10 @@ function provesEquality(line: string, id: string, lines: readonly string[], inde
   return /^\s*(?:\}|@|export\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(next);
 }
 
-/**
- * Whether `blanked` declares `name` at TOP LEVEL — outside every brace, bracket and paren, and
- * outside an ambient `declare module` body. Column zero is not the same question: generated and
- * minified code puts a nested binding there, and a loop variable or an ambient member called
- * `helper` then counted as the module's declaration of `helper`, so a legitimate pass-through
- * export read as a removal. The name is ESCAPED: `$x` read as a regex puts an end-of-line anchor
- * in the middle of the pattern.
- */
-function declaresAtTopLevel(blanked: string, name: string): boolean {
-  const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(
-    `(?:^|[;}])\\s*(?:export\\s+)?(?:declare\\s+)?(?:async\\s+)?(?:function\\s*\\*?|class|const|let|var|type|interface|enum|namespace)\\s+${id}(?![\\w$])`,
-    'g',
-  );
-  // Depth per offset, counted once over the blanked text (literals and comments are already gone).
+/** Brace, bracket and paren depth at every offset of the blanked text, counted in one pass. It
+ *  was counted again for EVERY exported name of the file, which made a file of N exports cost
+ *  O(N·file): one file of 2,000 exports spent more than a second here alone. */
+function braceDepths(blanked: string): readonly number[] {
   const depth: number[] = new Array(blanked.length + 1);
   let d = 0;
   for (let i = 0; i < blanked.length; i++) {
@@ -709,13 +758,27 @@ function declaresAtTopLevel(blanked: string, name: string): boolean {
     if (ch === '{' || ch === '(' || ch === '[') d++;
   }
   depth[blanked.length] = d;
+  return depth;
+}
+
+/**
+ * Every name `blanked` declares at TOP LEVEL — outside every brace, bracket and paren, and outside
+ * an ambient `declare module` body. Column zero is not the same question: generated and minified
+ * code puts a nested binding there, and a loop variable or an ambient member called `helper` then
+ * counted as the module's declaration of `helper`, so a legitimate pass-through export read as a
+ * removal. Read in ONE pass: asking the question per exported name scanned the whole file again
+ * for each of them, which cost a second of a repository's own barrel file.
+ */
+function topLevelDeclaredNames(blanked: string, depth: readonly number[]): ReadonlySet<string> {
+  const pattern = /(?:^|[;}])\s*(?:export\s+)?(?:declare\s+)?(?:async\s+)?(?:function\s*\*?|class|const|let|var|type|interface|enum|namespace)\s+([\p{L}_$][\p{L}\p{N}_$]*)/gu;
+  const names = new Set<string>();
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
     // The keyword's own offset, past the `;`/`}` the match may have started on.
-    const at = m.index + m[0].length - 1;
-    if ((depth[at] ?? 1) === 0) return true;
+    const at = m.index + m[0].length - m[1].length - 1;
+    if ((depth[at] ?? 1) === 0) names.add(m[1]);
   }
-  return false;
+  return names;
 }
 
 /**
@@ -896,6 +959,8 @@ async function buildSurface(
       // specifier's characters too and the specifier is what says whether the source is a file in
       // this repository or a package.
       const blanked = blankLiterals(f.content);
+      // Read once for the file, and only if a pass-through export asks for it.
+      let topLevel: ReadonlySet<string> | undefined;
       const real = new Set(parseJSExports(blanked).map((e) => `${e.name}:${e.line}`));
       for (const e of parseJSExports(f.content)) {
         if (!real.has(`${e.name}:${e.line}`)) continue;
@@ -925,7 +990,7 @@ async function buildSurface(
         // a legitimate pass-through (`import { helper } …; export { helper };` beside
         // `for (const helper of …)`) was certified breaking. Anchored to column zero, after an
         // optional `export`/`declare`/`async`: a nested binding is indented.
-        if (!declaresAtTopLevel(blanked, e.name)) {
+        if (!(topLevel ??= topLevelDeclaredNames(blanked, braceDepths(blanked))).has(e.name)) {
           publicNames.add(e.name);
           if (!own.has(e.name)) own.set(e.name, { source: '', local: e.name });
         }
@@ -2007,8 +2072,8 @@ export async function assembleSurfaceDiff(
     if (isShortenedSignature(base.signature) || isShortenedSignature(head.signature)) markedSignatures++;
     // An OVERLOAD SET changed IN PLACE: the graph holds one signature for the name, so a removed
     // overload left the compared signatures equal and the answer reported no change at all.
-    const baseDecl = readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name, base.file);
-    const headDecl = readDeclarations(headFiles.find((f) => f.path === head.file)?.content, head.name, head.file);
+    const baseDecl = readDeclarations(baseFiles.find((f) => f.path === base.file), base.name, base.file);
+    const headDecl = readDeclarations(headFiles.find((f) => f.path === head.file), head.name, head.file);
     // Which definition the export names is not proven: saying anything about the signature would be
     // saying it about a definition this reader only guessed at. Gated on the name's declarations
     // having CHANGED — an untouched symbol in such a file flipped the whole verdict and withheld the
@@ -2248,8 +2313,8 @@ export async function assembleSurfaceDiff(
    */
   const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): SkewVerdict =>
     overloadSkew(
-      readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name, base.file),
-      readDeclarations([...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name, head.file),
+      readDeclarations(baseFiles.find((f) => f.path === base.file), base.name, base.file),
+      readDeclarations([...headFiles, ...contextFiles].find((f) => f.path === head.file), head.name, head.file),
     );
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
     const headPath = headPathOf.get(base.file) ?? base.file;
@@ -2623,13 +2688,13 @@ export async function assembleSurfaceDiff(
     disclosures: [
       ...(bump.suggestedBumpWithheld ? [`No version bump is suggested: ${bump.suggestedBumpWithheld}.`] : []),
       ...(markedSignatures > 0
-        ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so anything past the cut is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(unreadableDeclarations > 0
         ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration longer than the span this pass reads), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
-        ? [`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
         : []),
     ],
     findings: publicSurfaceFindings(changes),
@@ -2641,7 +2706,7 @@ export async function assembleSurfaceDiff(
       // A standing methodology caveat, not a live disclosure: it holds on EVERY answer, so it
       // must not reach the boundary's disclosures, which would pin `complete` to false forever.
       types: 'A type is compared as the TEXT of its annotation. Two identical annotations that resolve to different types — a named type imported from another module, or one re-declared in the file a definition moved to — read as unchanged: type identity is not assessed.',
-      members: 'A class, interface or abstract member is not classified: a change to one is counted and disclosed, never classified. A class method\'s overload heads are not separate declarations in the graph, so a change to one of them is not counted either.',
+      members: 'A class, interface or abstract member METHOD is not classified: a change to one is counted and disclosed, never classified. A property, field or enum member is not a declaration the graph holds at all, so a change to one is neither counted nor assessed, and neither is a change to one of a method\'s overload heads, which are not separate declarations either.',
     },
     extraCrossings,
   };
@@ -2663,10 +2728,10 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
     causes.push(`${unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified (for example Go or Rust), so compatibility was not assessed`);
   }
   if (markedSignatures > 0) {
-    causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`);
+    causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so anything past the cut was not assessed`);
   }
   if (changedMembers > 0) {
-    causes.push(`${changedMembers} class, interface or abstract member declaration(s) added, removed or edited, and members are not in the compared set, so compatibility was not assessed`);
+    causes.push(`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited, and members are not in the compared set, so compatibility was not assessed`);
   }
   return {
     suggestedBump: null,

@@ -534,7 +534,7 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const r = await assembleSurfaceDiff(base, head, noRename);
     expect(r.overall).toBe('potentially-breaking');
     expect(r.suggestedBump).toBeNull();
-    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) added, removed or edited/);
+    expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
     expect(JSON.stringify(r.disclosures)).toMatch(/not assessed/);
     // The count is stated beside the three class counts, so a non-zero verdict is never printed
     // over three zeros with nothing to say which to believe.
@@ -605,7 +605,7 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
     expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
-    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) added, removed or edited/);
+    expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
     expect(r.summary.notAssessedBreakdown).toMatchObject({ codeFiles: 2, signatures: 0 });
     expect(r.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
@@ -617,6 +617,22 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     expect(r.summary.notAssessed).toBe(0);
     expect(r.overall).toBe('non-breaking');
     expect(r.suggestedBump).toBe('patch');
+  });
+
+  it('says a property is not a declaration it holds, rather than counting it', async () => {
+    // The soundness note claimed a change to a class, interface or abstract MEMBER was counted and
+    // disclosed. Only a member METHOD is a declaration in the graph: an interface property, a class
+    // field and an enum member are not, so a change to one is counted nowhere — and a note saying
+    // it was counted turned a silent gap into a stated one that is false.
+    for (const [before, after] of [
+      ['export interface Repo { id: string; }\n', 'export interface Repo { id: number; }\n'],
+      ['export class C { id = 1; }\n', 'export class C { id = \'one\'; }\n'],
+      ['export enum E { A = 1 }\n', 'export enum E { A = 2 }\n'],
+    ] as Array<[string, string]>) {
+      const r = await assembleSurfaceDiff([ts('api.ts', before)], [ts('api.ts', after)], noRename);
+      expect(r.summary.notAssessedBreakdown.memberDeclarations ?? 0).toBe(0);
+      expect(r.soundness.members).toMatch(/property, field or enum member is not a declaration the graph holds/);
+    }
   });
 
   it('emits one registered finding per breaking rule code, gateable per rule', async () => {
@@ -2465,9 +2481,11 @@ describe('a dot is not always a property (adversarial round 31)', () => {
       ['const v = 0.1.', 'private'],
       ['const v = 0x1.', 'private'],
       ['const v = 1e3.', 'private'],
+      // `_1` is an IDENTIFIER: a run of `[0-9_]` that starts with `_` is no literal (round 33).
+      ['const v = _1.', 'private'],
     ];
     for (const [above, expected] of shapes) {
-      const base = `export const run = (a: number): void => {};\nconst obj2 = { export: 1 };\n${above}\nexport\ntype run = (a: number) => void;\nexport const keep = 1;\n`;
+      const base = `export const run = (a: number): void => {};\nconst obj2 = { export: 1 };\nconst _1 = obj2;\n${above}\nexport\ntype run = (a: number) => void;\nexport const keep = 1;\n`;
       const r = await assembleSurfaceDiff(
         [ts('a.ts', base)],
         [ts('a.ts', base.replace('type run = (a: number)', 'type run = (a: string)'))],

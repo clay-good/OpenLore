@@ -134,7 +134,7 @@ export function renderDiff(r: DiffResult): string {
     ? [
       ...(b.codeFiles ? [`${b.codeFiles} file(s)`] : []),
       ...(b.signatures ? [`${b.signatures} symbol(s)`] : []),
-      ...(b.memberDeclarations ? [`${b.memberDeclarations} member declaration(s)`] : []),
+      ...(b.memberDeclarations ? [`${b.memberDeclarations} member method declaration(s)`] : []),
     ].join(', ')
     : '';
   const counted = r.summary.breaking + r.summary.potentiallyBreaking + r.summary.nonBreaking;

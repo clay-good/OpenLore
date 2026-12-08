@@ -584,7 +584,7 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
   // change: parse-clients-and-types-from-syntax — structural_diff counts the symbols whose stored
   // signature is cut. Both sides are cut at the same offset, so they compare EQUAL and the symbol
   // reports no change; that is a completeness gap, never a clean bill of health.
-  {path:'summary.signatureUnassessed',fires:v => typeof v === 'number' && v > 0,detail:(v) => `${String(v)} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed — "not assessed", NOT "unchanged".`},
+  {path:'summary.signatureUnassessed',fires:v => typeof v === 'number' && v > 0,detail:(v) => `${String(v)} compared symbol(s) have a signature stored only up to a cut, so anything past the cut was not assessed — "not assessed", NOT "unchanged".`},
   // change: add-verification-feedback-loop — verify_change names each composed check that failed,
   // timed out, or ran only partly (a cap, a skipped file), so its silence is never read as clean.
   {path:'checksIncomplete',fires:nonEmptyArray,detail:(v) => `These checks did not fully assess the diff, so a missing item from them is not a clean result: ${(v as string[]).join(', ')}.`},

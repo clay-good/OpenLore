@@ -225,7 +225,7 @@ export async function composeReview(opts: { cwd: string; base?: string; head?: s
   if (!structural.error && structural.summary?.signatureUnassessed) {
     const n = structural.summary.signatureUnassessed;
     caveats.push(
-      `${n} compared symbol(s) have a signature stored only up to a cut, so a change past the cut is not assessed — `
+      `${n} compared symbol(s) have a signature stored only up to a cut, so anything past the cut is not assessed — `
         + 'not the same as "unchanged".',
     );
   }

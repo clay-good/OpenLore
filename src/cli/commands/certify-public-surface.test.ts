@@ -85,7 +85,7 @@ describe('certify-public-surface — the verdict line and the counts line agree'
       },
       suggestedBumpWithheld: 'several reasons',
     } as never);
-    expect(out).toContain('3 not assessed (1 file(s), 1 symbol(s), 1 member declaration(s))');
+    expect(out).toContain('3 not assessed (1 file(s), 1 symbol(s), 1 member method declaration(s))');
   });
 
   it('says no change instead of printing a verdict over three zeros', () => {
