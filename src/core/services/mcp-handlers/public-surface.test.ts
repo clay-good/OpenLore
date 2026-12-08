@@ -1778,28 +1778,54 @@ describe('the move rule under verification (adversarial round 19)', () => {
 });
 
 describe('the overload rule under verification (adversarial round 20)', () => {
-  const SKEWED = 'function hasBrace(s: string): boolean {\n  return /{/.test(s);\n}\n';
+  // A regex literal after a keyword: read as division, its `{` left every later offset at depth
+  // >= 1, no declaration read as top level, and the overload rule did not fire at all.
+  const KEYWORD_REGEX = 'function hasBrace(s: string): boolean {\n  return /{/.test(s);\n}\n';
+  // A stray closer at top level: the scan cannot balance it, so NO offset's nesting is proven.
+  const UNBALANCED = 'const text = "a";\nif (text) { void text; }\n} // a closer with nothing open\n';
   const SET = 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
 
-  it('does not read a brace this reader failed to blank as "nothing is declared here"', async () => {
-    // `return /{/` is a regex literal `blankLiterals` does not recognize, so its `{` left every
-    // later offset at depth >= 1: no declaration read as top level, the overload rule did not fire,
-    // and a removed public overload was certified `non-breaking` with a `patch` bump.
+  it('reads a regex literal that follows a keyword, so the overload rule still fires', async () => {
     const inPlace = await assembleSurfaceDiff(
-      [ts('a.ts', SKEWED + SET)],
-      [ts('a.ts', SKEWED + SET.replace('export function N(a: string): string;\n', ''))],
+      [ts('a.ts', KEYWORD_REGEX + SET)],
+      [ts('a.ts', KEYWORD_REGEX + SET.replace('export function N(a: string): string;\n', ''))],
       noRename,
     );
     expect([inPlace.overall, change(inPlace, 'N')?.class]).toEqual(['potentially-breaking', 'potentially-breaking']);
-    expect(change(inPlace, 'N')?.reasons.join(' ')).toMatch(/could not read that file's declarations/);
-    expect(inPlace.disclosures.join(' ')).toMatch(/whether each is an overload set is not assessed/);
+    expect(change(inPlace, 'N')?.reasons.join(' ')).toMatch(/declared more than once/);
     const moved = await assembleSurfaceDiff(
-      [ts('a.ts', SKEWED + SET)],
-      [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', SKEWED + SET.replace('export function N(a: string): string;\n', ''))],
+      [ts('a.ts', KEYWORD_REGEX + SET)],
+      [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', KEYWORD_REGEX + SET.replace('export function N(a: string): string;\n', ''))],
       noRename,
     );
     expect(change(moved, 'N')?.class).toBe('potentially-breaking');
     expect(moved.suggestedBump).toBeNull();
+  });
+
+  it('does not read a scan it could not balance as "nothing is declared more than once"', async () => {
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', UNBALANCED + SET)],
+      [ts('a.ts', UNBALANCED + SET.replace('export function N(a: string): string;\n', ''))],
+      noRename,
+    );
+    expect([r.overall, change(r, 'N')?.class]).toEqual(['potentially-breaking', 'potentially-breaking']);
+    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/could not read that file's declarations/);
+    expect(r.disclosures.join(' ')).toMatch(/whether each is an overload set is not assessed/);
+  });
+
+  it('says nothing about a symbol nobody touched in a file it could not balance', async () => {
+    // The withholds are gated on the name's declarations having changed: an untouched symbol whose
+    // definitions this reader cannot tell apart flipped the whole verdict and withheld the bump for
+    // a file edited somewhere else entirely.
+    const inner = 'function wrap(): void {\n  function run(a: number): void { void a; }\n  run(1);\n}\n';
+    const base = `${UNBALANCED}export function run(a: string): void { void a; }\n${inner}export function other(x: number): void { void x; }\n`;
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('other(x: number)', 'other(x: number, y?: string)'))],
+      noRename,
+    );
+    expect(change(r, 'run')).toBeUndefined();
+    expect([r.overall, r.suggestedBump, change(r, 'other')?.class]).toEqual(['non-breaking', 'patch', 'non-breaking']);
   });
 
   it('says so when a file is past the size this pass scans, instead of passing it', async () => {
@@ -1837,6 +1863,31 @@ describe('the overload rule under verification (adversarial round 20)', () => {
     expect(change(r, 'Conf')?.class).toBe('potentially-breaking');
   });
 
+  it('withholds when a declaration of ANOTHER meaning under the name changed', async () => {
+    // Grouping the declarations rescued the companion-type idiom, but comparing only groups with
+    // two members compared nothing at all when each meaning had one: a changed type alias, a
+    // changed callable interface and a changed one-line namespace beside an untouched value each
+    // read as "no change to the public surface" on a tree tsc rejects.
+    const cases: Array<[string, string]> = [
+      [
+        'export const run = (a: string): void => { void a; };\nexport type run = { keep: number; drop: string };\n',
+        'export const run = (a: string): void => { void a; };\nexport type run = { keep: number };\n',
+      ],
+      [
+        'export function run(a: string): void { void a; }\nexport interface run { extra: number; keep: string }\n',
+        'export function run(a: string): void { void a; }\nexport interface run { extra: number }\n',
+      ],
+      [
+        'export function run(a: string): void { void a; }\nexport namespace run { export const v: number = 1; }\n',
+        'export function run(a: string): void { void a; }\nexport namespace run { export const v = "x"; }\n',
+      ],
+    ];
+    for (const [before, after] of cases) {
+      const r = await assembleSurfaceDiff([ts('a.ts', before)], [ts('a.ts', after)], noRename);
+      expect([before, change(r, 'run')?.class, r.suggestedBump]).toEqual([before, 'potentially-breaking', null]);
+    }
+  });
+
   it('is not an overload set when each meaning is declared once', async () => {
     // The companion-type idiom and the static-property idiom are everyday TypeScript, and each has
     // exactly ONE value declaration — the one the compared signature describes.
@@ -1870,12 +1921,13 @@ describe('the overload rule under verification (adversarial round 20)', () => {
   it('withholds when which definition the export names cannot be proven', async () => {
     const inner = 'function wrap(): void {\n  function run(a: number): void {}\n  run(1);\n}\n';
     const r = await assembleSurfaceDiff(
-      [ts('a.ts', `${SKEWED}export function run(a: string): void {}\n${inner}`)],
-      [ts('a.ts', `${SKEWED}export function run(a: string, b: number): void {}\n${inner}`)],
+      [ts('a.ts', `${UNBALANCED}export function run(a: string): void {}\n${inner}`)],
+      [ts('a.ts', `${UNBALANCED}export function run(a: string, b: number): void {}\n${inner}`)],
       noRename,
     );
     expect(change(r, 'run')?.class).toBe('potentially-breaking');
     expect(change(r, 'run')?.reasons.join(' ')).toMatch(/cannot prove which one the export names/);
+    expect(change(r, 'run')?.before).toBeUndefined();
     expect(r.suggestedBump).toBeNull();
   });
   it('drops a consumer the index names but whose file no longer writes the name', async () => {

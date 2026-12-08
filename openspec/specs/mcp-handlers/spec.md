@@ -3168,7 +3168,16 @@ sibling repositories are checked.
   definition moved or changed in place, and where they are the same nothing is said. A declaration
   inside a function body is not one of them, and declarations are counted PER MEANING — a value, a
   type and a namespace under one name are one declaration each, so the companion-type and
-  static-property idioms are classified rather than withheld
+  static-property idioms are classified rather than withheld. The compared signature speaks for the
+  VALUE declaration only: a change to a declaration of any other meaning under the same name is not
+  assessed, never reported as nothing
+- **AND** a literal that follows a keyword — `return /{/`, `case /x/` — is read as the literal it
+  is, so its braces are not counted as the file's own
+- **AND** every withheld verdict here is gated on the name's declarations having CHANGED: an
+  untouched symbol in a file this reader could not read, or whose definitions it cannot tell apart,
+  says nothing at all rather than flipping the verdict and withholding the bump; and an answer that
+  says it cannot tell which definition the export names states no before or after signature, which
+  would be the signature of whichever definition it guessed
 - **AND** where this reader cannot read a file's declarations — it is past the size this pass scans,
   or its braces do not balance because a literal went unrecognized, so no declaration's nesting is
   proven — the overload check is NOT read as "nothing is declared more than once": the change is not
