@@ -96,6 +96,22 @@ export const BRIEFING_FIXTURE: Record<string, string> = {
     '}',
     '',
   ].join('\n'),
+  // A projected (contract) declaration: its operations become nodes of a non-code language, so a
+  // before-edit briefing must say nothing about tests that assert on them.
+  'openapi.yaml': [
+    'openapi: 3.0.0',
+    'info:',
+    '  title: orders',
+    "  version: '1.0'",
+    'paths:',
+    '  /orders/{id}:',
+    '    get:',
+    '      operationId: getOrder',
+    '      responses:',
+    "        '200':",
+    '          description: ok',
+    '',
+  ].join('\n'),
   'packages/lib/package.json': JSON.stringify({ name: '@fx/lib', private: true, type: 'module' }, null, 2),
   'packages/lib/src/util.ts': [
     'export function shared(n: number): number {',
