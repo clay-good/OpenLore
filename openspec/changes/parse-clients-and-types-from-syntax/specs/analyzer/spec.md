@@ -8,7 +8,14 @@ JavaScript and TypeScript `fetch` and axios calls with a literal or template-lit
 read from the syntax tree, with inline options of any depth or a same-file constant object. A
 dynamic URL SHALL make no edge. A client written behind a dotted path (`this.$axios`, `$axios`,
 `client.axios`) SHALL be read as that client, and `$fetch` SHALL be read as a `fetch` client.
-A URL a spread could replace SHALL still name the consumer, with the method `UNKNOWN`. An options object written with `as const` or
+A URL a spread or a computed key could replace SHALL still name the consumer, with the whole call
+`UNKNOWN` — a method written after the spread is proven, but stating it beside an unproven URL
+would read as a proven call to a path the file does not prove. A URL the config itself rules out
+(a non-literal `url` written after the spread) SHALL make NO call: the shadowed literal is dead.
+A `fetch` or `$fetch` the file DECLARES itself SHALL name the consumer with the method `UNKNOWN`,
+because a wrapper's options are not proven to be `RequestInit`; an import of the name is the
+client, not a wrapper. The payload reader SHALL accept the same global receivers as the extractor,
+and SHALL NOT assess the body of a `$fetch` call. An options object written with `as const` or
 `satisfies` SHALL be read. A file the grammar could not fully parse SHALL still yield the calls
 that did parse, and the parse failure SHALL be disclosed, because the unparsed region may hold a
 call this reader cannot see — the list is a lower bound, never a proven absence.
@@ -94,13 +101,11 @@ types. A `'` that opens a lifetime rather than a character literal, and a regula
 literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written immediately past
 the declaration's own span SHALL be kept, because it is the only record that the declaration has no
 body. A declaration stored WITHOUT a body SHALL hold no body text: a brace that opens a body is
-not read as a type because a keyword, an arrow, or a postfix `?` precedes it, and a language whose
+not read as a type because a keyword, an arrow, or a postfix `?` precedes it; a language whose
 body has no opening brace SHALL be cut at the end of its declaration line or at its first
-top-level `;`. A rule written for one language's syntax SHALL be applied to that language only.
-
-Not assessed: a declaration whose body is an EXPRESSION with no separator the reader knows — an
-endless Ruby method, a Kotlin or Scala `=` body, a C# `=>` body — still stores its expression,
-which is body text. That is the behaviour before this change and is not fixed here.
+top-level `;`; and a body that follows a separator rather than a brace — a Kotlin or Scala `=`, a
+C# `=>`, an endless Ruby `def` — SHALL be cut at that separator. A rule written for one language's
+syntax SHALL be applied to that language only.
 
 #### Scenario: An object type inside a generic
 
@@ -113,6 +118,24 @@ which is body text. That is the behaviour before this change and is not fixed he
 - **GIVEN** `fn f(s: &'static str) -> usize { … }`
 - **WHEN** the repository is analyzed
 - **THEN** the stored declaration is `fn f(s: &'static str) -> usize`, without any of the body
+
+#### Scenario: A body that follows a separator
+
+- **GIVEN** `fun total(a: Int, b: Int): Int = a + b`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration is `fun total(a: Int, b: Int): Int`, and it is not marked
+
+#### Scenario: A url the config rules out
+
+- **GIVEN** `axios({ url: '/v1/orders', ...base, url: dyn })`
+- **WHEN** client calls are extracted
+- **THEN** no call is recorded, because the file proves the path is not `/v1/orders`
+
+#### Scenario: A fetch the file declares itself
+
+- **GIVEN** a file that declares `function fetch(u, o)` and calls `fetch('/v1/orders', { verb: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded with the method `UNKNOWN`, not the standard's `GET` default
 
 #### Scenario: A cut the reader could not balance
 

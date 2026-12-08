@@ -71,17 +71,6 @@ function hasComment(text: string): boolean {
   return false;
 }
 
-/** Whether `offset` lies inside a string, template, or comment of `text` (a call written as text). */
-export function insideLiteral(text: string, offset: number): boolean {
-  for (let i = 0; i < offset && i < text.length; i++) {
-    const q = skipQuoted(text, i, text.length);
-    if (q === -1) continue;
-    if (q > offset) return true;
-    i = q - 1;
-  }
-  return false;
-}
-
 /** The top-level comma-separated parts of `text` (between brackets), trimmed. */
 function splitTop(text: string): string[] {
   const parts: string[] = [];
@@ -146,10 +135,17 @@ export function readCallBody(text: string, offset: number, client: string): Body
   if (hasComment(inner)) return { kind: 'not-literal', reason: 'the call holds a comment or a regular expression' };
   const args = splitTop(inner);
   if (client === 'fetch') {
-    // The platform `fetch` only: a wrapper (`api.fetch`, `$fetch`) may take the body under another key.
+    // The platform `fetch` only: a wrapper (`api.fetch`, `$fetch`) may take the body under
+    // another key. The global receivers must be the same list the extractor accepts — while
+    // `global` was missing here, the extractor read `global.fetch(u, init)` as the platform
+    // `fetch` and stated its method, and this reader called the very same argument a wrapper's.
     const before = text.slice(Math.max(0, offset - 12), offset);
-    const bare = !/[\w$]$/.test(before) && (!/\.$/.test(before) || /(?:^|[^\w$.])(?:window|globalThis|self)\.$/.test(before));
+    const bare = !/[\w$]$/.test(before) && (!/\.$/.test(before) || /(?:^|[^\w$.])(?:window|globalThis|self|global)\.$/.test(before));
     if (!bare) return { kind: 'not-literal', reason: 'the call is a fetch wrapper' };
+    // `$fetch` is an ofetch-style client, not the platform `fetch`. ofetch happens to take the
+    // body under `body` too, but nothing here PROVES the callee is ofetch rather than a
+    // file-local `const $fetch = …`, so its body is not assessed.
+    if (callee.trimStart().startsWith('$')) return { kind: 'not-literal', reason: 'the call is an ofetch-style client, whose body key is not proven' };
     if (args.length < 2) return { kind: 'absent' };
     const opts = objectKeys(args[1]);
     if (opts.kind !== 'literal') return { kind: 'not-literal', reason: 'the fetch options are not an object literal' };

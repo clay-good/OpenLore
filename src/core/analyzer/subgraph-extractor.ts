@@ -10,7 +10,7 @@
  */
 
 import { callerLabel, isModuleCaller } from './call-graph-types.js';
-import type { SerializedCallGraph, FunctionNode } from './call-graph.js';
+import type { CallEdge, SerializedCallGraph, FunctionNode } from './call-graph.js';
 import type { FileSignatureMap } from './signature-extractor.js';
 
 // Fan-out threshold for god-function detection (matches refactor-analyzer.ts)
@@ -81,6 +81,40 @@ export function getFileGodFunctions(
  * Extract a depth-limited subgraph around a root node.
  * Only follows outgoing (callee) edges.
  */
+interface GraphIndex {
+  nodeById: Map<string, FunctionNode>;
+  outgoing: Map<string, CallEdge[]>;
+}
+
+/**
+ * One index per call-graph object, not one per extraction.
+ *
+ * `extractSubgraph` is called once per god function, and a repository-sized graph has hundreds of
+ * them. Rebuilding the id→node map and scanning every edge for each visited node made the cost
+ * quadratic in the graph: on a 1,351-file repository `get_god_functions` took over 60 s and the MCP
+ * request timed out. The index is keyed on the graph object itself, so it is retained only while the
+ * caller holds the graph and is never stale with respect to it.
+ */
+const GRAPH_INDEX = new WeakMap<SerializedCallGraph, GraphIndex>();
+
+function graphIndex(callGraph: SerializedCallGraph): GraphIndex {
+  const cached = GRAPH_INDEX.get(callGraph);
+  if (cached) return cached;
+
+  const nodeById = new Map<string, FunctionNode>(callGraph.nodes.map(n => [n.id, n]));
+  const outgoing = new Map<string, CallEdge[]>();
+  for (const edge of callGraph.edges) {
+    if (!edge.calleeId) continue;
+    const list = outgoing.get(edge.callerId);
+    if (list) list.push(edge);
+    else outgoing.set(edge.callerId, [edge]);
+  }
+
+  const index: GraphIndex = { nodeById, outgoing };
+  GRAPH_INDEX.set(callGraph, index);
+  return index;
+}
+
 export function extractSubgraph(
   callGraph: SerializedCallGraph,
   root: FunctionNode,
@@ -93,7 +127,7 @@ export function extractSubgraph(
     ? Math.floor(options.tokenBudget / TOKENS_PER_NODE)
     : (options.maxNodes ?? DEFAULT_MAX_NODES);
 
-  const nodeMap = new Map<string, FunctionNode>(callGraph.nodes.map(n => [n.id, n]));
+  const { nodeById: nodeMap, outgoing: outgoingByCaller } = graphIndex(callGraph);
   const visited = new Set<string>();
   const resultNodes: SubGraphNode[] = [];
   const edges: Array<[string, string]> = [];
@@ -102,7 +136,7 @@ export function extractSubgraph(
     if (visited.has(nodeId) || depth > maxDepth || visited.size >= maxNodes) return;
     visited.add(nodeId);
 
-    const outgoing = callGraph.edges.filter(e => e.callerId === nodeId && e.calleeId);
+    const outgoing = outgoingByCaller.get(nodeId) ?? [];
     for (const edge of outgoing) {
       const callerNode = nodeMap.get(edge.callerId);
       const calleeNode = nodeMap.get(edge.calleeId);

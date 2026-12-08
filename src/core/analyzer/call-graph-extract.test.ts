@@ -194,10 +194,48 @@ describe('extractDeclaration', () => {
   // A third adversarial review found the pattern behind the previous two rounds: each fix added
   // a one-TOKEN discriminator where the distinction is grammatical, and it then misfired on a
   // neighbouring form in another language. Each case below is one of those.
+  // A dogfood run of the built CLI found these: every stored signature was whole except the
+  // expression-bodied ones, which held the body — and one held a body cut mid-expression with
+  // nothing to mark it, so two different bodies compared equal.
+  describe('a declaration whose body follows = instead of a brace', () => {
+    const cases: Array<[string, string, string, string]> = [
+      ['a Kotlin expression body', 'Kotlin', 'fun total(a: Int, b: Int): Int = a + b', 'fun total(a: Int, b: Int): Int'],
+      ['a Kotlin expression body over several lines', 'Kotlin',
+        'fun big(a: Int, b: Int): Int = listOf(a, b)\n  .map { it * 2 }\n  .sum()', 'fun big(a: Int, b: Int): Int'],
+      ['a Scala expression body', 'Scala', 'def f(x: Int): Int = x + 1', 'def f(x: Int): Int'],
+      ['a C# expression-bodied member', 'C#', 'public int Add(int a, int b) => a + b;', 'public int Add(int a, int b)'],
+      ['a Ruby endless method', 'Ruby', 'def find(id) = store[id]', 'def find(id)'],
+    ];
+    it.each(cases)('stores %s without its body', (_label, language, source, expected) => {
+      expect(decl(source, language)).toBe(expected);
+    });
+
+    it('keeps a Kotlin default parameter value, which is not a body', () => {
+      expect(decl('fun f(a: Int = 1, b: Int = 2): Int {\n  return a\n}', 'Kotlin'))
+        .toBe('fun f(a: Int = 1, b: Int = 2): Int');
+    });
+
+    it('keeps a Scala function type in the return annotation', () => {
+      // A top-level `=>` is Scala's function TYPE, not its body separator.
+      expect(decl('def f(x: Int): Int => Int = g', 'Scala')).toBe('def f(x: Int): Int => Int');
+    });
+
+    it('does not cut a comparison in another language', () => {
+      expect(decl('fn pick(a: usize) -> bool {\n  a >= 2\n}', 'Rust')).toBe('fn pick(a: usize) -> bool');
+    });
+
+    it('marks nothing, because nothing was cut mid-expression', () => {
+      for (const [, language, source] of cases) {
+        expect(isShortenedSignature(decl(source, language)!)).toBe(false);
+      }
+    });
+  });
+
   describe('a token that opens a type in TypeScript, in another language', () => {
     it('cuts a Scala method at its body', () => {
-      // `=` opens a type only inside one (`<T = { a: 1 }>`); here it precedes the body.
-      expect(decl('def f(x: Int) = {\n  compute(x)\n}', 'Scala')).toBe('def f(x: Int) =');
+      // `=` opens a type only inside one (`<T = { a: 1 }>`); in Scala it SEPARATES the body, so
+      // the declaration ends there whether a brace follows it or not.
+      expect(decl('def f(x: Int) = {\n  compute(x)\n}', 'Scala')).toBe('def f(x: Int)');
     });
 
     it('cuts a ref-qualified C++ member at its body', () => {

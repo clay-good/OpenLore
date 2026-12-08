@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readCallBody, insideLiteral } from './payload-literal.js';
+import { readCallBody } from './payload-literal.js';
 
 const at = (text: string, client = 'fetch') => readCallBody(text, text.indexOf(client === 'fetch' ? 'fetch' : 'axios'), client);
 
@@ -31,10 +31,24 @@ describe('literal request bodies at a call site', () => {
     expect(at("fetch('/orders', { method: 'POST', data: x })").kind).toBe('not-literal');
   });
 
-  it('a call written inside a string is recognized; deep template nesting stays bounded', () => {
-    const s = 'const s = "fetch(\'/orders\', { method: \'POST\' })"; fetch(\'/x\')';
-    expect(insideLiteral(s, s.indexOf('fetch'))).toBe(true);
-    expect(insideLiteral(s, s.lastIndexOf('fetch'))).toBe(false);
+  it('agrees with the extractor about which receivers are the platform fetch', () => {
+    // The extractor reads `global.fetch(u, init)` as the platform `fetch` and states its method.
+    // While `global` was missing from the list here, this reader called the very same argument a
+    // wrapper's — two layers disagreeing about one argument, and the stated reason was false.
+    const g = "await global.fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(g, g.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+  });
+
+  it('does not assess the body of an ofetch-style $fetch', () => {
+    // ofetch takes the body under `body` too, but nothing here proves the callee is ofetch
+    // rather than a file-local `const $fetch = …`, so no verdict is stated.
+    const f = "await $fetch('/orders', { method: 'POST', body: { sku: 'x' } })";
+    const read = readCallBody(f, f.indexOf('$fetch'), 'fetch');
+    expect(read.kind).toBe('not-literal');
+    expect(read).toMatchObject({ reason: expect.stringContaining('ofetch') });
+  });
+
+  it('deep template nesting stays bounded', () => {
     const deep = "fetch('/o', { method: 'POST', body: `" + '${`'.repeat(5000) + '`}'.repeat(5000) + "` })";
     expect(() => at(deep)).not.toThrow();
   });

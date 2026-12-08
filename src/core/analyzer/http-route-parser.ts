@@ -514,11 +514,13 @@ function unwrapJsExpression(node: SyntaxNode | null | undefined): SyntaxNode | n
 }
 
 /**
- * The top-level properties of an object literal, or undefined when a reader cannot list them:
- * a computed key is not a key until it runs. A spread is not fatal — a later literal key wins
- * over anything the spread could have set — so the keys AFTER the last spread are definitive
- * and the keys before it are dropped. `incomplete` then says the absence of a key proves
- * nothing, so a missing `method` is UNKNOWN rather than the standard's GET default.
+ * The top-level properties of an object literal, or undefined when a reader cannot list them.
+ * A spread is not fatal — a later literal key wins over anything the spread could have set — so
+ * the keys AFTER the last spread are definitive and the keys before it are dropped. `incomplete`
+ * then says the absence of a key proves nothing, so a missing `method` is UNKNOWN rather than the
+ * standard's GET default. A computed key (`{ [k]: v }`) is read the same way: it is not a key
+ * until it runs, and it could set any key, so it shadows what came before it instead of throwing
+ * the whole config away — which used to drop an axios config call with no disclosure at all.
  */
 function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string, SyntaxNode>; shadowable: Map<string, SyntaxNode>; incomplete: boolean } | undefined {
   if (node?.type !== 'object') return undefined;
@@ -527,13 +529,16 @@ function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string
   let incomplete = false;
   for (const member of readNamedChildren(node)) {
     if (member.type === 'comment') continue;
-    if (member.type === 'spread_element') {
-      // The spread could replace any key written before it, so those keys move to
-      // `shadowable`: not proven, but still the only URL the file names. Dropping them
+    const shadowEverythingSoFar = (): void => {
+      // The spread (or computed key) could replace any key written before it, so those keys move
+      // to `shadowable`: not proven, but still the only URL the file names. Dropping them
       // silently lost the whole call — the very loss this reader exists to fix.
       for (const [k, v] of props) shadowable.set(k, v);
       props = new Map();
       incomplete = true;
+    };
+    if (member.type === 'spread_element') {
+      shadowEverythingSoFar();
       continue;
     }
     if (member.type === 'shorthand_property_identifier' || member.type === 'shorthand_property_identifier_pattern') {
@@ -546,7 +551,7 @@ function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string
     const name = key.type === 'property_identifier' || key.type === 'number'
       ? key.text
       : key.type === 'string' ? jsLiteralText(key) : undefined;
-    if (name === undefined) return undefined;
+    if (name === undefined) { shadowEverythingSoFar(); continue; }
     props.set(name, member.childForFieldName('value') ?? member);
   }
   return { props, shadowable, incomplete };
@@ -558,12 +563,22 @@ interface JsBindings {
   counts: ReadonlyMap<string, number>;
   /** `const name = { … }`, by name. */
   constObjects: ReadonlyMap<string, SyntaxNode>;
+  /**
+   * Names the file DECLARES itself (a function, a variable, a parameter, a class) — an import is
+   * not one. A file that declares `fetch` or `$fetch` has its own wrapper of that name, and the
+   * wrapper's options are not proven to be `RequestInit`, so its method is not read.
+   */
+  declaredLocally: ReadonlySet<string>;
 }
 
 function collectJsBindings(root: SyntaxNode): JsBindings {
   const counts = new Map<string, number>();
   const constObjects = new Map<string, SyntaxNode>();
-  const bind = (name: string): void => { counts.set(name, (counts.get(name) ?? 0) + 1); };
+  const declaredLocally = new Set<string>();
+  const bind = (name: string, local = true): void => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (local) declaredLocally.add(name);
+  };
   const bindPattern = (node: SyntaxNode | null | undefined): void => {
     if (!node) return;
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { bind(node.text); return; }
@@ -599,7 +614,7 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
         if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') bindPattern(child);
       }
     } else if (node.type === 'import_specifier' || node.type === 'namespace_import' || node.type === 'import_clause') {
-      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text);
+      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text, false);
     } else if (node.type === 'function_declaration' || node.type === 'class_declaration') {
       const name = node.childForFieldName('name');
       if (name) bind(name.text);
@@ -607,7 +622,7 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
     for (const child of readNamedChildren(node)) visit(child);
   };
   visit(root);
-  return { counts, constObjects };
+  return { counts, constObjects, declaredLocally };
 }
 
 /**
@@ -646,12 +661,23 @@ function jsMethodOf(options: JsOptions): string {
 }
 
 /**
- * The URL an axios config names. A `url` written before a spread is not proven — the spread may
- * replace it — so it is read only to NAME the consumer, and the method is then `UNKNOWN`.
+ * The URL an axios config names, and whether the config PROVES it.
+ *
+ * A `url` written before a spread is not proven — the spread may replace it — so it is read only
+ * to NAME the consumer, and the whole call is then `UNKNOWN`: a `method` written after the spread
+ * IS proven, but stating it beside an unproven URL would read as a proven call to a path the file
+ * does not prove. A `url` written after the spread that is not a literal proves the URL is
+ * something else, so the shadowed literal is dead and NO url is returned — reading it would state
+ * a path the file itself rules out.
  */
-function jsConfigUrl(options: JsOptions): string | undefined {
+function jsConfigUrl(options: JsOptions): { url: string; proven: boolean } | undefined {
   if (options.kind !== 'object') return undefined;
-  return jsLiteralText(options.props.get('url')) ?? jsLiteralText(options.shadowable.get('url'));
+  if (options.props.has('url')) {
+    const text = jsLiteralText(options.props.get('url'));
+    return text === undefined ? undefined : { url: text, proven: true };
+  }
+  const shadowed = jsLiteralText(options.shadowable.get('url'));
+  return shadowed === undefined ? undefined : { url: shadowed, proven: false };
 }
 
 /** The receiver and member of `a.b`, when the member is a plain property name. */
@@ -720,13 +746,19 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
       // it a whole framework's calls were lost with no disclosure, because the plain-text rules
       // this reader replaced matched `fetch(` across the `$`.
       const fetchName = (text: string | undefined): boolean => text === 'fetch' || text === '$fetch';
-      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text);
+      // A file that declares `fetch`/`$fetch` itself calls ITS OWN wrapper, whose options are
+      // not proven to be `RequestInit`: `fetch(u, { verb: 'POST' })` used to be recorded as
+      // `GET` as fact, by applying the standard's default to an object that is not the
+      // standard's. An IMPORT of the name (ofetch's `$fetch`) is the client, not a wrapper.
+      const ownWrapper = (text: string | undefined): boolean =>
+        text !== undefined && bindings().declaredLocally.has(text);
+      const bareFetch = callee?.type === 'identifier' && fetchName(callee.text) && !ownWrapper(callee.text);
       const globalFetch = fetchName(member?.member) && ['window', 'globalThis', 'self', 'global'].includes(member!.receiver);
       const fetchToken = fetchName(member?.member) ? callee?.childForFieldName('property') : callee;
       if (bareFetch || globalFetch) {
         const url = jsLiteralText(args[0]);
         if (url !== undefined) record(fetchToken ?? node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings())), url);
-      } else if (fetchName(member?.member)) {
+      } else if (fetchName(member?.member) || (callee?.type === 'identifier' && fetchName(callee.text))) {
         // A wrapper around `fetch`: its second argument is not proven to be `RequestInit` and
         // the wrapper may send a method of its own, so the method is NOT read. It still names
         // a consumer of the path. `UNKNOWN` then matches every method declared on that path,
@@ -735,14 +767,14 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
         if (url !== undefined) record(fetchToken ?? node, 'fetch', 'UNKNOWN', url);
       } else if (callee?.type === 'identifier' && callee.text === 'axios') {
         const options = jsOptionsOf(args[0], bindings());
-        const url = jsConfigUrl(options);
-        if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
+        const config = jsConfigUrl(options);
+        if (config) record(node, 'axios', config.proven ? jsMethodOf(options) : 'UNKNOWN', config.url);
       } else if (member && jsClientOf(member.receiver) !== undefined) {
         const client = jsClientOf(member.receiver)!;
         if (client === 'axios' && member.member === 'request') {
           const options = jsOptionsOf(args[0], bindings());
-          const url = jsConfigUrl(options);
-          if (url !== undefined) record(node, 'axios', jsMethodOf(options), url);
+          const config = jsConfigUrl(options);
+          if (config) record(node, 'axios', config.proven ? jsMethodOf(options) : 'UNKNOWN', config.url);
         } else if (HTTP_METHODS.has(member.member.toLowerCase())) {
           const url = jsLiteralText(args[0]);
           if (url !== undefined) record(node, client, member.member.toUpperCase(), url);

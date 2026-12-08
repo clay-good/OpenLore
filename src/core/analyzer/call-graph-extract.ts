@@ -208,6 +208,32 @@ function charLiteralAt(text: string, i: number, end: number): boolean {
   return close < end && text[close] === "'";
 }
 
+/**
+ * Languages where a declaration's body may follow `=` instead of a brace: Kotlin's and Scala's
+ * expression bodies (`fun total(a: Int, b: Int): Int = a + b`), C#'s `=>` members, and Ruby's
+ * endless `def`. A brace-seeking scan never cuts such a declaration, so the whole BODY was
+ * stored as the signature and a pure body edit then read as a signature change — the exact
+ * failure the whole-declaration store exists to stop. Worse, a multi-line expression body whose
+ * next line opened a lambda was cut at that brace and left a dangling `.map`, which no trailing
+ * token marks, so two different bodies could compare equal.
+ */
+const EXPRESSION_BODY_LANGUAGES = new Set(['Kotlin', 'Scala', 'C#', 'Ruby']);
+
+/**
+ * Whether the `=` at `i` is the body separator rather than part of another operator.
+ *
+ * `==`, `!=`, `<=`, `>=` and the compound assignments are not it. `=>` is C#'s expression body,
+ * but in Scala a top-level `=>` is a FUNCTION TYPE in the return annotation
+ * (`def f: Int => Int = …`), so cutting there would drop the return type.
+ */
+function isBodySeparatorEquals(text: string, i: number, language: string): boolean {
+  if (text[i] !== '=') return false;
+  if (text[i + 1] === '=') return false;
+  if (text[i + 1] === '>' && language !== 'C#') return false;
+  const prev = text[i - 1];
+  return prev === undefined || !'=!<>+-*/%&|^:~'.includes(prev);
+}
+
 /** Characters after which a `/` opens a REGEX literal, not a division or a comment. */
 const REGEX_POSITION = new Set(['=', '(', ',', '[', ':', '?', '|', '&', '!', '{', ';', '>', '']);
 /** Languages that have a regular-expression literal at all. */
@@ -416,6 +442,8 @@ function declarationEnd(text: string, end: number, language: string): number {
     // declaration-merge must match, and that is the only record of it (see
     // `isImplementableDeclaration` in public-surface.ts).
     if (ch === ';' && parens === 0) return i + 1;
+    // Kotlin/Scala `= a + b`, C# `=> a + b`: the body starts here, so the declaration ends here.
+    if (parens === 0 && EXPRESSION_BODY_LANGUAGES.has(language) && isBodySeparatorEquals(text, i, language)) return i;
     if (ch !== '{') continue;
     const typePosition = parens > 0
       || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
@@ -579,6 +607,8 @@ export function extractDeclaration(
       // `def initialize(name); @name = name; end` is one line, and the `;` ends the
       // declaration exactly as it does in a brace language.
       if ((ch === '\n' || (ch === ';' && depth === 0))) { stop = i; break; }
+      // `def find(id) = store[id]` — an endless method's body follows the `=`.
+      if (depth === 0 && isBodySeparatorEquals(slice, i, 'Ruby')) { stop = i; break; }
     }
     decl = slice.slice(0, stop);
   } else {

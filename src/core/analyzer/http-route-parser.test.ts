@@ -784,6 +784,59 @@ describe('extractHttpCalls', () => {
         expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
       });
 
+      it('states no url a later key rules out', async () => {
+        // `url` written AFTER the spread is the url. It is not a literal, so the file proves the
+        // path is something else and the shadowed `/v1/orders` is dead: reading it would state a
+        // path this very call rules out.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base, url: dyn });");
+        expect(await extractHttpCalls(filePath)).toEqual([]);
+      });
+
+      it('states no method beside a url a spread could replace', async () => {
+        // The `method` after the spread IS proven; the url is not. Stating `POST /v1/orders`
+        // would read as a proven call to a path the file does not prove.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', ...base, method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('names the consumer of a config a computed key could rewrite', async () => {
+        // A computed key could set any key, so it shadows what came before it. Throwing the
+        // whole config away dropped this consumer with no disclosure at all.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ url: '/v1/orders', [k]: v });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
+      });
+
+      it('reads a config key written after a computed key', async () => {
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ [k]: v, url: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
+      const ownWrappers: Array<[string, string]> = [
+        ['a function the file declares',
+          "function fetch(u: string, o: { verb?: string }) { return o; }\nexport const load = () => fetch('/v1/orders', { verb: 'POST' });"],
+        ['a const the file declares',
+          "const $fetch = (u: string, o: unknown) => o;\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });"],
+      ];
+      it.each(ownWrappers)('reads no method out of %s', async (_label, source) => {
+        // The standard's GET default belongs to the standard's `fetch`. Applied to a wrapper's
+        // own options object, `fetch('/v1/orders', { verb: 'POST' })` was recorded as GET — a
+        // method stated as fact that the file contradicts.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+      });
+
+      it('still reads an imported $fetch as the client', async () => {
+        // An import of the name is ofetch, not a wrapper the file wrote.
+        const filePath = await createFile(tempDir, 'client.ts',
+          "import { $fetch } from 'ofetch';\nexport const load = () => $fetch('/v1/orders', { method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
       it('reads a client whose chain a formatter broke across lines', async () => {
         const filePath = await createFile(tempDir, 'client.ts', "export const load = (self: any) => self\n  .axios.get('/v1/orders');");
         const calls = await extractHttpCalls(filePath);
