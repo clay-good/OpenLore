@@ -421,6 +421,13 @@ async function runOpenAILoop(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers['Authorization'] = `Bearer ${cfg.apiKey}`;
+  // gpt-6 models reject function tools here unless reasoning_effort is 'none'. (#873)
+  // Built once, outside the loop, and spread inline below: CodeQL anchors the reviewed egress
+  // marker to the expression on the line beneath it, so splitting the body across lines moves the
+  // sink out from under the marker and raises a fresh alert for egress that was already reviewed.
+  const effort = cfg.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
+    ? { reasoning_effort: 'none' }
+    : {};
 
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     if (signal?.aborted) break;
@@ -433,14 +440,7 @@ async function runOpenAILoop(
           headers,
           // INTENTIONAL EGRESS: prompt-wrapped repository results go to the operator-selected LLM.
           // codeql[js/file-access-to-http]
-          body: JSON.stringify({
-            model: cfg.model,
-            messages: history,
-            tools: toolDefs,
-            tool_choice: 'auto',
-            // gpt-6 models reject function tools here unless reasoning_effort is 'none'. (#873)
-            ...(cfg.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX) ? { reasoning_effort: 'none' } : {}),
-          }),
+          body: JSON.stringify({ model: cfg.model, messages: history, tools: toolDefs, tool_choice: 'auto', ...effort }),
           signal: attemptSignal,
           // Never follow a redirect: a cross-origin redirect strips only Authorization,
           // Cookie and Proxy-Authorization, and a 307/308 replays the body — so a followed
