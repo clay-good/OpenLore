@@ -350,17 +350,49 @@ export const GENERATION_OUTPUT_RATIO = 0.4;
 // DEFAULT MODELS (per provider)
 // ============================================================================
 
+/**
+ * gpt-6-luna, and its context window from OpenAI's model page (1,050,000 tokens). The id is a
+ * constant of its own because the window belongs to THIS model, not to whichever model happens to
+ * be the OpenAI default: OpenAIProvider keeps its gpt-4o-class 128,000 for every other model, gpt-6
+ * models included, since only this one's window is evidenced. Too low a local ceiling refuses work
+ * the API would take, which is visible and recoverable; too high a one promises a window the model
+ * may not have.
+ */
+export const GPT6_LUNA_MODEL_ID = 'gpt-6-luna';
+export const GPT6_LUNA_MAX_CONTEXT_TOKENS = 1_050_000;
+
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6';
-export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+export const DEFAULT_OPENAI_MODEL = GPT6_LUNA_MODEL_ID;
 export const DEFAULT_OPENAI_COMPAT_MODEL = 'mistral-large-latest';
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.0-flash';
-export const DEFAULT_COPILOT_MODEL = 'gpt-4o';
-/** Model used for interactive chat. OpenAI names gpt-6-luna as the replacement for gpt-4o-mini. */
-export const DEFAULT_CHAT_OPENAI_MODEL = 'gpt-6-luna';
 /**
- * Model-name prefix of OpenAI's gpt-6 models. On Chat Completions they take `max_completion_tokens`
- * instead of `max_tokens`, and at their default reasoning effort they reject function tools and a
- * temperature other than 1; with `reasoning_effort: 'none'` they accept both.
+ * Left on gpt-4o deliberately (#873): this one goes through the copilot-api proxy to GitHub's
+ * Copilot catalog, not to the OpenAI API, so OpenAI's 14 Jan 2027 shutdown does not decide its
+ * fate. Which date does has not been checked.
+ */
+export const DEFAULT_COPILOT_MODEL = 'gpt-4o';
+/**
+ * Model used for interactive chat. gpt-6-luna is OpenAI's named replacement for both gpt-4o and
+ * gpt-4o-mini, so this is the same id as DEFAULT_OPENAI_MODEL today; the two stay separate
+ * constants so chat can move to a lighter model again without moving generation.
+ */
+export const DEFAULT_CHAT_OPENAI_MODEL = GPT6_LUNA_MODEL_ID;
+/**
+ * Model-name prefix of OpenAI's gpt-6 models, matched case-insensitively against the model id as
+ * configured. Two request-shape differences from gpt-4o on Chat Completions:
+ *
+ * - Function calling. OpenAI's model page states it outright: "Chat Completions supports function
+ *   calling only with `reasoning_effort` set to `none`." The default effort is `medium`.
+ * - `max_completion_tokens` in place of `max_tokens`, and a temperature other than 1 only at
+ *   `reasoning_effort: 'none'`. Not in the model page; measured against the live API on
+ *   2026-12-08 (#886), where `max_tokens` and a temperature of 0.3 at the default effort each
+ *   returned 400, and `max_completion_tokens` with `reasoning_effort: 'none'` and a temperature
+ *   of 0.3 returned 200.
+ *
+ * Applied to OpenAIProvider and the chat loop, the two paths that reach api.openai.com by default.
+ * NOT applied to OpenAICompatibleProvider or CopilotProvider, which still send `max_tokens`, and a
+ * vendor-prefixed id (`openai/gpt-6-luna`) does not match this prefix at all — a gpt-6 model
+ * configured through either route is not adjusted for. #873 scoped the change to the defaults.
  */
 export const OPENAI_GPT6_MODEL_PREFIX = 'gpt-6';
 

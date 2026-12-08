@@ -1525,6 +1525,17 @@ describe('OpenAIProvider', () => {
     expect(body.temperature).toBe(0.1);
   });
 
+  it('reports gpt-6-luna\u2019s own context window, and gpt-4o-class for everything else (#873)', () => {
+    // The window is the model's, not the default's: left at 128,000 it is LLMService, not the API,
+    // that refuses a request gpt-6-luna would accept, naming a limit the model does not have.
+    expect(new OpenAIProvider('key').maxContextTokens).toBe(1_050_000);
+    expect(new OpenAIProvider('key', 'gpt-6-luna-2026-11-20').maxContextTokens).toBe(1_050_000);
+    expect(new OpenAIProvider('key', 'GPT-6-Luna').maxContextTokens).toBe(1_050_000);
+    // Not evidenced for these, so the conservative ceiling stands.
+    expect(new OpenAIProvider('key', 'gpt-4o').maxContextTokens).toBe(128000);
+    expect(new OpenAIProvider('key', 'gpt-6.1-terra').maxContextTokens).toBe(128000);
+  });
+
   it('keeps max_tokens and sends no reasoning_effort for other models (#873)', async () => {
     const fetchMock = vi.fn().mockResolvedValue(mockResponse(SUCCESS_BODY));
     vi.stubGlobal('fetch', fetchMock);

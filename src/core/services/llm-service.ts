@@ -31,6 +31,8 @@ import {
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENAI_MODEL,
   OPENAI_GPT6_MODEL_PREFIX,
+  GPT6_LUNA_MODEL_ID,
+  GPT6_LUNA_MAX_CONTEXT_TOKENS,
   DEFAULT_OPENAI_COMPAT_MODEL,
   DEFAULT_COPILOT_MODEL,
   DEFAULT_GEMINI_MODEL,
@@ -1041,6 +1043,7 @@ function normalizeOpenAIResponseSchema(schema: object): object {
  */
 export class OpenAIProvider implements LLMProvider {
   name = 'openai';
+  /** gpt-4o-class. The constructor raises it for the one gpt-6 model whose window is evidenced. */
   maxContextTokens = 128000;
   maxOutputTokens = OPENAI_MAX_OUTPUT_TOKENS;
 
@@ -1055,6 +1058,12 @@ export class OpenAIProvider implements LLMProvider {
     this.baseUrl = baseUrl ? normalizeApiBase(baseUrl) : 'https://api.openai.com/v1';
     this.relaxTls = !sslVerify;
     if (!sslVerify) disableSslVerification();
+    // The default model moved to gpt-6-luna (#873), whose window is 8x gpt-4o's. Left at 128,000
+    // it is this class — not the API — that refuses the request, naming a limit the model does not
+    // have. A dated snapshot (gpt-6-luna-2026-11-20) is the same model, so match on the prefix.
+    if (this.model.toLowerCase().startsWith(GPT6_LUNA_MODEL_ID)) {
+      this.maxContextTokens = GPT6_LUNA_MAX_CONTEXT_TOKENS;
+    }
   }
 
   countTokens(text: string): number {
@@ -1071,8 +1080,9 @@ export class OpenAIProvider implements LLMProvider {
     const body: Record<string, unknown> = {
       model: this.model,
       messages,
-      // gpt-6 models reject max_tokens. With reasoning_effort 'none' they accept the
-      // temperature below and spend no output tokens on reasoning. (#873)
+      // gpt-6 models reject max_tokens, and at their default reasoning effort they reject the
+      // temperature below. 'none' also keeps the ceiling meaning what it meant for gpt-4o: at any
+      // other effort reasoning spends the same output budget the spec text has to fit in. (#873)
       ...(this.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
         ? { max_completion_tokens: maxTokens, reasoning_effort: 'none' }
         : { max_tokens: maxTokens }),
