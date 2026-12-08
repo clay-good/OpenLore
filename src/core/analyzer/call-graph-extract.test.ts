@@ -400,6 +400,23 @@ describe('extractDeclaration', () => {
       expect(isShortenedSignature(cut)).toBe(true);
     });
 
+    it('blanks a line comment, which the whitespace collapse would turn into an endless one', () => {
+      // A parameter list commented line by line is the commonest shape there is. Collapsing the
+      // whitespace put the `//` and the whole rest of the declaration on one line, so every
+      // reader after this one saw a comment that never ends: the signature parsed as `unparsed`
+      // forever, and a symbol whose signature can never be parsed can never be assessed.
+      expect(decl('export function f(\n  a: number, // )}{ broken\n  b: string,\n): number { return a; }', 'TypeScript'))
+        .toBe('export function f( a: number, b: string, ): number');
+      expect(decl('def f(\n  a,  # the count\n  b,\n):\n    return a\n', 'Python')).toBe('def f( a, b, )');
+      expect(decl('func F(\n\ta int, // n\n\tb string,\n) int {\n\treturn a\n}', 'Go')).toBe('func F( a int, b string, ) int');
+      // A `//` inside a STRING is not a comment: a URL default must survive as written.
+      expect(decl('export function f(url = "https://x/y") : void { }', 'TypeScript'))
+        .toBe('export function f(url = "https://x/y") : void');
+      // A block comment survives the collapse unharmed, so it is kept as written.
+      expect(decl('export function f(/* n */ a: number): void { }', 'TypeScript'))
+        .toBe('export function f(/* n */ a: number): void');
+    });
+
     it('does not mark a complete C++ pointer return type shortened', () => {
       // `*` ends a cut expression in most languages but a complete pointer return in C++. The
       // mark means "never compare", so marking it made every edit to such a function

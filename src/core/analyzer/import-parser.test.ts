@@ -1637,6 +1637,25 @@ export function test() {}
 // EXPORT-PARSER FIDELITY (change: fix-export-parser-fidelity)
 // ============================================================================
 
+describe('parseJSExports — an ambient declaration', () => {
+  // `export declare` is the whole surface of a `.d.ts`. None of the per-keyword patterns allowed
+  // `declare` between `export` and the keyword, so such a file read as having NO exports — and
+  // the public-surface face gates membership on this set, so a break on any of those names was
+  // reported nowhere at all.
+  it('reads every name an export declare statement declares', () => {
+    const src = [
+      'export declare const a = 1, b = 2;',
+      'export declare function f(x: number): void;',
+      'export declare class C {}',
+      'export declare abstract class D {}',
+      'export declare type T = string;',
+      'export declare interface I { x: number }',
+    ].join('\n');
+    expect(parseJSExports(src).map(e => e.name).sort())
+      .toEqual(['C', 'D', 'I', 'T', 'a', 'b', 'f']);
+  });
+});
+
 describe('parseJSExports — every declarator of one statement', () => {
   const names = (src: string): string[] => parseJSExports(src).map(e => e.name);
 

@@ -863,6 +863,29 @@ function blankLuaComments(text: string): string {
 }
 
 /**
+ * `text` with every LINE comment replaced by spaces, the newline kept.
+ *
+ * A stored declaration has its whitespace collapsed, which puts a `//` (or `#`) comment and
+ * everything after it on one line — so every reader downstream sees a comment that never ends.
+ * A parameter list commented line by line, the commonest shape there is, parsed as `unparsed`
+ * forever, and a symbol whose signature can never be parsed is a symbol whose breaks can never
+ * be assessed. Block comments survive the collapse and are kept as written.
+ */
+function blankLineComments(text: string, language: string): string {
+  const hash = language === 'Python' || language === 'Ruby';
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const q = skipLiteral(text, i, text.length, language);
+    if (q === -1) { out += text[i]; continue; }
+    const isLineComment = hash ? text[i] === '#' : text[i] === '/' && text[i + 1] === '/';
+    if (isLineComment) for (let j = i; j < q; j++) out += text[j] === '\n' ? '\n' : ' ';
+    else out += text.slice(i, q);
+    i = q - 1;
+  }
+  return out;
+}
+
+/**
  * Extract the function declaration (signature without body) from
  * `source.slice(startIndex, endIndex)`.
  *
@@ -955,6 +978,10 @@ export function extractDeclaration(
   }
 
   if (ARROW_BODY_LANGUAGES.has(language)) decl = cutAtArrowBody(decl, language);
+
+  // Blanked BEFORE the collapse below, which would otherwise hide the rest of the declaration
+  // behind a line comment for every reader after this one.
+  if (language !== 'Lua') decl = blankLineComments(decl, language);
 
   // Normalize whitespace
   const flat = decl.replace(/\s+/g, ' ').trim();

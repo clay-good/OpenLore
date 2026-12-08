@@ -295,6 +295,19 @@ syntax SHALL be applied to that language only.
 - **WHEN** the declaration is stored
 - **THEN** it is not marked: the trailing `*` ends a closed type, so nothing was cut
 
+#### Scenario: A parameter list commented line by line
+
+- **GIVEN** a declaration whose parameters carry `//` (or `#`) comments on their own lines
+- **WHEN** the declaration is stored
+- **THEN** the comments are blanked before the whitespace is collapsed, so the stored text is
+  still readable; a `//` inside a string is not a comment
+
+#### Scenario: An ambient declaration's exports
+
+- **GIVEN** `export declare const a = 1, b = 2;` and `export declare function f(x: number): void;`
+- **WHEN** the file's exported names are read
+- **THEN** every name is exported: `declare` may stand between `export` and the keyword
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open
