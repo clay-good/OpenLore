@@ -272,7 +272,10 @@ function declarationLine(rawContent: string, name: string, language: string): De
   // MORE THAN ONE line mentions the name: TypeScript MERGES interface blocks, and a declaration
   // plus its separate `export { X };` are two lines, of which this pass reads the first. Either
   // way one line is not the declaration, and comparing it certified a lost member as "the same".
-  const whole = hits.length === 1 && provesEquality(line, id, raw, index);
+  // The next-line test reads the BLANKED copy: a comment line and a template's body are blank
+  // there, so the search skips them and lands on real code. Read from the raw text, a `*` bullet
+  // inside a template literal passed as a comment marker and a continued statement read as whole.
+  const whole = hits.length === 1 && provesEquality(line, id, blanked, index);
   return { head, full: line.slice(0, 300), whole };
 }
 
@@ -281,13 +284,48 @@ function declarationLine(rawContent: string, name: string, language: string): De
  * spread over several declarations — merged `interface` blocks, an overload set — so no single line
  * or signature speaks for it.
  */
-function declarationCount(content: string | undefined, name: string): number {
-  if (content === undefined) return 0;
+function declarationLines(content: string | undefined, name: string): string[] {
+  if (content === undefined) return [];
+  const blanked = blankLiterals(content);
+  if (blanked.length > 2_000_000) return [];
+  const raw = content.split('\n');
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`\\b(?:const|let|var|class|interface|type|enum|function|namespace)\\s+\\*?\\s*${id}(?![\\w$])`);
-  let n = 0;
-  for (const line of blankLiterals(content).split('\n')) if (line.length <= 2_000 && pattern.test(line)) n++;
-  return n;
+  // `function* N` has the star between the keyword and the name; requiring whitespace first missed
+  // every generator overload. Read at TOP LEVEL only: a function-scoped local or a loop variable of
+  // the same name is not an overload, and calling it one threw away a provable `breaking`.
+  const pattern = new RegExp(`\\b(?:(?:const|let|var|class|interface|type|enum|namespace)\\s+|function\\s*\\*?\\s*)${id}(?![\\w$])`, 'g');
+  const depth: number[] = new Array(blanked.length + 1);
+  const lineOf: number[] = new Array(blanked.length + 1);
+  let d = 0;
+  let ln = 0;
+  for (let i = 0; i < blanked.length; i++) {
+    const ch = blanked[i];
+    if (ch === '}' || ch === ')' || ch === ']') d = Math.max(0, d - 1);
+    depth[i] = d;
+    lineOf[i] = ln;
+    if (ch === '\n') ln++;
+    if (ch === '{' || ch === '(' || ch === '[') d++;
+  }
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(blanked)) !== null) {
+    if ((depth[m.index] ?? 1) !== 0) continue;
+    out.push(codeOnly(raw[lineOf[m.index] ?? 0] ?? '').replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+
+/**
+ * Whether the name's declarations are an OVERLOAD SET (or merged blocks) whose text is not the same
+ * on both sides. The graph holds ONE signature per name, so comparing that one certified a lost
+ * overload as `non-breaking` on a tree the compiler rejects. Where every declaration text matches,
+ * nothing changed and nothing is said.
+ */
+function overloadsDiffer(baseContent: string | undefined, baseName: string, headContent: string | undefined, headName: string): boolean {
+  const before = declarationLines(baseContent, baseName);
+  const after = declarationLines(headContent, headName);
+  if (before.length <= 1 && after.length <= 1) return false;
+  return before.length !== after.length || before.some((l, i) => l !== after[i]);
 }
 
 /** One line with any comment that starts on it cut off, quotes respected. */
@@ -351,8 +389,10 @@ function provesEquality(line: string, id: string, lines: readonly string[], inde
   if (!/[\w$'")\]}]$/.test(line.trim())) return false;
   const next = lines.slice(index + 1).find((l) => l.trim() !== '');
   if (next === undefined) return true;
-  // Only a line that CANNOT continue the statement proves the statement ended.
-  return /^\s*(?:\}|@|\/\/|\/\*|\*|export\b|import\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(next);
+  // Only a line that CANNOT continue the statement proves the statement ended. No comment marker
+  // belongs here (`*` is multiplication, and `/*` and `//` only hide what follows), and neither
+  // does `import`, which continues one as `await` + `import(…)`.
+  return /^\s*(?:\}|@|export\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(next);
 }
 
 /**
@@ -1591,6 +1631,25 @@ export async function assembleSurfaceDiff(
     // point are EQUAL, so such a symbol reports no change — which is a COMPLETENESS gap, not a
     // clean bill of health, and it is disclosed as one below.
     if (isShortenedSignature(base.signature) || isShortenedSignature(head.signature)) markedSignatures++;
+    // An OVERLOAD SET changed IN PLACE: the graph holds one signature for the name, so a removed
+    // overload left the compared signatures equal and the answer reported no change at all.
+    if (overloadsDiffer(
+      baseFiles.find((f) => f.path === base.file)?.content, base.name,
+      headFiles.find((f) => f.path === head.file)?.content, head.name,
+    )) {
+      changes.push({
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name: head.name,
+        file: head.file,
+        kind: kindFromSignature(head.signature),
+        before: base.signature,
+        after: head.signature,
+        reasons: ['the name is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same; this pass compares one signature, so the change is not assessed'],
+        ruleCodes: ['signature-unprovable'],
+      });
+      continue;
+    }
     const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
     if (cls === 'non-breaking' && reasons.length === 0) continue; // unchanged contract
     changes.push({
@@ -1792,8 +1851,10 @@ export async function assembleSurfaceDiff(
    * lost overload as `non-breaking` on a tree the compiler rejects.
    */
   const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): boolean =>
-    declarationCount(baseFiles.find((f) => f.path === base.file)?.content, base.name) > 1
-    || declarationCount([...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name) > 1;
+    overloadsDiffer(
+      baseFiles.find((f) => f.path === base.file)?.content, base.name,
+      [...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name,
+    );
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
     const headPath = headPathOf.get(base.file) ?? base.file;
     const head = state === 'served' ? soleHeadDefinition(base.file, base.name) : undefined;
@@ -1827,7 +1888,7 @@ export async function assembleSurfaceDiff(
         kind: kindFromSignature(base.signature),
         before: base.signature,
         after: head.signature,
-        reasons: [`definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set), and this pass compares one signature, so a change to another declaration is not assessed`],
+        reasons: [`definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`],
         ruleCodes: ['signature-unprovable'],
       };
     }

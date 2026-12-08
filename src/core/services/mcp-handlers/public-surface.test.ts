@@ -1709,6 +1709,70 @@ describe('the move rule under verification (adversarial round 18)', () => {
     ];
     const c = change(await assembleSurfaceDiff(base, head, noRename), 'N');
     expect(c?.class).toBe('potentially-breaking');
-    expect(c?.reasons.join(' ')).toMatch(/declared more than once \(an overload set\)/);
+    expect(c?.reasons.join(' ')).toMatch(/declared more than once \(an overload set, or merged declaration blocks\)/);
+  });
+});
+
+// Adversarial round 19. Three severity-1 shapes: a continued statement proven equal through the
+// allowlist's comment markers, an overload set invented out of a function-local, and an overload
+// set changed IN PLACE that the answer did not mention at all.
+describe('the move rule under verification (adversarial round 19)', () => {
+  it('does not read a comment marker, or a `*` inside a template, as the end of a statement', async () => {
+    const cases: Array<[string, string]> = [
+      ['export const N = `one\n  * two` as const;\n', 'export const N = `one\n  * three` as const;\n'],
+      ['export const N = 2\n  * 3;\n', 'export const N = 2\n  * 4;\n'],
+      ['export const N = 2\n/* c */ * 3;\n', 'export const N = 2\n/* c */ * 4;\n'],
+      ["export const N = await\n  import('./x.js');\n", "export const N = await\n  import('./y.js');\n"],
+    ];
+    for (const [before, after] of cases) {
+      const r = await assembleSurfaceDiff(
+        [ts('a.ts', before)],
+        [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', after)],
+        noRename,
+      );
+      expect([before, change(r, 'N')?.class]).toEqual([before, 'potentially-breaking']);
+      expect(change(r, 'N')?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+    }
+  });
+
+  it('does not call a function-scoped local of the same name an overload set', async () => {
+    // Counting every line that mentions the name threw away a proven `breaking`, its `major` bump
+    // and its rule code, and said the name was declared more than once, which was untrue.
+    const local = 'function helper(): number { const N = 1; return N; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `export function N(a: number): void {}\n${local}`)],
+      [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', `export function N(a: number, b: string): void {}\n${local}`)],
+      noRename,
+    );
+    const c = change(r, 'N');
+    expect(c?.class).toBe('breaking');
+    expect(c?.ruleCodes).toContain('param-required-added');
+    expect(r.suggestedBump).toBe('major');
+  });
+
+  it('counts a generator overload, which is spelled `function*`', async () => {
+    const base = [ts('a.ts', 'export function N(a: string): Generator<string>;\nexport function* N(a: unknown): Generator<unknown> { yield a; }\n')];
+    const head = [
+      ts('a.ts', "export { N } from './b.js';\n"),
+      ts('b.ts', 'export function* N(a: unknown): Generator<unknown> { yield a; }\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'N');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/declared more than once/);
+  });
+
+  it('reports an overload set that changed IN PLACE, with no move anywhere', async () => {
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return a; }\n')],
+      [ts('a.ts', 'export function N(a: number): number;\nexport function N(a: unknown): unknown { return a; }\n')],
+      noRename,
+    );
+    const c = change(r, 'N');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+    // And an overload set nobody touched says nothing at all.
+    const same = 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return a; }\nexport const other = 1;\n';
+    const quiet = await assembleSurfaceDiff([ts('a.ts', same)], [ts('a.ts', same.replace('other = 1', 'other = 2'))], noRename);
+    expect(change(quiet, 'N')).toBeUndefined();
   });
 });
