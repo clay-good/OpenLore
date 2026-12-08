@@ -41,6 +41,7 @@ import logger from '../../utils/logger.js';
 import {
   ANTHROPIC_MAX_OUTPUT_TOKENS,
   OPENAI_MAX_OUTPUT_TOKENS,
+  DEFAULT_OPENAI_MODEL,
   OPENAI_COMPAT_MAX_OUTPUT_TOKENS,
   COPILOT_MAX_OUTPUT_TOKENS,
   GEMINI_MAX_OUTPUT_TOKENS,
@@ -1321,6 +1322,15 @@ describe('lookupPricing', () => {
   it('returns openai pricing for known openai model', () => {
     const p = lookupPricing('openai', 'gpt-4o-mini');
     expect(p.input).toBe(0.15);
+  });
+
+  it('prices the default openai model exactly, not from the provider fallback (#873)', () => {
+    const fallback = lookupPricing('openai', 'a-model-with-no-row-of-its-own');
+    const dated = lookupPricing('openai', `${DEFAULT_OPENAI_MODEL}-2026-11-20`);
+    for (const p of [lookupPricing('openai', DEFAULT_OPENAI_MODEL), dated]) {
+      expect(p).toEqual({ input: 0.1, output: 0.5 });
+      expect(p).not.toEqual(fallback);
+    }
   });
 
   it('falls back to anthropic table for unknown provider', () => {

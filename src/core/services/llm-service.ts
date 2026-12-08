@@ -669,6 +669,11 @@ const PRICING: Record<string, Record<string, { input: number; output: number }>>
     default: { input: 3.0, output: 15.0 },
   },
   openai: {
+    // GPT-6 family. Priced from OpenAI's model page for gpt-6-luna, the default model; a
+    // dated snapshot (gpt-6-luna-YYYY-MM-DD) reaches it by prefix match. Without this row
+    // the default model would be estimated at the provider fallback below — 25x its input
+    // price — and a pre-flight cost estimate is a number the operator acts on.
+    'gpt-6-luna':          { input: 0.1,  output: 0.5  },
     // GPT-4o family
     'gpt-4o':              { input: 2.5,  output: 10.0 },
     'gpt-4o-mini':         { input: 0.15, output: 0.6  },
