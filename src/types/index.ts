@@ -1,5 +1,6 @@
 import type { FilePolicies, ConfigurationAssistantConfig } from '../core/configuration/types.js';
 import type { SkippedTrackedSourceFile } from '../core/analyzer/file-walker.js';
+import type { NO_SPEC_SOURCE } from '../core/spec-sources/state.js';
 /**
  * Core type definitions for openlore
  */
@@ -658,6 +659,17 @@ export interface DriftResult {
   hasDrift: boolean;
   duration: number;
   mode: 'static' | 'llm-enhanced';
+  /**
+   * Present only when the repository has no spec corpus, in the shared `no-spec-source`
+   * vocabulary (`core/spec-sources/state.ts`). The counts above are then all zero because
+   * nothing was analyzed, not because the tree is proven in sync: `notAssessed` says so, so a
+   * reader cannot mistake `hasDrift: false` for a verdict (issue #884).
+   */
+  reason?: typeof NO_SPEC_SOURCE;
+  /** The spec-source ids that were checked. Set with `reason`. */
+  lookedFor?: string[];
+  /** The one-sentence statement of what was not assessed, and why. Set with `reason`. */
+  notAssessed?: string;
 }
 
 export interface ChangedFile {

@@ -2233,7 +2233,7 @@ in its `blocking`, `advisory`, and `off` arrays SHALL use the canonical severity
 ### Requirement: DriftHookDistinguishesFailureFromDrift
 
 The drift CLI SHALL exit with distinct codes for "drift found" and "the check could not run"
-(missing configuration, missing specs, not a git repository, or an internal error), and the
+(missing configuration, not a git repository, or an internal error), and the
 installed pre-commit drift hook SHALL branch on that code: drift blocks with the drift message;
 a could-not-check outcome SHALL be reported honestly as an infrastructure failure with its
 reason, SHALL NOT block the commit (blocking on infrastructure failure is never implied), and
@@ -2260,6 +2260,34 @@ itself.
 - **GIVEN** the drift CLI throwing an internal error under the hook
 - **WHEN** the hook reports the could-not-check outcome
 - **THEN** the underlying error reason is visible in the hook output, not discarded
+
+### Requirement: ASpeclessRepositoryIsASupportedStateEverySurfaceNamesTheSameWay
+
+A repository with no spec source SHALL be reported as a state of the repository, never as an error
+and never as a check that could not run. Every surface that reports the state SHALL use one shared
+sentence, so two surfaces can never frame the same tree differently. The drift CLI SHALL exit 0 in
+that state, and SHALL disclose in its machine-readable output that spec drift was not assessed, so
+a reader cannot mistake the zeroed counts for a proven in-sync verdict.
+
+#### Scenario: drift and doctor agree about a spec-less tree
+
+- **GIVEN** a repository with an OpenLore config and no spec source
+- **WHEN** `drift` and `doctor` are each run on it
+- **THEN** both report the state with the same sentence, neither labels it an error, and `drift`
+  exits 0
+
+#### Scenario: The machine-readable answer discloses what was not assessed
+
+- **GIVEN** a repository with no spec source
+- **WHEN** `drift --json` is run
+- **THEN** the result carries the `no-spec-source` reason, the spec-source ids looked for, and a
+  statement that spec drift was not assessed, beside its zeroed counts
+
+#### Scenario: The pre-commit hook stays quiet in a spec-less repository
+
+- **GIVEN** the installed drift hook in a repository with no spec source
+- **WHEN** a commit is made
+- **THEN** the hook reports no could-not-check outcome and the commit proceeds
 
 ### Requirement: DriftSummariesRenderEveryIssueKind
 

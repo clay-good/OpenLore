@@ -83,5 +83,11 @@ subset.
 
 The CLI exits `0` when no drift reaches the configured threshold, `1` when drift is found, and `2`
 when drift could not be checked. Installed pre-commit hooks block only confirmed drift. A missing
-configuration, missing specs, invalid repository, internal failure, or incomplete capped result is
-reported explicitly but does not block the commit.
+configuration, invalid repository, internal failure, or incomplete capped result is reported
+explicitly but does not block the commit.
+
+A repository with **no spec source** is a supported state, not a check that could not run: the CLI
+exits `0`, reports it with the same sentence `doctor` uses, and `--json` carries
+`reason: "no-spec-source"`, the `lookedFor` source ids, and a `notAssessed` statement beside its
+zeroed counts, so `hasDrift: false` is never read as a proven in-sync verdict. The pre-commit hook
+stays quiet in that state.

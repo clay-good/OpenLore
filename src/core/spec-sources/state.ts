@@ -19,3 +19,16 @@ export const DECISIONS_KEPT_LOCALLY = 'no OpenSpec corpus; decisions are kept in
 export function noSpecSourceText(): string {
   return `no spec source found (looked for: ${SPEC_SOURCES_LOOKED_FOR.join(', ')})`;
 }
+
+/**
+ * The one sentence every surface uses for the repository state "no spec corpus here".
+ *
+ * `doctor` reported this state as a pass ("code answers work in full") while `drift` reported the
+ * same tree with `[error]` and a could-not-check exit code (issue #884) — two faces, one tree,
+ * opposite framing. Both now read the state's words from here, so they cannot diverge again.
+ * `confidence-boundary.ts` already settles which of the two is right: `specSources` is "a state of
+ * the repository ... not a gap in the computed answer".
+ */
+export function noSpecSourceStateText(): string {
+  return `${noSpecSourceText()}; code answers work in full`;
+}
