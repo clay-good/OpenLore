@@ -2323,7 +2323,9 @@ describe('a Python overload set (adversarial round 28)', () => {
 
   it('masks a Python comment and string without reading a `/` as a regex', async () => {
     // The JS blanker read `a / b / c` as a regex literal and erased the code between the slashes.
-    expect(maskPython('x = a / b / c  # note\ny = "q"\n')).toBe('x = a / b / c        \ny =    \n');
+    // The `#` that opens a comment is kept, so a reader can tell it from a `#` in a string; its
+    // body and the string's are erased.
+    expect(maskPython('x = a / b / c  # note\ny = "q"\n')).toBe('x = a / b / c  #     \ny =    \n');
     // A `def` inside a docstring is not a declaration, and the mask keeps every offset and line
     // break, which is what the span offsets are read against.
     for (const src of ['s = """\ndef n(x): ...\n"""\n', "t = 'un\\'terminated\nu = 2\n", 'v = f"{a}" # c\n']) {
@@ -2400,11 +2402,18 @@ describe('what the readers still could not see (adversarial round 30)', () => {
       noRename,
     );
     expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
-    // A real trailing comment is still a comment: editing only that says nothing.
-    const commented = 'from typing import overload\n\n@overload\ndef run(a: int) -> None: ...  # first\n@overload\ndef run(a: str) -> None: ...\ndef run(a) -> None:\n    return None\n';
+    // A real comment INSIDE the head — the only place the cut can be reached — is still a comment:
+    // editing only that says nothing, while a parameter added beside it is caught.
+    const commented = 'from typing import overload\n\n@overload\ndef run(\n    a: int,  # the first\n) -> None: ...\n@overload\ndef run(a: str) -> None: ...\ndef run(a) -> None:\n    return None\n';
+    const caught = await assembleSurfaceDiff(
+      [py('a.py', commented)],
+      [py('a.py', commented.replace('a: int,  # the first', 'a: int, b: int,  # the first'))],
+      noRename,
+    );
+    expect([change(caught, 'run')?.class, caught.suggestedBump]).toEqual(['potentially-breaking', null]);
     const quiet = await assembleSurfaceDiff(
       [py('a.py', commented)],
-      [py('a.py', commented.replace('# first', '# the first one'))],
+      [py('a.py', commented.replace('# the first', '# the very first one'))],
       noRename,
     );
     expect([change(quiet, 'run'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
@@ -2428,5 +2437,20 @@ describe('what the readers still could not see (adversarial round 30)', () => {
       noRename,
     );
     expect([change(quiet, 'P'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+});
+
+describe('a dot is not always a property (adversarial round 31)', () => {
+  it('reads an `export` above a statement that ends in a trailing-dot number', async () => {
+    // The disqualifier asked only whether the code above ended with `.`, and `const x = 3.` does:
+    // the keyword was thrown away, the declaration it exports read as module-private, and a
+    // contract change under it reported `non-breaking` — tsc rejects the consumer on that head.
+    const base = 'export const run = (a: number): void => {};\nconst x = 3.\nexport\ntype run = (a: number) => void;\nexport const keep = x;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('type run = (a: number)', 'type run = (a: string)'))],
+      noRename,
+    );
+    expect([change(r, 'run')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
   });
 });

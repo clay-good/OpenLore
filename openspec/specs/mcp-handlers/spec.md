@@ -3175,7 +3175,8 @@ sibling repositories are checked.
   the file exports in a list (`export { run };`, `export default run`) is public however its own
   line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword,
   however far above — while `o.export` is a property of the expression above, not this
-  declaration's keyword
+  declaration's keyword, and a `.` that follows a DIGIT ends a number (`const x = 3.`) rather than
+  naming a property
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
   begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
   can continue the statement — so a wrapped overload head and a member dropped from a multi-line
@@ -3188,7 +3189,9 @@ sibling repositories are checked.
   column zero IS top level because indentation is the nesting; its mask erases `#` comments and
   single- and triple-quoted strings, so a `def` written in a docstring is not a declaration,
   `a / b / c` is not read as a regex literal, and a `#` inside a default string does not cut the
-  declaration short. Where a declaration runs past the span this pass reads, or
+  declaration short — the mask KEEPS the `#` that opens a comment and erases its body, which is how
+  the reader tells the two apart, so a comment inside a declaration's head is not compared while a
+  parameter beside it is. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
 - **AND** no answer states a before or after signature it did not READ WHOLE: where the pair was
   not compared — a declaration read only as far as its first line, a module the reader did not

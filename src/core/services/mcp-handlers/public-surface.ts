@@ -377,7 +377,10 @@ export function maskPython(content: string): string {
   const n = content.length;
   for (let i = 0; i < n; i++) {
     const c = content[i];
-    if (c === '#') { while (i < n && content[i] !== '\n') { out.push(' '); i++; } if (i < n) out.push('\n'); continue; }
+    // The `#` that OPENS a comment is KEPT; its body is erased. Blanking the marker too left the
+    // mask with no `#` at all, so the reader that asks it where a comment begins could never be
+    // told — and a `#` inside a string is erased, which is the pair of facts that question needs.
+    if (c === '#') { out.push('#'); i++; while (i < n && content[i] !== '\n') { out.push(' '); i++; } if (i < n) out.push('\n'); continue; }
     if (c === '"' || c === "'") {
       const triple = content.startsWith(c.repeat(3), i);
       const q = triple ? c.repeat(3) : c;
@@ -448,9 +451,15 @@ function exportsAbove(blanked: string, at: number): boolean {
   while (i >= 0 && /\s/.test(blanked[i])) i--;
   if (i < 5 || blanked.slice(i - 5, i + 1) !== 'export') return false;
   let j = i - 6;
-  if (j >= 0 && /[\w$]/.test(blanked[j])) return false;
+  // `\p{L}`, not `\w`: an identifier ending in the word (`ñexport`) is not the keyword either.
+  if (j >= 0 && /[\p{L}\p{N}_$]/u.test(blanked[j])) return false;
   while (j >= 0 && /\s/.test(blanked[j])) j--;
-  return j < 0 || (blanked[j] !== '.' && blanked[j] !== '?');
+  if (j < 0) return true;
+  // A `.` after a DIGIT ends a numeric literal (`const x = 3.`), so the statement above simply
+  // ended with one: read as a property access, the `export` below it was thrown away and the
+  // declaration it exports read as module-private, which reported `non-breaking`.
+  if (blanked[j] === '.') return j > 0 && /[0-9]/.test(blanked[j - 1]);
+  return blanked[j] !== '?';
 }
 
 /**
