@@ -2111,3 +2111,57 @@ describe('the declaration rule under verification (adversarial round 22)', () =>
     expect(change(r, 'run')?.class).toBe('potentially-breaking');
   });
 });
+
+describe('the declaration span under verification (adversarial round 24)', () => {
+  it('reads the declaration from the STATEMENT, not from the start of its line', async () => {
+    // A `;` earlier on the line ended the span before the declaration began, so the text read
+    // stopped short of the name, matched on both sides, and proved a changed overload unchanged.
+    const base = "export const a = 1; export function N(\n  x: string\n): string;\nexport function N(\n  x: number\n): number;\nexport function N(x: unknown): unknown { return String(x); }\n";
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('x: string', "x: 'lit'"))],
+      noRename,
+    );
+    expect([change(r, 'N')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    // Same cause, a member dropped from an interface whose line begins after a `;`.
+    const iface = 'export const z = 0; export interface Opts {\n  a: string;\n  b: string;\n}\nexport function Opts(): void {}\n';
+    const dropped = await assembleSurfaceDiff(
+      [ts('a.ts', iface)],
+      [ts('a.ts', iface.replace('  b: string;\n', ''))],
+      noRename,
+    );
+    expect([change(dropped, 'Opts')?.class, dropped.suggestedBump]).toEqual(['potentially-breaking', null]);
+  });
+
+  it('ends a declaration at its closed body, not at the statement below it', async () => {
+    // A function or namespace body needs no semicolon, so reading on swallowed the next statement:
+    // editing an unrelated `register(N);` was reported as a changed declaration of `N`.
+    const base = 'export function N(a: string): void;\nexport function N(a: unknown): void { void a; }\nregister(N);\nexport const other = 1;\ndeclare function register(x: unknown, y?: number): void;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('register(N);', 'register(N, 1);'))],
+      noRename,
+    );
+    expect([change(r, 'N'), r.overall, r.suggestedBump]).toEqual([undefined, 'non-breaking', 'patch']);
+    // The same shape with a namespace sibling instead of an overload set.
+    const ns = 'export function run(a: string): void { void a; }\nexport namespace run {\n  export const v = 1;\n}\nlogger.info("hi");\nexport const other = 1;\ndeclare const logger: { info(m: string): void };\n';
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', ns)],
+      [ts('a.ts', ns.replace('"hi"', '"bye"'))],
+      noRename,
+    );
+    expect([change(quiet, 'run'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+
+  it('states no before or after on a verdict it could not prove', async () => {
+    const base = 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return String(a); }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('export function N(a: string): string;\n', ''))],
+      noRename,
+    );
+    const c = change(r, 'N');
+    expect(c?.class).toBe('potentially-breaking');
+    expect([c?.before, c?.after]).toEqual([undefined, undefined]);
+  });
+});

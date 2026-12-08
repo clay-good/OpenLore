@@ -334,6 +334,7 @@ function canContinueStatement(line: string): boolean {
  */
 function declarationSpan(blanked: string, lines: readonly string[], lineOf: readonly number[], from: number): { end: number; closed: boolean } {
   let depth = 0;
+  let lastCode = '';
   for (let i = from; i < blanked.length; i++) {
     if (i - from > DECLARATION_SPAN_LIMIT) return { end: i, closed: false };
     const ch = blanked[i];
@@ -341,10 +342,15 @@ function declarationSpan(blanked: string, lines: readonly string[], lineOf: read
     else if (ch === '}' || ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
     else if (depth === 0 && ch === ';') return { end: i + 1, closed: true };
     else if (depth === 0 && ch === '\n') {
+      // A CLOSED BODY ends the declaration: a function, class, interface or namespace needs no
+      // semicolon, so reading on consumed the statement BELOW it — an edited `register(N);` was
+      // reported as a changed declaration of `N`, which it was not.
+      if (lastCode === '}') return { end: i, closed: true };
       let next: string | undefined;
       for (let n = (lineOf[i] ?? 0) + 1; n < lines.length; n++) if (lines[n].trim() !== '') { next = lines[n]; break; }
       if (next === undefined || !canContinueStatement(next)) return { end: i, closed: true };
     }
+    if (!/\s/.test(ch)) lastCode = ch;
   }
   return { end: blanked.length, closed: true };
 }
@@ -399,7 +405,10 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {
     const line = lineOf[m.index] ?? 0;
-    const at = lineStart[line] ?? m.index;
+    // The STATEMENT's start, not the line's: a `;` earlier on the line ended the span before the
+    // declaration had begun, and the text read — which stopped short of the name — then matched on
+    // both sides and was taken as proof that a wrapped declaration below it was unchanged.
+    const at = Math.max(lineStart[line] ?? m.index, blanked.lastIndexOf(';', m.index) + 1);
     const span = declarationSpan(blanked, blankedLines, lineOf, at);
     const text = raw.slice(line, (lineOf[span.end - 1] ?? line) + 1)
       .map((l) => codeOnly(l)).join(' ').replace(/\s+/g, ' ').trim();
@@ -407,7 +416,8 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
       group: m[1] === 'namespace' ? 'namespace' : m[1] === 'type' || m[1] === 'interface' ? 'type' : 'value',
       text,
       topLevel: (depth[m.index] ?? 1) === 0,
-      closed: span.closed,
+      // A span that stops before the name was never this declaration's.
+      closed: span.closed && span.end > m.index,
       // `export` must stand before the keyword IN THIS STATEMENT, or the file must list the name.
       // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
       // module-private declaration as public; read from the line alone, a declaration the file
@@ -1901,10 +1911,9 @@ export async function assembleSurfaceDiff(
         name: head.name,
         file: head.file,
         kind: kindFromSignature(head.signature),
-        // Only the overload case is ABOUT these two signatures. For the others they would be shown
-        // identical beside a sentence saying something changed, or be the signature of a definition
-        // this reader could not single out.
-        ...(skew === 'differ' ? { before: base.signature, after: head.signature } : {}),
+        // No before/after on ANY of these: the graph holds one signature per name, so for an
+        // overload set the pair can be identical beside a sentence saying the declarations differ,
+        // and for the others it is the signature of a definition this reader could not single out.
         reasons: [skew === 'differ'
           ? 'the name is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same; this pass compares one signature, so the change is not assessed'
           : skew === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON],
@@ -2163,8 +2172,8 @@ export async function assembleSurfaceDiff(
         name: base.name,
         file: headPath,
         kind: kindFromSignature(base.signature),
-        // Only the overload case is about these two signatures (see the in-place branch).
-        ...(overloaded === 'differ' ? { before: base.signature, after: head.signature } : {}),
+        // No before/after here either (see the in-place branch).
+        before: base.signature,
         reasons: [overloaded === 'differ'
           ? `definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
           : `definition moved to ${head.file}; the name is still exported from the same module path, but ${overloaded === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],
@@ -2212,7 +2221,7 @@ export async function assembleSurfaceDiff(
           name: base.name,
           file: headPathOf.get(base.file) ?? base.file,
           kind: kindFromSignature(base.signature),
-          ...(pairedSkew === 'differ' ? { before: base.signature, after: paired.signature } : {}),
+          before: base.signature,
           reasons: [pairedSkew === 'differ'
             ? `definition moved to ${paired.file}; the name is still exported from the same module path, but it is declared more than once (an overload set, or merged declaration blocks) and its declarations are not the same, so the change is not assessed`
             : `definition moved to ${paired.file}; the name is still exported from the same module path, but ${pairedSkew === 'sibling' ? SIBLING_DECLARATION_REASON : UNREADABLE_DECLARATIONS_REASON}`],

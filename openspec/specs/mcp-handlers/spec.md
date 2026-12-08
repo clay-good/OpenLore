@@ -3174,10 +3174,15 @@ sibling repositories are checked.
   module-private declaration is not on the surface, so changing one says nothing, and a declaration
   the file exports in a list (`export { run };`, `export default run`) is public however its own
   line reads
-- **AND** the unit compared is the DECLARATION, not its first line: it runs to the `;` outside every
-  bracket, or to a line break after which no line of code can continue the statement, so a wrapped
-  overload head and a member dropped from a multi-line interface are both read. Where a declaration
-  runs past the span this pass reads, matching text proves nothing and the change is not assessed
+- **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
+  begins, and runs to the `;` outside every bracket, to a closed body, or to a line break after
+  which no line of code can continue the statement — so a wrapped overload head and a member dropped
+  from a multi-line interface are both read, while the statement BELOW a body that needs no
+  semicolon is not read as part of it. Where a declaration runs past the span this pass reads, or
+  the span stopped before the name, matching text proves nothing and the change is not assessed
+- **AND** no answer that says it could not prove the change states a before or after signature: the
+  graph holds one signature per name, so for an overload set the pair can be identical beside a
+  sentence saying the declarations differ
 - **AND** a literal that follows a RESERVED keyword — `return /{/`, `case /x/` — is read as the
   literal it is, so its braces are not counted as the file's own, while a property or identifier
   spelled like one (`o.of / 2`) is division: read as a keyword, the regex it opened ate the rest of
