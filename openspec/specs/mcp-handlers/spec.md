@@ -3181,7 +3181,11 @@ sibling repositories are checked.
   often as a body, so the brace alone does not end the declaration: what follows it carries it on
   where that could not begin a statement of its own (`>(x: T): void;`, `| null`, `as const`,
   `.bind(null)`), and ends it where it could (`register(N);`, an IIFE, a `[1, 2].forEach(…)`), so
-  the statement below a body that needs no semicolon is not read as part of it. Where a declaration runs past the span this pass reads, or
+  the statement below a body that needs no semicolon is not read as part of it. In Python the unit
+  is the `def` or `class` head, which ends at the `:` outside every bracket, and column zero IS top
+  level because indentation is the nesting; its mask erases `#` comments and single- and
+  triple-quoted strings, so a `def` written in a docstring is not a declaration and `a / b / c` is
+  not read as a regex literal. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
 - **AND** no answer that says it could not prove the change states a before or after signature —
   in place or after a move — and because there is then no contract to pin, such a change is

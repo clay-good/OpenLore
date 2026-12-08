@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFileGitSync } from '../../../utils/git-exec.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assembleSurfaceDiff, breakDiscriminator, computeCertifyPublicSurface, publicSurfaceFindings, reExportSpecifiers, resolveModulePath } from './public-surface.js';
+import { assembleSurfaceDiff, breakDiscriminator, maskPython, computeCertifyPublicSurface, publicSurfaceFindings, reExportSpecifiers, resolveModulePath } from './public-surface.js';
 import { getChangedFiles } from '../../drift/git-diff.js';
 import { FINDING_CODE_REGISTRY, resolveEnforcementClass } from './enforcement-policy.js';
 import { BREAKING_SURFACE_RULE_CODES } from '../../analyzer/public-surface.js';
@@ -2289,5 +2289,47 @@ describe('an export written on the line above (adversarial round 27)', () => {
       noRename,
     );
     expect([change(quiet, 'P'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+});
+
+describe('a Python overload set (adversarial round 28)', () => {
+  const py = (path: string, content: string): File => ({ path, content, language: 'Python' });
+
+  it('does not let one signature speak for several `def`s of a name', async () => {
+    // The declaration reader was TypeScript-only, so a dropped `@overload` stub compared equal and
+    // Python got the verdict this change exists to remove: `non-breaking` for a changed contract.
+    const base = 'from typing import overload\n\n@overload\ndef n(a: str) -> str: ...\n@overload\ndef n(a: int) -> int: ...\ndef n(a):\n    return a\n';
+    const r = await assembleSurfaceDiff(
+      [py('a.py', base)],
+      [py('a.py', base.replace('@overload\ndef n(a: int) -> int: ...\n', ''))],
+      noRename,
+    );
+    expect([change(r, 'n')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    expect(change(r, 'n')?.reasons.join(' ')).toMatch(/declared more than once/);
+  });
+
+  it('stays silent on a single `def`, a nested namesake and a `def` written in a docstring', async () => {
+    const cases: Array<[string, string]> = [
+      ['def n(a: str) -> str:\n    return a\n\nOTHER = 1\n', 'OTHER = 2'],
+      ['def n(a: str) -> str:\n    def n(b):\n        return b\n    return n(a)\n', 'return str(b)'],
+      ['def n(a: int) -> float:\n    """Example:\n    def n(x): ...\n    """\n    return a / 2 / 1\n', 'return a / 3 / 1'],
+    ];
+    for (const [base, edit] of cases) {
+      const head = base.replace(/OTHER = 1|return b|return a \/ 2 \/ 1/, edit);
+      const r = await assembleSurfaceDiff([py('a.py', base)], [py('a.py', head)], noRename);
+      expect([change(r, 'n'), r.suggestedBump]).toEqual([undefined, 'patch']);
+    }
+  });
+
+  it('masks a Python comment and string without reading a `/` as a regex', async () => {
+    // The JS blanker read `a / b / c` as a regex literal and erased the code between the slashes.
+    expect(maskPython('x = a / b / c  # note\ny = "q"\n')).toBe('x = a / b / c        \ny =    \n');
+    // A `def` inside a docstring is not a declaration, and the mask keeps every offset and line
+    // break, which is what the span offsets are read against.
+    for (const src of ['s = """\ndef n(x): ...\n"""\n', "t = 'un\\'terminated\nu = 2\n", 'v = f"{a}" # c\n']) {
+      expect(maskPython(src).length).toBe(src.length);
+      expect(maskPython(src).split('\n').length).toBe(src.split('\n').length);
+    }
+    expect(maskPython('s = """\ndef n(x): ...\n"""\n')).not.toMatch(/def/);
   });
 });

@@ -365,14 +365,72 @@ function declarationSpan(blanked: string, lines: readonly string[], lineOf: read
   return { end: blanked.length, closed: true };
 }
 
+/** Python has no regex literal and no brace nesting: `#` runs to the line's end, and a string may
+ *  be triple-quoted. Masking it with the JS blanker read `a = b / c / d` as a regex and erased the
+ *  code between the slashes, so Python gets its own length-preserving mask. */
+export function maskPython(content: string): string {
+  const out: string[] = [];
+  const n = content.length;
+  for (let i = 0; i < n; i++) {
+    const c = content[i];
+    if (c === '#') { while (i < n && content[i] !== '\n') { out.push(' '); i++; } if (i < n) out.push('\n'); continue; }
+    if (c === '"' || c === "'") {
+      const triple = content.startsWith(c.repeat(3), i);
+      const q = triple ? c.repeat(3) : c;
+      out.push(...q.split('').map(() => ' '));
+      i += q.length;
+      while (i < n) {
+        if (content[i] === '\\') { out.push(' '); if (i + 1 < n) out.push(content[i + 1] === '\n' ? '\n' : ' '); i += 2; continue; }
+        if (content.startsWith(q, i)) { out.push(...q.split('').map(() => ' ')); i += q.length - 1; break; }
+        // An unterminated single-quoted string ends at the line break, which must survive.
+        if (content[i] === '\n' && !triple) { out.push('\n'); break; }
+        out.push(content[i] === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+    out.push(c);
+  }
+  return out.join('');
+}
+
+/** Python declarations of `name`: every `def` and every `class`, each the text of its head, which
+ *  ends at the `:` outside every bracket. A `@overload` stub set is several of them, so no single
+ *  signature speaks for the name — read with no reader at all, a dropped stub compared equal and
+ *  the pass reported `non-breaking`. Column zero IS top level here: indentation is the nesting. */
+function readPythonDeclarations(content: string, name: string): Declarations | undefined {
+  const masked = maskPython(content);
+  const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^([ \\t]*)(def|class)[ \\t]+${id}(?![\\w$])`, 'gm');
+  const matches: Array<{ group: DeclGroup; text: string; topLevel: boolean; closed: boolean; exported: boolean }> = [];
+  let balanced = true;
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(masked)) !== null) {
+    let depth = 0;
+    let end = masked.length;
+    let closed = false;
+    for (let i = m.index + m[0].length; i < masked.length; i++) {
+      if (i - m.index > DECLARATION_SPAN_LIMIT) break;
+      const ch = masked[i];
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') { if (depth === 0) { balanced = false; break; } depth--; }
+      else if (ch === ':' && depth === 0) { end = i + 1; closed = true; break; }
+    }
+    const text = content.slice(m.index, end).split('\n').map((l) => l.replace(/#.*$/, '')).join(' ').replace(/\s+/g, ' ').trim();
+    matches.push({ group: 'value', text, topLevel: m[1].length === 0, closed, exported: true });
+  }
+  return { matches, trusted: balanced };
+}
+
 /**
  * Which declarations of `name` a file holds, each with the whole text of the declaration. Two
  * declarations of ONE meaning means the name's contract is spread over several of them — merged
  * `interface` blocks, an overload set — so no single signature speaks for it. Undefined when the
  * file was not read or is past this reader's cap: a file not read declares nothing it can count.
  */
-function readDeclarations(content: string | undefined, name: string): Declarations | undefined {
+function readDeclarations(content: string | undefined, name: string, file: string): Declarations | undefined {
   if (content === undefined || content.length > DECLARATION_SCAN_LIMIT) return undefined;
+  if (/\.pyi?$/.test(file)) return readPythonDeclarations(content, name);
   const blanked = blankLiterals(content);
   const raw = content.split('\n');
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1906,8 +1964,8 @@ export async function assembleSurfaceDiff(
     if (isShortenedSignature(base.signature) || isShortenedSignature(head.signature)) markedSignatures++;
     // An OVERLOAD SET changed IN PLACE: the graph holds one signature for the name, so a removed
     // overload left the compared signatures equal and the answer reported no change at all.
-    const baseDecl = readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name);
-    const headDecl = readDeclarations(headFiles.find((f) => f.path === head.file)?.content, head.name);
+    const baseDecl = readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name, base.file);
+    const headDecl = readDeclarations(headFiles.find((f) => f.path === head.file)?.content, head.name, head.file);
     // Which definition the export names is not proven: saying anything about the signature would be
     // saying it about a definition this reader only guessed at. Gated on the name's declarations
     // having CHANGED — an untouched symbol in such a file flipped the whole verdict and withheld the
@@ -2147,8 +2205,8 @@ export async function assembleSurfaceDiff(
    */
   const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): SkewVerdict =>
     overloadSkew(
-      readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name),
-      readDeclarations([...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name),
+      readDeclarations(baseFiles.find((f) => f.path === base.file)?.content, base.name, base.file),
+      readDeclarations([...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name, head.file),
     );
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
     const headPath = headPathOf.get(base.file) ?? base.file;
