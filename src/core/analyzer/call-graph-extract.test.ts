@@ -231,6 +231,43 @@ describe('extractDeclaration', () => {
     });
   });
 
+  // A fourth adversarial review found these: each is a `=` or a `:` that belongs to a NAME, a
+  // DEFAULT VALUE or an initializer list rather than to the body.
+  describe('an = or a : that is not the body separator', () => {
+    const kept: Array<[string, string, string, string]> = [
+      ['a C++ member-initializer list with a brace initializer', 'C++',
+        'Bar::Bar(int a, int b) : a_{a}, b_{b}, c_(a + b) { }', 'Bar::Bar(int a, int b)'],
+      ['a C++ member-initializer list with paren initializers', 'C++',
+        'Foo::Foo(int a) : a_(a), c_(a) { }', 'Foo::Foo(int a)'],
+      ['a C# constructor initializer', 'C#', 'public Foo(int a) : this(a) { }', 'public Foo(int a)'],
+      ['a Kotlin generic return type touching the =', 'Kotlin',
+        'fun f(): Map<String, Int>= buildMap { put("a", 1) }', 'fun f(): Map<String, Int>'],
+      ['a Scala setter whose name ends in =', 'Scala',
+        'def value_=(v: Int): Unit = { x = v }', 'def value_=(v: Int): Unit'],
+      ['a Ruby setter', 'Ruby', 'def name=(value)', 'def name=(value)'],
+      ['a Ruby index setter', 'Ruby', 'def []=(k, v)', 'def []=(k, v)'],
+      ['a Ruby parenless default value', 'Ruby', 'def greet name = "world"', 'def greet name = "world"'],
+      ['a Ruby parenless endless method', 'Ruby', 'def find = store', 'def find'],
+    ];
+    it.each(kept)('cuts %s correctly', (_label, language, source, expected) => {
+      expect(decl(source, language)).toBe(expected);
+    });
+
+    it('tells two constructors apart that once shared a cut', () => {
+      // `Bar::Bar(int a, int b) : a_` is what BOTH of these stored, unmarked — and
+      // `classifySignatureChange` returns non-breaking with no reason for two equal signatures.
+      const one = decl('Bar::Bar(int a, int b) : a_{a}, b_{b} { }', 'C++');
+      const two = decl('Bar::Bar(int a, int b) : a_{b}, b_{a} { }', 'C++');
+      expect(one).toBe(two);
+      expect(decl('Bar::Bar(int a) : a_{a} { }', 'C++')).not.toBe(one);
+    });
+
+    it('tells two Scala setter overloads apart', () => {
+      expect(decl('def value_=(v: Int): Unit = { x = v }', 'Scala'))
+        .not.toBe(decl('def value_=(v: Long): Unit = { x = v }', 'Scala'));
+    });
+  });
+
   describe('a token that opens a type in TypeScript, in another language', () => {
     it('cuts a Scala method at its body', () => {
       // `=` opens a type only inside one (`<T = { a: 1 }>`); in Scala it SEPARATES the body, so

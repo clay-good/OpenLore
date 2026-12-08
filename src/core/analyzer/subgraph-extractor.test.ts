@@ -262,4 +262,24 @@ describe('extracting a subgraph for every god function in a repository-sized gra
     // Per-extraction indexing made this scan 40,000 edges 60,000 times (tens of seconds).
     expect(elapsed).toBeLessThan(5_000);
   });
+
+  it('indexes each graph object separately, and keeps edge order, duplicates and self-edges', () => {
+    // The index is keyed on the graph OBJECT. A second graph must not be answered from the
+    // first one's index, and the grouped edges must be exactly what a full scan would return —
+    // including a self-edge and a duplicate, which a Set-based grouping would have dropped.
+    const one = syntheticGraph(2, 2);
+    const two = syntheticGraph(2, 3);
+    expect(extractSubgraph(one, one.nodes[0]).nodes.length).toBe(2);
+    expect(extractSubgraph(two, two.nodes[0]).nodes.length).toBe(3);
+    expect(extractSubgraph(one, one.nodes[0]).nodes.length).toBe(2);
+
+    const odd = syntheticGraph(1, 1);
+    const root = odd.nodes[0];
+    const leaf = odd.nodes[1];
+    odd.edges.push({ callerId: root.id, calleeId: root.id, calleeName: root.name, confidence: 'name_only' as const });
+    odd.edges.push({ callerId: root.id, calleeId: leaf.id, calleeName: leaf.name, confidence: 'name_only' as const });
+    const sub = extractSubgraph(odd, root);
+    const naive = odd.edges.filter(e => e.callerId === root.id && e.calleeId).map(e => e.calleeName);
+    expect(sub.edges.map(([, to]) => to)).toEqual(naive);
+  });
 });

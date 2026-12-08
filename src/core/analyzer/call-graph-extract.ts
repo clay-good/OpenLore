@@ -220,18 +220,28 @@ function charLiteralAt(text: string, i: number, end: number): boolean {
 const EXPRESSION_BODY_LANGUAGES = new Set(['Kotlin', 'Scala', 'C#', 'Ruby']);
 
 /**
+ * Languages where a `:` after the parameter list begins a constructor's INITIALIZER LIST, not a
+ * return type: C++ `Bar::Bar(int a) : a_{a} { }` and C# `public Foo(int a) : this(a) { }`. Read as
+ * a return type, the `{` of `a_{a}` was taken for a body brace, so the declaration was cut at it
+ * — unmarked, leaving `Bar::Bar(int a) : a_`, which two different constructors share.
+ */
+const INITIALIZER_LIST_LANGUAGES = new Set(['C++', 'C#']);
+
+/**
  * Whether the `=` at `i` is the body separator rather than part of another operator.
  *
- * `==`, `!=`, `<=`, `>=` and the compound assignments are not it. `=>` is C#'s expression body,
- * but in Scala a top-level `=>` is a FUNCTION TYPE in the return annotation
- * (`def f: Int => Int = …`), so cutting there would drop the return type.
+ * `==`, `!=`, `<=` and the compound assignments are not it. `=>` is C#'s expression body, but in
+ * Scala a top-level `=>` is a FUNCTION TYPE in the return annotation (`def f: Int => Int = …`),
+ * so cutting there would drop the return type. `>` is NOT excluded: a `>=` comparison cannot
+ * appear in a declaration before its body, while a generic return type ends in `>` and
+ * `fun g(): List<Int>= listOf(1)` has to be cut.
  */
 function isBodySeparatorEquals(text: string, i: number, language: string): boolean {
   if (text[i] !== '=') return false;
   if (text[i + 1] === '=') return false;
   if (text[i + 1] === '>' && language !== 'C#') return false;
   const prev = text[i - 1];
-  return prev === undefined || !'=!<>+-*/%&|^:~'.includes(prev);
+  return prev === undefined || !'=!<+-*/%&|^:~'.includes(prev);
 }
 
 /** Characters after which a `/` opens a REGEX literal, not a division or a comment. */
@@ -436,6 +446,8 @@ function declarationEnd(text: string, end: number, language: string): number {
     // Only a `:` that follows a parameter list begins a RETURN type. `const h: Handler = …`
     // puts the variable's own annotation at depth 0 too, and taking that for a return type
     // made the arrow's BODY brace read as a type — storing the whole function as its signature.
+    if (ch === ':' && parens === 0 && INITIALIZER_LIST_LANGUAGES.has(language)
+      && prevSignificant(text, i) === ')' && lastGroupClosedAt === firstGroupClosedAt) return i;
     if (ch === ':' && parens === 0 && returnTypeFrom === -1
       && prevSignificant(text, i) === ')' && lastGroupClosedAt === firstGroupClosedAt) returnTypeFrom = i;
     // The `;` is KEPT: a declaration written without a body is a contract an implementer or a
@@ -443,7 +455,11 @@ function declarationEnd(text: string, end: number, language: string): number {
     // `isImplementableDeclaration` in public-surface.ts).
     if (ch === ';' && parens === 0) return i + 1;
     // Kotlin/Scala `= a + b`, C# `=> a + b`: the body starts here, so the declaration ends here.
-    if (parens === 0 && EXPRESSION_BODY_LANGUAGES.has(language) && isBodySeparatorEquals(text, i, language)) return i;
+    // Only once the parameter list has closed, or with whitespace in front: Scala's setter
+    // `def value_=(v: Int): Unit = …` carries an `=` in its own NAME, and cutting there stored
+    // `def value_`, which every overload of that setter shares.
+    if (parens === 0 && EXPRESSION_BODY_LANGUAGES.has(language) && isBodySeparatorEquals(text, i, language)
+      && (firstGroupClosedAt !== -1 || /\s/.test(text[i - 1] ?? ' '))) return i;
     if (ch !== '{') continue;
     const typePosition = parens > 0
       || TYPE_POSITION_BEFORE_BRACE.has(prevSignificant(text, i))
@@ -607,8 +623,12 @@ export function extractDeclaration(
       // `def initialize(name); @name = name; end` is one line, and the `;` ends the
       // declaration exactly as it does in a brace language.
       if ((ch === '\n' || (ch === ';' && depth === 0))) { stop = i; break; }
-      // `def find(id) = store[id]` — an endless method's body follows the `=`.
-      if (depth === 0 && isBodySeparatorEquals(slice, i, 'Ruby')) { stop = i; break; }
+      // `def find(id) = store[id]` — an endless method's body follows the `=`. Only after the
+      // parameter list has closed, or on a `def name` with no parameters at all: `def name=(v)`
+      // and `def []=(k, v)` carry the `=` in their NAME, and a parenless `def greet name = "x"`
+      // is a DEFAULT VALUE, which belongs to the declaration.
+      if (depth === 0 && isBodySeparatorEquals(slice, i, 'Ruby')
+        && (prevSignificant(slice, i) === ')' || /^def\s+[A-Za-z_]\w*[?!]?\s+$/.test(slice.slice(0, i)))) { stop = i; break; }
     }
     decl = slice.slice(0, stop);
   } else {

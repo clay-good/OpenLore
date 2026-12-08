@@ -12,13 +12,21 @@ A URL a spread or a computed key could replace SHALL still name the consumer, wi
 `UNKNOWN` — a method written after the spread is proven, but stating it beside an unproven URL
 would read as a proven call to a path the file does not prove. A URL the config itself rules out
 (a non-literal `url` written after the spread) SHALL make NO call: the shadowed literal is dead.
-A `fetch` or `$fetch` the file DECLARES itself SHALL name the consumer with the method `UNKNOWN`,
-because a wrapper's options are not proven to be `RequestInit`; an import of the name is the
-client, not a wrapper. The payload reader SHALL accept the same global receivers as the extractor,
-and SHALL NOT assess the body of a `$fetch` call. An options object written with `as const` or
+A `fetch` or `$fetch` the file declares itself AT MODULE LEVEL SHALL name the consumer with the
+method `UNKNOWN`, because a wrapper's options are not proven to be `RequestInit`; an import of the
+name is the client, not a wrapper, and neither is a parameter or a local of some other function in
+the same file. The payload reader SHALL resolve the call's receiver across whitespace, a chain a
+formatter broke, and optional chaining, and SHALL accept the same global receivers as the
+extractor; it SHALL NOT assess the body of a `$fetch` call. A computed key whose value is a static
+string SHALL be read as that key. An options object written with `as const` or
 `satisfies` SHALL be read. A file the grammar could not fully parse SHALL still yield the calls
 that did parse, and the parse failure SHALL be disclosed, because the unparsed region may hold a
 call this reader cannot see — the list is a lower bound, never a proven absence.
+
+Not assessed: a config the file itself rules out (a non-literal `url` after the spread), and a
+config whose only key is computed and dynamic, make NO call, and there is no per-call channel that
+names a call the reader saw and discarded — the per-file degradation channel carries parse and
+budget failures only. A dynamic URL has always been silent in the same way.
 
 #### Scenario: Nested headers
 
@@ -100,7 +108,9 @@ real break as no change at all. A type comparison that cannot be proven SHALL sh
 types. A `'` that opens a lifetime rather than a character literal, and a regular-expression
 literal holding a quote or a brace, SHALL NOT be read as a string. A `;` written immediately past
 the declaration's own span SHALL be kept, because it is the only record that the declaration has no
-body. A declaration stored WITHOUT a body SHALL hold no body text: a brace that opens a body is
+body. An `=` or a `:` that belongs to a NAME (a Scala or Ruby setter), to a DEFAULT VALUE, or to a
+constructor's initializer list SHALL NOT be read as the body separator. A declaration stored
+WITHOUT a body SHALL hold no body text: a brace that opens a body is
 not read as a type because a keyword, an arrow, or a postfix `?` precedes it; a language whose
 body has no opening brace SHALL be cut at the end of its declaration line or at its first
 top-level `;`; and a body that follows a separator rather than a brace — a Kotlin or Scala `=`, a
@@ -124,6 +134,18 @@ syntax SHALL be applied to that language only.
 - **GIVEN** `fun total(a: Int, b: Int): Int = a + b`
 - **WHEN** the repository is analyzed
 - **THEN** the stored declaration is `fun total(a: Int, b: Int): Int`, and it is not marked
+
+#### Scenario: A name a parameter shares with the client
+
+- **GIVEN** a file holds `function helper(fetch: unknown)` and, elsewhere, `fetch('/v1/orders')`
+- **WHEN** client calls are extracted
+- **THEN** the call is recorded as `GET /v1/orders`, because a parameter of another function is not the file's own wrapper
+
+#### Scenario: A computed key written as a string
+
+- **GIVEN** `axios({ ['url']: '/v1/orders', method: 'POST' })`
+- **WHEN** client calls are extracted
+- **THEN** one `POST /v1/orders` call is recorded
 
 #### Scenario: A url the config rules out
 

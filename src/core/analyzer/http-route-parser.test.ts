@@ -808,6 +808,13 @@ describe('extractHttpCalls', () => {
         expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders' }]);
       });
 
+      it('reads a computed key written as a static string', async () => {
+        // `{ ['url']: '/x' }` IS `{ url: '/x' }`; dropping it lost the whole call.
+        const filePath = await createFile(tempDir, 'client.ts', "axios({ ['url']: '/v1/orders', method: 'POST' });");
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'POST', normalizedUrl: '/v1/orders' }]);
+      });
+
       it('reads a config key written after a computed key', async () => {
         const filePath = await createFile(tempDir, 'client.ts', "axios({ [k]: v, url: '/v1/orders', method: 'POST' });");
         const calls = await extractHttpCalls(filePath);
@@ -827,6 +834,23 @@ describe('extractHttpCalls', () => {
         const filePath = await createFile(tempDir, 'client.ts', source);
         const calls = await extractHttpCalls(filePath);
         expect(calls).toMatchObject([{ method: 'UNKNOWN', normalizedUrl: '/v1/orders', client: 'fetch' }]);
+      });
+
+      const notWrappers: Array<[string, string]> = [
+        ['a parameter of another function',
+          "export function helper(fetch: unknown) { return fetch; }\nexport const load = () => fetch('/v1/orders');"],
+        ['a catch parameter',
+          "export const load = () => fetch('/v1/orders');\nexport function h() { try { g(); } catch (fetch) { void fetch; } }"],
+        ['a local of another function',
+          "export function h() { const fetch = myWrapper; return fetch; }\nexport const load = () => fetch('/v1/orders');"],
+      ];
+      it.each(notWrappers)('still reads the platform fetch when %s shares its name', async (_label, source) => {
+        // A file-wide name count made an unrelated binding demote a real platform `fetch` call
+        // to `UNKNOWN`, and an `UNKNOWN` method matches EVERY method declared on the path — so
+        // a GET was carried into a POST operation's payload check and failed it.
+        const filePath = await createFile(tempDir, 'client.ts', source);
+        const calls = await extractHttpCalls(filePath);
+        expect(calls).toMatchObject([{ method: 'GET', normalizedUrl: '/v1/orders' }]);
       });
 
       it('still reads an imported $fetch as the client', async () => {

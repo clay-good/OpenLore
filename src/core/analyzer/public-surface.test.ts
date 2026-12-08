@@ -388,6 +388,100 @@ describe('rule codes and suggested bump (refine-public-surface-certification)', 
     expect(r.ruleCodes).toEqual(['signature-unprovable']);
   });
 
+  // A fourth adversarial review: four edits whose class was wrong, three of them a real break
+  // reported as non-breaking with `suggestedBump: patch`.
+  describe('edits whose class was wrong', () => {
+    it('sees a removed parameter behind a string-literal default', () => {
+      // The extractor skips literals when it balances brackets, so this signature is stored
+      // WHOLE and unmarked. A splitter that did not skip them read the `)` inside `')'` as
+      // closing the parameter list, and both sides then parsed to the same single parameter.
+      const r = classifySignatureChange(
+        "export function wrap(close: string = ')', extra: number): string",
+        "export function wrap(close: string = ')'): string", 'TypeScript');
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['param-removed']);
+    });
+
+    it('sees a parameter removed behind a string-literal type holding a bracket', () => {
+      const r = classifySignatureChange(
+        "export function f(a: '<', b: number): void", "export function f(a: '<'): void", 'TypeScript');
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['param-removed']);
+    });
+
+    it('does not call a change to an annotated function type non-breaking', () => {
+      // The parameter group belongs to the ANNOTATION; the return type is written after its
+      // arrow, where no rule looks. Reporting nothing asserted the change was safe.
+      const r = classifySignatureChange(
+        'export const search: (q: string) => Promise<string[]> = async () => []',
+        'export const search: (q: string) => string[] = () => []', 'TypeScript');
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    });
+
+    it('reads the return type of a function-type alias', () => {
+      const r = classifySignatureChange(
+        'export type SearchFn = (q: string, limit: number) => Promise<string[]>;',
+        'export type SearchFn = (q: string, limit: number) => string[];', 'TypeScript');
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.reasons.join(' ')).toContain('Promise<string[]> → string[]');
+    });
+
+    it('keeps an arrow function\'s one-line body out of its return type', () => {
+      // `string => a` was stored as the return type, so two different one-line bodies read as
+      // two different return types.
+      expect(parseSignature('export const f = (a: number): string => a', 'TypeScript'))
+        .toMatchObject({ params: [{ name: 'a', type: 'number' }], returnType: 'string' });
+      expect(classifySignatureChange(
+        'export const f = (a: number): string => a',
+        'export const f = (a: number): string => String(a)', 'TypeScript').class).toBe('non-breaking');
+      // A function-typed return written in brackets is still kept whole.
+      expect(parseSignature('export function h(): (x: number) => void', 'TypeScript'))
+        .toMatchObject({ returnType: '(x: number) => void' });
+    });
+
+    it('does not call any → unknown the same type', () => {
+      // `unknown` admits every value but permits nothing: every `parse(s).foo` a consumer wrote
+      // against `any` stops compiling. Mutual containment proved only through `any` is not
+      // sameness.
+      expect(compareTypes('any', 'unknown')).toBe('incomparable');
+      expect(compareTypes('Promise<any>', 'Promise<unknown>')).toBe('incomparable');
+      const r = classifySignatureChange(
+        'export function parse(s: string): any', 'export function parse(s: string): unknown', 'TypeScript');
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    });
+
+    it('calls a narrowed array parameter breaking, not unprovable', () => {
+      // For a PARAMETER, narrowing is breaking however the containment was proven: `f([1])`
+      // stops compiling. The mutable-container unsoundness is a RETURN-position rule.
+      const r = classifySignatureChange(
+        'export function f(xs: (string | number)[]): void',
+        'export function f(xs: string[]): void', 'TypeScript');
+      expect(r.class).toBe('breaking');
+      expect(r.ruleCodes).toEqual(['param-type-narrowed']);
+    });
+
+    it('does not report param-removed when a rest parameter absorbs the positionals', () => {
+      // `f(1, 2)` still compiles, so nothing was removed. The rest-parameter change itself is
+      // disclosed as unprovable.
+      const r = classifySignatureChange(
+        'export function f(a: number, b: number): void',
+        'export function f(...args: number[]): void', 'TypeScript');
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    });
+
+    it('never calls two equal MARKED signatures non-breaking', () => {
+      // The mark means "not stored whole, never compare". Two sides cut at the same point
+      // compare equal, and the equality short-circuit ran before the guard that says so.
+      const cut = 'export function f(a: VeryLongTypeName, b: Another…';
+      const r = classifySignatureChange(cut, cut, 'TypeScript');
+      expect(r.class).toBe('potentially-breaking');
+      expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    });
+  });
+
   const mk = (cls: SurfaceChange['class'], changeKind: SurfaceChange['changeKind'] = 'signature'): SurfaceChange =>
     ({ changeKind, class: cls, name: 'x', file: 'a.ts', kind: 'function', reasons: [], ruleCodes: [] });
   it('suggestedBump: breaking → major, unproven → withheld, added export → minor, otherwise patch', () => {

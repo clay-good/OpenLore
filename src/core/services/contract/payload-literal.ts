@@ -14,6 +14,35 @@ export type BodyRead =
   | { kind: 'not-literal'; reason: string }
   | { kind: 'absent' };
 
+/**
+ * The receivers of the PLATFORM `fetch`. One source of truth: the extractor reads
+ * `global.fetch(u, init)` as the platform fetch and states its method, so a reader that called
+ * the same argument a wrapper's would disagree with it and show the agent a false reason.
+ */
+export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 'globalThis', 'self', 'global']);
+
+/**
+ * The receiver written just before the callee at `offset`: `''` for a bare call, the last segment
+ * of a dotted path otherwise, `undefined` when the callee is glued to an identifier.
+ *
+ * Whitespace and `?.` are crossed, because a formatter breaks a long chain right at the dot and
+ * `globalThis?.fetch` is the same call. A fixed-width look-behind missed both, and then named
+ * `globalThis\n  .fetch` a wrapper while the extractor was reading it as the platform fetch.
+ */
+export function receiverBefore(text: string, offset: number): string | undefined {
+  // Glued to an identifier is the only `undefined`: the callee is part of a longer name.
+  if (offset > 0 && /[\w$]/.test(text[offset - 1])) return undefined;
+  let i = offset - 1;
+  while (i >= 0 && /\s/.test(text[i])) i--;
+  if (i < 0 || text[i] !== '.') return '';
+  i--;
+  if (i >= 0 && text[i] === '?') i--;
+  while (i >= 0 && /\s/.test(text[i])) i--;
+  const end = i + 1;
+  while (i >= 0 && /[\w$.]/.test(text[i])) i--;
+  return text.slice(i + 1, end).split('.').at(-1) ?? '';
+}
+
 /** The longest argument list scanned. */
 const MAX_SCAN = 20_000;
 
@@ -136,11 +165,9 @@ export function readCallBody(text: string, offset: number, client: string): Body
   const args = splitTop(inner);
   if (client === 'fetch') {
     // The platform `fetch` only: a wrapper (`api.fetch`, `$fetch`) may take the body under
-    // another key. The global receivers must be the same list the extractor accepts — while
-    // `global` was missing here, the extractor read `global.fetch(u, init)` as the platform
-    // `fetch` and stated its method, and this reader called the very same argument a wrapper's.
-    const before = text.slice(Math.max(0, offset - 12), offset);
-    const bare = !/[\w$]$/.test(before) && (!/\.$/.test(before) || /(?:^|[^\w$.])(?:window|globalThis|self|global)\.$/.test(before));
+    // another key.
+    const receiver = receiverBefore(text, offset);
+    const bare = receiver !== undefined && (receiver === '' || PLATFORM_FETCH_RECEIVERS.has(receiver));
     if (!bare) return { kind: 'not-literal', reason: 'the call is a fetch wrapper' };
     // `$fetch` is an ofetch-style client, not the platform `fetch`. ofetch happens to take the
     // body under `body` too, but nothing here PROVES the callee is ofetch rather than a

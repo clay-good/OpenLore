@@ -130,12 +130,33 @@ export function signatureClassifiable(language: string): boolean {
   return PARAM_LANGS.has(language);
 }
 
+/**
+ * Index just past the string or template literal opening at `i`, or -1 when none does.
+ *
+ * A string-literal TYPE is ordinary TypeScript (`sep: ',' | ';'`, `close: string = ')'`), and the
+ * extractor that stores the signature already skips literals when it balances brackets — so the
+ * signature arrives whole and UNMARKED. A splitter that does not skip them read the `)` inside
+ * `')'` as closing the parameter list, and two different declarations then compared equal: a
+ * removed parameter was reported `non-breaking`.
+ */
+function skipQuoted(s: string, i: number): number {
+  const q = s[i];
+  if (q !== '"' && q !== "'" && q !== '`') return -1;
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === '\\') { j++; continue; }
+    if (s[j] === q) return j + 1;
+  }
+  return -1;
+}
+
 /** Split a parameter list on top-level commas, respecting nested () [] {} <> brackets. */
 function splitTopLevel(s: string, sep: string): string[] {
   const out: string[] = [];
   let depth = 0;
   let cur = '';
   for (let i = 0; i < s.length; i++) {
+    const quoted = skipQuoted(s, i);
+    if (quoted !== -1) { cur += s.slice(i, quoted); i = quoted - 1; continue; }
     const ch = s[i];
     // An arrow `=>` is a 2-char token, NOT a `>` bracket-close and NOT an `=` default
     // assignment — consume it whole so a function-type param (`cb: (x) => void`) neither
@@ -154,10 +175,17 @@ function splitTopLevel(s: string, sep: string): string[] {
 
 /** Locate the top-level (...) parameter group; returns its inner text and end offset, or null. */
 function findParamGroup(sig: string): { inner: string; end: number } | null {
-  const open = sig.indexOf('(');
+  let open = -1;
+  for (let i = 0; i < sig.length; i++) {
+    const quoted = skipQuoted(sig, i);
+    if (quoted !== -1) { i = quoted - 1; continue; }
+    if (sig[i] === '(') { open = i; break; }
+  }
   if (open < 0) return null;
   let depth = 0;
   for (let i = open; i < sig.length; i++) {
+    const quoted = skipQuoted(sig, i);
+    if (quoted !== -1) { i = quoted - 1; continue; }
     const ch = sig[i];
     if (ch === '(') depth++;
     else if (ch === ')') {
@@ -167,6 +195,54 @@ function findParamGroup(sig: string): { inner: string; end: number } | null {
   }
   return null;
 }
+
+/**
+ * Whether a top-level `:` precedes `open` — the parameter group then belongs to the declaration's
+ * TYPE ANNOTATION, not to the declaration: `const search: (q: string) => Promise<T> = …`. Its
+ * return type is written after the annotation's `=>`, where no rule here looks, so changing it
+ * used to be reported `non-breaking`. The honest answer is that this shape is not parsed.
+ */
+function annotatedBeforeParams(sig: string, open: number): boolean {
+  let depth = 0;
+  for (let i = 0; i < open; i++) {
+    const quoted = skipQuoted(sig, i);
+    if (quoted !== -1) { i = quoted - 1; continue; }
+    const ch = sig[i];
+    if (ch === '<' || ch === '[' || ch === '{' || ch === '(') depth++;
+    else if (ch === '>' || ch === ']' || ch === '}' || ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ':' && depth === 0) return true;
+  }
+  return false;
+}
+
+/** `type F = …` / `export type F = …`: the alias body IS the type, so its `=>` names the return. */
+const TYPE_ALIAS = /^(?:export\s+)?(?:declare\s+)?type\s/;
+
+/**
+ * The text before a top-level `=>`, for an ARROW-FUNCTION declaration whose body is an
+ * expression: `const f = (a: number): string => a` stored `string => a` as its return type, so
+ * two different one-line bodies read as two different return types — body text in a type again.
+ * An arrow INSIDE brackets belongs to a function type (`: ((x: number) => void) => T`) and stays.
+ */
+function cutAtTopLevelArrow(t: string): string {
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    const quoted = skipQuoted(t, i);
+    if (quoted !== -1) { i = quoted - 1; continue; }
+    const ch = t[i];
+    if (ch === '=' && t[i + 1] === '>') {
+      if (depth === 0) return t.slice(0, i).trim();
+      i++;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
+  }
+  return t.trim();
+}
+
+/** `const f = (…)` / `export const f = async (…)`: the param group is the arrow's own. */
+const ARROW_DECLARATION = /=\s*(?:async\s+)?$/;
 
 /** Parse a single parameter declaration into name / optionality / type. */
 function parseParam(raw: string): ParsedParam {
@@ -196,13 +272,18 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   const sig = signature.trim();
   const group = findParamGroup(sig);
   if (!group) return { params: [], confidence: 'unparsed' };
+  if (annotatedBeforeParams(sig, group.end - group.inner.length - 1)) return { params: [], confidence: 'unparsed' };
   const params = splitTopLevel(group.inner, ',').map(parseParam);
   // Return type: TS uses `): T`, Python uses `) -> T`. Capture up to the body/overload terminator.
   const after = sig.slice(group.end + 1).trim();
   let returnType: string | undefined;
   const arrow = after.indexOf('->');
   const hasColon = language !== 'Python' && after.startsWith(':');
-  if (arrow >= 0) {
+  if (after.startsWith('=>') && TYPE_ALIAS.test(sig)) {
+    // `type Search = (q: string) => Promise<T>` — the alias body is a function type, so the text
+    // after the arrow IS the return type. Without this a change to it was invisible.
+    returnType = after.slice(2).replace(/;\s*$/, '').trim() || undefined;
+  } else if (arrow >= 0) {
     // Python `) -> T:` — stop at the body colon or an overload `;`.
     returnType = after.slice(arrow + 2).replace(/[{;].*$/, '').replace(/:\s*$/, '').trim() || undefined;
   } else if (hasColon) {
@@ -213,7 +294,9 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // (change: parse-clients-and-types-from-syntax).
     // The colon is kept while the body is cut: a `{` right after it opens a TYPE (`: { total:
     // number }`), and without the colon in front there is nothing to tell it from a body.
-    returnType = cutAtBodyBrace(after).replace(/^:\s*/, '').replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim() || undefined;
+    const written = cutAtBodyBrace(after).replace(/^:\s*/, '').replace(/;\s*$/, '').replace(/\s*=>\s*$/, '').trim();
+    const open = group.end - group.inner.length - 1;
+    returnType = (ARROW_DECLARATION.test(sig.slice(0, open)) ? cutAtTopLevelArrow(written) : written) || undefined;
   }
   const allTyped = params.every((p) => p.rest || p.type !== undefined) && (params.length === 0 || returnType !== undefined);
   return { params, ...(returnType ? { returnType } : {}), confidence: allTyped ? 'typed' : 'untyped' };
@@ -350,17 +433,42 @@ function subsumes(wider: string, narrower: string, depth = 0): Containment {
  * (the honest "cannot prove a direction" case → potentially-breaking upstream).
  */
 export function compareTypes(before: string, after: string): TypeRelation {
+  return relateTypes(before, after).relation;
+}
+
+/**
+ * `compareTypes` plus the one thing it deliberately hides: `narrowedUnsoundly` says the after
+ * type IS contained in the before type, but only through a proof a consumer can break through.
+ *
+ * The distinction is positional. For a RETURN type read by a caller, such a narrowing cannot be
+ * called safe, so the relation is `incomparable`. For a PARAMETER, narrowing is breaking however
+ * the containment was proven — `(string | number)[]` to `string[]` stops `f([1])` compiling — so
+ * the parameter rule must still see it as a narrowing, or a provable break is downgraded to
+ * "could not be proven" and its enforceable finding is lost.
+ */
+export function relateTypes(before: string, after: string): { relation: TypeRelation; narrowedUnsoundly: boolean } {
   const b = normalizeType(before);
   const a = normalizeType(after);
-  if (b === a) return 'same';
+  if (b === a) return { relation: 'same', narrowedUnsoundly: false };
   const aFitsB = subsumes(b, a);
   const bFitsA = subsumes(a, b);
-  if (aFitsB.fits && bFitsA.fits) return 'same';
+  // Mutual containment is only the SAME type when both proofs are sound. `any` to `unknown`
+  // fits both ways, and calling it `same` reported the most common hardening edit in TypeScript
+  // as non-breaking, though every `parse(s).foo` a consumer wrote stops compiling.
+  if (aFitsB.fits && bFitsA.fits) {
+    return aFitsB.unsound || bFitsA.unsound
+      ? { relation: 'incomparable', narrowedUnsoundly: false }
+      : { relation: 'same', narrowedUnsoundly: false };
+  }
   // A narrowing is safe for a consumer only when its proof is sound. A WIDENING is breaking
   // whichever way it was proven, so its soundness does not change the verdict.
-  if (aFitsB.fits) return aFitsB.unsound ? 'incomparable' : 'narrowed';
-  if (bFitsA.fits) return 'widened';
-  return 'incomparable';
+  if (aFitsB.fits) {
+    return aFitsB.unsound
+      ? { relation: 'incomparable', narrowedUnsoundly: true }
+      : { relation: 'narrowed', narrowedUnsoundly: false };
+  }
+  if (bFitsA.fits) return { relation: 'widened', narrowedUnsoundly: false };
+  return { relation: 'incomparable', narrowedUnsoundly: false };
 }
 
 /**
@@ -418,7 +526,11 @@ export function classifySignatureChange(
   afterSig: string,
   language: string,
 ): { class: ChangeClass; reasons: string[]; ruleCodes: SurfaceRuleCode[] } {
-  if (beforeSig.replace(/\s+/g, ' ').trim() === afterSig.replace(/\s+/g, ' ').trim()) {
+  // Two signatures that are equal AND whole are the same declaration. Two that are equal and
+  // MARKED were both cut at the same point, which proves nothing: the mark means "never
+  // compare", and returning `non-breaking` here would have bypassed the guard below.
+  if (beforeSig.replace(/\s+/g, ' ').trim() === afterSig.replace(/\s+/g, ' ').trim()
+    && !isShortenedSignature(beforeSig) && !isShortenedSignature(afterSig)) {
     return { class: 'non-breaking', reasons: [], ruleCodes: [] };
   }
   if (!signatureClassifiable(language)) {
@@ -439,9 +551,15 @@ export function classifySignatureChange(
   const codes = new Set<SurfaceRuleCode>();
   let cls: ChangeClass = 'non-breaking';
   const max = Math.max(before.params.length, after.params.length);
+  // A rest parameter absorbs every positional parameter from its own index on, so `f(a, b)` →
+  // `f(...args)` removes nothing: `f(1, 2)` still compiles. Reading the shortened list
+  // positionally reported `param-removed` — a breaking, enforceable rule code — on a plain
+  // refactor, overriding the rest-parameter disclosure below.
+  const afterRestAt = after.params.findIndex((p) => p.rest);
   for (let i = 0; i < max; i++) {
     const b = before.params[i];
     const a = after.params[i];
+    if (b && !a && afterRestAt >= 0 && i >= afterRestAt) continue;
     if (b && !a) {
       cls = worst(cls, 'breaking');
       reasons.push(`parameter "${b.name}" was removed`);
@@ -476,7 +594,9 @@ export function classifySignatureChange(
       // Optionality folded in: in TypeScript an optional parameter's type IS `T | undefined`,
       // so `x: number | undefined` → `x?: number` changes nothing for any existing call site.
       // Comparing the WRITTEN types called that provably safe change a break.
-      const rel = compareTypes(withOptionality(b.type, b.optional), withOptionality(a.type, a.optional));
+      const related = relateTypes(withOptionality(b.type, b.optional), withOptionality(a.type, a.optional));
+      // For a parameter, narrowing is breaking however the containment was proven.
+      const rel: TypeRelation = related.narrowedUnsoundly ? 'narrowed' : related.relation;
       // Becoming required IS the narrowing (the type stops admitting `undefined`), and it is
       // already reported above. Reporting it twice would make one edit two gated rules — but
       // only when the written types are otherwise the same: `x?: string | number` → `x: string`

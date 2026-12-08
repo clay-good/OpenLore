@@ -259,6 +259,21 @@ paths:
     expect(missing[0].message).toContain('customerId');
   });
 
+  // Reported by a fourth adversarial review: the payload path does not gate on a concrete
+  // method, so a call whose method is UNKNOWN was paired with EVERY operation on the path and
+  // its body read against each one's requirements — a hard finding about a call that may not be
+  // that operation's at all.
+  it('states no payload verdict for a call whose own method is not a literal', async () => {
+    const SPEC2 = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    get:\n      responses: {'200': {description: ok}}\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId], properties: {customerId: {type: string}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = "async function fetch(u: string, o?: { verb?: string }) { return o; }\nexport const a = () => fetch('/orders', { verb: 'POST' });\n";
+    const root = repo({ 'api/openapi.yaml': SPEC2, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { notAssessedSites: Array<{ line: number; reason: string }> }; findings: Array<{ code: string }> };
+    expect(r.findings.filter(f => f.code === 'contract-payload-missing-required')).toEqual([]);
+    expect(r.payload.notAssessedSites).toEqual([
+      expect.objectContaining({ line: 2, reason: expect.stringContaining('not a literal') }),
+    ]);
+  });
+
   // Reported by an adversarial review: a text scan read the lone `'` of a regex literal (or of
   // JSX text such as `don't`) as opening a string, then said "the call is inside a string"
   // about a REAL call and skipped its payload check. Every call reaching the check now comes

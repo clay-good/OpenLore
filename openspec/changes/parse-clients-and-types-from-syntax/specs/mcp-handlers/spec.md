@@ -32,6 +32,63 @@ and `any` SHALL count as the widest types.
 - **WHEN** its signature change is classified
 - **THEN** it is breaking, with code `return-type-widened`
 
+### Requirement: ASignatureIsParsedAsWrittenOrNotAtAll
+
+A signature SHALL be split into parameters and a return type with string and template literals
+skipped, exactly as the extractor that stores it skips them: a `)`, `,` or `<` inside `')'` is not
+a bracket. A parameter group that belongs to the declaration's TYPE ANNOTATION
+(`const f: (q: string) => T = …`) SHALL NOT be read as the declaration's own, and the change SHALL
+be reported unprovable rather than non-breaking. A function-type alias's return type SHALL be read
+after its arrow. An arrow function's one-line body SHALL NOT be stored as its return type. Two
+signatures that are equal SHALL be non-breaking only when neither is marked as not stored whole.
+
+Mutual containment SHALL be the same type only when both proofs are sound: `any` to `unknown` is
+not sameness, because every use a consumer made of `any` stops compiling. For a PARAMETER, a
+narrowing SHALL be breaking however its containment was proven; the soundness rule is a
+return-position rule. A rest parameter SHALL absorb the positional parameters from its own index
+on, so none of them is reported removed.
+
+Not assessed: the members of an exported interface are not themselves compared — only the
+interface's own declaration line is — so a change to a member produces no change at all. That is
+the behaviour before this change and is not fixed here.
+
+#### Scenario: A parameter removed behind a string-literal default
+
+- **GIVEN** `function wrap(close: string = ')', extra: number): string` loses `extra`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `param-removed`
+
+#### Scenario: A hardening edit from any
+
+- **GIVEN** an exported function's return type changes from `any` to `unknown`
+- **WHEN** its signature change is classified
+- **THEN** it is potentially-breaking, with code `signature-unprovable`
+
+#### Scenario: A narrowed array parameter
+
+- **GIVEN** a parameter changes from `(string | number)[]` to `string[]`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `param-type-narrowed`
+
+#### Scenario: Positional parameters replaced by a rest parameter
+
+- **GIVEN** `f(a: number, b: number)` becomes `f(...args: number[])`
+- **WHEN** its signature change is classified
+- **THEN** no parameter is reported removed, and the rest-parameter change is disclosed as unprovable
+
+### Requirement: APayloadVerdictNeedsAProvenOperation
+
+A client call whose own HTTP method is not a literal matches every method declared on its path, so
+the operation it was paired with is not proven to be the one it calls. Its request body SHALL NOT
+be read against that operation's requirements, and the site SHALL be disclosed as not assessed
+with that reason.
+
+#### Scenario: A call through the file's own wrapper
+
+- **GIVEN** a file declares `fetch` itself and calls `fetch('/orders', { verb: 'POST' })`, and the specification declares `GET /orders` and `POST /orders`
+- **WHEN** the service contract is certified
+- **THEN** no payload finding is made, and the site is listed as not assessed because the call's method is not a literal
+
 ### Requirement: TestBriefingsCoverOnlyCode
 
 The line that says no test asserts on a file's symbols SHALL count only code symbols. A file that

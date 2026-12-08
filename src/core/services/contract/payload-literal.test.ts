@@ -48,6 +48,19 @@ describe('literal request bodies at a call site', () => {
     expect(read).toMatchObject({ reason: expect.stringContaining('ofetch') });
   });
 
+  it('resolves the receiver across whitespace, a broken chain and optional chaining', () => {
+    // A fixed-width look-behind read 12 raw characters: `api . fetch(` lost the dot and was read
+    // as the platform fetch, while `globalThis\n  .fetch(` and `globalThis?.fetch(` lost the
+    // receiver and were called wrappers — each one a verdict the extractor contradicts.
+    const spaced = "return api . fetch('/orders', { body: JSON.stringify({ sku }) })";
+    expect(readCallBody(spaced, spaced.indexOf('fetch'), 'fetch'))
+      .toEqual({ kind: 'not-literal', reason: 'the call is a fetch wrapper' });
+    const broken = "return globalThis\n  .fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(broken, broken.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+    const optional = "return globalThis?.fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
+    expect(readCallBody(optional, optional.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+  });
+
   it('deep template nesting stays bounded', () => {
     const deep = "fetch('/o', { method: 'POST', body: `" + '${`'.repeat(5000) + '`}'.repeat(5000) + "` })";
     expect(() => at(deep)).not.toThrow();

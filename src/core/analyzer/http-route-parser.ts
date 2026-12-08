@@ -26,6 +26,7 @@
  *   fuzzy   — normalised path matches after prefix stripping
  */
 
+import { PLATFORM_FETCH_RECEIVERS } from '../services/contract/payload-literal.js';
 import { extname } from 'node:path';
 import { isTestFile } from './test-file.js';
 import {
@@ -548,9 +549,12 @@ function jsObjectProps(node: SyntaxNode | null | undefined): { props: Map<string
     if (member.type !== 'pair' && member.type !== 'method_definition') return undefined;
     const key = member.childForFieldName('key');
     if (!key) return undefined;
-    const name = key.type === 'property_identifier' || key.type === 'number'
-      ? key.text
-      : key.type === 'string' ? jsLiteralText(key) : undefined;
+    // A computed key whose expression is a static string IS that key: `{ ['url']: '/x' }` is
+    // `{ url: '/x' }`, and dropping it lost the whole call with no disclosure.
+    const keyNode = key.type === 'computed_property_name' ? readNamedChildren(key)[0] ?? key : key;
+    const name = keyNode.type === 'property_identifier' || keyNode.type === 'number'
+      ? keyNode.text
+      : keyNode.type === 'string' ? jsStaticString(keyNode) : undefined;
     if (name === undefined) { shadowEverythingSoFar(); continue; }
     props.set(name, member.childForFieldName('value') ?? member);
   }
@@ -564,9 +568,13 @@ interface JsBindings {
   /** `const name = { … }`, by name. */
   constObjects: ReadonlyMap<string, SyntaxNode>;
   /**
-   * Names the file DECLARES itself (a function, a variable, a parameter, a class) — an import is
-   * not one. A file that declares `fetch` or `$fetch` has its own wrapper of that name, and the
-   * wrapper's options are not proven to be `RequestInit`, so its method is not read.
+   * Names the file declares AT MODULE LEVEL as its own function, class or variable — an import is
+   * not one, and neither is a parameter or a block-scoped binding inside some other function. A
+   * file that declares `fetch` or `$fetch` at module level has its own wrapper of that name, and
+   * the wrapper's options are not proven to be `RequestInit`, so its method is not read.
+   *
+   * The scope limit matters: a file-wide name count made an unrelated `function helper(fetch)`
+   * demote a real platform `fetch` call elsewhere in the file to `UNKNOWN`.
    */
   declaredLocally: ReadonlySet<string>;
 }
@@ -575,20 +583,35 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
   const counts = new Map<string, number>();
   const constObjects = new Map<string, SyntaxNode>();
   const declaredLocally = new Set<string>();
-  const bind = (name: string, local = true): void => {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-    if (local) declaredLocally.add(name);
-  };
+  const bind = (name: string): void => { counts.set(name, (counts.get(name) ?? 0) + 1); };
   const bindPattern = (node: SyntaxNode | null | undefined): void => {
     if (!node) return;
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { bind(node.text); return; }
     for (const child of readNamedChildren(node)) bindPattern(child);
+  };
+  /** Whether no function, method or block body encloses this node. */
+  const atModuleLevel = (node: SyntaxNode): boolean => {
+    const enclosing = new Set([
+      'statement_block', 'function_declaration', 'function_expression', 'generator_function',
+      'generator_function_declaration', 'arrow_function', 'method_definition', 'class_body',
+    ]);
+    for (let p = node.parent; p; p = p.parent) {
+      if (p.type === 'program') return true;
+      if (enclosing.has(p.type)) return false;
+    }
+    return true;
+  };
+  const declare = (node: SyntaxNode | null | undefined, owner: SyntaxNode): void => {
+    if (!node || !atModuleLevel(owner)) return;
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') { declaredLocally.add(node.text); return; }
+    for (const child of readNamedChildren(node)) declare(child, owner);
   };
   const visit = (node: SyntaxNode): void => {
     if (node.type === 'variable_declarator') {
       const name = node.childForFieldName('name');
       const value = unwrapJsExpression(node.childForFieldName('value'));
       bindPattern(name);
+      declare(name, node);
       // `const` only: a `let`/`var` of the same shape can be reassigned before the call.
       if (name?.type === 'identifier' && value?.type === 'object' && node.parent?.type === 'lexical_declaration'
         && node.parent.text.startsWith('const')) {
@@ -614,10 +637,10 @@ function collectJsBindings(root: SyntaxNode): JsBindings {
         if (child.type === 'identifier' || child.type === 'object_pattern' || child.type === 'array_pattern') bindPattern(child);
       }
     } else if (node.type === 'import_specifier' || node.type === 'namespace_import' || node.type === 'import_clause') {
-      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text, false);
+      for (const child of readNamedChildren(node)) if (child.type === 'identifier') bind(child.text);
     } else if (node.type === 'function_declaration' || node.type === 'class_declaration') {
       const name = node.childForFieldName('name');
-      if (name) bind(name.text);
+      if (name) { bind(name.text); declare(name, node); }
     }
     for (const child of readNamedChildren(node)) visit(child);
   };
@@ -746,14 +769,15 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
       // it a whole framework's calls were lost with no disclosure, because the plain-text rules
       // this reader replaced matched `fetch(` across the `$`.
       const fetchName = (text: string | undefined): boolean => text === 'fetch' || text === '$fetch';
-      // A file that declares `fetch`/`$fetch` itself calls ITS OWN wrapper, whose options are
-      // not proven to be `RequestInit`: `fetch(u, { verb: 'POST' })` used to be recorded as
-      // `GET` as fact, by applying the standard's default to an object that is not the
-      // standard's. An IMPORT of the name (ofetch's `$fetch`) is the client, not a wrapper.
+      // A file that declares `fetch`/`$fetch` at MODULE LEVEL calls ITS OWN wrapper, whose
+      // options are not proven to be `RequestInit`: `fetch(u, { verb: 'POST' })` used to be
+      // recorded as `GET` as fact, by applying the standard's default to an object that is not
+      // the standard's. An IMPORT of the name (ofetch's `$fetch`) is the client, not a wrapper,
+      // and neither is a parameter or a local of some other function in the same file.
       const ownWrapper = (text: string | undefined): boolean =>
         text !== undefined && bindings().declaredLocally.has(text);
       const bareFetch = callee?.type === 'identifier' && fetchName(callee.text) && !ownWrapper(callee.text);
-      const globalFetch = fetchName(member?.member) && ['window', 'globalThis', 'self', 'global'].includes(member!.receiver);
+      const globalFetch = fetchName(member?.member) && PLATFORM_FETCH_RECEIVERS.has(member!.receiver.replace(/\s+/g, ''));
       const fetchToken = fetchName(member?.member) ? callee?.childForFieldName('property') : callee;
       if (bareFetch || globalFetch) {
         const url = jsLiteralText(args[0]);

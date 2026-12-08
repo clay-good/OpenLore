@@ -663,6 +663,15 @@ async function checkPayloads(root: string, docs: readonly ContractDocument[], fi
       if (onLine && !onLine(site.file, site.line)) continue; // not a line the diff added or changed
       if (checked >= MAX_PAYLOAD_SITES) { capped = true; break; }
       checked++;
+      // A call whose own method is not a literal matches EVERY method declared on the path, so
+      // the operation this site was paired with is not proven to be the one it calls. Reading a
+      // body against that operation's requirements states a verdict about a call that may not be
+      // this operation's at all — the very over-approximation `UNKNOWN` exists to disclose.
+      if (site.method === 'UNKNOWN') {
+        notAssessed.push({ file: site.file, line: site.line, operation: emittedText(address),
+          reason: "the call's method is not a literal, so this operation is not proven to be the one it calls" });
+        continue;
+      }
       if (!texts.has(site.file)) texts.set(site.file, await readFileConfined(root, site.file, MAX_SPEC_BYTES).catch(() => null));
       const text = texts.get(site.file);
       // No `insideLiteral` guard: every call reaching here was read from a SYNTAX TREE, which
