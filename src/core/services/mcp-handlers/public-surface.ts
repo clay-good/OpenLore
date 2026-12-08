@@ -441,7 +441,12 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
       // Read from the whole line, `export { helper } from './b.js'; type run = …` counted a
       // module-private declaration as public; read from the line alone, a declaration the file
       // exports in a list counted as private.
-      exported: /\bexport\b/.test(blanked.slice(Math.max(at, blanked.lastIndexOf(';', m.index) + 1), m.index)) || listed.has(name),
+      // `export` may sit on the line ABOVE the keyword, where the statement's own text does not
+      // hold it: read that way, a changed exported sibling counted as private and the pass said
+      // `non-breaking`. Comments are blanked, so only real code precedes the statement here.
+      exported: /\bexport\b/.test(blanked.slice(Math.max(at, blanked.lastIndexOf(';', m.index) + 1), m.index))
+        || /\bexport\s*$/.test(blanked.slice(Math.max(0, at - 32), at))
+        || listed.has(name),
     });
   }
   return { matches, trusted: balanced && d === 0 };

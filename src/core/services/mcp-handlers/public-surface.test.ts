@@ -2268,3 +2268,26 @@ describe('a brace at depth zero is not always a body (adversarial round 26)', ()
     expect([c?.before, c?.after]).toEqual([undefined, undefined]);
   });
 });
+
+describe('an export written on the line above (adversarial round 27)', () => {
+  it('reads a declaration whose `export` is not on its own line', async () => {
+    // The statement's own text was searched for `export`, so `export\n  type N = 1;` counted as
+    // module-private, its change was skipped as a private sibling, and the pass said non-breaking.
+    const base = 'export function N(a: string): void;\nexport function N(a: unknown): void { void a; }\nexport\n  type N = 1;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('type N = 1', 'type N = 2'))],
+      noRename,
+    );
+    expect([change(r, 'N')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    // A declaration that is genuinely module-private is still private: the word must be code, and
+    // the `export` of an earlier statement is not this one's.
+    const priv = 'export function P(a: string): void;\nexport function P(a: unknown): void { void a; }\nexport const unrelated = 1;\ntype P = 1;\n';
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', priv)],
+      [ts('a.ts', priv.replace('type P = 1', 'type P = 2'))],
+      noRename,
+    );
+    expect([change(quiet, 'P'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+});

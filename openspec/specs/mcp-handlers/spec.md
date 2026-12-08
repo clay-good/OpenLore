@@ -3173,7 +3173,7 @@ sibling repositories are checked.
   and is named as a sibling, never reported as nothing and never called an overload set; a
   module-private declaration is not on the surface, so changing one says nothing, and a declaration
   the file exports in a list (`export { run };`, `export default run`) is public however its own
-  line reads
+  line reads, and the `export` keyword may sit on the line ABOVE the declaration's own keyword
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
   begins, and runs to the `;` outside every bracket, or to a line break after which no line of code
   can continue the statement — so a wrapped overload head and a member dropped from a multi-line
