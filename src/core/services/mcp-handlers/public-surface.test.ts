@@ -1667,3 +1667,48 @@ describe('the move rule under verification (adversarial round 17)', () => {
     expect(c?.reasons.join(' ')).not.toMatch(/already passed through/);
   });
 });
+
+// Adversarial round 18. The first two were green on trees the compiler rejects; the third dropped a
+// disclosure the reader had already earned.
+describe('the move rule under verification (adversarial round 18)', () => {
+  it('does not prove a declaration whose statement continues past the line', async () => {
+    // A BLOCKLIST of continuation tokens blessed every shape it had not thought of. These four
+    // continue on the next line and none of them starts with one of those tokens.
+    const cases: Array<[string, string]> = [
+      ['export type N = (x: number) =>\n  number;\n', 'export type N = (x: number) =>\n  string;\n'],
+      ['export const N = `\n  alpha\n`;\n', 'export const N = `\n  beta\n`;\n'],
+      ["export const N = 'a'\n  + 'b';\n", "export const N = 'a'\n  + 'c';\n"],
+      ['export const N = foo\n  (1);\n', 'export const N = foo\n  (2);\n'],
+    ];
+    for (const [before, after] of cases) {
+      const r = await assembleSurfaceDiff(
+        [ts('a.ts', before)],
+        [ts('a.ts', "export { N } from './b.js';\n"), ts('b.ts', after)],
+        noRename,
+      );
+      expect([before, change(r, 'N')?.class]).toEqual([before, 'potentially-breaking']);
+      expect(change(r, 'N')?.reasons.join(' ')).not.toMatch(/with the same declaration/);
+    }
+  });
+
+  it('still proves an identical declaration whose next line cannot continue it', async () => {
+    const decl = "export const N = 'a'\nexport const other = 2;\n";
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', decl)],
+      [ts('a.ts', "export { N, other } from './b.js';\n"), ts('b.ts', decl)],
+      noRename,
+    );
+    expect(change(r, 'N')?.class).toBe('non-breaking');
+  });
+
+  it('does not classify a move of an OVERLOAD set by its one stored signature', async () => {
+    const base = [ts('a.ts', 'export function N(a: string): string;\nexport function N(a: number): number;\nexport function N(a: unknown): unknown { return a; }\n')];
+    const head = [
+      ts('a.ts', "export { N } from './b.js';\n"),
+      ts('b.ts', 'export function N(a: number): number;\nexport function N(a: unknown): unknown { return a; }\n'),
+    ];
+    const c = change(await assembleSurfaceDiff(base, head, noRename), 'N');
+    expect(c?.class).toBe('potentially-breaking');
+    expect(c?.reasons.join(' ')).toMatch(/declared more than once \(an overload set\)/);
+  });
+});

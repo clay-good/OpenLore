@@ -3158,8 +3158,11 @@ sibling repositories are checked.
   assessed, never as "the same declaration"; the line must DECLARE the name — an `export { X };`
   list is not a declaration — and where MORE THAN ONE line declares it, as merged `interface`
   blocks do, one line is not the declaration either; a comment and a regex literal on the line are
-  read as such, a missing semicolon is not read as a continuation unless the next line continues
-  it, and an un-annotated variable is compared by its initializer, the only contract it has
+  read as such, a line without a terminating semicolon proves the statement ended only where the
+  line ends where an expression can end AND the next line CANNOT continue it, and an un-annotated
+  variable is compared by its initializer, the only contract it has
+- **AND** a name declared MORE THAN ONCE on either side — an overload set — is not classified by
+  the one signature the graph holds for it; the move is reported and the change is not assessed
 - **AND** the answer states that a type is compared as the TEXT of its annotation, so two
   identical annotations resolving to different types read as unchanged: type identity is not
   assessed

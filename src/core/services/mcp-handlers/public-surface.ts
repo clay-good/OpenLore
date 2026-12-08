@@ -276,6 +276,20 @@ function declarationLine(rawContent: string, name: string, language: string): De
   return { head, full: line.slice(0, 300), whole };
 }
 
+/**
+ * How many lines of `content` declare `name` at all. More than one means the name's contract is
+ * spread over several declarations — merged `interface` blocks, an overload set — so no single line
+ * or signature speaks for it.
+ */
+function declarationCount(content: string | undefined, name: string): number {
+  if (content === undefined) return 0;
+  const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`\\b(?:const|let|var|class|interface|type|enum|function|namespace)\\s+\\*?\\s*${id}(?![\\w$])`);
+  let n = 0;
+  for (const line of blankLiterals(content).split('\n')) if (line.length <= 2_000 && pattern.test(line)) n++;
+  return n;
+}
+
 /** One line with any comment that starts on it cut off, quotes respected. */
 function codeOnly(line: string): string {
   let quote = '';
@@ -327,11 +341,18 @@ function provesEquality(line: string, id: string, lines: readonly string[], inde
   if (kind === 'interface' || kind === 'class' || kind === 'enum' || kind === 'namespace' || kind === 'module') return /\{.*\}/.test(line);
   if (kind === 'function') return true;
   // A type alias's right-hand side and a variable's initializer state their contract, so the
-  // statement must end on this line. A missing semicolon is not proof that it continues: look at
-  // the next line, or a repository that omits semicolons withholds every verdict.
+  // statement must end on this line. A missing semicolon is not proof that it continues (a
+  // repository that omits semicolons would withhold every verdict), but the test for it must be an
+  // ALLOWLIST: ruling out a few continuation tokens blessed `export type N = (x: number) =>` and
+  // `export const N = \`` — proven equal on a tree whose consumers fail to compile.
   if (line.trim().endsWith(';')) return true;
+  // The line must end where an expression can end: not at an arrow, an operator, or an open
+  // template. (`>` is absent from the hanging-character test above, which is how `=>` got through.)
+  if (!/[\w$'")\]}]$/.test(line.trim())) return false;
   const next = lines.slice(index + 1).find((l) => l.trim() !== '');
-  return next === undefined || !/^\s*(?:[|&?:,.)\]}]|=>|extends\b|implements\b)/.test(next);
+  if (next === undefined) return true;
+  // Only a line that CANNOT continue the statement proves the statement ended.
+  return /^\s*(?:\}|@|\/\/|\/\*|\*|export\b|import\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(next);
 }
 
 /**
@@ -1149,7 +1170,9 @@ async function diffSurface(
       if (hop >= 4) {
         // Truncated only where a file on the frontier really does re-export something unread: the
         // flag fired on a frontier that re-exported nothing, disclosing a cap that cut nothing.
-        contextTruncated = frontier.some((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)
+        // OR, never assign: the 400-file cap may already have cut something, and overwriting its
+        // `true` told the reader nothing had been cut.
+        contextTruncated = contextTruncated || frontier.some((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)
           && reExportSpecifiers(f.content).some((spec) => {
             const t = resolveTarget(f.path, spec);
             return t !== undefined && !have.has(t);
@@ -1738,14 +1761,14 @@ export async function assembleSurfaceDiff(
         // here. One sentence blamed "outside the analyzed set" for both, and for a cycle between
         // two files that were plainly in it.
         const outside = stars.filter((t) => t.target === undefined && t.missing !== true).map((t) => t.source);
-        if (outside.length > 0) return `the module path re-exports with \`export *\` from ${outside.join(', ')}, which is not in the analyzed set, so its names are not enumerated here`;
+        if (outside.length > 0) return `the module path re-exports with \`export *\` from ${outside.join(', ')}, which this reader did not read, so its names are not enumerated here`;
         const cyclic = stars.find((t) => t.target !== undefined && cycles(t.target, local));
         if (cyclic) return `the \`export *\` chain from ${cyclic.source} returns to a file it has already passed through, so where the name is served cannot be read`;
         return 'the module path re-exports with `export *`, and following it did not reach a file that serves the name';
       }
       if (entry.target === undefined) {
         return entry.source.startsWith('.') || entry.source === ''
-          ? `the module path re-exports the name from ${entry.source || 'an imported binding'}, which is not in the analyzed set`
+          ? `the module path re-exports the name from ${entry.source || 'an imported binding'}, which this reader did not read`
           : `the module path re-exports the name from the package ${entry.source}, which this reader does not read`;
       }
       // The target was read. Where it declares the name itself, the chain ends here and the cause
@@ -1763,11 +1786,20 @@ export async function assembleSurfaceDiff(
     return `the re-export chain from ${headPath} is longer than this reader follows (it stopped at ${file}), so where the name is served is not assessed`;
   };
   /** The change to report for a base symbol whose path re-exports its name from elsewhere. */
+  /**
+   * Whether either side declares the name more than once. An OVERLOAD SET is several declarations
+   * under one name and the graph holds ONE signature for it, so comparing that one certified a
+   * lost overload as `non-breaking` on a tree the compiler rejects.
+   */
+  const isOverloadMove = (base: SurfaceFn, head: { file: string; name: string }): boolean =>
+    declarationCount(baseFiles.find((f) => f.path === base.file)?.content, base.name) > 1
+    || declarationCount([...headFiles, ...contextFiles].find((f) => f.path === head.file)?.content, head.name) > 1;
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
     const headPath = headPathOf.get(base.file) ?? base.file;
     const head = state === 'served' ? soleHeadDefinition(base.file, base.name) : undefined;
     movedNames.add(`${headPath}::${base.name}`);
-    if (head) {
+    const overloaded = head !== undefined && isOverloadMove(base, head);
+    if (head && !overloaded) {
       movedNames.add(`${head.file}::${head.name}`);
       movedTargets.add(head.nodeId);
       const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
@@ -1782,6 +1814,21 @@ export async function assembleSurfaceDiff(
         after: head.signature,
         reasons: reasons.length > 0 ? [moved, ...reasons] : [moved],
         ruleCodes,
+      };
+    }
+    if (head && overloaded) {
+      movedNames.add(`${head.file}::${head.name}`);
+      movedTargets.add(head.nodeId);
+      return {
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name: base.name,
+        file: headPath,
+        kind: kindFromSignature(base.signature),
+        before: base.signature,
+        after: head.signature,
+        reasons: [`definition moved to ${head.file}; the name is still exported from the same module path, but it is declared more than once (an overload set), and this pass compares one signature, so a change to another declaration is not assessed`],
+        ruleCodes: ['signature-unprovable'],
       };
     }
     // The path serves the name from somewhere this reader did not follow, or from more than one
@@ -1811,7 +1858,7 @@ export async function assembleSurfaceDiff(
       // even where `soleHeadDefinition` cannot pick one out by name.
       const paired = headSurface.exported.find((f) => f.nodeId === pair.to.id);
       movedNames.add(`${headPathOf.get(base.file) ?? base.file}::${base.name}`);
-      if (movedState === 'served' && paired) {
+      if (movedState === 'served' && paired && !isOverloadMove(base, paired)) {
         movedNames.add(`${paired.file}::${paired.name}`);
         movedTargets.add(paired.nodeId);
         const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, paired.signature, paired.language);
@@ -1961,7 +2008,9 @@ export async function assembleSurfaceDiff(
           reasons: [same
             ? `definition moved to ${server!.file}; the name is still exported from the same module path, with the same declaration`
             : reState !== 'served'
-              ? 'the definition left this file and the module path re-exports the name from outside the analyzed set, so whether it is still served is not assessed'
+              // Not "outside the analyzed set": a module inside it that a cap of this reader's own
+              // stopped it from reading is also unread, and saying it is outside is untrue.
+              ? 'the definition left this file and the module path re-exports the name from a module this reader did not read, so whether it is still served is not assessed'
               : comparable
                 ? `definition moved to ${server?.file ?? 'another file'}; the name is still exported from the same module path, but its declaration is not the same and this pass does not classify a non-function declaration, so the change is not assessed`
                 : `definition moved to ${server?.file ?? 'another file'}; the name is still exported from the same module path, but the declaration spans more than the line this pass compares, so a change inside it is not assessed`],
