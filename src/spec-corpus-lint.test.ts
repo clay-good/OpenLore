@@ -29,6 +29,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { loadDurableDecisionCorpus } from './core/decisions/corpus-integrity.js';
 
 // src/<this> → repo root is one level up.
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -205,6 +206,40 @@ describe('spec-corpus lint: a synced decision requirement lives in exactly one d
       forked,
       `A decision-synced requirement is duplicated verbatim across domains — keep one canonical ` +
         `copy and replace the others with a pointer:\n${forked.join('\n')}`,
+    ).toEqual([]);
+  });
+});
+
+describe('spec-corpus lint: every cited decision id resolves to a durable record', () => {
+  // `doctor`'s corpus-integrity check raises an `error`-class `spec-cites-decision` finding for a
+  // citation whose id resolves to no decision, and exits 1 — so a dangling citation made a fresh
+  // clone's FIRST command fail (issue #883: seven such ids in mcp-handlers). Nothing in CI caught
+  // it, because the only reader was a command nobody runs on a clean checkout.
+  //
+  // Resolution is deliberately against the DURABLE corpus only (spec `## Decisions` entries and
+  // `openspec/decisions/*.md` ADRs) — never `.openlore/decisions/pending.json`, which is
+  // gitignored. A citation that resolves solely against an uncommitted pending store still fails
+  // for everyone who clones the repository, which is the defect this guards.
+  it('no committed spec cites a decision id with no durable record', async () => {
+    const durable = await loadDurableDecisionCorpus(REPO_ROOT);
+    const known = new Set(durable.map(record => record.decision.id));
+    expect(known.size, 'expected the durable decision corpus to be non-empty').toBeGreaterThan(0);
+    // The three marker forms `corpus-integrity`'s `declaredRequirementEdges` reads.
+    const MARKER = /^>\s*(?:Decision recorded|Decision pointer|Decision citation):\s*([0-9a-f]{8})\b/i;
+    const dangling: string[] = [];
+    for (const domain of DOMAINS) {
+      specOf(domain).split('\n').forEach((line, i) => {
+        const id = MARKER.exec(line)?.[1];
+        if (id && !known.has(id)) dangling.push(`${domain}/spec.md:${i + 1}: ${id}`);
+      });
+    }
+    expect(
+      dangling,
+      `Spec citation(s) resolve to no durable decision record. "openlore doctor" fails with an ` +
+        `error-class spec-cites-decision finding for each, so a fresh clone's first command exits ` +
+        `1. Either commit the decision record (a "## Decisions" entry in the owning spec, or an ` +
+        `openspec/decisions/*.md ADR carrying "> Decision ID: <id>"), or drop the citation:\n` +
+        `${dangling.join('\n')}`,
     ).toEqual([]);
   });
 });

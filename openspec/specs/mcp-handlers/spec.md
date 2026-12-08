@@ -97,9 +97,6 @@ edges AND fan-in ≥ 1** (parameter-free — no "high fan-in" or "leaf-ish" cuto
 
 The system SHALL verify every registered MCP tool against real codebases via a live-data integration harness, with a static coverage gate ensuring all tools have driver entries even when offline.
 
-> Decision recorded: f4bb8a8f
-> Date: 2026-06-10
-
 #### Scenario: Every tool has a live-data driver entry
 
 - **WHEN** the live-data integration harness coverage gate runs
@@ -133,9 +130,6 @@ The system SHALL anchor persisted memories to call-graph symbols and compute det
 
 The system SHALL persist agent memories in a dedicated store (.openlore/memory/notes.json) separate from the decision store, and SHALL surface both memory kinds through the recall tool with per-anchor freshness verdicts.
 
-> Decision recorded: 517ab4c6
-> Date: 2026-06-16
-
 #### Scenario: Memories and decisions live in separate stores
 
 - **WHEN** an agent memory is persisted
@@ -144,9 +138,6 @@ The system SHALL persist agent memories in a dedicated store (.openlore/memory/n
 ### Requirement: OrphanedMemoriesAreNeverServedAsAuthoritativeContext
 
 The recall tool SHALL partition returned memories into authoritative and needsReanchoring sets, and SHALL never include orphaned memories in the authoritative set.
-
-> Decision recorded: dbe6a95e
-> Date: 2026-06-16
 
 #### Scenario: An orphaned memory is partitioned out
 
@@ -223,9 +214,6 @@ competing write.
 
 The system SHALL resolve structural anchors against the call graph when recording a decision, falling back to file-level anchors when no analysis is available.
 
-> Decision recorded: 10e6a55e
-> Date: 2026-06-16
-
 #### Scenario: Anchors resolve against the graph with a file-level fallback
 
 - **WHEN** a decision is recorded
@@ -246,9 +234,6 @@ This domain SHALL conform to the canonical statement of decision `a37d851f`, whi
 
 The system SHALL report cross-file stable-id matches with confidence 'stable-id' and instruct the consumer to verify, rather than asserting the match is exact.
 
-> Decision recorded: a3ede102
-> Date: 2026-06-16
-
 #### Scenario: A cross-file stable-id match says verify
 
 - **WHEN** a cross-file stable-id match is reported
@@ -257,9 +242,6 @@ The system SHALL report cross-file stable-id matches with confidence 'stable-id'
 ### Requirement: AnchorStableidParametergroupDetectionToTheSymbolsOwnNameNotTheFirstParenthesis
 
 The system SHALL anchor stableId parameter-group detection to the symbol's own name so that body edits never alter the identifier.
-
-> Decision recorded: 52b10e56
-> Date: 2026-06-16
 
 #### Scenario: Body edits never alter the identifier
 
@@ -498,9 +480,6 @@ stay silent rather than emit a false-positive marker.
 ### Requirement: ExcludeAllOpenloreprefixedDirsFromTheProjectFingerprintSoOpenloresOwnCachesDontInvalidateTheAnalysisCache
 
 The system SHALL exclude all directories whose name starts with `.openlore` from project fingerprint computation so that OpenLore-managed caches do not invalidate analysis freshness.
-
-> Decision recorded: cd5ff82c
-> Date: 2026-06-18
 
 #### Scenario: OpenLore's own caches do not invalidate freshness
 
