@@ -3122,11 +3122,14 @@ sibling repositories are checked.
   changed, and the symbol's contract is classified against the definition the re-export now names
   — a move that also changes the signature is classified by that change, and is never silenced
 - **AND** the moved definition is not also reported as a new export at its new path
-- **AND** the re-export is credited only where some file in the analyzed set declares the name it
-  resolves to: a re-export of a module that does not exist, or of a module that does not hold the
-  name, is the removal it is
-- **AND** where the path re-exports with `export *`, or from a package this reader does not read,
-  the verdict is withheld rather than called breaking or called safe
+- **AND** the re-export is credited only for the MODULE it names: the specifier is resolved to a
+  file in the analyzed set and that file, or a module it re-exports from, must serve the name —
+  so a re-export of a module that does not exist, or that does not hold the name, is the removal
+  it is, even where an unrelated file declares the same name
+- **AND** `export *` is followed where its target is in the analyzed set, and a chain of barrels
+  is followed to the module that serves the name
+- **AND** where the chain leaves the analyzed set — a package this reader does not read — or
+  cycles, the verdict is withheld rather than called breaking or called safe
 - **AND** a re-export read from text inside a string literal is not a re-export
 - **AND** a name the head file declares itself governs it: a function replaced by a constant of
   the same name is still a change to the surface

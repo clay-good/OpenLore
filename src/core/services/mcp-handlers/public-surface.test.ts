@@ -1145,18 +1145,48 @@ describe('a definition that moves behind a re-export (e2e loop 12b finding 2)', 
     expect(JSON.stringify(r.changes)).toMatch(/still exported from the same module path/);
   });
 
-  it('withholds the verdict for `export *`, which it does not follow', async () => {
-    // It cannot enumerate the star's names without following the module, so it can prove neither
-    // that the name is gone nor that it is still there: withheld, not safe and not a break.
-    const base = [ts('a.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n')];
-    const head = [
-      ts('a.ts', "export * from './b.js';\n"),
-      ts('b.ts', 'export function repoPath(x: string): string { return x + "/r"; }\n'),
-    ];
-    const r = await assembleSurfaceDiff(base, head, noRename);
-    expect(r.overall).toBe('potentially-breaking');
-    expect(r.summary.breaking).toBe(0);
-    expect(JSON.stringify(r.changes)).toMatch(/export \*/);
+  it('follows `export *` where its target is in the analyzed set, and withholds where it is not', async () => {
+    const F = 'export function repoPath(x: string): string { return x + "/r"; }\n';
+    const base = [ts('a.ts', F)];
+    // The star's target is here, so the question IS answerable by looking: answer it.
+    const seen = await assembleSurfaceDiff(base, [ts('a.ts', "export * from './b.js';\n"), ts('b.ts', F)], noRename);
+    expect([seen.overall, seen.suggestedBump]).toEqual(['non-breaking', 'patch']);
+    // The target is outside the set, so neither presence nor absence is proven: withheld.
+    const unseen = await assembleSurfaceDiff(base, [ts('a.ts', "export * from 'some-package';\n")], noRename);
+    expect(unseen.overall).toBe('potentially-breaking');
+    expect(unseen.suggestedBump).toBeNull();
+    expect(unseen.summary.breaking).toBe(0);
+    // A star whose target IS in the set and does not hold the name is the removal it is.
+    const gone = await assembleSurfaceDiff(base, [ts('a.ts', "export * from './b.js';\n"), ts('b.ts', 'export function other(): void {}\n')], noRename);
+    expect(gone.summary.breaking).toBe(1);
+  });
+
+  it('credits a re-export only for the module it names', async () => {
+    // Crediting the NAME alone read `export { x } from './b.js'` as served because an unrelated
+    // file happened to declare an `x` — a false `non-breaking` on a real removal.
+    const F = 'export function x(p: number): number { return p; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', 'export function other(): void {}\n'), ts('z.ts', F)],
+      noRename,
+    );
+    expect(r.summary.breaking).toBe(1);
+  });
+
+  it('follows a chain of barrels, and withholds on a cycle', async () => {
+    const F = 'export function x(p: number): number { return p; }\n';
+    const chain = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', "export { x } from './c.js';\n"), ts('c.ts', F)],
+      noRename,
+    );
+    expect([chain.overall, chain.suggestedBump]).toEqual(['non-breaking', 'patch']);
+    const cycle = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', "export { x } from './a.js';\n")],
+      noRename,
+    );
+    expect(cycle.overall).toBe('potentially-breaking');
   });
 
   it('still calls a real removal breaking', async () => {

@@ -194,7 +194,7 @@ function hasClosingSlashOnLine(s: string, from: number, n: number): boolean {
 }
 
 /** A name one file re-exports: the specifier it comes from, and the name it is served by there. */
-interface ReExport { source: string; local: string }
+interface ReExport { source: string; local: string; target?: string }
 
 /** Reserved words that, when returned as an export "name" by parseJSExports, signal a parse glitch
  *  (e.g. `export const enum X` mis-parses to name "enum") and must not be treated as a contract symbol. */
@@ -298,7 +298,7 @@ async function mergeBase(rootPath: string, base: string): Promise<string> {
  */
 async function buildSurface(
   files: Array<{ path: string; content: string; language: string }>,
-): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; localExportNames: Set<string> }> {
+): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>> }> {
   const exported: SurfaceFn[] = [];
   const normBodyCount = new Map<string, number>();
   // Declarations the compared set below DROPS — a class, interface or abstract member — keyed
@@ -319,15 +319,18 @@ async function buildSurface(
   // Every name some head file exports FROM ITS OWN DECLARATIONS — what a relative re-export must
   // resolve to for this reader to call it served.
   const localExportNames = new Set<string>();
-  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
+  // Each file's own declared exports, for resolving a re-export chain to the module that serves it.
+  let ownExportsByFile = new Map<string, Set<string>>();
+  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames, ownExportsByFile };
   let snap: SerializedCallGraph | null;
   try {
     snap = serializeCallGraph(await new CallGraphBuilder().build(files));
   } catch {
-    return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
+    return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames, ownExportsByFile };
   }
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
+  ownExportsByFile = exportsByFile;
   // Every name any file makes public, RE-EXPORTS INCLUDED. `exportedNames` drops a re-export on
   // purpose (the symbol is tracked at its definition), so `export { Client } from './c.js'` left
   // `Client` in no file's export set at all — and reading "absent from the local set" as "private"
@@ -336,6 +339,25 @@ async function buildSurface(
   // The owner test below must therefore prove a class PRIVATE, not prove it exported.
   const publicNames = new Set<string>();
   for (const [, names] of exportsByFile) for (const n of names) { publicNames.add(n); localExportNames.add(n); }
+  // Resolve a relative specifier to a file in the analyzed set, so a re-export is credited by the
+  // module it actually names and not merely by the name: `export { x } from './b.js'` while some
+  // UNRELATED file declares `x` is not proof that `b.ts` serves it.
+  const known = new Set(files.map((f) => f.path));
+  const resolveSpecifier = (fromFile: string, spec: string): string | undefined => {
+    const dir = fromFile.includes('/') ? fromFile.slice(0, fromFile.lastIndexOf('/')) : '';
+    const parts: string[] = [];
+    for (const seg of `${dir}/${spec}`.split('/')) {
+      if (seg === '' || seg === '.') continue;
+      if (seg === '..') { parts.pop(); continue; }
+      parts.push(seg);
+    }
+    const joined = parts.join('/');
+    const stem = joined.replace(/\.(js|jsx|mjs|cjs)$/i, '');
+    for (const cand of [joined, ...['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'd.ts'].flatMap((x) => [`${stem}.${x}`, `${joined}/index.${x}`])]) {
+      if (known.has(cand)) return cand;
+    }
+    return undefined;
+  };
   for (const f of files) {
     if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)) continue;
     const own = reExportsByFile.get(f.path) ?? new Map<string, ReExport>();
@@ -353,7 +375,7 @@ async function buildSurface(
       for (const e of parseJSExports(f.content)) {
         if (!real.has(`${e.name}:${e.line}`)) continue;
         if (!e.name || e.isDefault || e.name === 'default') continue;
-        if (e.isReExport) { publicNames.add(e.name); own.set(e.name, { source: e.reExportSource ?? '', local: e.name }); continue; }
+        if (e.isReExport) { publicNames.add(e.name); own.set(e.name, { source: e.reExportSource ?? '', local: e.name, target: e.reExportSource ? resolveSpecifier(f.path, e.reExportSource) : undefined }); continue; }
         // `import { x } from './b.js'; export { x };` passes a binding through without declaring
         // it: the path still serves the name, exactly as `export { x } from './b.js'` does. A
         // name the file DECLARES itself is governed by that declaration, not by a pass-through —
@@ -375,7 +397,7 @@ async function buildSurface(
           const alias = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(part);
           if (!alias) continue;
           const entry = own.get(alias[2]);
-          if (entry) own.set(alias[2], { source: entry.source, local: alias[1] });
+          if (entry) own.set(alias[2], { ...entry, local: alias[1] });
         }
       }
     } catch { /* a file the export reader cannot read leaves the owner un-proven, so counted */ }
@@ -413,7 +435,7 @@ async function buildSurface(
       normBodyHash: nbh,
     });
   }
-  return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
+  return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames, ownExportsByFile };
 }
 
 /**
@@ -1304,12 +1326,51 @@ export async function assembleSurfaceDiff(
     if (!own) return 'absent';
     const entry = own.get(name);
     if (entry !== undefined) {
-      if (headSurface.localExportNames.has(entry.local)) return 'served';
-      // A bare specifier is a package: its exports are outside the analyzed set, so the name may
-      // well still be served and this reader cannot say.
-      return entry.source.startsWith('.') || entry.source === '' ? 'absent' : 'unprovable';
+      // Served only where the module this clause NAMES provides the name, following its own
+      // re-exports. Crediting the name alone would read `export { x } from './b.js'` as served
+      // because some unrelated file happens to declare an `x`.
+      if (entry.target !== undefined) return servesName(entry.target, entry.local) ?? 'unprovable';
+      // A pass-through of an imported binding (`import { x } …; export { x };`) names no module
+      // here; the import statement does, and this reader does not follow it, so the name's own
+      // presence in the analyzed set is all the proof there is.
+      if (entry.source === '') return headSurface.localExportNames.has(entry.local) ? 'served' : 'absent';
+      // A relative specifier that resolves to no analyzed file: nothing serves it here. A bare
+      // specifier is a package, whose exports are outside the set, so this reader cannot say.
+      if (!entry.source.startsWith('.')) return 'unprovable';
+      return headSurface.localExportNames.has(entry.local) ? 'unprovable' : 'absent';
     }
-    return own.has('*') ? 'unprovable' : 'absent';
+    const star = own.get('*');
+    if (!star) return 'absent';
+    return star.target !== undefined ? servesName(star.target, name) ?? 'unprovable' : 'unprovable';
+  };
+  /**
+   * Whether `file` serves `name` from its own declarations, or from a module it re-exports.
+   * `undefined` means the chain left the analyzed set, which is neither proof nor refutation.
+   * Bounded, so a cycle of barrels cannot spin.
+   */
+  const servesName = (file: string, name: string, seen = new Set<string>()): 'served' | 'absent' | undefined => {
+    if (seen.has(file) || seen.size > 16) return undefined;
+    seen.add(file);
+    if (headSurface.ownExportsByFile.get(file)?.has(name)) return 'served';
+    const re = headSurface.reExportsByFile.get(file);
+    if (!re) return 'absent';
+    const entry = re.get(name);
+    if (entry) {
+      if (entry.target !== undefined) return servesName(entry.target, entry.local, seen);
+      return entry.source === '' || !entry.source.startsWith('.') ? undefined : 'absent';
+    }
+    // `export * from './b.js'` may or may not carry the name; where every star target resolves
+    // inside the set the question is still answerable by looking.
+    const stars = [...re.entries()].filter(([k]) => k === '*');
+    if (stars.length === 0) return 'absent';
+    let anyUnknown = false;
+    for (const [, star] of stars) {
+      if (star.target === undefined) { anyUnknown = true; continue; }
+      const got = servesName(star.target, name, seen);
+      if (got === 'served') return 'served';
+      if (got === undefined) anyUnknown = true;
+    }
+    return anyUnknown ? undefined : 'absent';
   };
   /** The head definition now serving `name`, when exactly one is exported under it. */
   const soleHeadDefinition = (baseFile: string, name: string): SurfaceFn | undefined => {
