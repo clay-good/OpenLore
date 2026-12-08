@@ -1290,3 +1290,82 @@ describe('a re-export is not proof that nothing changed (adversarial round 13)',
     }
   });
 });
+
+describe('the move rule under verification (adversarial round 14)', () => {
+  const F = 'export function x(a: number): void {}\n';
+
+  it('does not call a changed non-function declaration safe because the name is served', async () => {
+    // The name-level pass asserted `non-breaking` with a green bump in the same sentence that
+    // admitted it had not compared the declaration, so `type T = (a: number) => void` becoming
+    // `type T = string` behind a barrel read as safe. It compares the declaration TEXT now.
+    const changed = await assembleSurfaceDiff(
+      [ts('a.ts', 'export type T = (a: number) => void;\n')],
+      [ts('a.ts', "export type { T } from './b.js';\n"), ts('b.ts', 'export type T = string;\n')],
+      noRename,
+    );
+    expect(changed.overall).toBe('potentially-breaking');
+    expect(changed.suggestedBump).toBeNull();
+    const same = await assembleSurfaceDiff(
+      [ts('a.ts', 'export type T = (a: number) => void;\n')],
+      [ts('a.ts', "export type { T } from './b.js';\n"), ts('b.ts', 'export type T = (a: number) => void;\n')],
+      noRename,
+    );
+    expect([same.overall, same.suggestedBump]).toEqual(['non-breaking', 'patch']);
+  });
+
+  it('keeps a line continuation\'s newline, so statements below it are still read', async () => {
+    // `blankLiterals` emitted two spaces for a `\`-newline, dropping a line from the blanked copy.
+    // The re-export reader compares the raw and blanked parses by LINE, so every re-export under
+    // such a string vanished and a plain move was certified breaking.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export const banner = 'one\\\ntwo';\nexport { x } from './b.js';\n"), ts('b.ts', F)],
+      noRename,
+    );
+    expect(r.summary.breaking).toBe(0);
+  });
+
+  it('reads only a top-level declaration as the one that governs a name', async () => {
+    // A loop variable called `helper` inside another function was read as the file's declaration
+    // of `helper`, so a legitimate pass-through export was certified breaking.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', 'export function helper(a: number): void {}\n')],
+      [
+        ts('a.ts', "import { helper } from './b.js';\nexport { helper };\nexport function run(): void { for (const helper of []) { void helper; } }\n"),
+        ts('b.ts', 'export function helper(a: number): void {}\n'),
+      ],
+      noRename,
+    );
+    expect(r.summary.breaking).toBe(0);
+  });
+
+  it('names the cause when it cannot read where the name is served from', async () => {
+    // One sentence blamed "a package this reader does not read" for a relative specifier, for an
+    // `export *`, and for an ambiguity alike — three different facts, two of them untrue.
+    const ambiguous = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', F), ts('c.ts', F)],
+      noRename,
+    );
+    expect(JSON.stringify(ambiguous.changes)).toMatch(/ambiguous/);
+    const pkg = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from 'some-package';\n"), ts('c.ts', 'export function x(): void {}\n')],
+      noRename,
+    );
+    expect(pkg.overall).toBe('potentially-breaking'); // not classified against c.ts's unrelated `x`
+    expect(JSON.stringify(pkg.changes)).toMatch(/package some-package/);
+  });
+
+  it('still reports a genuinely new export of a name that moved at another path', async () => {
+    // Suppressing the move's duplicate "added" entry by bare NAME hid a real new export of the
+    // same name elsewhere.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', 'export const W = 1;\n')],
+      [ts('a.ts', "export { W } from './b.js';\n"), ts('b.ts', 'export const W = 1;\n'), ts('d.ts', 'export const W = 42;\n')],
+      noRename,
+    );
+    expect(r.changes.map((c) => `${c.file}::${c.name}`).sort()).toEqual(['a.ts::W', 'd.ts::W']);
+    expect(r.suggestedBump).toBe('minor');
+  });
+});

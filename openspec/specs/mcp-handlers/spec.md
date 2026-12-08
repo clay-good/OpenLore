@@ -3131,8 +3131,15 @@ sibling repositories are checked.
 - **AND** where the chain leaves the analyzed set — a package this reader does not read — or
   cycles, the verdict is withheld rather than called breaking or called safe
 - **AND** a re-export read from text inside a string literal is not a re-export
-- **AND** a name the head file declares itself governs it: a function replaced by a constant of
-  the same name is still a change to the surface
+- **AND** a name the head file declares itself at TOP LEVEL governs it: a function replaced by a
+  constant of the same name is still a change to the surface, while a nested binding of that name
+  inside some other function is not a declaration of the module's export
+- **AND** for a symbol with no signature to classify — a class, const, type or interface — the
+  DECLARATION TEXT is compared: the same declaration proves the move changed nothing, and a
+  different one is disclosed as not assessed rather than called non-breaking
+- **AND** where the name's new home cannot be read, the reason names which cause was found: a
+  specifier outside the analyzed set, a package, an `export *`, or more than one candidate
+- **AND** a genuinely new export of a name that moved at another path is still reported
 - **AND** a symbol that is genuinely gone from the surface is still breaking
 
 ### Requirement: AcceptedBreakageBaselineRequiresJustification

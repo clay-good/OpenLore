@@ -146,7 +146,11 @@ function blankLiterals(content: string): string {
     } else if (c === '"' || c === "'") {
       out += c; i++;
       while (i < n && content[i] !== c && content[i] !== '\n') {
-        if (content[i] === '\\') { out += '  '; i += 2; continue; }
+        // A line continuation (`\` then a newline) KEEPS its newline. Emitting two spaces for it
+        // dropped a line from the blanked copy, and every statement below shifted up by one —
+        // which desynchronized the line-keyed comparison between the raw and blanked reads, so
+        // every re-export under such a string vanished and a move read `breaking`.
+        if (content[i] === '\\') { out += content[i + 1] === '\n' ? ' \n' : '  '; i += 2; continue; }
         out += ' '; i++;
       }
       if (i < n && content[i] === c) { out += c; i++; }
@@ -154,7 +158,7 @@ function blankLiterals(content: string): string {
     } else if (c === '`') {
       out += '`'; i++;
       while (i < n && content[i] !== '`') {
-        if (content[i] === '\\') { out += '  '; i += 2; continue; }
+        if (content[i] === '\\') { out += content[i + 1] === '\n' ? ' \n' : '  '; i += 2; continue; }
         out += content[i] === '\n' ? '\n' : ' '; i++;
       }
       if (i < n) { out += '`'; i++; }
@@ -380,7 +384,16 @@ async function buildSurface(
         // it: the path still serves the name, exactly as `export { x } from './b.js'` does. A
         // name the file DECLARES itself is governed by that declaration, not by a pass-through —
         // `const x = 1; export { x };` after `export function x()` is a real contract change.
-        if (!new RegExp(`(?:function|class|const|let|var|type|interface|enum|namespace)\\s+${e.name}\\b`).test(blanked)) {
+        // Only a TOP-LEVEL declaration governs the name. Matching the keyword anywhere in the
+        // file read a loop variable or a local inside some other function as the declaration, so
+        // a legitimate pass-through (`import { helper } …; export { helper };` beside
+        // `for (const helper of …)`) was certified breaking. Anchored to column zero, after an
+        // optional `export`/`declare`/`async`: a nested binding is indented.
+        const declaresItself = new RegExp(
+          `^(?:export\\s+)?(?:declare\\s+)?(?:async\\s+)?(?:function\\s*\\*?|class|const|let|var|type|interface|enum|namespace)\\s+${e.name}\\b`,
+          'm',
+        );
+        if (!declaresItself.test(blanked)) {
           publicNames.add(e.name);
           if (!own.has(e.name)) own.set(e.name, { source: '', local: e.name });
         }
@@ -1372,6 +1385,17 @@ export async function assembleSurfaceDiff(
     }
     return anyUnknown ? undefined : 'absent';
   };
+  /** The file and local name that serve `name` at `file`, when the chain resolves inside the set. */
+  const serverOf = (file: string, name: string, seen = new Set<string>()): { file: string; local: string } | undefined => {
+    if (seen.has(file) || seen.size > 16) return undefined;
+    seen.add(file);
+    if (headSurface.ownExportsByFile.get(file)?.has(name)) return { file, local: name };
+    const entry = headSurface.reExportsByFile.get(file)?.get(name);
+    if (entry?.target !== undefined) return serverOf(entry.target, entry.local, seen);
+    const star = headSurface.reExportsByFile.get(file)?.get('*');
+    if (star?.target !== undefined) return serverOf(star.target, name, seen);
+    return undefined;
+  };
   /** The head definition now serving `name`, when exactly one is exported under it. */
   const soleHeadDefinition = (baseFile: string, name: string): SurfaceFn | undefined => {
     const local = headSurface.reExportsByFile.get(headPathOf.get(baseFile) ?? baseFile)?.get(name)?.local ?? name;
@@ -1380,15 +1404,39 @@ export async function assembleSurfaceDiff(
   };
   // A name reported as a move is not also a new export at its new path: saying both told the
   // reader a symbol was added that was there all along, and pushed the bump to `minor`.
+  // Keyed `path::name`: suppressing by bare name hid a genuinely new export of the same name at
+  // another path.
   const movedNames = new Set<string>();
   const movedTargets = new Set<string>();
+  /**
+   * Why the name's new home could not be read. Each branch names the cause it tested for: a
+   * single sentence blamed "a package this reader does not read" for a relative specifier, for an
+   * `export *`, and for an ambiguity — three different facts, two of them untrue.
+   */
+  const whyUnprovable = (headPath: string, name: string, target?: string): string => {
+    const own = headSurface.reExportsByFile.get(headPath);
+    const entry = own?.get(name);
+    if (entry === undefined) {
+      return own?.has('*') === true
+        ? 'the module path re-exports with `export *` from outside the analyzed set, whose names this reader does not enumerate'
+        : 'this reader could not read where the module path now serves the name from';
+    }
+    if (entry.target === undefined) {
+      return entry.source.startsWith('.') || entry.source === ''
+        ? `the module path re-exports the name from ${entry.source || 'an imported binding'}, which is not in the analyzed set`
+        : `the module path re-exports the name from the package ${entry.source}, which this reader does not read`;
+    }
+    const candidates = headSurface.exported.filter((f) => f.name === entry.local).length;
+    if (candidates > 1) return `${candidates} definitions in the analyzed set are exported as "${entry.local}", so which one ${entry.source} now serves is ambiguous`;
+    return `the module path re-exports the name from ${target ?? entry.source}, whose declaration of it this reader could not read`;
+  };
   /** The change to report for a base symbol whose path re-exports its name from elsewhere. */
   const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
     const headPath = headPathOf.get(base.file) ?? base.file;
     const head = state === 'served' ? soleHeadDefinition(base.file, base.name) : undefined;
-    movedNames.add(base.name);
+    movedNames.add(`${headPath}::${base.name}`);
     if (head) {
-      movedNames.add(head.name);
+      movedNames.add(`${head.file}::${head.name}`);
       movedTargets.add(head.nodeId);
       const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
       const moved = `definition moved to ${head.file}; the name is still exported from the same module path`;
@@ -1414,9 +1462,7 @@ export async function assembleSurfaceDiff(
       file: headPath,
       kind: kindFromSignature(base.signature),
       before: base.signature,
-      reasons: [headSurface.reExportsByFile.get(headPath)?.has(base.name)
-        ? `the definition left this file and the module path re-exports the name${target ? ` from ${target}` : ''} from a package this reader does not read, so whether the same contract is still served there is not assessed`
-        : `the definition left this file and the module path re-exports with \`export *\`, whose names this reader does not enumerate, so whether the name is still served here is not assessed`],
+      reasons: [`the definition left this file and ${whyUnprovable(headPath, base.name, target)}, so whether the same contract is still served here is not assessed`],
       ruleCodes: ['signature-unprovable'],
     };
   };
@@ -1432,9 +1478,9 @@ export async function assembleSurfaceDiff(
       // The continuity pair names the definition now serving it, so its contract IS comparable
       // even where `soleHeadDefinition` cannot pick one out by name.
       const paired = headSurface.exported.find((f) => f.nodeId === pair.to.id);
-      movedNames.add(base.name);
+      movedNames.add(`${headPathOf.get(base.file) ?? base.file}::${base.name}`);
       if (movedState === 'served' && paired) {
-        movedNames.add(paired.name);
+        movedNames.add(`${paired.file}::${paired.name}`);
         movedTargets.add(paired.nodeId);
         const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, paired.signature, paired.language);
         const moved = `definition moved to ${paired.file}; the name is still exported from the same module path`;
@@ -1535,7 +1581,11 @@ export async function assembleSurfaceDiff(
   }
   const headNamesByPath = new Map<string, Set<string>>();
   for (const hf of headFiles) headNamesByPath.set(hf.path, exportedNames(hf.content, hf.language));
-  for (const path of new Set([...baseNamesByPath.keys(), ...headNamesByPath.keys()])) {
+  // TWO passes over the paths: every disappearance is decided first, because a move found at one
+  // path tells the other path's `added` side that the name is not new there. One pass reported the
+  // moved definition as an addition whenever its target happened to come first.
+  const surfacePaths = new Set([...baseNamesByPath.keys(), ...headNamesByPath.keys()]);
+  for (const path of surfacePaths) {
     const baseN = baseNamesByPath.get(path) ?? new Set<string>();
     const headN = headNamesByPath.get(path) ?? new Set<string>();
     for (const name of baseN) {
@@ -1549,18 +1599,36 @@ export async function assembleSurfaceDiff(
       // no signature to compare here, so the name is all this pass can speak to: served, or not.
       const reState = exportStateAt(path, name);
       if (reState !== 'absent') {
-        movedNames.add(name);
+        movedNames.add(`${path}::${name}`);
+        // There is no signature to classify here, so the DECLARATION TEXT is what can be compared.
+        // Two identical declarations prove the move changed nothing; a different one is a change
+        // this pass does not classify — and calling it `non-breaking` with a green bump because
+        // the NAME is still served certified `type T = (a: number) => void` becoming
+        // `type T = string` as safe, in the same sentence that admitted it had not compared them.
+        const server = reState === 'served' ? serverOf(path, name) : undefined;
+        const headDecl = server
+          ? (() => {
+            const hf = headFiles.find((f) => f.path === server.file);
+            return hf ? declarationLine(hf.content, server.local, hf.language) : undefined;
+          })()
+          : undefined;
+        if (server) movedNames.add(`${server.file}::${name}`);
+        const same = declared !== undefined && headDecl !== undefined
+          && declared.replace(/\s+/g, ' ').trim() === headDecl.replace(/\s+/g, ' ').trim();
         changes.push({
           changeKind: 'signature',
-          class: reState === 'served' ? 'non-breaking' : 'potentially-breaking',
+          class: same ? 'non-breaking' : 'potentially-breaking',
           name,
           file: path,
           kind: 'unknown',
           ...(declared ? { before: declared } : {}),
-          reasons: [reState === 'served'
-            ? 'definition moved out of this file; the name is still exported from the same module path (its declaration is not compared here — it is not a function)'
-            : 'the definition left this file and the module path re-exports the name from somewhere this reader does not follow, so whether it is still served is not assessed'],
-          ruleCodes: reState === 'served' ? [] : ['signature-unprovable'],
+          ...(headDecl ? { after: headDecl } : {}),
+          reasons: [same
+            ? `definition moved to ${server!.file}; the name is still exported from the same module path, with the same declaration`
+            : reState === 'served'
+              ? `definition moved to ${server?.file ?? 'another file'}; the name is still exported from the same module path, but its declaration is not the same and this pass does not classify a non-function declaration, so the change is not assessed`
+              : 'the definition left this file and the module path re-exports the name from outside the analyzed set, so whether it is still served is not assessed'],
+          ruleCodes: same ? [] : ['signature-unprovable'],
         });
         continue;
       }
@@ -1575,8 +1643,12 @@ export async function assembleSurfaceDiff(
         ruleCodes: ['export-removed'],
       });
     }
+  }
+  for (const path of surfacePaths) {
+    const baseN = baseNamesByPath.get(path) ?? new Set<string>();
+    const headN = headNamesByPath.get(path) ?? new Set<string>();
     for (const name of headN) {
-      if (baseN.has(name) || handledKeys.has(`${path}::${name}`) || movedNames.has(name)) continue;
+      if (baseN.has(name) || handledKeys.has(`${path}::${name}`) || movedNames.has(`${path}::${name}`)) continue;
       changes.push({
         changeKind: 'added',
         class: 'non-breaking',
