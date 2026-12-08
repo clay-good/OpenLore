@@ -216,7 +216,9 @@ export async function extractHttpCalls(
   // unrelated file. The check may over-admit (a name in a string or a comment only costs a
   // parse); it can never create an edge, because the syntax reader still decides.
   if (!/\b(?:fetch|axios|ky|got)\b/.test(content)) return [];
-  const language = ['.ts', '.tsx', '.mts', '.cts'].includes(ext) ? 'TypeScript' : 'JavaScript';
+  // Only the extensions admitted above reach here; `.tsx`/`.jsx` select the TSX grammar inside
+  // `getExceptionParser`, which reads the path.
+  const language = ext === '.ts' || ext === '.tsx' ? 'TypeScript' : 'JavaScript';
   const parser = await getExceptionParser(language, filePath);
   if (!parser) return [];
   let root: SyntaxNode;
@@ -608,14 +610,21 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
   if (!httpAstWithinTraversalBudget(root)) { onDegraded?.({ file: filePath, reason: 'traversal-budget' }); return []; }
   const bindings = collectJsBindings(root);
   const calls: HttpCall[] = [];
-  const record = (node: SyntaxNode, client: string, method: string, rawUrl: string): void => {
+  /**
+   * `anchor` is the token the call's offset must point at, because a later reader scans the
+   * source text from it: `readCallBody` reads the characters BEFORE the offset to tell the
+   * platform `fetch` from a wrapper, and the characters after it to read `axios.post`. So a
+   * `fetch` call is anchored at its own `fetch` token (`window.fetch` at `fetch`), and an
+   * `axios`/`ky`/`got` call at its receiver.
+   */
+  const record = (anchor: SyntaxNode, client: string, method: string, rawUrl: string): void => {
     calls.push({
       file: filePath,
       method,
       url: rawUrl,
       normalizedUrl: normalizeUrl(rawUrl),
-      line: node.startPosition.row + 1,
-      offset: node.startIndex,
+      line: anchor.startPosition.row + 1,
+      offset: anchor.startIndex,
       client,
     });
   };
@@ -626,14 +635,15 @@ export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, o
       const member = jsMember(callee);
       const bareFetch = callee?.type === 'identifier' && callee.text === 'fetch';
       const globalFetch = member?.member === 'fetch' && ['window', 'globalThis', 'self'].includes(member.receiver);
+      const fetchToken = member?.member === 'fetch' ? callee?.childForFieldName('property') : callee;
       if (bareFetch || globalFetch) {
         const url = jsLiteralText(args[0]);
-        if (url !== undefined) record(node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings)), url);
+        if (url !== undefined) record(fetchToken ?? node, 'fetch', jsMethodOf(jsOptionsOf(args[1], bindings)), url);
       } else if (member?.member === 'fetch') {
         // A wrapper around `fetch`: its second argument is not proven to be `RequestInit`, so
         // the method is not read. It still names a consumer of the path.
         const url = jsLiteralText(args[0]);
-        if (url !== undefined) record(node, 'fetch', 'UNKNOWN', url);
+        if (url !== undefined) record(fetchToken ?? node, 'fetch', 'UNKNOWN', url);
       } else if (callee?.type === 'identifier' && callee.text === 'axios') {
         const options = jsOptionsOf(args[0], bindings);
         const url = options.kind === 'object' ? jsLiteralText(options.props.get('url')) : undefined;

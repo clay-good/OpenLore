@@ -55,3 +55,23 @@ cannot be proven SHALL show both complete types.
 - **GIVEN** an exported function that returns `Promise<{ total: number }>`
 - **WHEN** the repository is analyzed
 - **THEN** the stored return type is `Promise<{ total: number }>`
+
+## MODIFIED Requirements
+
+### Requirement: HttpCallValidation
+
+The system SHALL record each outbound HTTP call with an upper-cased method and the client library
+that made it (for example fetch, axios, ky, got, requests, httpx, net/http).
+
+#### Scenario: CreateHttpCall
+- **GIVEN** a TypeScript, JavaScript, Python, or Go file with an HTTP call whose method and path are static
+- **WHEN** The file is parsed
+- **THEN** An HttpCall object is created with the call details
+
+#### Scenario: ExtractHttpCallsFromAFile
+- **GIVEN** A file with HTTP calls using fetch, axios, ky, or got
+- **WHEN** extractHttpCalls is called with the file path
+- **THEN** An array of HttpCall objects is returned
+- **AND** Each call includes the file path, method, URL, normalized URL, line number, and client
+- **AND** a call written inside a string literal or a comment is not recorded, because the calls
+  are read from the syntax tree rather than from masked text

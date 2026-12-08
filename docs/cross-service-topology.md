@@ -24,13 +24,22 @@ createUser() ─http_endpoint──▶  addUser()       # POST /api/users
 
 ## How matching works
 
-1. **Client extraction** (`extractHttpCalls`) recognizes the common client idioms in JS/TS — a direct
-   `fetch(...)`, `axios.get/post/...(...)` (or `axios({ url, method })`), `ky.get/...(...)`, and
-   `got.get/...(...)` — and recovers each call's method + path + the line it sits on. A wrapper
-   *function* containing one of these direct calls is captured at that call site, so the wrapper's
-   callers reach the endpoint transitively through the ordinary call graph. An **aliased instance**
-   (`const c = axios.create(); c.get(...)`) or a different transport (XHR, gRPC, a generated binary
-   SDK) is not recognized — matching arbitrary `obj.get('/x')` would be too false-positive-prone.
+1. **Client extraction** (`extractHttpCalls`) reads the common client idioms in JS/TS from the
+   **syntax tree** — a direct `fetch(...)`, `axios.get/post/...(...)` (or `axios({ url, method })`
+   and `axios.request({ … })`), `ky.get/...(...)`, and `got.get/...(...)` — and recovers each call's
+   method + path + the line it sits on. The URL must be a string or template literal; the options
+   may be an inline object of **any depth** (a nested `headers: { … }` included) or a same-file
+   `const` object. Options a reader cannot list — passed as a parameter, spread from another object,
+   or with a `method` that is not a static string — give method `UNKNOWN`: the call still names a
+   consumer of the path and matches any method, and it never produces a payload finding. No options,
+   or options without a `method`, is a `GET` (the Fetch standard's default, and axios's). A call
+   written inside a string or a comment is not a call. A wrapper *function* containing one of these
+   direct calls is captured at that call site, so the wrapper's callers reach the endpoint
+   transitively through the ordinary call graph; a wrapper *named* `fetch` (`api.fetch(…)`) is read
+   as `UNKNOWN`, since its second argument is not proven to be `RequestInit`. An **aliased instance**
+   (`const c = axios.create(); c.get(...)`), a URL built by concatenation or from another file, a
+   `.vue`/`.svelte` file, and a different transport (XHR, gRPC, a generated binary SDK) are not
+   recognized — matching arbitrary `obj.get('/x')` would be too false-positive-prone.
 2. **Route extraction** recovers server route registrations: Python (FastAPI / Flask / Django, incl.
    `re_path`/`url` regex routes), Java (Spring MVC / JAX-RS), and TS/JS (Express / NestJS / Next.js
    App Router / Fastify / Hono / Koa).

@@ -238,6 +238,27 @@ paths:
     expect(missing[0].message).toContain('customerId');
   });
 
+  // Change: parse-clients-and-types-from-syntax, analyzer/HttpClientMethodAndPayloadRules. The
+  // nested-headers client was not extracted at all, so none of this ran for it; and options the
+  // reader cannot list give `UNKNOWN`, which names a consumer and makes no payload finding.
+  it('checks a client whose options hold nested headers, and assesses no body behind unreadable options', async () => {
+    const POST = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content: {application/json: {schema: {type: object, required: [customerId, items], properties: {customerId: {type: string}, items: {type: array}}}}}\n      responses: {'201': {description: created}}\n`;
+    const client = [
+      "export const a = (items: unknown) => fetch('/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items }) });",
+      "export const b = (customerId: string, items: unknown) => fetch('/orders', { headers: { a: 'b' }, method: 'POST', body: JSON.stringify({ customerId, items }) });",
+      "export const c = (opts: RequestInit) => fetch('/orders', opts);",
+      "export const d = (body: string) => fetch('/orders', { method: 'POST', headers: { a: 'b' }, body });",
+    ].join('\n') + '\n';
+    const root = repo({ 'api/openapi.yaml': POST, 'src/client.ts': client, '.openlore/analysis/route-inventory.json': routes([['POST', '/orders']]) });
+    const r = await handleCertifyServiceContract({ directory: root }) as { payload: { callSites: number; conforming: number; notAssessed: number; notAssessedSites: Array<{ line: number }> }; findings: Array<{ code: string; subject: string; message: string }> };
+    // Four sites: the nested-headers pair, the one behind a parameter, and the shorthand body.
+    expect(r.payload).toMatchObject({ callSites: 4, conforming: 1, notAssessed: 2 });
+    expect(r.payload.notAssessedSites.map(s => s.line).sort()).toEqual([3, 4]);
+    const missing = r.findings.filter(f => f.code === 'contract-payload-missing-required');
+    expect(missing.map(f => f.subject)).toEqual(['src/client.ts:1']);
+    expect(missing[0].message).toContain('customerId');
+  });
+
   it('a call without a body conforms when the specification makes the body optional; two calls on a line are two sites', async () => {
     const OPT = `openapi: 3.0.3\ninfo: {title: Orders, version: '1'}\npaths:\n  /orders:\n    post:\n      requestBody:\n        content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array}}}}}\n      responses: {'201': {description: created}}\n`;
     const client = "export const a = () => { fetch('/orders', { method: 'POST' }); fetch('/orders', { method: 'POST', body: JSON.stringify({ x: 1 }) }); };\n";
