@@ -26,7 +26,6 @@
  *   fuzzy   — normalised path matches after prefix stripping
  */
 
-import { PLATFORM_FETCH_RECEIVERS } from '../services/contract/payload-literal.js';
 import { extname } from 'node:path';
 import { isTestFile } from './test-file.js';
 import {
@@ -725,6 +724,17 @@ function jsClientOf(rawReceiver: string): string | undefined {
   const last = receiver.split('.').at(-1)!.replace(/^\$/, '');
   return JS_CLIENT_RECEIVERS.has(last) ? last : undefined;
 }
+
+/**
+ * The receivers of the PLATFORM `fetch`. The payload reader keeps the same list under the same
+ * name, and `payload-literal.test.ts` fails if the two ever differ: this reader states a method
+ * by reading the second argument as `RequestInit`, and a reader that called the same argument a
+ * wrapper's would show the agent a false reason. The list is NOT imported across the two,
+ * because Pass-1 extraction's import closure is what keys the fact cache (`STAMP_ROOTS` in
+ * `pass1-fact-cache.ts`), and reaching into the contract services would put every edit there in
+ * every repository's re-extract.
+ */
+export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 'globalThis', 'self', 'global']);
 
 /** AST-backed `fetch` / axios / ky / got extraction for one parsed JS or TS file. */
 export function extractJsHttpCallsFromRoot(filePath: string, root: SyntaxNode, onDegraded?: HttpDegradationObserver): HttpCall[] {

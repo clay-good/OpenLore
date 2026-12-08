@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readCallBody } from './payload-literal.js';
+import { readCallBody, PLATFORM_FETCH_RECEIVERS } from './payload-literal.js';
+import { PLATFORM_FETCH_RECEIVERS as EXTRACTOR_RECEIVERS } from '../../analyzer/http-route-parser.js';
 
 const at = (text: string, client = 'fetch') => readCallBody(text, text.indexOf(client === 'fetch' ? 'fetch' : 'axios'), client);
 
@@ -59,6 +60,14 @@ describe('literal request bodies at a call site', () => {
     expect(readCallBody(broken, broken.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
     const optional = "return globalThis?.fetch('/orders', { method: 'POST', body: JSON.stringify({ sku }) })";
     expect(readCallBody(optional, optional.indexOf('fetch'), 'fetch')).toEqual({ kind: 'literal', keys: ['sku'] });
+  });
+
+  it('keeps the same platform receivers as the extractor', () => {
+    // Two lists, one truth. The extractor states a method by reading the second argument as
+    // `RequestInit`; while `global` was in one list and not the other, this reader called the
+    // very same argument a wrapper's and showed the agent a false reason. They are not one
+    // import because Pass-1's import closure keys the fact cache, so this test is the link.
+    expect([...PLATFORM_FETCH_RECEIVERS].sort()).toEqual([...EXTRACTOR_RECEIVERS].sort());
   });
 
   it('deep template nesting stays bounded', () => {

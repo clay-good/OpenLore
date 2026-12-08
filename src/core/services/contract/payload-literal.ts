@@ -15,9 +15,11 @@ export type BodyRead =
   | { kind: 'absent' };
 
 /**
- * The receivers of the PLATFORM `fetch`. One source of truth: the extractor reads
- * `global.fetch(u, init)` as the platform fetch and states its method, so a reader that called
- * the same argument a wrapper's would disagree with it and show the agent a false reason.
+ * The receivers of the PLATFORM `fetch`. The extractor keeps the same list under the same name
+ * (`http-route-parser.ts`), and `payload-literal.test.ts` fails if the two ever differ: the
+ * extractor reads `global.fetch(u, init)` as the platform fetch and states its method, so a
+ * reader that called the same argument a wrapper's would show the agent a false reason. The two
+ * are not one import, because Pass-1's import closure keys the fact cache.
  */
 export const PLATFORM_FETCH_RECEIVERS: ReadonlySet<string> = new Set(['window', 'globalThis', 'self', 'global']);
 
