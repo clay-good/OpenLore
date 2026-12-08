@@ -2165,3 +2165,38 @@ describe('the declaration span under verification (adversarial round 24)', () =>
     expect([c?.before, c?.after]).toEqual([undefined, undefined]);
   });
 });
+
+describe('what follows a closed body (adversarial round 25)', () => {
+  it('reads a declaration that provably continues past its body', async () => {
+    // `}` ends a body, not always the statement: `| null`, `as const` and `.bind(null)` carry it on.
+    // Stopping at the brace hid the tail, so an edit to it compared equal and was proven unchanged.
+    const base = 'export function Opts(): void {}\nexport type Opts = {\n  a: string;\n}\n  | null;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('| null', '| undefined'))],
+      noRename,
+    );
+    expect(change(r, 'Opts')?.class).toBe('potentially-breaking');
+    expect(change(r, 'Opts')?.reasons.join(' ')).toMatch(/another declaration under this name/);
+    // The same tail, untouched: nothing to say.
+    const quiet = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('export function Opts(): void {}', 'export function Opts(): void { void 0; }'))],
+      noRename,
+    );
+    expect([change(quiet, 'Opts'), quiet.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+
+  it('lets only an initializer continue: a body ends a function, class or interface outright', async () => {
+    // Nothing can carry a `function` declaration on past its body, so an IIFE or a `[…].forEach(…)`
+    // written under one is a new statement. Read as a continuation, editing it was reported as a
+    // change to the declaration above it.
+    const base = 'export function N(a: string): void;\nexport function N(a: unknown): void { void a; }\n[1, 2].forEach((n) => register(N, n));\nexport const other = 1;\ndeclare function register(x: unknown, n?: number): void;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('[1, 2]', '[1, 2, 3]'))],
+      noRename,
+    );
+    expect([change(r, 'N'), r.overall, r.suggestedBump]).toEqual([undefined, 'non-breaking', 'patch']);
+  });
+});

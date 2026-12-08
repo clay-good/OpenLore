@@ -3175,10 +3175,13 @@ sibling repositories are checked.
   the file exports in a list (`export { run };`, `export default run`) is public however its own
   line reads
 - **AND** the unit compared is the DECLARATION, not its first line: it begins where its STATEMENT
-  begins, and runs to the `;` outside every bracket, to a closed body, or to a line break after
-  which no line of code can continue the statement — so a wrapped overload head and a member dropped
-  from a multi-line interface are both read, while the statement BELOW a body that needs no
-  semicolon is not read as part of it. Where a declaration runs past the span this pass reads, or
+  begins, and runs to the `;` outside every bracket, to a closed body that nothing provably
+  continues, or to a line break after which no line of code can continue the statement — so a
+  wrapped overload head and a member dropped from a multi-line interface are both read, and so is a
+  tail that provably carries an INITIALIZER on past its body (`as const`, `| null`, `.bind(null)`),
+  while the statement BELOW a body that needs no semicolon is not read as part of it — and a
+  `function`, `class`, `interface`, `enum` or `namespace` body ends its declaration outright, so an
+  IIFE or a `[1, 2].forEach(…)` written under one is a new statement. Where a declaration runs past the span this pass reads, or
   the span stopped before the name, matching text proves nothing and the change is not assessed
 - **AND** no answer that says it could not prove the change states a before or after signature: the
   graph holds one signature per name, so for an overload set the pair can be identical beside a

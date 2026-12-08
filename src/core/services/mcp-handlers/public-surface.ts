@@ -318,6 +318,13 @@ const DECLARATION_SCAN_LIMIT = 2_000_000;
 /** This reader's own cap on how far ONE declaration may run before its extent is unproven. */
 const DECLARATION_SPAN_LIMIT = 20_000;
 
+/** Tokens a line can open with that CONTINUE the expression a `}` just closed. An allowlist: after
+ *  a closed body, anything else begins a new statement (`register(N);` does, `as const;` does not).
+ *  Only an INITIALIZER can continue at all: a `function`, `class`, `interface`, `enum` or `namespace`
+ *  body ends its declaration outright, so an IIFE or an `[1, 2].forEach(…)` written under one is a
+ *  new statement and never part of it. */
+const CONTINUES_AFTER_BODY = /^\s*(?:as\b|satisfies\b|extends\b|instanceof\b|in\b|=>|[.|&?:,)\]}<>=!+\-*`[(])/;
+
 /** Whether a line of code can CONTINUE the statement above it, or can only begin a new one. */
 function canContinueStatement(line: string): boolean {
   return !/^\s*(?:\}|@|export\b|declare\b|return\b|if\b|for\b|while\b|switch\b|try\b|throw\b|(?:const|let|var|function|class|type|interface|enum|namespace|abstract|async)\s)/.test(line);
@@ -332,7 +339,7 @@ function canContinueStatement(line: string): boolean {
  * below it: a wrapped overload head kept its first line while widening its return type, and a
  * member dropped from a multi-line interface changed nothing this reader read.
  */
-function declarationSpan(blanked: string, lines: readonly string[], lineOf: readonly number[], from: number): { end: number; closed: boolean } {
+function declarationSpan(blanked: string, lines: readonly string[], lineOf: readonly number[], from: number, bodyEndsIt: boolean): { end: number; closed: boolean } {
   let depth = 0;
   let lastCode = '';
   for (let i = from; i < blanked.length; i++) {
@@ -342,13 +349,15 @@ function declarationSpan(blanked: string, lines: readonly string[], lineOf: read
     else if (ch === '}' || ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
     else if (depth === 0 && ch === ';') return { end: i + 1, closed: true };
     else if (depth === 0 && ch === '\n') {
-      // A CLOSED BODY ends the declaration: a function, class, interface or namespace needs no
-      // semicolon, so reading on consumed the statement BELOW it — an edited `register(N);` was
-      // reported as a changed declaration of `N`, which it was not.
-      if (lastCode === '}') return { end: i, closed: true };
       let next: string | undefined;
       for (let n = (lineOf[i] ?? 0) + 1; n < lines.length; n++) if (lines[n].trim() !== '') { next = lines[n]; break; }
-      if (next === undefined || !canContinueStatement(next)) return { end: i, closed: true };
+      if (next === undefined) return { end: i, closed: true };
+      // A CLOSED BODY ends the declaration: a function, class, interface or namespace needs no
+      // semicolon, so reading on consumed the statement BELOW it — an edited `register(N);` was
+      // reported as a changed declaration of `N`, which it was not. What follows a `}` continues it
+      // only where it provably does: `as const`, `| null`, `.bind(null)`.
+      if (lastCode === '}') { if (bodyEndsIt || !CONTINUES_AFTER_BODY.test(next)) return { end: i, closed: true }; }
+      else if (!canContinueStatement(next)) return { end: i, closed: true };
     }
     if (!/\s/.test(ch)) lastCode = ch;
   }
@@ -409,7 +418,7 @@ function readDeclarations(content: string | undefined, name: string): Declaratio
     // declaration had begun, and the text read — which stopped short of the name — then matched on
     // both sides and was taken as proof that a wrapped declaration below it was unchanged.
     const at = Math.max(lineStart[line] ?? m.index, blanked.lastIndexOf(';', m.index) + 1);
-    const span = declarationSpan(blanked, blankedLines, lineOf, at);
+    const span = declarationSpan(blanked, blankedLines, lineOf, at, !/^(?:const|let|var|type)$/.test(m[1]));
     const text = raw.slice(line, (lineOf[span.end - 1] ?? line) + 1)
       .map((l) => codeOnly(l)).join(' ').replace(/\s+/g, ' ').trim();
     matches.push({
