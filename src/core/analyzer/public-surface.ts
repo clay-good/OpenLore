@@ -235,28 +235,55 @@ function withoutLeadingDecorators(text: string): string {
   }
 }
 
-/** Split a parameter list on top-level commas, respecting nested () [] {} <> brackets. */
-function splitTopLevel(s: string, sep: string): string[] {
+/**
+ * Split on top-level separators, respecting nested `()` `[]` `{}` and type-argument `<>`.
+ *
+ * `anglesReconciled` is false when a `<` counted as a type-argument opener was never closed, so
+ * the split past it is NOT PROVEN. A caller that compares the parts must withhold its verdict:
+ * `(a = lo < hi, b: string)` once merged both parameters into one, and two sides merged the same
+ * way compared EQUAL — `non-breaking`, bump `patch`, on a removed required parameter.
+ */
+function splitTopLevelChecked(s: string, sep: string): { parts: string[]; anglesReconciled: boolean } {
   const out: string[] = [];
   let depth = 0;
+  let angle = 0;
   let cur = '';
   for (let i = 0; i < s.length; i++) {
     const quoted = skipQuoted(s, i);
     if (quoted !== -1) { cur += s.slice(i, quoted); i = quoted - 1; continue; }
     const ch = s[i];
-    // An arrow `=>` is a 2-char token, NOT a `>` bracket-close and NOT an `=` default
-    // assignment — consume it whole so a function-type param (`cb: (x) => void`) neither
-    // corrupts the bracket depth nor reads as having a default value.
-    if (ch === '=' && s[i + 1] === '>') { cur += '=>'; i++; continue; }
-    if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
-    if (ch === sep && depth === 0) {
+    const next = s[i + 1];
+    // A 2-char operator is one token, not a bracket and not a default assignment: `=>` `->` `<=`
+    // `>=` `<<` `>>` `==` `!=`. Consumed whole, so a function-type parameter (`cb: (x) => void`)
+    // and a shift in a default value neither corrupt the depth nor read as a default.
+    // NOT while a type-argument list is open: `>>` there closes TWO of them
+    // (`Promise<Record<string, any>>`), and skipping it as a shift left both open, so a union's
+    // `|` never reached the top level and a plain narrowing read as incomparable.
+    if ((ch === '=' || ch === '-' || ch === '<' || ch === '>' || ch === '!') && (next === '>' || next === '=' || next === ch)
+      && !(ch === '>' && angle > 0)) {
+      cur += ch + next;
+      i++;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+    // A `<` opens a type-argument list only when it sits directly against what it parameterizes
+    // (`Map<`, `Array<Array<`, `)<`). With a space in front it is a COMPARISON — counting
+    // `lo < hi` as an opener swallowed every later comma in the list.
+    else if (ch === '<' && /[\w$>)\]]/.test(s[i - 1] ?? '')) angle++;
+    else if (ch === '>' && angle > 0) angle--;
+    if (ch === sep && depth === 0 && angle === 0) {
       out.push(cur);
       cur = '';
     } else cur += ch;
   }
   if (cur.trim().length > 0 || out.length > 0) out.push(cur);
-  return out.map((p) => p.trim()).filter((p) => p.length > 0);
+  return { parts: out.map((p) => p.trim()).filter((p) => p.length > 0), anglesReconciled: angle === 0 };
+}
+
+/** {@link splitTopLevelChecked} without the proof flag, for callers that split a single type. */
+function splitTopLevel(s: string, sep: string): string[] {
+  return splitTopLevelChecked(s, sep).parts;
 }
 
 /** Locate the top-level (...) parameter group; returns its inner text and end offset, or null. */
@@ -403,13 +430,22 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   if (annotation !== undefined && !ARROW_DECLARATION.test(sig.slice(0, open))) {
     return { params: [], confidence: 'unparsed' };
   }
-  const params = splitTopLevel(group.inner, ',').map(parseParam);
+  const split = splitTopLevelChecked(group.inner, ',');
+  // An unclosed type-argument `<` means the parameter boundaries past it are not proven. Reading
+  // them anyway merged parameters, and two sides merged alike compared equal.
+  if (!split.anglesReconciled) return { params: [], confidence: 'unparsed' };
+  const params = split.parts.map(parseParam);
   // Return type: TS uses `): T`, Python uses `) -> T`. Capture up to the body/overload terminator.
   const after = sig.slice(group.end + 1).trim();
   let returnType: string | undefined;
   let returnTypeUnparsed: true | undefined;
   let unreadTail: true | undefined;
-  const arrow = after.indexOf('->');
+  // `->` introduces a return type in PYTHON, and only at the very start of the tail (`) -> T:`).
+  // Searching the whole tail for it, in every language, handed TypeScript return types to the
+  // Python rule whenever they merely CONTAINED `->` — a string-literal type (`: 'a->b'`) or a
+  // template-literal type (`: \`x->${string}\``) — and the Python rule then cut at the first `{`
+  // or `;`. Two different return types collapsed to the same fragment and compared equal.
+  const arrow = language === 'Python' && after.startsWith('->') ? 0 : -1;
   const hasColon = language !== 'Python' && after.startsWith(':');
   if (after.startsWith('=>') && TYPE_ALIAS.test(sig)) {
     // `type Search = (q: string) => Promise<T>` — the alias body is a function type, so the text
@@ -854,7 +890,10 @@ export function classifySignatureChange(
         codes.add('return-type-widened');
       } else if (rel === 'narrowed' && implementable) {
         cls = worst(cls, 'breaking');
-        reasons.push(`return type narrowed on a declaration an implementer must match (${before.returnType} → ${after.returnType})`);
+        // The evidence is "written without a body", not "an implementer exists": the same shape is
+        // an overload head of a CONCRETE class method, which no one implements and whose narrowing
+        // only callers read. Stating the mechanism as proven was a claim this reader cannot make.
+        reasons.push(`return type narrowed on a declaration written without a body, which an implementer may be required to match (${before.returnType} → ${after.returnType})`);
         codes.add('return-type-narrowed');
       } else if (rel === 'narrowed') {
         reasons.push(`return type narrowed (${before.returnType} → ${after.returnType})`); // non-breaking for a caller

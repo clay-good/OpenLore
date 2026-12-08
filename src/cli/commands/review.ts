@@ -217,6 +217,16 @@ export async function composeReview(opts: { cwd: string; base?: string; head?: s
   if (opts.analysisFailed) {
     caveats.push('The index build failed during this review, so the blast radius may be incomplete or stale.');
   }
+  // The headline says the count as a short fragment; the reason belongs here, where it reaches the
+  // PR comment. Both sides of a cut signature compare EQUAL, so the symbol lands in no count at
+  // all — "not assessed", never "unchanged".
+  if (!structural.error && structural.summary?.signatureUnassessed) {
+    const n = structural.summary.signatureUnassessed;
+    caveats.push(
+      `${n} compared symbol(s) have a signature stored only up to a cut, so a change past the cut is not assessed — `
+        + 'not the same as "unchanged".',
+    );
+  }
   if (!('error' in blast) && blast.confidenceBoundary?.staleness) {
     caveats.push(`Blast radius reflects a stale index (built at "${blast.confidenceBoundary.staleness.indexCommit}").`);
   }
@@ -355,8 +365,11 @@ function headline(b: ReviewBriefing): string {
     // A symbol whose stored signature is cut compares EQUAL on both sides, so it lands in neither
     // count. Saying "no structural changes" over it read the mark — which exists to stop a reader
     // comparing a cut — as a clean bill of health for a parameter removed past it.
+    // A short fragment, not a sentence: `parts` is comma-joined into "This change <parts>.", so a
+    // clause carrying its own comma and subordinate clause ("…, so a change past it is not
+    // assessed, has 1 test to run") does not compose. The reason is stated in the caveats.
     if (s.signatureUnassessed) {
-      parts.push(`has ${s.signatureUnassessed} signature${s.signatureUnassessed === 1 ? '' : 's'} stored only up to a cut, so a change past it is not assessed`);
+      parts.push(`has ${s.signatureUnassessed} signature${s.signatureUnassessed === 1 ? '' : 's'} not assessed (stored only up to a cut)`);
     }
     if (s.staleCallers) parts.push(`${s.staleCallers} caller${s.staleCallers === 1 ? '' : 's'} now stale`);
   }

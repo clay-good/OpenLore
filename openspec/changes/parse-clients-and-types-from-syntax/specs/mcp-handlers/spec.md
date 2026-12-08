@@ -250,3 +250,26 @@ sibling repositories are checked.
 - **WHEN** `certify_public_surface` classifies the diff
 - **THEN** it is `potentially-breaking` with rule code `signature-unprovable` and a reason
   naming the rest parameter, never a change reported to have no observable effect
+
+#### Scenario: A changed member the compared set does not hold
+
+- **GIVEN** a diff that changes a class, interface or abstract member declaration
+- **WHEN** `certify_public_surface` classifies the diff
+- **THEN** the verdict is not `non-breaking`: the count of changed member declarations is stated,
+  the suggested bump is withheld, and the answer says their compatibility was not assessed
+
+#### Scenario: The counts line beside a withheld verdict
+
+- **GIVEN** a verdict driven by something not assessed rather than by a counted change
+- **WHEN** the certificate is printed
+- **THEN** the not-assessed count is stated beside the breaking, potentially-breaking and
+  non-breaking counts, so a non-zero verdict never appears over three zeros
+
+#### Scenario: The surface listing and what it did not read
+
+- **GIVEN** a repository holding code in a language whose exports are not read, for example Go,
+  C++ or Lua
+- **WHEN** the public surface is listed
+- **THEN** the answer is not complete, and names how many files hold exports it did not read
+- **AND** a name written more than once in one file, such as an overload head above its
+  implementation, is listed once

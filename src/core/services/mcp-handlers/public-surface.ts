@@ -27,7 +27,7 @@ import { gitPathArgs } from '../../../utils/git-args.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable } from './utils.js';
 import { isShortenedSignature } from '../../analyzer/call-graph-extract.js';
 import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
-import { parseJSExports } from '../../analyzer/import-parser.js';
+import { parseJSExports, extractsExports } from '../../analyzer/import-parser.js';
 import { detectLanguage } from '../../analyzer/signature-extractor.js';
 import { isTestFile } from '../../analyzer/test-file.js';
 import { CallGraphBuilder, serializeCallGraph } from '../../analyzer/call-graph.js';
@@ -295,22 +295,30 @@ async function mergeBase(rootPath: string, base: string): Promise<string> {
  */
 async function buildSurface(
   files: Array<{ path: string; content: string; language: string }>,
-): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>> }> {
+): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string> }> {
   const exported: SurfaceFn[] = [];
   const normBodyCount = new Map<string, number>();
+  // Declarations the compared set below DROPS — a class, interface or abstract member — keyed
+  // `${file}::${owner}.${name}`. They are not classified, but a change to one must still be
+  // DISCLOSED: an interface member that lost a required parameter was reported `NON-BREAKING`
+  // with a `patch` bump, which is the worst answer this tool can give.
+  const memberSigs = new Map<string, string>();
   // All top-level function names per file (exported OR not) — lets the diff tell a removed export
   // (the symbol is gone) apart from a visibility reduction (still defined, no longer exported).
   const allFnNames = new Map<string, Set<string>>();
-  if (files.length === 0) return { exported, normBodyCount, allFnNames };
+  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs };
   let snap: SerializedCallGraph | null;
   try {
     snap = serializeCallGraph(await new CallGraphBuilder().build(files));
   } catch {
-    return { exported, normBodyCount, allFnNames };
+    return { exported, normBodyCount, allFnNames, memberSigs };
   }
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
   for (const node of snap.nodes) {
+    if (!node.isExternal && !node.isTest && node.className && node.signature) {
+      memberSigs.set(`${node.filePath}::${node.className}.${node.name}`, node.signature);
+    }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
     const content = contentByFile.get(node.filePath);
     if (content === undefined) continue;
@@ -331,7 +339,34 @@ async function buildSurface(
       normBodyHash: nbh,
     });
   }
-  return { exported, normBodyCount, allFnNames };
+  return { exported, normBodyCount, allFnNames, memberSigs };
+}
+
+/**
+ * How many class/interface/abstract member declarations differ between the two sides.
+ *
+ * These members never reach the classifier (`buildSurface` keeps top-level functions only), so a
+ * removed required parameter on an exported interface member compared as nothing at all and the
+ * verdict read `✅ NON-BREAKING` with a suggested `patch`. Counting the differences does not
+ * classify them; it makes the answer say it did not assess them, which is the one honest option
+ * short of classifying. Quiet by construction: a member nobody touched counts for nothing.
+ */
+function changedMemberCount(
+  base: Map<string, string>,
+  head: Map<string, string>,
+  headPathOf: Map<string, string>,
+): number {
+  const rekeyed = new Map<string, string>();
+  for (const [key, sig] of base) {
+    const sep = key.indexOf('::');
+    const file = key.slice(0, sep);
+    rekeyed.set(`${headPathOf.get(file) ?? file}${key.slice(sep)}`, sig);
+  }
+  let changed = 0;
+  for (const key of new Set([...rekeyed.keys(), ...head.keys()])) {
+    if (rekeyed.get(key) !== head.get(key)) changed++;
+  }
+  return changed;
 }
 
 function kindFromSignature(sig: string): SurfaceKind {
@@ -609,6 +644,14 @@ interface SurfaceListResult {
 
 async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCachedContext>>, maxResults: number): Promise<SurfaceListResult> {
   const symbols: Array<{ name: string; file: string; kind: SurfaceKind; signature?: string }> = [];
+  // One entry per exported NAME. A name written more than once in a file — an overload head above
+  // its implementation — pushed one entry per occurrence, all carrying the implementation's
+  // signature, so one symbol was listed as three and `total` counted it three times.
+  const seenKeys = new Set<string>();
+  // Source files whose language the export reader does not read at all. Their exports are not
+  // "absent", they were never looked for: a Go, C++ or Lua file contributed nothing and the
+  // listing still read `complete: true`, which tells an agent not to look further.
+  let unreadFiles = 0;
   // Signatures of current top-level functions, keyed by `${file}::${name}`.
   const sigByKey = new Map<string, string>();
   for (const n of ctx?.callGraph?.nodes ?? []) {
@@ -620,9 +663,18 @@ async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCa
     const dg = JSON.parse(raw) as { nodes?: Array<{ file?: { path?: string }; exports?: Array<{ name: string; kind?: string; isReExport?: boolean }> }> };
     for (const node of dg.nodes ?? []) {
       const file = node.file?.path;
-      if (!file || !SOURCE_RE.test(file) || isTestFile(file)) continue;
+      if (!file || isTestFile(file)) continue;
+      // A code file whose exports this reader does not read at all — Go, C++, Lua. Counted, not
+      // skipped in silence: its exports are not "absent", they were never looked for.
+      if (!SOURCE_RE.test(file) || !extractsExports(file)) {
+        if (isUnclassifiedCode(file)) unreadFiles++;
+        continue;
+      }
       for (const exp of node.exports ?? []) {
         if (!exp.name || exp.name === 'default' || exp.isReExport) continue;
+        const key = `${file}::${exp.name}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
         const sig = sigByKey.get(`${file}::${exp.name}`);
         symbols.push({
           name: exp.name,
@@ -644,7 +696,13 @@ async function listSurface(absDir: string, ctx: Awaited<ReturnType<typeof readCa
     surface: shown,
     total,
     truncated: total > shown.length ? { omitted: total - shown.length } : null,
-    confidenceBoundary: assembleBoundary({ staleness: await computeStaleness(absDir), integrity: ctx?.integrity }),
+    confidenceBoundary: assembleBoundary({
+      staleness: await computeStaleness(absDir),
+      integrity: ctx?.integrity,
+      disclosures: unreadFiles > 0
+        ? [`${unreadFiles} source file(s) are in a language whose exports are not read (for example Go, C++ or Lua), so their exported symbols are not in this list — "not listed", NOT "none".`]
+        : [],
+    }),
   };
 }
 
@@ -1057,7 +1115,7 @@ export async function assembleSurfaceDiff(
   rootPrefix = '',
 ): Promise<{
   overall: ChangeClass;
-  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; breakingConsumed: number; breakingUnconsumedInIndex: number };
+  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed: number; breakingConsumed: number; breakingUnconsumedInIndex: number };
   changes: SurfaceChange[];
   breaking: WeightedBreakingChange[];
   suggestedBump: SuggestedBump | null;
@@ -1255,8 +1313,11 @@ export async function assembleSurfaceDiff(
   // offset, so they compare EQUAL and the symbol reports no change. Reading that as `non-breaking`
   // — with a green check and a suggested bump — turned the mark, which exists to stop a reader
   // comparing a cut, into a clean bill of health for a removed parameter past the cut.
+  // A changed member declaration is a third gap of the same kind: it is not compared at all.
+  const changedMembers = changedMemberCount(baseSurface.memberSigs, headSurface.memberSigs, headPathOf);
   const assessedOverall = overallClass(changes);
-  const notAssessed = unassessedCodeFiles > 0 || markedSignatures > 0;
+  const notAssessedCount = unassessedCodeFiles + markedSignatures + changedMembers;
+  const notAssessed = notAssessedCount > 0;
   const overall: ChangeClass = notAssessed && assessedOverall !== 'breaking'
     ? 'potentially-breaking'
     : assessedOverall;
@@ -1264,7 +1325,7 @@ export async function assembleSurfaceDiff(
 
   // Honesty: consumers in unindexed/external downstreams are never visible.
   const extraCrossings = consumerBoundary(breaking.length, 'in-repo');
-  const bump = bumpVerdict(changes, !notAssessed && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles, markedSignatures);
+  const bump = bumpVerdict(changes, !notAssessed && (anyClassifiable || (baseFiles.length === 0 && headFiles.length === 0)), unassessedCodeFiles, markedSignatures, changedMembers);
 
   return {
     overall,
@@ -1272,6 +1333,9 @@ export async function assembleSurfaceDiff(
       breaking: changes.filter((c) => c.class === 'breaking').length,
       potentiallyBreaking: changes.filter((c) => c.class === 'potentially-breaking').length,
       nonBreaking: changes.filter((c) => c.class === 'non-breaking').length,
+      // Stated beside the three counts so a non-zero VERDICT is never printed over three zeros:
+      // the gap that drove the verdict is a count of its own, not an invisible one.
+      notAssessed: notAssessedCount,
       ...weightSummary(breaking),
     },
     changes,
@@ -1283,6 +1347,9 @@ export async function assembleSurfaceDiff(
       ...(bump.suggestedBumpWithheld ? [`No version bump is suggested: ${bump.suggestedBumpWithheld}.`] : []),
       ...(markedSignatures > 0
         ? [`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it is not assessed — "not assessed", NOT "unchanged".`]
+        : []),
+      ...(changedMembers > 0
+        ? [`${changedMembers} class, interface or abstract member declaration(s) changed; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
         : []),
     ],
     findings: publicSurfaceFindings(changes),
@@ -1299,7 +1366,7 @@ export async function assembleSurfaceDiff(
 const BREAKING_CODE_SET: ReadonlySet<string> = new Set(BREAKING_SURFACE_RULE_CODES);
 
 /** The suggested bump plus, when it is withheld, the reason. */
-function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: boolean, unassessedCodeFiles: number, markedSignatures = 0): { suggestedBump: SuggestedBump | null; suggestedBumpWithheld?: string } {
+function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: boolean, unassessedCodeFiles: number, markedSignatures = 0, changedMembers = 0): { suggestedBump: SuggestedBump | null; suggestedBumpWithheld?: string } {
   const bump = suggestedBump(changes, signaturesAssessed);
   if (bump !== null) return { suggestedBump: bump };
   const unproven = changes.filter((c) => c.class === 'potentially-breaking').length;
@@ -1311,7 +1378,9 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
         ? `${unassessedCodeFiles} changed code file(s) are in a language whose signatures are not classified (for example Go or Rust), so compatibility was not assessed`
         : markedSignatures > 0
           ? `${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so a change past it was not assessed`
-          : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
+          : changedMembers > 0
+            ? `${changedMembers} class, interface or abstract member declaration(s) changed, and members are not in the compared set, so compatibility was not assessed`
+            : 'the changed files are in no signature-classifiable language, so compatibility was not assessed',
   };
 }
 

@@ -308,6 +308,34 @@ syntax SHALL be applied to that language only.
 - **WHEN** the file's exported names are read
 - **THEN** every name is exported: `declare` may stand between `export` and the keyword
 
+#### Scenario: A comparison in a parameter's default value
+
+- **GIVEN** `export function clamp(a: number = lo < hi ? 1 : 2, b: string): void`
+- **WHEN** the parameter list is split
+- **THEN** the `<` is read as a comparison, not as a type-argument opener, so `b` is its own
+  parameter; where a `<` counted as an opener is never closed, the split is not proven and no
+  verdict is claimed for the signature
+
+#### Scenario: A TypeScript return type that contains an arrow
+
+- **GIVEN** `` export function f(a: number): `x->${string}` `` or `: 'a->b'`
+- **WHEN** the return type is read
+- **THEN** it is read by the `:` rule, not by Python's `->` rule, so two different return types
+  do not collapse to the same fragment
+
+#### Scenario: A declarator after a multi-line initializer
+
+- **GIVEN** `export const cfg = {\n  x: 1,\n}, other = 2;` or `export const f = (a) => { go(); }, g = 2;`
+- **WHEN** the file's exported names are read
+- **THEN** both names are exported: a `;` or a newline inside the initializer ends nothing
+
+#### Scenario: A Ruby `#` that is not a comment
+
+- **GIVEN** `def f(opts = %w[a#b], b = 1)`
+- **WHEN** the declaration is stored
+- **THEN** the `#` is kept: a percent, regex or character literal is not read, so blanking from
+  the `#` would cut the declaration inside a literal
+
 #### Scenario: A cut the reader could not balance
 
 - **GIVEN** a declaration the reader had to cut with a bracket still open

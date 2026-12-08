@@ -400,6 +400,16 @@ describe('extractDeclaration', () => {
       expect(isShortenedSignature(cut)).toBe(true);
     });
 
+    it('does not read a Ruby `#` as a comment: it may be inside a literal', () => {
+      // `skipLiteral` reads no Ruby percent-literal (`%w[a#b]`), regex literal or character
+      // literal (`?#`), so blanking from a `#` to the end of the line would cut the declaration
+      // inside a literal. Marked is honest; text cut mid-literal and then compared is not.
+      for (const src of ['def f(opts = %w[a#b], b = 1)\n  1\nend\n', 'def f(c = ?#, b = 1)\n  1\nend\n']) {
+        const d = decl(src, 'Ruby');
+        expect(d).toContain('#');
+      }
+    });
+
     it('blanks a line comment, which the whitespace collapse would turn into an endless one', () => {
       // A parameter list commented line by line is the commonest shape there is. Collapsing the
       // whitespace put the `//` and the whole rest of the declaration on one line, so every

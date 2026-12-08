@@ -15,6 +15,7 @@ vi.mock('../../core/services/tool-dispatch.js', () => ({ dispatchTool: vi.fn() }
 
 const { dispatchTool } = await import('../../core/services/tool-dispatch.js');
 const { runCertifyPublicSurfaceCli } = await import('./certify-public-surface.js');
+const { renderDiff } = await import('./certify-public-surface.js');
 
 const breakingFinding = (subject: string, code = 'export-removed') =>
   ({ code, severity: 'error', source: 'public-surface', subject, message: `${code} ${subject}` });
@@ -30,6 +31,34 @@ function diff(extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
+
+describe('certify-public-surface — the verdict line and the counts line agree', () => {
+  const base = {
+    mode: 'diff' as const, base: 'main', head: 'working tree',
+    changes: [], breaking: [], suggestedBump: null as string | null,
+  };
+
+  it('states the not-assessed count beside the three class counts', () => {
+    // It printed `⚠️ POTENTIALLY-BREAKING` over `0 breaking · 0 potentially-breaking ·
+    // 0 non-breaking` — the headline and the tally disagreeing on one screen.
+    const out = renderDiff({
+      ...base, overall: 'potentially-breaking',
+      summary: { breaking: 0, potentiallyBreaking: 0, nonBreaking: 0, notAssessed: 1 },
+      suggestedBumpWithheld: 'a signature was stored only up to a cut',
+    } as never);
+    expect(out).toContain('0 breaking · 0 potentially-breaking · 0 non-breaking · 1 not assessed');
+  });
+
+  it('says nothing extra when everything was assessed', () => {
+    const out = renderDiff({
+      ...base, overall: 'non-breaking',
+      summary: { breaking: 0, potentiallyBreaking: 0, nonBreaking: 1, notAssessed: 0 },
+      suggestedBump: 'patch',
+    } as never);
+    expect(out).toContain('0 breaking · 0 potentially-breaking · 1 non-breaking');
+    expect(out).not.toContain('not assessed');
+  });
+});
 
 describe('certify-public-surface --accept', () => {
   let dir: string;

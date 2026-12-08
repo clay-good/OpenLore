@@ -62,7 +62,7 @@ interface DiffResult {
   head: string;
   baseRefFallback?: { requested: string; resolved: string };
   overall: 'breaking' | 'non-breaking' | 'potentially-breaking';
-  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; breakingConsumed?: number; breakingUnconsumedInIndex?: number; accepted?: number };
+  summary: { breaking: number; potentiallyBreaking: number; nonBreaking: number; notAssessed?: number; breakingConsumed?: number; breakingUnconsumedInIndex?: number; accepted?: number };
   changes: SurfaceChangeOut[];
   breaking: SurfaceChangeOut[];
   suggestedBump?: 'major' | 'minor' | 'patch' | null;
@@ -104,11 +104,20 @@ function renderSurface(r: SurfaceResult): string {
   return lines.join('\n');
 }
 
-function renderDiff(r: DiffResult): string {
+/**
+ * Exported for the renderer tests: the verdict line and the counts line must agree, which only a
+ * rendering assertion can hold (a ⚠️ verdict printed over three zeros shipped once).
+ */
+export function renderDiff(r: DiffResult): string {
   const lines: string[] = ['', `📐 Public API surface contract — verdict: ${ICON[r.overall]} ${r.overall.toUpperCase()}`];
   lines.push(`   base: ${r.base} → ${r.head}`);
   if (r.baseRefFallback) lines.push(`   ⚠ requested base "${r.baseRefFallback.requested}" did not resolve — certified against "${r.baseRefFallback.resolved}" (--allow-base-fallback)`);
-  lines.push(`   ${r.summary.breaking} breaking · ${r.summary.potentiallyBreaking} potentially-breaking · ${r.summary.nonBreaking} non-breaking`);
+  // The not-assessed count belongs on this line. Without it a ⚠️ POTENTIALLY-BREAKING verdict
+  // printed over `0 breaking · 0 potentially-breaking · 0 non-breaking` — the headline and the
+  // tally disagreeing on one screen, with nothing to say which to believe.
+  const notAssessed = r.summary.notAssessed ?? 0;
+  lines.push(`   ${r.summary.breaking} breaking · ${r.summary.potentiallyBreaking} potentially-breaking · ${r.summary.nonBreaking} non-breaking`
+    + (notAssessed > 0 ? ` · ${notAssessed} not assessed` : ''));
   if (r.summary.breaking > 0 && r.summary.breakingConsumed !== undefined) {
     const scope = r.consumerCensus?.reposConsulted?.length ? 'in this repo or a federated repo' : 'in this repo';
     lines.push(`   breaking: ${r.summary.breakingConsumed} consumed, ${r.summary.breakingUnconsumedInIndex ?? 0} with no indexed consumer ${scope} (not "safe")`);

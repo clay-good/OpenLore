@@ -356,6 +356,52 @@ describe('assembleSurfaceDiff — breaking-change classification over file conte
   });
 });
 
+describe('surface mode — one entry per name, and never complete over a language it cannot read', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'openlore-surfacelist-')); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+  const writeDepGraph = async (nodes: unknown[]): Promise<void> => {
+    await mkdir(join(dir, OPENLORE_DIR, 'analysis'), { recursive: true });
+    await writeFile(join(dir, OPENLORE_DIR, 'analysis', 'dependency-graph.json'), JSON.stringify({ nodes, edges: [] }));
+  };
+
+  it('lists an overloaded name once, not once per written head', async () => {
+    // The join from export name to signature is many-to-one. Three `export function pick` heads
+    // pushed three identical entries, all carrying the implementation's signature, so `total`
+    // reported one symbol as three.
+    vi.mocked(readCachedContext).mockResolvedValue({
+      callGraph: { nodes: [{ filePath: 'api.ts', name: 'pick', signature: 'function pick(a: unknown): unknown' }] },
+    } as never);
+    await writeDepGraph([{ file: { path: 'api.ts' }, exports: [{ name: 'pick', kind: 'function' }, { name: 'pick', kind: 'function' }, { name: 'pick', kind: 'function' }] }]);
+    const r = (await computeCertifyPublicSurface({ directory: dir })) as { mode: string; total: number; surface: unknown[] };
+    expect(r.mode).toBe('surface');
+    expect(r.total).toBe(1);
+    expect(r.surface).toHaveLength(1);
+  });
+
+  it('is not complete when a source file is in a language whose exports are not read', async () => {
+    // A Go, C++ or Lua file contributes no exports because none are looked for. `complete: true`
+    // beside that tells an agent the list is the whole surface and not to look further.
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: { nodes: [] } } as never);
+    await writeDepGraph([
+      { file: { path: 'api.ts' }, exports: [{ name: 'handle', kind: 'function' }] },
+      { file: { path: 'go/server.go' }, exports: [] },
+    ]);
+    const r = (await computeCertifyPublicSurface({ directory: dir })) as { total: number; confidenceBoundary: { complete: boolean; incompleteBecause?: Array<{ detail: string }> } };
+    expect(r.total).toBe(1);
+    expect(r.confidenceBoundary.complete).toBe(false);
+    expect(JSON.stringify(r.confidenceBoundary.incompleteBecause)).toMatch(/exports are not read/);
+  });
+
+  it('is complete when every source file is in a language whose exports are read', async () => {
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: { nodes: [] } } as never);
+    await writeDepGraph([{ file: { path: 'api.ts' }, exports: [{ name: 'handle', kind: 'function' }] }]);
+    const r = (await computeCertifyPublicSurface({ directory: dir })) as { confidenceBoundary: { complete: boolean } };
+    expect(r.confidenceBoundary.complete).toBe(true);
+  });
+});
+
 describe('handleCertifyPublicSurface — base-ref is fatal on non-resolution (fix-cli-conclusion-honesty)', () => {
   let dir: string;
   beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'openlore-certbase-')); });
@@ -474,6 +520,32 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     expect(r.suggestedBump).toBeNull();
     expect(r.suggestedBumpWithheld).toMatch(/stored only up to a cut/);
     expect(JSON.stringify(r.disclosures)).toMatch(/stored only up to a cut/);
+  });
+
+  it('does not call a changed interface or abstract member non-breaking', async () => {
+    // Members never reach the classifier (`buildSurface` keeps top-level functions only), so a
+    // removed required parameter on an exported interface member compared as NOTHING AT ALL and
+    // the verdict read `non-breaking` with a suggested `patch` — the worst answer this tool can
+    // give. It is still not classified; it is now disclosed as not assessed.
+    const base = [ts('api.ts', 'export interface Repo { find(id: string, scope: string): string; }\n')];
+    const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+    expect(r.suggestedBumpWithheld).toMatch(/member declaration\(s\) changed/);
+    expect(JSON.stringify(r.disclosures)).toMatch(/not assessed/);
+    // The count is stated beside the three class counts, so a non-zero verdict is never printed
+    // over three zeros with nothing to say which to believe.
+    expect(r.summary.notAssessed).toBeGreaterThan(0);
+  });
+
+  it('counts no member gap when no member declaration changed', async () => {
+    const base = [ts('api.ts', 'export interface Repo { find(id: string): string; }\nexport function f(a: string): void {}\n')];
+    const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\nexport function f(a: string, b?: number): void {}\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.summary.notAssessed).toBe(0);
+    expect(r.overall).toBe('non-breaking');
+    expect(r.suggestedBump).toBe('patch');
   });
 
   it('emits one registered finding per breaking rule code, gateable per rule', async () => {

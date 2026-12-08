@@ -781,7 +781,17 @@ describe('headline (the bolded first line of the PR comment)', () => {
     const structural = { ...cleanStructural, summary: { ...cleanStructural.summary, signatureUnassessed: 1 } };
     const md = line({ base: 'main', head: 'working tree', structural, blast, caveats: [], status: 'ok' });
     expect(md).not.toContain('No structural changes detected.');
-    expect(md).toMatch(/stored only up to a cut/);
+    expect(md).toMatch(/not assessed \(stored only up to a cut\)/);
+  });
+
+  it('composes the cut-signature clause with the clauses beside it', () => {
+    // It read "This change has 1 signature stored only up to a cut, so a change past it is not
+    // assessed, has 1 test to run." — a clause carrying its own comma and subordinate clause does
+    // not compose into the comma-joined sentence. The reason belongs in the caveats.
+    const blast = { ...blastBriefing, impact: { ...blastBriefing.impact, hubsTouched: [] }, tests: { count: 1, toRun: [], soundness: {} } } as unknown as BlastRadiusBriefing;
+    const structural = { ...cleanStructural, summary: { ...cleanStructural.summary, signatureUnassessed: 1 } };
+    const md = line({ base: 'main', head: 'working tree', structural, blast, caveats: [], status: 'ok' });
+    expect(md).toContain('This change has 1 signature not assessed (stored only up to a cut), has 1 test to run.');
   });
 
   it('phrases a test count as a clause', () => {

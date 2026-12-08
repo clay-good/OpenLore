@@ -1637,6 +1637,29 @@ export function test() {}
 // EXPORT-PARSER FIDELITY (change: fix-export-parser-fidelity)
 // ============================================================================
 
+describe('parseJSExports — a statement that ends inside its own initializer', () => {
+  const names = (src: string): string[] =>
+    parseJSExports(src).filter(e => e.kind === 'variable').map(e => e.name).sort();
+
+  // The statement's end was read at any depth, so a `;` inside an arrow's block body and a
+  // newline inside a multi-line object both ended the scan early and dropped every later
+  // declarator — and a declarator this scan misses is an export whose later removal reads as a
+  // BREAKING change nobody can trace to a name.
+  it('reads a later declarator past a multi-line or semicolon-bearing initializer', () => {
+    expect(names('export const cfg = {\n  x: 1,\n}, other = 2;\n')).toEqual(['cfg', 'other']);
+    expect(names('export const f = (a) => { go(); }, g = (b) => b;\n')).toEqual(['f', 'g']);
+    expect(names('export const f = (a) => {\n  return a;\n}, g = 2;\n')).toEqual(['f', 'g']);
+    // Comma-first style puts the comma on the next line.
+    expect(names('export const a = 1\n  , b = 2;\n')).toEqual(['a', 'b']);
+  });
+
+  it('still stops at the statement, and still reads no declarator out of a literal', () => {
+    expect(names('export const a = 1\nconst b = 2, c = 3\n')).toEqual(['a']);
+    expect(names("export const msg = 'hello, world';\n")).toEqual(['msg']);
+    expect(names('export const m = new Map<string, number>(), n = 2;\n')).toEqual(['m', 'n']);
+  });
+});
+
 describe('parseJSExports — an ambient declaration', () => {
   // `export declare` is the whole surface of a `.d.ts`. None of the per-keyword patterns allowed
   // `declare` between `export` and the keyword, so such a file read as having NO exports — and

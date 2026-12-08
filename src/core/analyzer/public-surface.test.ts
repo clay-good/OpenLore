@@ -88,6 +88,46 @@ describe('classifySignatureChange', () => {
     expect(r.reasons.join(' ')).toMatch(/required parameter "b" was added/);
   });
 
+  // A `<` that is a COMPARISON in a default value was counted as a type-argument opener, so the
+  // depth never returned to zero and every later comma was swallowed: both sides collapsed to one
+  // parameter and compared EQUAL — `non-breaking`, bump `patch`, on a removed required parameter.
+  it('reads a comparison in a default value, not a type-argument list', () => {
+    const removed = classifySignatureChange(
+      'export function clamp(a: number = lo < hi ? 1 : 2, b: string, c: number): void',
+      'export function clamp(a: number = lo < hi ? 1 : 2): void', TS);
+    expect(removed.class).toBe('breaking');
+    expect(removed.ruleCodes).toContain('param-removed');
+    const added = classifySignatureChange(
+      'export function clamp(a = lo < hi): void',
+      'export function clamp(a = lo < hi, b: string): void', TS);
+    expect(added.class).toBe('breaking');
+    expect(added.ruleCodes).toContain('param-required-added');
+    // A real type-argument list still splits, `>>` included.
+    const typed = classifySignatureChange(
+      'export function ok(a: Map<string, Array<number>>, b: string): void',
+      'export function ok(a: Map<string, Array<number>>): void', TS);
+    expect(typed.ruleCodes).toContain('param-removed');
+  });
+
+  // `->` introduces a return type in Python, and only at the start of the tail. Searching the
+  // whole tail for it in every language handed a TypeScript return type that merely CONTAINED
+  // `->` to the Python rule, which cut it at the first `{` or `;`: two different return types
+  // collapsed to the same fragment and compared equal.
+  it('does not read a TypeScript return type with the Python arrow rule', () => {
+    const tpl = classifySignatureChange(
+      'export function f(a: number): `x->${string}`',
+      'export function f(a: number): `x->${string}` | null', TS);
+    expect(tpl.class).toBe('breaking');
+    expect(tpl.ruleCodes).toContain('return-type-widened');
+    const lit = classifySignatureChange(
+      "export function edge(a: string): 'a->b'",
+      "export function edge(a: string): 'x->b'", TS);
+    expect(lit.class).not.toBe('non-breaking');
+    // Python's own rule still reads its arrow.
+    const py = classifySignatureChange('def f(a) -> int', 'def f(a) -> str', 'Python');
+    expect(py.reasons.join(' ')).toMatch(/int → str/);
+  });
+
   it('added trailing optional parameter → non-breaking', () => {
     const r = classifySignatureChange('function f(a: number): void', 'function f(a: number, b?: string): void', TS);
     expect(r.class).toBe('non-breaking');

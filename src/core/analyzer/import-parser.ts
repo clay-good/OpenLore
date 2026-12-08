@@ -445,10 +445,18 @@ function siblingDeclarators(text: string, at: number): string[] {
   let lastSig = '';
   for (let i = at; i < text.length; i++) {
     const c = text[i];
-    if (c === ';') break;
-    if (c === '\n') {
-      if (lastSig !== ',') break;
-      continue;
+    // The statement's end is read at BRACKET DEPTH 0 only. A `;` inside an arrow's block body
+    // (`export const f = (a) => { go(); }, g = …`) and a newline inside a multi-line object or
+    // body (`export const cfg = {\n  x: 1,\n}, other = …`) belong to the initializer, not to the
+    // statement — ending there dropped every later declarator, and a declarator this scan misses
+    // is an export whose later removal reads as a BREAKING change nobody can trace.
+    if (depth === 0) {
+      if (c === ';') break;
+      if (c === '\n') {
+        // Comma-first style puts the comma on the NEXT line, so look ahead as well as behind.
+        if (lastSig !== ',' && !/^[^\S\n]*,/.test(text.slice(i + 1))) break;
+        continue;
+      }
     }
     if (/\s/.test(c)) continue;
     // Literals: `cleanContent` blanks comments only, so a comma inside one of these is still here.

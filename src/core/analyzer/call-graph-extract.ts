@@ -872,7 +872,11 @@ function blankLuaComments(text: string): string {
  * be assessed. Block comments survive the collapse and are kept as written.
  */
 function blankLineComments(text: string, language: string): string {
-  const hash = language === 'Python' || language === 'Ruby';
+  // Python, NOT Ruby. `skipLiteral` reads no Ruby percent-literal (`%w[a#b]`), regex literal
+  // (`/\A#\d+\z/`) or character literal (`?#`), so a `#` inside one of those read as a comment
+  // and the rest of the declaration was blanked — leaving it unbalanced, hence MARKED, hence
+  // never comparable again. Ruby keeps the behaviour it had before this function existed.
+  const hash = language === 'Python';
   let out = '';
   for (let i = 0; i < text.length; i++) {
     const q = skipLiteral(text, i, text.length, language);
