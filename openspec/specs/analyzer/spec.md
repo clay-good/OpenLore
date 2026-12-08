@@ -2199,6 +2199,11 @@ that made it (for example fetch, axios, ky, got, requests, httpx, net/http).
 - **WHEN** the signature change is classified
 - **THEN** each reason names the position, and both names where they differ, so no reason states
   that a parameter still present was removed or changed
+- **AND** a TypeScript `this` parameter is not an argument position: adding or dropping the
+  annotation is not a change to the call's contract
+- **AND** an `=` inside an angle bracket pair does not prove the `<` was a comparison where the
+  angles open a type-PARAMETER list, so a default type parameter (`<T = string>`) does not cost a
+  provable verdict
 
 ### Requirement: RouteDefinitionValidation
 

@@ -1167,3 +1167,96 @@ describe('a definition that moves behind a re-export (e2e loop 12b finding 2)', 
     expect(r.suggestedBump).toBe('major');
   });
 });
+
+describe('a re-export is not proof that nothing changed (adversarial round 13)', () => {
+  const F = 'export function x(p: number): number { return p * 2; }\n';
+
+  it('classifies the contract of the definition the re-export now names', async () => {
+    // The move guard asked only "does this path still export the name?" and then skipped the
+    // symbol. A definition that moved AND lost a required parameter was dropped from the diff
+    // entirely, and its new definition reported as a plain addition: `non-breaking`, bump
+    // `minor`, no disclosure. `origin/main` called the same change breaking.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', 'export function x(): number { return 2; }\n')],
+      noRename,
+    );
+    expect(r.overall).toBe('breaking');
+    expect(r.suggestedBump).toBe('major');
+    expect(JSON.stringify(r.changes)).toMatch(/param-removed/);
+    // and the moved definition is not ALSO reported as a new export
+    expect(r.changes.filter((c) => c.name === 'x')).toHaveLength(1);
+  });
+
+  it('does not credit a re-export whose target does not hold the name', async () => {
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { x } from './b.js';\n"), ts('b.ts', 'export function other(): number { return 1; }\n')],
+      noRename,
+    );
+    expect(r.summary.breaking).toBe(1);
+  });
+
+  it('does not credit a re-export of a module that does not exist', async () => {
+    const r = await assembleSurfaceDiff([ts('a.ts', F)], [ts('a.ts', "export { x } from './nope.js';\n")], noRename);
+    expect(r.summary.breaking).toBe(1);
+    expect(r.suggestedBump).toBe('major');
+  });
+
+  it('withholds for a re-export from a package it does not read', async () => {
+    const r = await assembleSurfaceDiff([ts('a.ts', F)], [ts('a.ts', "export { x } from 'lodash';\n")], noRename);
+    expect(r.overall).toBe('potentially-breaking');
+    expect(r.suggestedBump).toBeNull();
+  });
+
+  it('reads an alias that keeps the public name as a move, not a rename', async () => {
+    // `export { nx as x } from './b.js'` still serves `x`; the definition behind it is called
+    // something else, which no consumer wrote. Gating on the definition's name called it breaking.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "export { nx as x } from './b.js';\n"), ts('b.ts', 'export function nx(p: number): number { return p * 2; }\n')],
+      noRename,
+    );
+    expect(r.overall).toBe('non-breaking');
+    expect(r.summary.breaking).toBe(0);
+  });
+
+  it('does not read a re-export written inside a string literal', async () => {
+    // Every other reader in this file blanks literals first; the re-export loop did not, so a
+    // scaffolding template silenced a real removal.
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', 'export const tpl = "export { x } from \'./b.js\';";\n')],
+      noRename,
+    );
+    expect(r.summary.breaking).toBe(1);
+  });
+
+  it('still reports a name the file now declares as something else', async () => {
+    const r = await assembleSurfaceDiff([ts('a.ts', F)], [ts('a.ts', 'const x = 1;\nexport { x };\n')], noRename);
+    expect(r.summary.breaking).toBe(1);
+  });
+
+  it('reads a pass-through export of an imported binding as a move', async () => {
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', F)],
+      [ts('a.ts', "import { x } from './b.js';\nexport { x };\n"), ts('b.ts', F)],
+      noRename,
+    );
+    expect(r.overall).toBe('non-breaking');
+    expect(r.suggestedBump).toBe('patch');
+  });
+
+  it('covers a non-function symbol moved behind a barrel, once', async () => {
+    // The name-level pass reads `exportedNames`, which drops re-exports on purpose, so a moved
+    // class, const or type read `breaking` with a `major` bump while every import still resolved.
+    for (const [before, after] of [
+      ['export const LIMIT = 10;\n', "export { LIMIT } from './b.js';\n"],
+      ['export type Opts = { a: string };\n', "export type { Opts } from './b.js';\n"],
+    ] as Array<[string, string]>) {
+      const r = await assembleSurfaceDiff([ts('a.ts', before)], [ts('a.ts', after), ts('b.ts', before)], noRename);
+      expect(r.summary.breaking).toBe(0);
+      expect(r.suggestedBump).toBe('patch'); // not `minor`: nothing was added
+    }
+  });
+});

@@ -525,15 +525,19 @@ export function parseJSExports(content: string): ExportInfo[] {
   // export { X, Y } or export { X } from 'module'
   // Brace-excluded for the same reason as namedImportRegex above (and, like it,
   // deliberately NOT length-bounded).
-  const namedExportRegex = /export\s+\{([^{}]+)\}(?:\s+from\s+['"]([^'"]+)['"])?/g;
+  // `export type { X }` and `export type { X } from '…'` are exports too. Requiring `export {`
+  // read a type-only re-export as no export at all, so a type moved behind a barrel looked
+  // removed from the surface.
+  const namedExportRegex = /export\s+(type\s+)?\{([^{}]+)\}(?:\s+from\s+['"]([^'"]+)['"])?/g;
   while ((match = namedExportRegex.exec(cleanContent)) !== null) {
-    const names = parseNamedImports(match[1]);
-    const reExportSource = match[2];
+    const names = parseNamedImports(match[2]);
+    const reExportSource = match[3];
+    const typeOnlyClause = !!match[1];
     for (const name of names) {
       exports.push({
         name,
         isDefault: false,
-        isType: false,
+        isType: typeOnlyClause,
         isReExport: !!reExportSource,
         reExportSource,
         kind: 'unknown',

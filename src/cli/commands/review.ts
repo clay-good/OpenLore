@@ -73,6 +73,8 @@ interface StructuralResult {
   checkWeakening?: {
     findings?: Array<{ code: string; severity: string; message: string }>;
     notAssessed?: Array<{ file: string; reason: string }>;
+    /** The ref these findings are measured against; NOT the briefing's own base. */
+    baseline?: { ref?: string };
     error?: string;
   };
 }
@@ -469,7 +471,12 @@ export function renderMarkdown(b: ReviewBriefing): string {
   // ── Checks weakened (advisory; `review` lists them and does not gate on them) ──
   const weakened = s.checkWeakening?.findings ?? [];
   if (weakened.length) {
+    // These findings have their OWN fixed baseline (the merge-base with the default branch), not
+    // the briefing's base. Printed without it, they followed "no structural changes detected" with
+    // dozens of "is now" claims about a tree the same briefing had just called unchanged.
+    const wbase = s.checkWeakening?.baseline?.ref;
     L.push('### Checks weakened');
+    if (wbase && wbase !== b.base) L.push(`_Measured against ${inlineCode(wbase)}, not ${inlineCode(b.base)}: these are the weakenings on this branch as a whole._`);
     L.push(...mdList(weakened.map(f => `**${markdownText(f.code, 40)}** ${markdownText(f.message, 400)}`), 15));
     L.push('');
   }
@@ -596,6 +603,10 @@ export function renderHuman(b: ReviewBriefing): string {
   else if (s.summary) {
     const { removedFunctions: rm, addedFunctions: ad, signatureChanges: sc, staleCallers: st, renameCandidates: rc } = s.summary;
     L.push(`   Delta: ${rm} removed, ${ad} added, ${sc} sig change(s), ${st} stale caller(s), ${rc} rename(s)`);
+  }
+  const wbasePlain = s.checkWeakening?.baseline?.ref;
+  if ((s.checkWeakening?.findings ?? []).length > 0 && wbasePlain && wbasePlain !== b.base) {
+    L.push(`   · checks weakened below are measured against ${wbasePlain}, not ${b.base}`);
   }
   for (const f of (s.checkWeakening?.findings ?? []).slice(0, 10)) L.push(`   ⚠ ${f.code}: ${f.message}`);
   for (const n of (s.checkWeakening?.notAssessed ?? []).slice(0, 10)) L.push(`   · not checked for weakening: ${n.file}: ${n.reason}`);

@@ -271,17 +271,20 @@ function splitTopLevelChecked(s: string, sep: string): { parts: string[]; angles
   const out: string[] = [];
   let depth = 0;
   let cur = '';
-  // A type-argument list never contains a plain `=`: a default value belongs to a PARAMETER, and
-  // a type parameter's default belongs to the declaration head, which is not this text. So a `=`
-  // between a `<` and a candidate `>` proves the `<` was a comparison — which is the one thing
-  // that distinguishes `a = i<n, b: string, c = j>=0` (the `>` closes nothing) from
-  // `a: Partial<Foo> = {}` (it closes a real list). Counting the `=`s and remembering the count at
-  // each opener answers it in constant time per character.
+  // Which `<` is an opener and which is a comparison. An EXPRESSION lives only in a default
+  // value, so a `<` opened inside one is suspect: a plain `=` appearing before its candidate `>`
+  // proves it was a comparison — the one thing that distinguishes
+  // `a = i<n, b: string, c = j>=0` (the `>` closes nothing) from `a: Partial<Foo> = {}` (it
+  // closes a real list). A `<` opened in a TYPE position is not suspect, and must never be
+  // invalidated this way: `cb: <T = string>(x: T) => void` is a type-parameter list whose default
+  // is a plain `=` inside the angles, and treating that `=` as proof of a comparison threw away a
+  // provable `param-removed`. An opener records the `=` count to match, or -1 for "never".
   //
-  // Without this, `anglesReconciled` only meant "the count came back to zero", which any later
-  // `>`, `>=`, `>>` or `>(` satisfies — so a swallowed comma looked accounted for and a removed
-  // required parameter read `non-breaking` with a green `patch`.
+  // Without the rule, `anglesReconciled` only meant "the count came back to zero", which any
+  // later `>`, `>=`, `>>` or `>(` satisfies — so a swallowed comma looked accounted for and a
+  // removed required parameter read `non-breaking` with a green `patch`.
   let eqSeen = 0;
+  let inDefault = false;
   const openers: number[] = [];
   for (let i = 0; i < s.length; i++) {
     const quoted = skipQuoted(s, i);
@@ -310,12 +313,16 @@ function splitTopLevelChecked(s: string, sep: string): { parts: string[]; angles
     // only begin a type-parameter list (`cb: <T, U>(x: T) => void`), never a comparison. With a
     // space in front and no colon it IS a comparison: counting `lo < hi` as an opener swallowed
     // every later comma in the list.
-    else if (ch === '<' && (/[\w$>)\]]/.test(s[i - 1] ?? '') || prevSignificantChar(s, i) === ':')) openers.push(eqSeen);
-    else if (ch === '>' && openers.length > 0 && openers[openers.length - 1] === eqSeen && closesTypeArguments(s, i)) openers.pop();
-    else if (ch === '=' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i - 1] !== '!' && s[i - 1] !== '=') eqSeen++;
+    else if (ch === '<' && (/[\w$>)\]]/.test(s[i - 1] ?? '') || prevSignificantChar(s, i) === ':')) openers.push(inDefault ? eqSeen : -1);
+    else if (ch === '>' && openers.length > 0 && (openers[openers.length - 1] === -1 || openers[openers.length - 1] === eqSeen) && closesTypeArguments(s, i)) openers.pop();
+    else if (ch === '=' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i - 1] !== '!' && s[i - 1] !== '=') {
+      eqSeen++;
+      if (depth === 0 && openers.length === 0) inDefault = true;
+    }
     if (ch === sep && depth === 0 && openers.length === 0) {
       out.push(cur);
       cur = '';
+      inDefault = false; // the next item starts in a type position again
     } else cur += ch;
   }
   if (cur.trim().length > 0 || out.length > 0) out.push(cur);
@@ -481,6 +488,10 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   // them anyway merged parameters, and two sides merged alike compared equal.
   if (!split.anglesReconciled) return { params: [], confidence: 'unparsed' };
   const params = split.parts.map(parseParam);
+  // TypeScript's `this` parameter is an annotation of the call's receiver, not an argument
+  // position: `f(this: Ctx, a: string)` is called `f(a)`. Comparing it positionally shifted every
+  // parameter by one, so dropping it was certified `breaking` with two false reasons.
+  if ((language === 'TypeScript' || language === 'JavaScript') && params[0]?.name === 'this') params.shift();
   // Return type: TS uses `): T`, Python uses `) -> T`. Capture up to the body/overload terminator.
   const after = sig.slice(group.end + 1).trim();
   let returnType: string | undefined;

@@ -1910,3 +1910,14 @@ describe('import/export line numbers match the original source', () => {
     expect(analysis.imports.find((i) => i.source === 'os')?.line).toBe(8);
   });
 });
+
+describe('type-only export clauses (adversarial round 13)', () => {
+  it('reads `export type { X }` and its re-export form', () => {
+    // Requiring `export {` read a type-only re-export as no export at all, so a type moved
+    // behind a barrel looked removed from the public surface.
+    const local = parseJSExports('export type { Opts };\n');
+    expect(local.map((e) => [e.name, e.isType, e.isReExport])).toEqual([['Opts', true, false]]);
+    const re = parseJSExports("export type { Opts } from './b.js';\n");
+    expect(re.map((e) => [e.name, e.isType, e.isReExport, e.reExportSource])).toEqual([['Opts', true, true, './b.js']]);
+  });
+});

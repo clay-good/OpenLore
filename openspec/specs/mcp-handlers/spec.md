@@ -3115,12 +3115,21 @@ sibling repositories are checked.
 #### Scenario: A definition that moves behind a re-export
 
 - **GIVEN** an exported symbol whose definition moves to another file, while the original module
-  path keeps exporting the name (`export { x }` or `export { x } from './b.js'`)
+  path keeps exporting the name (`export { x }`, `export { x } from './b.js'`, or
+  `export { nx as x } from './b.js'`, which keeps the public name behind an alias)
 - **WHEN** `certify_public_surface` classifies the diff
-- **THEN** the move is non-breaking and is not reported as a rename, because no consumer's import
-  changed
-- **AND** where the original path re-exports with `export *`, which this reader does not follow,
+- **THEN** the move is not reported as a rename or as a removal, because no consumer's import
+  changed, and the symbol's contract is classified against the definition the re-export now names
+  — a move that also changes the signature is classified by that change, and is never silenced
+- **AND** the moved definition is not also reported as a new export at its new path
+- **AND** the re-export is credited only where some file in the analyzed set declares the name it
+  resolves to: a re-export of a module that does not exist, or of a module that does not hold the
+  name, is the removal it is
+- **AND** where the path re-exports with `export *`, or from a package this reader does not read,
   the verdict is withheld rather than called breaking or called safe
+- **AND** a re-export read from text inside a string literal is not a re-export
+- **AND** a name the head file declares itself governs it: a function replaced by a constant of
+  the same name is still a change to the surface
 - **AND** a symbol that is genuinely gone from the surface is still breaking
 
 ### Requirement: AcceptedBreakageBaselineRequiresJustification

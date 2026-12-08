@@ -812,3 +812,46 @@ describe('a parameter label never names the wrong parameter (e2e loop 12b findin
     expect(r.reasons.join(' ')).toContain('parameter "a" type changed');
   });
 });
+
+describe('angles, defaults and the receiver (adversarial round 13)', () => {
+  it('proves a removed parameter beside a type-parameter DEFAULT', () => {
+    // A type-argument list holds no plain `=`, but a type-PARAMETER list does: `<T = string>` in
+    // a parameter's own type. Reading that `=` as proof the `<` was a comparison threw away a
+    // provable `param-removed` and withheld the verdict.
+    for (const t of ['<T = string>', '<T extends object = {}>']) {
+      const r = classifySignatureChange(
+        `export function f(cb: ${t}(x: T) => void, y: number): void`,
+        `export function f(cb: ${t}(x: T) => void): void`,
+        'TypeScript',
+      );
+      expect([t, r.class, r.ruleCodes]).toEqual([t, 'breaking', ['param-removed']]);
+    }
+  });
+
+  it('still withholds where a comparison cancelled an angle', () => {
+    const r = classifySignatureChange(
+      'export function h(a = i<n, b: string, c = j>=0): string',
+      'export function h(a = i<n, c = j>=0): string',
+      'TypeScript',
+    );
+    expect(r.class).toBe('potentially-breaking');
+  });
+
+  it('splits a generic call written in a default value', () => {
+    const r = classifySignatureChange(
+      'export function g(a = new Map<string, number>(), b: string): void',
+      'export function g(a = new Map<string, number>()): void',
+      'TypeScript',
+    );
+    expect(r.ruleCodes).toEqual(['param-removed']);
+  });
+
+  it('does not count TypeScript\'s `this` as an argument position', () => {
+    // `f(this: Ctx, a: string)` is CALLED `f(a)`. Comparing it positionally shifted every
+    // parameter by one, so dropping the annotation was certified breaking with two false reasons.
+    expect(classifySignatureChange('export function f(this: Ctx, a: string): void', 'export function f(a: string): void', 'TypeScript').class).toBe('non-breaking');
+    expect(classifySignatureChange('export function f(a: string): void', 'export function f(this: Ctx, a: string): void', 'TypeScript').class).toBe('non-breaking');
+    // and a real removal beside it is still proven
+    expect(classifySignatureChange('export function f(this: Ctx, a: string, b: number): void', 'export function f(this: Ctx, a: string): void', 'TypeScript').ruleCodes).toEqual(['param-removed']);
+  });
+});

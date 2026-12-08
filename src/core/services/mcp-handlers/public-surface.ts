@@ -193,6 +193,9 @@ function hasClosingSlashOnLine(s: string, from: number, n: number): boolean {
   return false;
 }
 
+/** A name one file re-exports: the specifier it comes from, and the name it is served by there. */
+interface ReExport { source: string; local: string }
+
 /** Reserved words that, when returned as an export "name" by parseJSExports, signal a parse glitch
  *  (e.g. `export const enum X` mis-parses to name "enum") and must not be treated as a contract symbol. */
 const RESERVED_NAMES = new Set(['enum', 'interface', 'class', 'function', 'const', 'let', 'var', 'type', 'default', 'async', 'abstract', 'declare']);
@@ -295,7 +298,7 @@ async function mergeBase(rootPath: string, base: string): Promise<string> {
  */
 async function buildSurface(
   files: Array<{ path: string; content: string; language: string }>,
-): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; publicNamesByFile: Map<string, Set<string>> }> {
+): Promise<{ exported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; localExportNames: Set<string> }> {
   const exported: SurfaceFn[] = [];
   const normBodyCount = new Map<string, number>();
   // Declarations the compared set below DROPS — a class, interface or abstract member — keyed
@@ -306,17 +309,22 @@ async function buildSurface(
   // All top-level function names per file (exported OR not) — lets the diff tell a removed export
   // (the symbol is gone) apart from a visibility reduction (still defined, no longer exported).
   const allFnNames = new Map<string, Set<string>>();
-  // Every name each file makes public FROM ITS OWN PATH, re-exports included. A definition that
-  // moves to another file but leaves `export { x } from './b.js'` behind keeps the same module
-  // path exporting the same name, so nothing a consumer wrote breaks — reading the move as a
-  // rename certified it `breaking` with a `major` bump, a false PROVEN verdict.
-  const publicNamesByFile = new Map<string, Set<string>>();
-  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
+  // What each file RE-EXPORTS from its own path: exported name → the source specifier it comes
+  // from (`*` for `export * from`). Kept apart from the file's own declarations, because the two
+  // answer different questions. A re-export means the path still serves the name — but it is not
+  // by itself proof that nothing changed: the target may hold a different signature, may not hold
+  // the name at all, or may not exist. Crediting it as proof turned a removed required parameter
+  // into `non-breaking` with a green bump.
+  const reExportsByFile = new Map<string, Map<string, ReExport>>();
+  // Every name some head file exports FROM ITS OWN DECLARATIONS — what a relative re-export must
+  // resolve to for this reader to call it served.
+  const localExportNames = new Set<string>();
+  if (files.length === 0) return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
   let snap: SerializedCallGraph | null;
   try {
     snap = serializeCallGraph(await new CallGraphBuilder().build(files));
   } catch {
-    return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
+    return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
   }
   const contentByFile = new Map(files.map((f) => [f.path, f.content]));
   const exportsByFile = new Map(files.map((f) => [f.path, exportedNames(f.content, f.language)]));
@@ -327,17 +335,49 @@ async function buildSurface(
   // removed required parameter on such a method then read `non-breaking` with a green `patch`.
   // The owner test below must therefore prove a class PRIVATE, not prove it exported.
   const publicNames = new Set<string>();
-  for (const [path, names] of exportsByFile) {
-    const own = publicNamesByFile.get(path) ?? new Set<string>();
-    for (const n of names) { publicNames.add(n); own.add(n); }
-    publicNamesByFile.set(path, own);
-  }
+  for (const [, names] of exportsByFile) for (const n of names) { publicNames.add(n); localExportNames.add(n); }
   for (const f of files) {
     if (!/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(f.path)) continue;
-    const own = publicNamesByFile.get(f.path) ?? new Set<string>();
-    publicNamesByFile.set(f.path, own);
+    const own = reExportsByFile.get(f.path) ?? new Map<string, ReExport>();
+    reExportsByFile.set(f.path, own);
     try {
-      for (const e of parseJSExports(f.content)) if (e.isReExport && e.name) { publicNames.add(e.name); own.add(e.name); }
+      // The content is BLANKED first. `parseJSExports` blanks comments but not strings, so a
+      // scaffolding template holding the text `export { foo } from './b.js'` was read as a real
+      // re-export — and a genuine removal of `foo` then went unreported.
+      // Read the exports TWICE: once from the blanked content, which proves a statement is real
+      // code and not text inside a literal, and once raw, because blanking erases the module
+      // specifier's characters too and the specifier is what says whether the source is a file in
+      // this repository or a package.
+      const blanked = blankLiterals(f.content);
+      const real = new Set(parseJSExports(blanked).map((e) => `${e.name}:${e.line}`));
+      for (const e of parseJSExports(f.content)) {
+        if (!real.has(`${e.name}:${e.line}`)) continue;
+        if (!e.name || e.isDefault || e.name === 'default') continue;
+        if (e.isReExport) { publicNames.add(e.name); own.set(e.name, { source: e.reExportSource ?? '', local: e.name }); continue; }
+        // `import { x } from './b.js'; export { x };` passes a binding through without declaring
+        // it: the path still serves the name, exactly as `export { x } from './b.js'` does. A
+        // name the file DECLARES itself is governed by that declaration, not by a pass-through —
+        // `const x = 1; export { x };` after `export function x()` is a real contract change.
+        if (!new RegExp(`(?:function|class|const|let|var|type|interface|enum|namespace)\\s+${e.name}\\b`).test(blanked)) {
+          publicNames.add(e.name);
+          if (!own.has(e.name)) own.set(e.name, { source: '', local: e.name });
+        }
+      }
+      // `export { nx as x } from './b.js'` is served by `nx`, not by `x`: the export reader gives
+      // only the public name, so without the local one an alias that PRESERVES the public name
+      // read as a rename and was certified breaking while every consumer import still resolved.
+      // The clause is matched on the blanked text, which proves it is code; `blankLiterals` keeps
+      // every offset, so the specifier is read from the raw text at the same span.
+      const clause = /export\s+(?:type\s+)?\{([^{}]+)\}\s*from\s*['"][^'"]*['"]/g;
+      let m: RegExpExecArray | null;
+      while ((m = clause.exec(blanked)) !== null) {
+        for (const part of m[1].split(',')) {
+          const alias = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(part);
+          if (!alias) continue;
+          const entry = own.get(alias[2]);
+          if (entry) own.set(alias[2], { source: entry.source, local: alias[1] });
+        }
+      }
     } catch { /* a file the export reader cannot read leaves the owner un-proven, so counted */ }
   }
   for (const node of snap.nodes) {
@@ -373,7 +413,7 @@ async function buildSurface(
       normBodyHash: nbh,
     });
   }
-  return { exported, normBodyCount, allFnNames, memberSigs, publicNamesByFile };
+  return { exported, normBodyCount, allFnNames, memberSigs, reExportsByFile, localExportNames };
 }
 
 /**
@@ -1250,36 +1290,107 @@ export async function assembleSurfaceDiff(
   // A name this module path still exports is a name no consumer lost. The definition may have
   // moved to another file, or been rewritten past recognition, as long as `export { x }` or
   // `export { x } from './b.js'` keeps it public from the SAME path the consumer imports.
-  // `export * from './b.js'` re-exports a name this reader cannot enumerate without following
-  // the module, so it can neither prove the name gone nor prove it present: `star` is withheld,
-  // not called safe and not called a break.
-  const exportStateAt = (baseFile: string, name: string): 'exported' | 'star' | 'absent' => {
-    const own = headSurface.publicNamesByFile.get(headPathOf.get(baseFile) ?? baseFile);
+  // What a path's RE-EXPORTS say about a name whose definition left the file.
+  //   served    — a named re-export, and some head file declares the name: the path still serves
+  //               it, so what remains to decide is whether the contract is the same.
+  //   unprovable— a named re-export from a package this reader does not read, or `export * from`,
+  //               whose names it cannot enumerate: neither gone nor present.
+  //   absent    — no re-export covers the name, or it is re-exported from a file in this repo
+  //               that does not declare it (a dangling barrel): provably off the surface.
+  // Reading any re-export as proof that nothing changed is what turned a removed required
+  // parameter, and a re-export of a module that does not exist, into `non-breaking`.
+  const exportStateAt = (baseFile: string, name: string): 'served' | 'unprovable' | 'absent' => {
+    const own = headSurface.reExportsByFile.get(headPathOf.get(baseFile) ?? baseFile);
     if (!own) return 'absent';
-    if (own.has(name)) return 'exported';
-    return own.has('*') ? 'star' : 'absent';
+    const entry = own.get(name);
+    if (entry !== undefined) {
+      if (headSurface.localExportNames.has(entry.local)) return 'served';
+      // A bare specifier is a package: its exports are outside the analyzed set, so the name may
+      // well still be served and this reader cannot say.
+      return entry.source.startsWith('.') || entry.source === '' ? 'absent' : 'unprovable';
+    }
+    return own.has('*') ? 'unprovable' : 'absent';
+  };
+  /** The head definition now serving `name`, when exactly one is exported under it. */
+  const soleHeadDefinition = (baseFile: string, name: string): SurfaceFn | undefined => {
+    const local = headSurface.reExportsByFile.get(headPathOf.get(baseFile) ?? baseFile)?.get(name)?.local ?? name;
+    const hits = headSurface.exported.filter((f) => f.name === local);
+    return hits.length === 1 ? hits[0] : undefined;
+  };
+  // A name reported as a move is not also a new export at its new path: saying both told the
+  // reader a symbol was added that was there all along, and pushed the bump to `minor`.
+  const movedNames = new Set<string>();
+  const movedTargets = new Set<string>();
+  /** The change to report for a base symbol whose path re-exports its name from elsewhere. */
+  const movedChange = (base: SurfaceFn, state: 'served' | 'unprovable', target?: string): SurfaceChange => {
+    const headPath = headPathOf.get(base.file) ?? base.file;
+    const head = state === 'served' ? soleHeadDefinition(base.file, base.name) : undefined;
+    movedNames.add(base.name);
+    if (head) {
+      movedNames.add(head.name);
+      movedTargets.add(head.nodeId);
+      const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, head.signature, head.language);
+      const moved = `definition moved to ${head.file}; the name is still exported from the same module path`;
+      return {
+        changeKind: 'signature',
+        class: cls,
+        name: base.name,
+        file: headPath,
+        kind: kindFromSignature(base.signature),
+        before: base.signature,
+        after: head.signature,
+        reasons: reasons.length > 0 ? [moved, ...reasons] : [moved],
+        ruleCodes,
+      };
+    }
+    // The path serves the name from somewhere this reader did not follow, or from more than one
+    // candidate: the contract behind it is NOT assessed, and saying nothing changed would assert
+    // what was never compared.
+    return {
+      changeKind: 'signature',
+      class: 'potentially-breaking',
+      name: base.name,
+      file: headPath,
+      kind: kindFromSignature(base.signature),
+      before: base.signature,
+      reasons: [headSurface.reExportsByFile.get(headPath)?.has(base.name)
+        ? `the definition left this file and the module path re-exports the name${target ? ` from ${target}` : ''} from a package this reader does not read, so whether the same contract is still served there is not assessed`
+        : `the definition left this file and the module path re-exports with \`export *\`, whose names this reader does not enumerate, so whether the name is still served here is not assessed`],
+      ruleCodes: ['signature-unprovable'],
+    };
   };
   for (const pair of continuity.pairs) {
     renamedFrom.add(pair.from.nodeId);
     renamedTo.add(pair.to.id);
     const base = removedFns.find((f) => f.nodeId === pair.from.nodeId)!;
-    // Same name, still exported from the same path: a MOVE, not a rename. Nothing a consumer
-    // wrote changed, so there is no break to report and no rename to name.
-    const movedState = pair.to.name === base.name ? exportStateAt(base.file, base.name) : 'absent';
+    // The path still serves the BASE name — `export { x }` or `export { newFoo as x }` — so no
+    // consumer's import changed, whatever the definition behind it is now called. Gating this on
+    // the definition keeping its name read an alias that preserves the public name as a rename.
+    const movedState = exportStateAt(base.file, base.name);
     if (movedState !== 'absent') {
-      changes.push({
-        changeKind: 'signature',
-        class: movedState === 'exported' ? 'non-breaking' : 'potentially-breaking',
-        name: base.name,
-        file: headPathOf.get(base.file) ?? base.file,
-        kind: kindFromSignature(base.signature),
-        before: base.signature,
-        after: base.signature,
-        reasons: [movedState === 'exported'
-          ? `definition moved to ${pair.to.filePath}; the name is still exported from the same module path`
-          : `definition moved to ${pair.to.filePath}; the original module path re-exports with \`export *\`, which this reader does not follow, so whether the name is still exported there is not assessed`],
-        ruleCodes: movedState === 'exported' ? [] : ['signature-unprovable'],
-      });
+      // The continuity pair names the definition now serving it, so its contract IS comparable
+      // even where `soleHeadDefinition` cannot pick one out by name.
+      const paired = headSurface.exported.find((f) => f.nodeId === pair.to.id);
+      movedNames.add(base.name);
+      if (movedState === 'served' && paired) {
+        movedNames.add(paired.name);
+        movedTargets.add(paired.nodeId);
+        const { class: cls, reasons, ruleCodes } = classifySignatureChange(base.signature, paired.signature, paired.language);
+        const moved = `definition moved to ${paired.file}; the name is still exported from the same module path`;
+        changes.push({
+          changeKind: 'signature',
+          class: cls,
+          name: base.name,
+          file: headPathOf.get(base.file) ?? base.file,
+          kind: kindFromSignature(base.signature),
+          before: base.signature,
+          after: paired.signature,
+          reasons: reasons.length > 0 ? [moved, ...reasons] : [moved],
+          ruleCodes,
+        });
+      } else {
+        changes.push(movedChange(base, movedState, pair.to.filePath));
+      }
       continue;
     }
     changes.push({
@@ -1290,7 +1401,9 @@ export async function assembleSurfaceDiff(
       kind: kindFromSignature(base.signature),
       before: base.signature,
       after: pair.to.id.slice(pair.to.id.lastIndexOf('::') + 2),
-      reasons: [`exported symbol renamed to "${pair.to.name}" (${pair.reason}, basis: ${pair.basis})`],
+      reasons: [pair.to.name === base.name
+        ? `this module path no longer exports "${base.name}"; the definition moved to ${pair.to.filePath} and is not re-exported here (${pair.reason}, basis: ${pair.basis})`
+        : `exported symbol renamed to "${pair.to.name}" (${pair.reason}, basis: ${pair.basis})`],
       ruleCodes: ['export-renamed'],
       rename: { to: pair.to.name, file: pair.to.filePath, reason: pair.reason, basis: pair.basis },
     });
@@ -1306,20 +1419,7 @@ export async function assembleSurfaceDiff(
     // removed and no visibility reduced; the symbol's own contract change, if any, is classified
     // at its new definition site.
     const state = exportStateAt(base.file, base.name);
-    if (state === 'exported') continue;
-    if (state === 'star') {
-      changes.push({
-        changeKind: 'signature',
-        class: 'potentially-breaking',
-        name: base.name,
-        file: headPath,
-        kind: kindFromSignature(base.signature),
-        before: base.signature,
-        reasons: ['the definition is gone from this file and the file re-exports with `export *`, which this reader does not follow, so whether the name is still exported is not assessed'],
-        ruleCodes: ['signature-unprovable'],
-      });
-      continue;
-    }
+    if (state !== 'absent') { changes.push(movedChange(base, state)); continue; }
     const stillDefined = headSurface.allFnNames.get(headPath)?.has(base.name) ?? false;
     changes.push({
       changeKind: stillDefined ? 'visibility-reduced' : 'removed',
@@ -1337,7 +1437,7 @@ export async function assembleSurfaceDiff(
 
   // New exports (not a rename target) → non-breaking.
   for (const head of addedFns) {
-    if (renamedTo.has(head.nodeId)) continue;
+    if (renamedTo.has(head.nodeId) || movedTargets.has(head.nodeId)) continue;
     changes.push({
       changeKind: 'added',
       class: 'non-breaking',
@@ -1381,6 +1481,28 @@ export async function assembleSurfaceDiff(
       if (headN.has(name) || handledKeys.has(`${path}::${name}`)) continue;
       const base = baseContentByPath.get(path);
       const declared = base ? declarationLine(base.content, name, base.language) : undefined;
+      // A class, const, type or interface whose definition moved behind a re-export at this same
+      // path. `exportedNames` drops re-exports on purpose, so this pass saw the name vanish and
+      // called it `breaking` with a `major` bump while every consumer import still resolved —
+      // which is how a repository that barrels its own surface reads its own refactors. There is
+      // no signature to compare here, so the name is all this pass can speak to: served, or not.
+      const reState = exportStateAt(path, name);
+      if (reState !== 'absent') {
+        movedNames.add(name);
+        changes.push({
+          changeKind: 'signature',
+          class: reState === 'served' ? 'non-breaking' : 'potentially-breaking',
+          name,
+          file: path,
+          kind: 'unknown',
+          ...(declared ? { before: declared } : {}),
+          reasons: [reState === 'served'
+            ? 'definition moved out of this file; the name is still exported from the same module path (its declaration is not compared here — it is not a function)'
+            : 'the definition left this file and the module path re-exports the name from somewhere this reader does not follow, so whether it is still served is not assessed'],
+          ruleCodes: reState === 'served' ? [] : ['signature-unprovable'],
+        });
+        continue;
+      }
       changes.push({
         changeKind: 'removed',
         class: 'breaking',
@@ -1393,7 +1515,7 @@ export async function assembleSurfaceDiff(
       });
     }
     for (const name of headN) {
-      if (baseN.has(name) || handledKeys.has(`${path}::${name}`)) continue;
+      if (baseN.has(name) || handledKeys.has(`${path}::${name}`) || movedNames.has(name)) continue;
       changes.push({
         changeKind: 'added',
         class: 'non-breaking',
