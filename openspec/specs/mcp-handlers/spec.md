@@ -2953,8 +2953,8 @@ Every breaking or potentially-breaking change, and every added export, produced 
 `certify_public_surface` in diff mode SHALL carry stable rule codes from a closed, documented set
 (`export-removed`, `export-renamed`, `export-visibility-reduced`, `export-added`, `param-removed`,
 `param-required-added`, `param-became-required`, `param-type-narrowed`, `return-type-narrowed`,
-`return-type-widened`, `signature-unprovable`), in addition to its human-readable reasons; a
-non-breaking change with no contract effect carries none. The nine breaking-classed codes and
+`return-type-widened`, `async-changed`, `signature-unprovable`), in addition to its human-readable
+reasons; a non-breaking change with no contract effect carries none. The ten breaking-classed codes and
 `signature-unprovable` SHALL be registered in `FINDING_CODE_REGISTRY` with source `public-surface`
 and default class `advisory`, and the diff verdict SHALL include one governance finding per such
 code per changed export — severity `error` for a breaking-classed code and `warning` for
@@ -6169,6 +6169,24 @@ stored and a change to the other reads as no change.
 - **GIVEN** `f(a: number, b: number)` becomes `f(...args: number[])`
 - **WHEN** its signature change is classified
 - **THEN** no parameter is reported removed, and the rest-parameter change is disclosed as unprovable
+
+#### Scenario: A Python def loses `async`
+
+- **GIVEN** `async def run(a: int) -> None` becomes `def run(a: int) -> None`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `async-changed`, because a Python return annotation names the awaited type and never the coroutine
+
+#### Scenario: A function with no written return type loses `async`
+
+- **GIVEN** `export async function run(a: number)` becomes `export function run(a: number)`
+- **WHEN** its signature change is classified
+- **THEN** it is breaking, with code `async-changed`
+
+#### Scenario: A TypeScript function keeps its written promise return type and loses `async`
+
+- **GIVEN** `export async function run(a: number): Promise<void>` becomes `export function run(a: number): Promise<void>`
+- **WHEN** its signature change is classified
+- **THEN** no `async-changed` code is reported, because the written return type is the whole contract a caller reads and it did not change
 
 ### Requirement: APayloadVerdictNeedsAProvenOperation
 

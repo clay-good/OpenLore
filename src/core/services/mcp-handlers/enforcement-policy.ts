@@ -225,6 +225,11 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'The return type of an exported signature was widened, so a caller may receive a value its own type does not hold.',
     remediation: 'Return type widened: {subject}; keep the narrower return type, or release as a major version.',
   },
+  'async-changed': {
+    defaultClass: 'advisory', source: 'public-surface',
+    description: 'An exported signature gained or lost `async`, changing whether its result must be awaited.',
+    remediation: 'Awaitability changed: {subject}; keep the keyword, or release as a major version.',
+  },
   'signature-unprovable': {
     defaultClass: 'advisory', source: 'public-surface',
     description: 'An exported signature changed and its compatibility cannot be proven from the available types (potentially-breaking, never breaking-classed).',

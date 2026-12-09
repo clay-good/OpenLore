@@ -58,6 +58,7 @@ export type SurfaceRuleCode =
   | 'param-type-narrowed'
   | 'return-type-narrowed'
   | 'return-type-widened'
+  | 'async-changed'
   | 'signature-unprovable';
 
 /** The breaking-classed rule codes; each is a registered governance finding code (severity `error`). */
@@ -71,6 +72,7 @@ export const BREAKING_SURFACE_RULE_CODES: readonly SurfaceRuleCode[] = [
   'param-type-narrowed',
   'return-type-narrowed',
   'return-type-widened',
+  'async-changed',
 ];
 
 /** The semver bump a surface diff calls for. */
@@ -135,6 +137,14 @@ export interface ParsedSignature {
    * arrow's further parameter lists, say — so the reason can name what was actually not read.
    */
   unreadTail?: true;
+  /**
+   * The declaration is `async`. Modeled because it is part of the CONTRACT wherever the written
+   * return type does not already carry it: `async def run() -> None` returns a coroutine, and the
+   * annotation says `None` — Python's annotation names the AWAITED type, never the coroutine — so
+   * dropping `async` is invisible in every modeled field while every `await run()` call site
+   * breaks. Reading only the modeled fields reported that as "no observable contract effect".
+   */
+  isAsync?: true;
   /**
    * `typed`     — params and return carry static types (compatibility is provable);
    * `untyped`   — parsed, but some types are absent (compatibility may be unprovable);
@@ -457,6 +467,17 @@ function parseParam(raw: string): ParsedParam {
 }
 
 /**
+ * Is `async` written on the DECLARATION, in the text before the parameter list?
+ *
+ * Bounded to that text deliberately: a parameter named `async`, or `async` inside a parameter
+ * type, is not a declaration modifier. The word boundary keeps `asyncRun`, `AsyncHandler` and
+ * `async_fn` from matching.
+ */
+function declaredAsync(head: string): boolean {
+  return /\basync\b/.test(head);
+}
+
+/**
  * Parse a normalized signature string into a best-effort structured view. Tolerant by
  * design: an unlocatable param list yields `confidence: 'unparsed'` (every change is
  * then unprovable → potentially-breaking), never a guessed shape.
@@ -471,7 +492,13 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     // which has no group to find. Withholding the whole parse there made even a parameter rename
     // unprovable, though the declaration states its arity plainly.
     const bare = /=\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*$/.exec(sig);
-    if (bare) return { params: [{ name: bare[1], optional: false, rest: false }], confidence: 'untyped' };
+    if (bare) {
+      return {
+        params: [{ name: bare[1], optional: false, rest: false }],
+        ...(declaredAsync(sig.slice(0, bare.index + bare[0].length - bare[1].length)) ? { isAsync: true as const } : {}),
+        confidence: 'untyped',
+      };
+    }
     return { params: [], confidence: 'unparsed' };
   }
   const open = group.end - group.inner.length - 1;
@@ -550,6 +577,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     ...(returnTypeUnparsed ? { returnTypeUnparsed } : {}),
     ...(unreadTail ? { unreadTail } : {}),
     ...(annotation ? { annotation } : {}),
+    ...(declaredAsync(sig.slice(0, open)) ? { isAsync: true as const } : {}),
     confidence: allTyped ? 'typed' : 'untyped',
   };
 }
@@ -980,6 +1008,38 @@ export function classifySignatureChange(
       cls = worst(cls, 'potentially-breaking');
       reasons.push('return type changed but is untyped; compatibility unprovable');
       codes.add('signature-unprovable');
+    }
+  }
+
+  // `async`. Whether a call's result must be awaited is part of the contract, and whether the
+  // WRITTEN return type already carries that fact differs by language:
+  //
+  //  - Python's annotation names the AWAITED type, never the coroutine: `async def run() -> None`
+  //    returns `Coroutine[Any, Any, None]` and writes `-> None`. Dropping `async` leaves every
+  //    modeled field identical while every `await run()` call site breaks, so the keyword is the
+  //    ONLY evidence and a change to it is always observable.
+  //  - In TypeScript a written return type on an `async` function IS the promise
+  //    (`): Promise<void>`), so it is the whole contract a caller reads: dropping `async` while
+  //    keeping that type changes the body's obligation, not the caller's. Deferring to the return
+  //    type also keeps one edit to one rule — when the return type changed too, the return rules
+  //    above already named the observable effect.
+  //  - With no return type written on either side (JavaScript always; TypeScript with an inferred
+  //    return), nothing carries it, so the keyword is again the only evidence.
+  //
+  // Reported for BOTH directions. Adding `async` is equally breaking: `run()` that returned a
+  // value now returns a promise, so `run().length` and every unawaited use break.
+  if ((before.isAsync ?? false) !== (after.isAsync ?? false)) {
+    const returnTypeCarriesIt = language !== 'Python'
+      && (before.returnType !== undefined || after.returnType !== undefined);
+    if (!returnTypeCarriesIt) {
+      cls = worst(cls, 'breaking');
+      // Named in the language's own terms: Python returns a coroutine, JS/TS a promise. One
+      // wording for both would state something false about one of them.
+      const awaitable = language === 'Python' ? 'coroutine' : 'promise';
+      reasons.push(after.isAsync
+        ? `became \`async\`, so the result is now a ${awaitable} every existing call site must await`
+        : `is no longer \`async\`, so the result is no longer a ${awaitable} and every \`await\` call site changes`);
+      codes.add('async-changed');
     }
   }
 
