@@ -675,11 +675,46 @@ function allDeclarationTexts(d: Declarations): string[] {
   return d.matches.map((x) => x.text);
 }
 
+/**
+ * The CONTRACT text of one declaration: for a `const`/`let`/`var`, the declaration without its
+ * initializer.
+ *
+ * `declarationLine` already draws this line for the move path — "a variable's initializer is its
+ * value, not its contract" — and comparing the full text here contradicted it three ways at once:
+ * `export const other = 1` → `= 2` withheld the bump for a value bump; and where a statement ends
+ * by ASI rather than a semicolon (`export const cfg = 1 as const`) the span runs into the NEXT
+ * statement, so editing an unrelated call below it read as a change to the const.
+ *
+ * The limit this keeps is the move path's own: for an UN-ANNOTATED const the initializer is the
+ * only contract there is, so a change to its inferred literal type is not compared here either.
+ */
+function contractTextOf(text: string): string {
+  return /^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s/.test(text.trim())
+    ? text.replace(/\s*=(?!>).*$/, '').trim()
+    : text;
+}
+
+/** Does any declaration under the name declare a CLASS? Read from the declaration text, which
+ *  begins at the statement's start, because `DeclGroup` files a class under `value` beside a
+ *  const, a var and an enum. */
+function isClassDeclaration(d: Declarations | undefined): boolean {
+  return d !== undefined
+    && d.matches.some((x) => /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?class\b/.test(x.text.trim()));
+}
+
 /** Whether two files declare the name with exactly the same lines, in the same order. */
 function sameDeclarations(base: Declarations | undefined, head: Declarations | undefined): boolean {
   if (base === undefined || head === undefined) return false;
   const a = allDeclarationTexts(base);
   const b = allDeclarationTexts(head);
+  return a.length === b.length && a.every((l, i) => l === b[i]);
+}
+
+/** Whether two files declare the name with the same CONTRACT text, in the same order. */
+function sameContractDeclarations(base: Declarations | undefined, head: Declarations | undefined): boolean {
+  if (base === undefined || head === undefined) return false;
+  const a = allDeclarationTexts(base).map(contractTextOf);
+  const b = allDeclarationTexts(head).map(contractTextOf);
   return a.length === b.length && a.every((l, i) => l === b[i]);
 }
 
@@ -2720,6 +2755,76 @@ export async function assembleSurfaceDiff(
         kind: 'unknown',
         reasons: ['new export added to the public surface'],
         ruleCodes: ['export-added'],
+      });
+    }
+  }
+
+  // A NON-FUNCTION export that changed IN PLACE — same file on both sides, no move. The signature
+  // pass compares function nodes, and the two passes above compare a name that appeared or
+  // disappeared; a declaration that stayed put and changed its text was compared by NONE of them.
+  // An exported interface gaining a required member, `export const LIMIT: number` becoming
+  // `: string`, and `export type Kind = 'a' | 'b'` narrowing to `'a'` each reported NO CHANGE AT
+  // ALL — no entry, no count, no disclosure — beside the line "no change to the public surface"
+  // and a `patch` bump, while `tsc` rejects a consumer of each (TS2345, TS2322, TS2345).
+  //
+  // This reader does not model an interface member, an enum member or a type-alias body, so it
+  // cannot classify the change — but "not classified" is not "no change". The declaration TEXT is
+  // compared, exactly as the move path above does: identical text proves nothing changed and stays
+  // silent, different text is disclosed as not assessed, and text this reader could not read whole
+  // says so in its own words. The bump is then withheld rather than printed as `patch`.
+  for (const path of surfacePaths) {
+    const baseN = baseNamesByPath.get(path) ?? new Set<string>();
+    const headN = headNamesByPath.get(path) ?? new Set<string>();
+    const baseFile = baseContentByPath.get(path);
+    const headFile = headFiles.find((f) => f.path === path);
+    if (baseFile === undefined || headFile === undefined) continue;
+    // Identical content cannot hold a changed declaration, and this is the common case.
+    if (baseFile.content === headFile.content) continue;
+    for (const name of headN) {
+      if (!baseN.has(name)) continue; // appeared or disappeared: the passes above own it
+      if (handledKeys.has(`${path}::${name}`) || movedNames.has(`${path}::${name}`)) continue;
+      const baseDecl = readDeclarations(baseFile, name, path);
+      const headDecl = readDeclarations(headFile, name, path);
+      // A CLASS is excluded. Its declaration span is its whole body, so changing a `#private`
+      // method's body read as a change to the public surface — a gap nobody can act on, which is
+      // the noise the north star's "nothing new means nothing said" forbids, and the same mistake
+      // the member pass beside it already records having made. A class's public members have their
+      // own comparison (`memberSigs` / `changedMemberCount`); its FIELDS are not declarations the
+      // graph holds and are still not compared, which is issue #879's work, not a text comparison's.
+      if (isClassDeclaration(baseDecl) || isClassDeclaration(headDecl)) continue;
+      // Read whole on both sides with the same CONTRACT text: a proof that the declaration did not
+      // change, and the one case that may stay silent.
+      if (sameContractDeclarations(baseDecl, headDecl)) continue;
+      const readable = baseDecl !== undefined && headDecl !== undefined
+        && baseDecl.trusted && headDecl.trusted
+        && baseDecl.matches.length > 0 && headDecl.matches.length > 0
+        && baseDecl.matches.every((d) => d.closed) && headDecl.matches.every((d) => d.closed);
+      // With nothing read on either side there is no evidence the declaration changed at all, only
+      // that this reader cannot see it. That is still a gap, and still not "no change".
+      if (!readable) {
+        changes.push({
+          changeKind: 'signature',
+          class: 'potentially-breaking',
+          name,
+          file: path,
+          kind: 'unknown',
+          reasons: [`the file changed and this reader could not read this name's declaration whole on both sides (${UNREADABLE_DECLARATIONS_REASON.split(',')[0]}), so a change to it is not assessed`],
+          ruleCodes: ['signature-unprovable'],
+        });
+        continue;
+      }
+      const beforeText = allDeclarationTexts(baseDecl).map(contractTextOf).join(' ');
+      const afterText = allDeclarationTexts(headDecl).map(contractTextOf).join(' ');
+      changes.push({
+        changeKind: 'signature',
+        class: 'potentially-breaking',
+        name,
+        file: path,
+        kind: 'unknown',
+        before: beforeText.slice(0, 300),
+        after: afterText.slice(0, 300),
+        reasons: ['the declaration changed in place, and this pass does not classify a non-function declaration — an interface member, an enum member or a type-alias body is not modeled here — so the change is not assessed'],
+        ruleCodes: ['signature-unprovable'],
       });
     }
   }
