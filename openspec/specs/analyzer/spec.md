@@ -9161,6 +9161,43 @@ object SHALL be `UNKNOWN` rather than the standard's `GET` default.
 - **WHEN** the payload check runs
 - **THEN** the call is counted as not assessed
 
+### Requirement: ADeclarationNameNeedNotBeABareIdentifier
+
+The extractor SHALL NOT require a declaration's name to be a bare identifier. A name a grammar
+models as another node type — a Ruby `setter` (`def width=`) or `operator` (`def []`, `def []=`), a
+C++ `operator_name` (`operator==`), a C# `operator_declaration`'s operator token — SHALL be
+extracted, because such a declaration is ordinary public API and "not in the graph" reads
+identically to "not there".
+
+The extractor SHALL reach a C++ definition's name through any depth of pointer, reference, array
+and parenthesized declarator wrappers, and SHALL resolve its enclosing class through the same
+chain. A pattern that requires `function_declarator` to be the definition's DIRECT declarator
+misses every pointer-returning and reference-returning function, since `int& at()` parses as
+`reference_declarator > function_declarator`. The grammar is asymmetric here: `pointer_declarator`
+names its inner declarator with the `declarator` field while `reference_declarator` holds it as an
+unnamed positional child, so a field lookup alone finds pointers and misses references.
+
+Not assessed, and not fixed here: C#, Swift and Kotlin property accessors are not function nodes
+(tracked separately). Member COMPATIBILITY is not assessed in any language.
+
+#### Scenario: A Ruby setter is extracted
+
+- **GIVEN** a class declaring `def width=(v)`
+- **WHEN** the file is analyzed
+- **THEN** a node named `width=` is stored with signature `def width=(v)`
+
+#### Scenario: A reference-returning C++ method is extracted
+
+- **GIVEN** `Bar& Bar::operator=(const Bar& o)`
+- **WHEN** the file is analyzed
+- **THEN** a node named `operator=` is stored with `className` `Bar`
+
+#### Scenario: A definition both routes can name stays one node
+
+- **GIVEN** an ordinary `int once(int x)`
+- **WHEN** the file is analyzed
+- **THEN** exactly one node is stored for it
+
 ### Requirement: SignaturesAreNeverTruncated
 
 A stored signature SHALL be read from the declaration node with balanced brackets. A signature

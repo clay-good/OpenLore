@@ -2108,12 +2108,16 @@ async function extractRustGraph(
 // RUBY EXTRACTOR
 // ============================================================================
 
+// A method NAME is not always an `identifier` (issue #876). Ruby's grammar gives `def width=` a
+// `setter` name and `def []` / `def []=` / `def +` an `operator` name, so capturing `identifier`
+// alone dropped every setter and every operator method from the graph with no disclosure — and a
+// Ruby setter is ordinary public API. `constant` covers the rare `def Foo`.
 const RUBY_FN_QUERY = `
   (method
-    name: (identifier) @fn.name) @fn.node
+    name: [(identifier) (setter) (operator) (constant)] @fn.name) @fn.node
 
   (singleton_method
-    name: (identifier) @fn.name) @fn.node
+    name: [(identifier) (setter) (operator) (constant)] @fn.name) @fn.node
 `;
 
 // Explicit calls: fn(), obj.method()
@@ -2580,6 +2584,65 @@ const CPP_FN_QUALIFIED_QUERY = `
         name: (identifier) @fn.name))) @fn.node
 `;
 
+/**
+ * Every remaining definition, named by walking the declarator chain in code (issue #876).
+ *
+ * The two queries above reach the name only when `function_declarator` is the DIRECT declarator of
+ * the definition. It is not, whenever the return type carries a pointer or reference: `int& at()`
+ * parses as `reference_declarator > function_declarator`, and `int** p()` nests two
+ * `pointer_declarator`s. A tree-sitter pattern cannot express that chain at unbounded depth, so
+ * EVERY pointer-returning and reference-returning C++ function was missing from the graph — far
+ * more than the operators the issue reported, and the reason `T& operator=` was among them.
+ *
+ * `operator_name` is the other half: `bool operator==(…)` has a plain `function_declarator` whose
+ * own declarator is an `operator_name`, which neither query accepted.
+ */
+const CPP_FN_ANY_QUERY = `
+  (function_definition) @fn.node
+`;
+
+/** The C++ declarator types that wrap a `function_declarator` without changing what is declared. */
+const CPP_DECLARATOR_WRAPPERS = new Set([
+  'pointer_declarator', 'reference_declarator', 'array_declarator', 'parenthesized_declarator',
+]);
+
+/**
+ * The innermost `function_declarator` of a C++ definition, reached through any depth of pointer,
+ * reference, array and parenthesized wrappers. `undefined` when there is none to find.
+ */
+function cppFunctionDeclarator(fnNode: Parser.SyntaxNode): Parser.SyntaxNode | undefined {
+  let d: Parser.SyntaxNode | null | undefined = fnNode.childForFieldName('declarator');
+  // Bounded so a malformed or pathological tree cannot spin here.
+  for (let hops = 0; d && hops < 32; hops++) {
+    if (d.type === 'function_declarator') return d;
+    if (!CPP_DECLARATOR_WRAPPERS.has(d.type)) return undefined;
+    // The grammar is ASYMMETRIC here: `pointer_declarator` names its inner declarator with the
+    // `declarator` field, while `reference_declarator` (`int&` and `int&&`) holds it as an
+    // unnamed positional child beside the `&` token. Reading the field alone found pointers and
+    // missed every reference, so fall back to the first declarator-shaped child.
+    const inner: Parser.SyntaxNode | null | undefined = d.childForFieldName('declarator')
+      ?? d.children.find((c) => c.type === 'function_declarator' || CPP_DECLARATOR_WRAPPERS.has(c.type));
+    d = inner;
+  }
+  return undefined;
+}
+
+/** The name node of a C++ definition, or `undefined` when the shape carries no name to read. */
+function cppNameNode(fnNode: Parser.SyntaxNode): Parser.SyntaxNode | undefined {
+  // A conversion operator (`explicit operator bool()`) has an `operator_cast` in the declarator
+  // position and no inner name node; the cast node's own text IS the name (`operator bool`).
+  const direct = fnNode.childForFieldName('declarator');
+  if (direct?.type === 'operator_cast') return direct;
+
+  const fnDecl = cppFunctionDeclarator(fnNode);
+  if (!fnDecl) return undefined;
+  const name = fnDecl.childForFieldName('declarator');
+  if (!name) return undefined;
+  // `void Foo::bar()` — take the member name, as CPP_FN_QUALIFIED_QUERY does.
+  if (name.type === 'qualified_identifier') return name.childForFieldName('name') ?? undefined;
+  return name;
+}
+
 /** Plain function calls: foo() */
 const CPP_CALL_DIRECT_QUERY = `
   (call_expression
@@ -2608,16 +2671,22 @@ async function extractCppGraph(
   const cfgByStart = new Map<number, FunctionCfg>();
   const seen = new Set<number>(); // deduplicate by name-node start position
 
-  for (const queryStr of [CPP_FN_BASIC_QUERY, CPP_FN_QUALIFIED_QUERY]) {
+  for (const queryStr of [CPP_FN_BASIC_QUERY, CPP_FN_QUALIFIED_QUERY, CPP_FN_ANY_QUERY]) {
     for (const match of safeQuery(lang, queryStr, tree.rootNode)) {
-      const nameCapture = match.captures.find(c => c.name === 'fn.name');
       const nodeCapture = match.captures.find(c => c.name === 'fn.node');
-      if (!nameCapture || !nodeCapture) continue;
+      if (!nodeCapture) continue;
+      // CPP_FN_ANY_QUERY captures the definition only; its name comes from the declarator chain.
+      // It runs LAST, so the two shaped queries keep their matches and `seen` — keyed by the name
+      // node, which both routes resolve to the same node — makes this sweep ADD only what they
+      // could not reach, rather than re-add what they did.
+      const nameNode = match.captures.find(c => c.name === 'fn.name')?.node
+        ?? cppNameNode(nodeCapture.node);
+      if (!nameNode) continue;
 
-      if (seen.has(nameCapture.node.startIndex)) continue;
-      seen.add(nameCapture.node.startIndex);
+      if (seen.has(nameNode.startIndex)) continue;
+      seen.add(nameNode.startIndex);
 
-      const name = nameCapture.node.text;
+      const name = nameNode.text;
       // Skip ALL_CAPS names — these are almost certainly macros, not functions
       if (/^[A-Z][A-Z0-9_]{2,}$/.test(name)) continue;
       const fnNode = nodeCapture.node;
@@ -2634,9 +2703,12 @@ async function extractCppGraph(
         cursor = cursor.parent;
       }
 
-      // For out-of-class: void Foo::bar() — extract class from qualified_identifier scope
+      // For out-of-class: void Foo::bar() — extract class from qualified_identifier scope.
+      // Resolved through the declarator chain, not `fnNode.children`: for `Bar& Bar::operator=`
+      // the `function_declarator` sits inside a `reference_declarator`, so a direct child search
+      // found nothing and the method was attributed to no class.
       if (!className) {
-        const fnDeclarator = fnNode.children.find(c => c.type === 'function_declarator');
+        const fnDeclarator = cppFunctionDeclarator(fnNode);
         if (fnDeclarator) {
           const qualNode = fnDeclarator.children.find(c => c.type === 'qualified_identifier');
           if (qualNode) {
@@ -3352,10 +3424,15 @@ const CSHARP_SPEC: QueryLangSpec = {
   language: 'C#',
   loader: () => loadGrammarSoft('C#', () => importGrammar('tree-sitter-c-sharp'), m => m.default),
   classTypes: new Set(['class_declaration', 'struct_declaration', 'record_declaration', 'interface_declaration', 'enum_declaration']),
+  // An OPERATOR is a declaration too (issue #876). `public static O operator +(O x, O y)` has no
+  // `name` field — the symbol lives in the `operator` field — so it was in no query and absent
+  // from the graph, the same loss as C++'s `operator=`. The node's name is the operator token
+  // itself; its signature carries the whole declaration, so it is findable either way.
   fnQuery: `
     (method_declaration name: (identifier) @fn.name) @fn.node
     (constructor_declaration name: (identifier) @fn.name) @fn.node
     (local_function_statement name: (identifier) @fn.name) @fn.node
+    (operator_declaration operator: _ @fn.name) @fn.node
   `,
   callQuery: `
     (invocation_expression function: (member_access_expression name: (identifier) @call.name)) @call.node
