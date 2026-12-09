@@ -422,9 +422,8 @@ async function runOpenAILoop(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers['Authorization'] = `Bearer ${cfg.apiKey}`;
   // gpt-6 models reject function tools here unless reasoning_effort is 'none'. (#873)
-  // Built once, outside the loop, and spread inline below: CodeQL anchors the reviewed egress
-  // marker to the expression on the line beneath it, so splitting the body across lines moves the
-  // sink out from under the marker and raises a fresh alert for egress that was already reviewed.
+  // Built once per call rather than once per retry iteration, which also keeps the request body a
+  // single expression, as it is at the three OpenAI-shaped call sites in llm-service.ts.
   const effort = cfg.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
     ? { reasoning_effort: 'none' }
     : {};
