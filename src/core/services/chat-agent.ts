@@ -28,6 +28,7 @@ import {
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_CHAT_OPENAI_MODEL,
+  OPENAI_GPT6_MODEL_PREFIX,
   CHAT_AGENT_MAX_TOKENS,
   API_ERROR_PREVIEW_LENGTH,
   DEFAULT_LLM_TIMEOUT_MS,
@@ -420,6 +421,12 @@ async function runOpenAILoop(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers['Authorization'] = `Bearer ${cfg.apiKey}`;
+  // gpt-6 models reject function tools here unless reasoning_effort is 'none'. (#873)
+  // Built once per call rather than once per retry iteration, which also keeps the request body a
+  // single expression, as it is at the three OpenAI-shaped call sites in llm-service.ts.
+  const effort = cfg.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
+    ? { reasoning_effort: 'none' }
+    : {};
 
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     if (signal?.aborted) break;
@@ -432,7 +439,7 @@ async function runOpenAILoop(
           headers,
           // INTENTIONAL EGRESS: prompt-wrapped repository results go to the operator-selected LLM.
           // codeql[js/file-access-to-http]
-          body: JSON.stringify({ model: cfg.model, messages: history, tools: toolDefs, tool_choice: 'auto' }),
+          body: JSON.stringify({ model: cfg.model, messages: history, tools: toolDefs, tool_choice: 'auto', ...effort }),
           signal: attemptSignal,
           // Never follow a redirect: a cross-origin redirect strips only Authorization,
           // Cookie and Proxy-Authorization, and a 307/308 replays the body — so a followed

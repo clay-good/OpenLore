@@ -30,6 +30,9 @@ import {
   LLM_CLI_TIMEOUT_MS,
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENAI_MODEL,
+  OPENAI_GPT6_MODEL_PREFIX,
+  GPT6_LUNA_MODEL_ID,
+  GPT6_LUNA_MAX_CONTEXT_TOKENS,
   DEFAULT_OPENAI_COMPAT_MODEL,
   DEFAULT_COPILOT_MODEL,
   DEFAULT_GEMINI_MODEL,
@@ -668,6 +671,11 @@ const PRICING: Record<string, Record<string, { input: number; output: number }>>
     default: { input: 3.0, output: 15.0 },
   },
   openai: {
+    // GPT-6 family. Priced from OpenAI's model page for gpt-6-luna, the default model; a
+    // dated snapshot (gpt-6-luna-YYYY-MM-DD) reaches it by prefix match. Without this row
+    // the default model would be estimated at the provider fallback below — 25x its input
+    // price — and a pre-flight cost estimate is a number the operator acts on.
+    'gpt-6-luna':          { input: 0.1,  output: 0.5  },
     // GPT-4o family
     'gpt-4o':              { input: 2.5,  output: 10.0 },
     'gpt-4o-mini':         { input: 0.15, output: 0.6  },
@@ -1035,6 +1043,7 @@ function normalizeOpenAIResponseSchema(schema: object): object {
  */
 export class OpenAIProvider implements LLMProvider {
   name = 'openai';
+  /** gpt-4o-class. The constructor raises it for the one gpt-6 model whose window is evidenced. */
   maxContextTokens = 128000;
   maxOutputTokens = OPENAI_MAX_OUTPUT_TOKENS;
 
@@ -1049,6 +1058,12 @@ export class OpenAIProvider implements LLMProvider {
     this.baseUrl = baseUrl ? normalizeApiBase(baseUrl) : 'https://api.openai.com/v1';
     this.relaxTls = !sslVerify;
     if (!sslVerify) disableSslVerification();
+    // The default model moved to gpt-6-luna (#873), whose window is 8x gpt-4o's. Left at 128,000
+    // it is this class — not the API — that refuses the request, naming a limit the model does not
+    // have. A dated snapshot (gpt-6-luna-2026-11-20) is the same model, so match on the prefix.
+    if (this.model.toLowerCase().startsWith(GPT6_LUNA_MODEL_ID)) {
+      this.maxContextTokens = GPT6_LUNA_MAX_CONTEXT_TOKENS;
+    }
   }
 
   countTokens(text: string): number {
@@ -1061,10 +1076,16 @@ export class OpenAIProvider implements LLMProvider {
       { role: 'user', content: request.userPrompt },
     ];
 
+    const maxTokens = request.maxTokens ?? this.maxOutputTokens;
     const body: Record<string, unknown> = {
       model: this.model,
       messages,
-      max_tokens: request.maxTokens ?? this.maxOutputTokens,
+      // gpt-6 models reject max_tokens, and at their default reasoning effort they reject the
+      // temperature below. 'none' also keeps the ceiling meaning what it meant for gpt-4o: at any
+      // other effort reasoning spends the same output budget the spec text has to fit in. (#873)
+      ...(this.model.toLowerCase().startsWith(OPENAI_GPT6_MODEL_PREFIX)
+        ? { max_completion_tokens: maxTokens, reasoning_effort: 'none' }
+        : { max_tokens: maxTokens }),
       temperature: request.temperature ?? 0.3,
       stop: request.stopSequences,
     };

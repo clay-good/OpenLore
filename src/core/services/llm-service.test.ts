@@ -41,6 +41,7 @@ import logger from '../../utils/logger.js';
 import {
   ANTHROPIC_MAX_OUTPUT_TOKENS,
   OPENAI_MAX_OUTPUT_TOKENS,
+  DEFAULT_OPENAI_MODEL,
   OPENAI_COMPAT_MAX_OUTPUT_TOKENS,
   COPILOT_MAX_OUTPUT_TOKENS,
   GEMINI_MAX_OUTPUT_TOKENS,
@@ -1044,7 +1045,7 @@ describe('LLMService', () => {
         };
         fetchMock.mockResolvedValueOnce(mockResponse(openAIResponse));
         await new OpenAIProvider('key').generateCompletion({ systemPrompt: '', userPrompt: '' }, signal);
-        expect(JSON.parse((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body as string).max_tokens)
+        expect(JSON.parse((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body as string).max_completion_tokens)
           .toBe(OPENAI_MAX_OUTPUT_TOKENS);
         expect((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).signal).toBe(signal);
 
@@ -1323,6 +1324,15 @@ describe('lookupPricing', () => {
     expect(p.input).toBe(0.15);
   });
 
+  it('prices the default openai model exactly, not from the provider fallback (#873)', () => {
+    const fallback = lookupPricing('openai', 'a-model-with-no-row-of-its-own');
+    const dated = lookupPricing('openai', `${DEFAULT_OPENAI_MODEL}-2026-11-20`);
+    for (const p of [lookupPricing('openai', DEFAULT_OPENAI_MODEL), dated]) {
+      expect(p).toEqual({ input: 0.1, output: 0.5 });
+      expect(p).not.toEqual(fallback);
+    }
+  });
+
   it('falls back to anthropic table for unknown provider', () => {
     const p = lookupPricing('totally-unknown-provider', 'claude-3-haiku');
     // unknown provider → falls back to PRICING.anthropic
@@ -1487,6 +1497,55 @@ describe('OpenAIProvider', () => {
     const provider = new OpenAIProvider('key');
     const result = await provider.generateCompletion({ systemPrompt: '', userPrompt: 'hi' });
     expect(result.finishReason).toBe('length');
+  });
+
+  it('defaults to gpt-6-luna and sends max_completion_tokens with reasoning_effort none (#873)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(SUCCESS_BODY));
+    vi.stubGlobal('fetch', fetchMock);
+    await new OpenAIProvider('key').generateCompletion({ systemPrompt: 'sys', userPrompt: 'hi' });
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+
+    expect(body.model).toBe('gpt-6-luna');
+    expect(body.max_completion_tokens).toBe(OPENAI_MAX_OUTPUT_TOKENS);
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.temperature).toBe(0.3);
+  });
+
+  it('keeps a caller temperature and token limit for a gpt-6 model (#873)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(SUCCESS_BODY));
+    vi.stubGlobal('fetch', fetchMock);
+    await new OpenAIProvider('key', 'gpt-6.1-terra')
+      .generateCompletion({ systemPrompt: '', userPrompt: 'hi', temperature: 0.1, maxTokens: 500 });
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+
+    expect(body.max_completion_tokens).toBe(500);
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.temperature).toBe(0.1);
+  });
+
+  it('reports gpt-6-luna\u2019s own context window, and gpt-4o-class for everything else (#873)', () => {
+    // The window is the model's, not the default's: left at 128,000 it is LLMService, not the API,
+    // that refuses a request gpt-6-luna would accept, naming a limit the model does not have.
+    expect(new OpenAIProvider('key').maxContextTokens).toBe(1_050_000);
+    expect(new OpenAIProvider('key', 'gpt-6-luna-2026-11-20').maxContextTokens).toBe(1_050_000);
+    expect(new OpenAIProvider('key', 'GPT-6-Luna').maxContextTokens).toBe(1_050_000);
+    // Not evidenced for these, so the conservative ceiling stands.
+    expect(new OpenAIProvider('key', 'gpt-4o').maxContextTokens).toBe(128000);
+    expect(new OpenAIProvider('key', 'gpt-6.1-terra').maxContextTokens).toBe(128000);
+  });
+
+  it('keeps max_tokens and sends no reasoning_effort for other models (#873)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockResponse(SUCCESS_BODY));
+    vi.stubGlobal('fetch', fetchMock);
+    await new OpenAIProvider('key', 'gpt-4o').generateCompletion({ systemPrompt: '', userPrompt: 'hi', maxTokens: 500 });
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+
+    expect(body.max_tokens).toBe(500);
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body.temperature).toBe(0.3);
   });
 
   it('sends json_schema response_format when jsonSchema provided', async () => {

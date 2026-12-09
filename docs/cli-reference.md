@@ -86,7 +86,7 @@
 
 Generate-specific options:
 ```bash
---model <name>         # Override LLM model (e.g. gpt-4o-mini, llama3.2)
+--model <name>         # Override LLM model (e.g. gpt-6-luna, llama3.2)
 ```
 
 ### Orient Options

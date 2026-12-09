@@ -641,6 +641,38 @@ describe('runChatAgent', () => {
       const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
       expect(body.model).toBe('gpt-4o-mini');
     });
+
+    it('sends reasoning_effort none with the tools for the default gpt-6-luna model (#873)', async () => {
+      fetchSpy.mockResolvedValue(mockResponse({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }));
+
+      await runChatAgent({
+        directory: '/project',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+
+      const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
+      expect(body.model).toBe('gpt-6-luna');
+      expect(body.tools).toHaveLength(1);
+      expect(body.reasoning_effort).toBe('none');
+    });
+
+    it('sends no reasoning_effort for a model outside gpt-6 (#873)', async () => {
+      fetchSpy.mockResolvedValue(mockResponse({
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      }));
+
+      await runChatAgent({
+        directory: '/project',
+        messages: [{ role: 'user', content: 'hi' }],
+        modelOverride: 'gpt-4o-mini',
+      });
+
+      const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
+      expect(body.tools).toHaveLength(1);
+      expect(body).not.toHaveProperty('reasoning_effort');
+    });
   });
 
   // ---------- Gemini loop ----------

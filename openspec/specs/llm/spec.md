@@ -292,6 +292,44 @@ The system SHALL normalize JSON schemas sent through OpenAI and OpenAI-compatibl
 - **WHEN** `OpenAICompatibleProvider` is configured with `disableResponseFormat=true`
 - **THEN** the request body does not include `response_format`
 
+### Requirement: OpenAIGpt6RequestShape
+
+The default OpenAI model SHALL be one OpenAI still serves, a request to a `gpt-6` model SHALL carry
+that family's request shape rather than gpt-4o's, and any per-model limit the system states SHALL be
+one it has evidence for.
+
+The shape is applied by matching the configured model id, case-insensitively, against the prefix
+`gpt-6`, on the two paths that reach `api.openai.com` by default: `OpenAIProvider` for generation
+and the chat loop.
+
+#### Scenario: A gpt-6 generation request carries the gpt-6 shape
+- **WHEN** `OpenAIProvider` sends a completion request for a model whose id begins with `gpt-6`
+- **THEN** the body carries `max_completion_tokens` and no `max_tokens`, and `reasoning_effort` is
+  `none`, so the output budget is not spent on reasoning and the caller's temperature is accepted
+
+#### Scenario: A gpt-6 chat request can call functions
+- **WHEN** the chat loop sends tool definitions to Chat Completions for a model whose id begins with `gpt-6`
+- **THEN** the body carries `reasoning_effort: 'none'`, without which that endpoint rejects function calling
+
+#### Scenario: Another model keeps the shape it had
+- **WHEN** either path sends a request for a model whose id does not begin with `gpt-6`
+- **THEN** the body carries `max_tokens` and no `reasoning_effort`
+
+#### Scenario: Another route is not adjusted for, and says so
+- **WHEN** a `gpt-6` model is configured through `OpenAICompatibleProvider` or `CopilotProvider`, or
+  under a vendor-prefixed id such as `openai/gpt-6-luna`
+- **THEN** the request carries gpt-4o's shape, and the prefix constant records that these routes are
+  outside the change that introduced it
+
+#### Scenario: A pre-flight estimate prices the default model from its own row
+- **WHEN** a cost estimate is computed for the default OpenAI model, or for a dated snapshot of it
+- **THEN** the price comes from that model's own pricing row, not from the provider fallback row
+
+#### Scenario: A local context ceiling does not refuse what the model accepts
+- **WHEN** `OpenAIProvider` is constructed for `gpt-6-luna`, or a dated snapshot of it
+- **THEN** its `maxContextTokens` is that model's documented window of 1,050,000 tokens, and a
+  model with no evidenced window — every other `gpt-6` model included — keeps 128,000
+
 ### Requirement: UntrustedRepoContentIsDelimitedAsData
 
 Every LLM prompt that embeds repository-derived content (git diffs, commit messages,
