@@ -234,3 +234,76 @@ describe('computeContinuity', () => {
       .toEqual({ pairs: [], ambiguous: [] });
   });
 });
+
+describe('renameIdentifier compiles nothing per call (issue #891)', () => {
+  // The old implementation interpolated the name into a lookbehind and a lookahead built from
+  // `\p{L}\p{N}`, so every DISTINCT name compiled a new Unicode-property regex. On one file of
+  // 5,000 exports — each hashed once per side, 10,000 calls over 338 KB in all — that was 59% of
+  // the whole certification on a COLD process, which is what a real `certify_public_surface`
+  // invocation is. (Measured warm it vanished: V8 caches a compiled RegExp by pattern source, so
+  // a second run in the same process never pays. That is why the cost only shows cold.)
+
+  /** The whole-identifier semantics, pinned so a hand-rolled scan cannot drift from the regex. */
+  const cases: Array<[string, string, string, string]> = [
+    // [text, from, to, expected]
+    ['function computeTax(x){return computeTax(x-1)}', 'computeTax', 'calcTax',
+      'function calcTax(x){return calcTax(x-1)}'],
+    // Embedded in a longer identifier, on either side.
+    ['computeTaxRate + computeTax', 'computeTax', 'X', 'computeTaxRate + X'],
+    ['xcomputeTax computeTax', 'computeTax', 'X', 'xcomputeTax X'],
+    ['f1 f', 'f', 'Z', 'f1 Z'],
+    ['_f f', 'f', 'Z', '_f Z'],
+    ['f$ f', 'f', 'Z', 'f$ Z'],
+    // A NON-ASCII identifier character is part of the identifier: `taxé` is not `tax`.
+    ['taxé tax', 'tax', 'Z', 'taxé Z'],
+    ['データf f', 'f', 'Z', 'データf Z'],
+    // A NON-BMP identifier character is two UTF-16 units. Testing the low surrogate alone against
+    // `\p{L}` says "not a letter", which would rename the `f` inside `f𝑥`.
+    ['f\u{1D465} f', 'f', 'Z', 'f\u{1D465} Z'],
+    ['\u{1D465}f f', 'f', 'Z', '\u{1D465}f Z'],
+    // Adjacent non-identifier characters are boundaries.
+    ['a.f(f)', 'f', 'Z', 'a.Z(Z)'],
+    ['f f f', 'f', 'Z', 'Z Z Z'],
+    // Nothing to do.
+    ['ffff', 'f', 'Z', 'ffff'],
+    ['', 'f', 'Z', ''],
+    ['f', '', 'Z', 'f'],
+  ];
+
+  it('keeps the whole-identifier semantics exactly, Unicode included', () => {
+    for (const [text, from, to, expected] of cases) {
+      expect(renameIdentifier(text, from, to), JSON.stringify({ text, from, to })).toBe(expected);
+    }
+  });
+
+  it('treats the replacement as literal text', () => {
+    // `String.replace` read `$&` and `$1` in a replacement as references, so a `to` holding one
+    // substituted something other than itself. Every caller passes a plain name or the sentinel,
+    // so this closes a latent trap rather than changing an answer.
+    expect(renameIdentifier('a b', 'a', '$&')).toBe('$& b');
+    expect(renameIdentifier('a b', 'a', '$`')).toBe('$` b');
+  });
+
+  it('costs no more for distinct names than for one repeated name', () => {
+    // The property, not a wall-clock budget: the defect was per-DISTINCT-NAME compilation, so
+    // renaming with N distinct names was ~730x the cost of N calls with ONE name, which V8
+    // compiles once and caches. Equal cost is the invariant; the bound is loose enough that a
+    // loaded machine cannot fail it, and tight enough that reintroducing a per-call `new RegExp`
+    // cannot pass it.
+    const N = 2_000;
+    const text = (name: string): string => `export function ${name}(a: string): void {}`;
+    for (let i = 0; i < 100; i++) renameIdentifier(text(`warm${i}`), `warm${i}`, 'Z');
+
+    let t0 = performance.now();
+    for (let i = 0; i < N; i++) renameIdentifier(text(`f${i}`), `f${i}`, 'Z');
+    const distinct = performance.now() - t0;
+
+    t0 = performance.now();
+    for (let i = 0; i < N; i++) renameIdentifier(text('same'), 'same', 'Z');
+    const repeated = performance.now() - t0;
+
+    // A floor on the denominator keeps a sub-millisecond baseline from inflating the ratio.
+    const ratio = distinct / Math.max(repeated, 1);
+    expect(ratio, `distinct ${distinct.toFixed(1)}ms vs repeated ${repeated.toFixed(1)}ms`).toBeLessThan(25);
+  });
+});
