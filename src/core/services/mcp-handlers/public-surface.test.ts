@@ -622,17 +622,52 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     expect(r.suggestedBump).toBe('major');
   });
 
-  it('still only counts a CONCRETE class member, which is issue #882 to decide', async () => {
-    // A concrete class member is deliberately NOT classified here. Narrowing its return breaks no
-    // implementer the compiler forces to match, so the implementable reading would call a safe
-    // edit breaking — the open question in #882. Classifying it would ship that false verdict, so
-    // it keeps the disclosure #874 gave it.
-    const base = [ts('api.ts', 'export class C { go(a: string, b: number): void {} }\n')];
-    const head = [ts('api.ts', 'export class C { go(a: string): void {} }\n')];
-    const r = await assembleSurfaceDiff(base, head, noRename);
-    expect(r.changes.find((c) => c.name === 'C.go')).toBeUndefined();
-    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
-    expect(r.suggestedBump).toBeNull();
+  it('classifies a CONCRETE class member by what its owner is (issue #882)', async () => {
+    // A removed parameter breaks the method's CALLERS whatever owns it.
+    const removed = await assembleSurfaceDiff(
+      [ts('api.ts', 'export class C { go(a: string, b: number): void {} }\n')],
+      [ts('api.ts', 'export class C { go(a: string): void {} }\n')], noRename);
+    expect(removed.changes.find((c) => c.name === 'C.go')?.ruleCodes).toEqual(['param-removed']);
+    expect(removed.suggestedBump).toBe('major');
+
+    // A NARROWED RETURN is the case #882 is about. `isImplementableDeclaration` read any body-less
+    // keyword-less declaration as one an implementer must match, so this was `breaking` with
+    // `return-type-narrowed` — an `error`-severity enforceable code — blocking a release over an
+    // edit no implementer can break on. It is not provably safe either: the class can be
+    // subclassed, and an override must still return an assignable type.
+    const narrowed = await assembleSurfaceDiff(
+      [ts('api.ts', 'export class C { go(): string | number { return 1; } }\n')],
+      [ts('api.ts', 'export class C { go(): string { return ""; } }\n')], noRename);
+    const change = narrowed.changes.find((c) => c.name === 'C.go');
+    expect(change?.class).toBe('potentially-breaking');
+    // NOT `return-type-narrowed`: that code asserts an implementer must match, which is the claim
+    // that is false here, and an operator gating on it would block the release this unblocks.
+    expect(change?.ruleCodes).toEqual(['signature-unprovable']);
+    expect(change?.reasons.join(' ')).toMatch(/no implementer must match it, but a subclass/);
+  });
+
+  it('keeps a narrowed return breaking on an interface and abstract member', async () => {
+    // The other side of the same rule: where an implementer IS forced to match, both directions
+    // break, and #882 must not have widened its way out of that.
+    for (const [before, after] of [
+      ['export interface I { get(): string | number; }\n', 'export interface I { get(): string; }\n'],
+      ['export abstract class B { abstract get(): string | number; }\n', 'export abstract class B { abstract get(): string; }\n'],
+    ] as const) {
+      const r = await assembleSurfaceDiff([ts('api.ts', before)], [ts('api.ts', after)], noRename);
+      const c = r.changes.find((x) => x.name.endsWith('.get'));
+      expect(c?.class, before).toBe('breaking');
+      expect(c?.ruleCodes, before).toEqual(['return-type-narrowed']);
+    }
+  });
+
+  it('leaves a top-level function\'s narrowed return non-breaking', async () => {
+    // Unchanged, and the control for the rule: a function has no implementer and no override, so
+    // narrowing its return is safe. The owner kind is not passed for one, so nothing here moved.
+    const r = await assembleSurfaceDiff(
+      [ts('api.ts', 'export function f(): string | number { return 1; }\n')],
+      [ts('api.ts', 'export function f(): string { return ""; }\n')], noRename);
+    expect(r.changes.find((c) => c.name === 'f')?.class).toBe('non-breaking');
+    expect(r.suggestedBump).toBe('patch');
   });
 
   it('counts an ADDED or REMOVED member rather than classifying it', async () => {
@@ -653,9 +688,10 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const base = [ts('c.ts', 'class Client { send(url: string, body: string): void { void url; void body; } }\nexport const make = (): Client => new Client();\n'), barrel];
     const head = [ts('c.ts', 'class Client { send(url: string): void { void url; } }\nexport const make = (): Client => new Client();\n'), barrel];
     const r = await assembleSurfaceDiff(base, head, noRename);
-    expect(r.overall).toBe('potentially-breaking');
-    expect(r.suggestedBump).toBeNull();
-    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    // The member is now CLASSIFIED (#879/#882), which is a stronger proof it was not dropped as
+    // private than the count was: the rule names the removed parameter.
+    expect(r.changes.find((c) => c.name === 'Client.send')?.ruleCodes).toEqual(['param-removed']);
+    expect(r.overall).toBe('breaking');
   });
 
   it('reads past formatting without erasing a literal type or a method named private', async () => {
@@ -670,8 +706,11 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     ];
     for (const [before, after] of cases) {
       const r = await assembleSurfaceDiff([ts('a.ts', before)], [ts('a.ts', after)], noRename);
-      expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
-      expect(r.overall).toBe('potentially-breaking');
+      // The member is classified now, so the proof the difference was not normalized away is a
+      // reported change for it rather than a count.
+      const member = r.changes.filter((c) => c.name.startsWith('C.'));
+      expect(member.length, `${before} → ${after}`).toBe(1);
+      expect(r.suggestedBump, `${before} → ${after}`).not.toBe('patch');
     }
   });
 
@@ -704,10 +743,10 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
   it('names every reason the bump is withheld, not only the first', async () => {
     // An if/else chain named the language gap and left the member gap to a caveat further down,
     // so the one line a reader acts on under-reported why the bump was withheld.
-    // A CONCRETE class member, which the member pass counts rather than classifies (#882), so
-    // there are still two reasons to join: the unread files and the member gap.
-    const base = [ts('api.ts', 'export class Repo { find(id: string, scope: string): string { return id; } }\n')];
-    const head = [ts('api.ts', 'export class Repo { find(id: string): string { return id; } }\n')];
+    // An ADDED member, which has no pair to compare and so is counted rather than classified,
+    // leaving two reasons to join: the unread files and the member gap.
+    const base = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
+    const head = [ts('api.ts', 'export interface Repo { find(id: string): string; extra(): void; }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
     expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
     expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
@@ -2805,13 +2844,14 @@ describe('an in-place change to a non-function export is not silent (issue #885)
     );
     expect(priv.changes).toEqual([]);
     expect(priv.suggestedBump).toBe('patch');
-    // A public MEMBER signature change is still counted, by the pass that owns it.
+    // A public MEMBER signature change is still reported, by the pass that owns it — now as a
+    // classified change rather than a count (#879/#882).
     const pub = await diff(
       'export class C {\n  pub(a: string): void {}\n}\n',
       'export class C {\n  pub(a: number): void {}\n}\n',
     );
     expect(pub.overall).toBe('potentially-breaking');
-    expect(pub.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
+    expect(pub.changes.find((c) => c.name === 'C.pub')).toBeDefined();
   });
 });
 
@@ -2833,16 +2873,18 @@ describe("a changed getter is disclosed, not silently dropped (issue #875)", () 
     // A changed setter or ordinary method was always disclosed that way. Only the lost accessor
     // got silence, which is the one outcome "nothing new means nothing said" does not permit —
     // a positive conclusion beside a gap nobody names.
+    // Since #879/#882 the member is CLASSIFIED rather than counted, so the disclosure is the
+    // reported change itself. Each accessor reports under its own name: they share `w`, so without
+    // the keyword both halves would read as one symbol.
     const getterChanged = await diff('o.ts', 'TypeScript', ts('number'), ts('string'));
-    expect(getterChanged.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(getterChanged.changes.map((c) => c.name)).toContain('Both.get w');
     expect(getterChanged.suggestedBump).toBeNull();
-    expect(getterChanged.suggestedBumpWithheld).toContain('not assessed');
 
     // The control: changing the setter instead, which was never lost, reads the same. The point is
     // that the two halves are now EQUALLY visible, not that the getter is special.
     const setterChanged = await diff('o.ts', 'TypeScript', ts('number'),
       ts('number').replace('set w(x: number)', 'set w(x: string)'));
-    expect(setterChanged.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(setterChanged.changes.map((c) => c.name)).toContain('Both.set w');
     expect(setterChanged.suggestedBump).toBeNull();
   });
 
@@ -2850,7 +2892,7 @@ describe("a changed getter is disclosed, not silently dropped (issue #875)", () 
     const py = (t: string): string =>
       `class Holder:\n    @property\n    def value(self) -> ${t}:\n        return 1\n    @value.setter\n    def value(self, n: int) -> None:\n        pass\n`;
     const r = await diff('c.py', 'Python', py('int'), py('str'));
-    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(r.changes.map((c) => c.name)).toContain('Holder.get value');
     expect(r.suggestedBump).toBeNull();
   });
 
