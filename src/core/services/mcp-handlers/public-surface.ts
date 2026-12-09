@@ -970,6 +970,19 @@ async function buildSurface(
   // Every name some head file exports FROM ITS OWN DECLARATIONS — what a relative re-export must
   // resolve to for this reader to call it served.
   const localExportNames = new Set<string>();
+  /**
+   * Per file, the PUBLIC names a locally-declared binding is served under by an `export { a as b }`
+   * clause with NO `from`: `local → {public, …}`.
+   *
+   * Without it a symbol a file declares privately and exports under another name was on NEITHER
+   * side of the comparison. `buildSurface` keeps a graph node only when the file's export set holds
+   * the NODE's name, and for `function run(){} export { run as other };` that set holds `other`
+   * while the node is named `run` — so removing it, renaming it, or changing its signature all
+   * reported nothing, a SILENT gap rather than a withheld one. The re-export path already resolves
+   * the same alias for `export { nx as x } from './b.js'`; this is the missing half for a file's
+   * own declarations.
+   */
+  const localAliasByFile = new Map<string, Map<string, Set<string>>>();
   // `file::name` where this reader read MORE THAN ONE definition under the name and cannot prove
   // which one the export names — a function-scoped `function run` beside an exported `run`. The
   // key kept whichever came last, so a change to the PRIVATE one was reported as a `breaking`
@@ -1066,6 +1079,31 @@ async function buildSurface(
           if (entry) own.set(alias[2], { ...entry, local: alias[1] });
         }
       }
+      // The same clause with NO `from` exports the file's OWN bindings under another name:
+      // `function run(){} export { run as other };`. Only the public name reaches `exportedNames`,
+      // so the node — named `run` — matched no export and left the surface entirely. Read on the
+      // blanked text, which proves the clause is code and not text inside a literal.
+      //
+      // ONE local may be served under SEVERAL public names (`export { run as a, run as b }`, which
+      // is legal), so each is recorded: picking one would put the other on no side of the
+      // comparison, which is the very gap this closes.
+      // The `from` test is bounded to the REST OF THE SAME LINE, and bounded in length: a
+      // multi-line `export {\n x\n} from './b.js'` writes `from` on the `}`'s own line, so the
+      // line is the right window — and scanning past it could find an unrelated `from` in a later
+      // import and skip a real local clause, while an unbounded scan on a minified line is work
+      // this reader has no reason to do.
+      const localClause = /export\s+(?:type\s+)?\{([^{}]+)\}\s*(?![^{};\n]{0,200}\bfrom\b)/g;
+      let lm: RegExpExecArray | null;
+      while ((lm = localClause.exec(blanked)) !== null) {
+        for (const part of lm[1].split(',')) {
+          const alias = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(part);
+          // `as default` is not a named export and is skipped everywhere else on this path too.
+          if (!alias || alias[2] === 'default') continue;
+          const forFile = localAliasByFile.get(f.path) ?? new Map<string, Set<string>>();
+          localAliasByFile.set(f.path, forFile);
+          (forFile.get(alias[1]) ?? forFile.set(alias[1], new Set()).get(alias[1])!).add(alias[2]);
+        }
+      }
     } catch { /* a file the export reader cannot read leaves the owner un-proven, so counted */ }
   }
   const byKey = new Map<string, Array<{ fn: SurfaceFn; topLevel: boolean; compared: boolean }>>();
@@ -1120,11 +1158,22 @@ async function buildSurface(
     // Only the COMPARED set is censused: a duplicate body in a module read for lookup made a real
     // rename read as a removal plus an unrelated addition.
     if (comparedPaths.has(node.filePath)) normBodyCount.set(nbh, (normBodyCount.get(nbh) ?? 0) + 1);
-    if (!(exportsByFile.get(node.filePath)?.has(node.name))) continue;
-    const key = `${node.filePath}::${node.name}`;
+    // The names this node is PUBLIC under: its own, when the file exports it directly, plus every
+    // name an `export { run as other }` clause serves it under. Both can hold at once
+    // (`export function run(){} export { run as other };`), and then both are genuinely public
+    // entry points, so both are compared rather than one silently chosen.
+    const fileExports = exportsByFile.get(node.filePath);
+    const publicAs = new Set<string>();
+    if (fileExports?.has(node.name)) publicAs.add(node.name);
+    for (const alias of localAliasByFile.get(node.filePath)?.get(node.name) ?? []) {
+      if (fileExports?.has(alias)) publicAs.add(alias);
+    }
+    if (publicAs.size === 0) continue;
+    for (const publicName of publicAs) {
+    const key = `${node.filePath}::${publicName}`;
     (byKey.get(key) ?? byKey.set(key, []).get(key)!).push({
       fn: {
-        name: node.name,
+        name: publicName,
         file: node.filePath,
         signature: node.signature ?? '',
         language: node.language,
@@ -1136,6 +1185,7 @@ async function buildSurface(
       topLevel: provablyTopLevel(node.filePath, node.startIndex),
       compared: comparedPaths.has(node.filePath),
     });
+    }
   }
   // One entry per name per file. Where several definitions share one, the TOP-LEVEL one is the
   // export — and where that does not single one out, which one the export names is not assessed.

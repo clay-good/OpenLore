@@ -2599,3 +2599,83 @@ describe('a cached scan belongs to the text it was read from (adversarial round 
     expect(second.overall).not.toBe('non-breaking');
   });
 });
+
+describe('an aliased local export is on the compared surface (issue #887)', () => {
+  // `function run(){} export { run as other };` declares the symbol privately and exports it under
+  // another name. `buildSurface` kept a graph node only when the file's export set held the NODE's
+  // name; that set holds `other` while the node is named `run`, so the symbol sat on NEITHER side.
+  const ts = (content: string): unknown => ({ path: 'a.ts', content, language: 'TypeScript' });
+  const noRename = new Map();
+  const diff = async (before: string, after: string): ReturnType<typeof assembleSurfaceDiff> =>
+    assembleSurfaceDiff([ts(before)] as never, [ts(after)] as never, noRename);
+
+  it('compares the signature of a symbol exported only under an alias', async () => {
+    // The headline false verdict: a REQUIRED PARAMETER REMOVED reported as no change at all.
+    const r = await diff(
+      'function run(a: string, b: number): void {}\nexport { run as other };\n',
+      'function run(a: string): void {}\nexport { run as other };\n',
+    );
+    expect(r.overall).toBe('breaking');
+    expect(r.suggestedBump).toBe('major');
+    expect(r.changes.map(c => c.name)).toEqual(['other']);
+    expect(r.changes[0].ruleCodes).toContain('param-removed');
+  });
+
+  it('reports a renamed public name as a rename, not as a removal', async () => {
+    // Before the fix this was `export-removed`: the symbol was absent from the surface, so the
+    // membership pass saw the old public name vanish and had no body to match it against the new
+    // one. The verdict was breaking either way, but the MECHANISM was wrong and an agent could
+    // not derive "this is a rename" from it.
+    const r = await diff(
+      'function run(a: string): void {}\nexport { run as other };\n',
+      'function run(a: string): void {}\nexport { run as renamed };\n',
+    );
+    expect(r.changes.map(c => c.changeKind)).toEqual(['renamed']);
+    expect(r.changes[0].ruleCodes).toContain('export-renamed');
+  });
+
+  it('compares every public name one local is served under', async () => {
+    // `export { run as a1, run as b1 }` is legal, and both names are public entry points. Picking
+    // one would leave the other on no side of the comparison — the same gap, narrowed.
+    const r = await diff(
+      'function run(a: string, b: number): void {}\nexport { run as a1, run as b1 };\n',
+      'function run(a: string): void {}\nexport { run as a1, run as b1 };\n',
+    );
+    expect(r.changes.map(c => c.name).sort()).toEqual(['a1', 'b1']);
+    for (const c of r.changes) expect(c.ruleCodes).toContain('param-removed');
+  });
+
+  it('compares both names when the own name is exported directly as well', async () => {
+    const r = await diff(
+      'export function run(a: string, b: number): void {}\nexport { run as other };\n',
+      'export function run(a: string): void {}\nexport { run as other };\n',
+    );
+    expect(r.changes.map(c => c.name).sort()).toEqual(['other', 'run']);
+  });
+
+  it('does not read a re-export clause as a local one', async () => {
+    // `export { nx as x } from './b.js'` is governed at its DEFINITION site, and the re-export path
+    // already resolves its alias. Reading it here too would key a surface entry under a name this
+    // file does not declare. Both the single-line and the multi-line spelling are excluded: the
+    // `from` test is bounded to the `}`'s own line, which is where `from` is written in both.
+    for (const content of [
+      "export { nx as x } from './b.js';\n",
+      "export {\n  nx as x,\n} from './b.js';\n",
+    ]) {
+      const r = await diff(content, content.replace('nx as x', 'nx as y'));
+      expect(r.changes.filter(c => c.name === 'x' || c.name === 'y'), content).toEqual([]);
+    }
+  });
+
+  it('still compares a plain export list, and still ignores `as default`', async () => {
+    // The plain list is the regression guard: `export { run }` must be unchanged by this.
+    const plain = await diff(
+      'function run(a: string, b: number): void {}\nexport { run };\n',
+      'function run(a: string): void {}\nexport { run };\n',
+    );
+    expect(plain.changes.map(c => c.name)).toEqual(['run']);
+    expect(plain.changes[0].ruleCodes).toContain('param-removed');
+    // `as default` is not a named export, and is skipped on every other path here too.
+    expect([...exportedNames('function run(a: string): void {}\nexport { run as default };\n', 'TypeScript')]).toEqual([]);
+  });
+});
