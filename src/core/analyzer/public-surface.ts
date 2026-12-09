@@ -921,6 +921,9 @@ export function relateTypes(
   return { relation: 'incomparable', narrowedUnsoundly: false };
 }
 
+/** What declares a member, when the caller knows it. See {@link isImplementableDeclaration}. */
+export type DeclarationOwnerKind = 'interface' | 'abstract-class' | 'class';
+
 /**
  * Whether a declaration is one an IMPLEMENTER must match: a member of an interface or of an
  * abstract class, an overload, or any other declaration written without a body.
@@ -934,11 +937,21 @@ export function relateTypes(
  * or no body at all (`extractDeclaration` keeps the `;` of a body-less declaration). An arrow or
  * an assignment is NOT body-less — its body is the expression after `=>`.
  */
-export function isImplementableDeclaration(signature: string): boolean {
+export function isImplementableDeclaration(signature: string, ownerKind?: DeclarationOwnerKind): boolean {
   const s = signature.trim();
   // Only the MODIFIER prefix is read, so a parameter named `abstract` is not a modifier.
   const prefix = s.slice(0, s.indexOf('(') === -1 ? s.length : s.indexOf('('));
   if (/(?:^|\s)abstract\s/.test(prefix)) return true;
+  // A CONCRETE class owns the implementation (issue #882). Its overload head is body-less and
+  // keyword-less, exactly the shape read as implementable below, so narrowing its return type was
+  // reported `breaking` / `return-type-narrowed` — an `error`-severity enforceable code — for an
+  // edit no implementer can break on, blocking a release over a safe change. There is nothing the
+  // compiler forces to match it; a subclass that OVERRIDES the method may be, which is a weaker
+  // claim and is reported as one by the caller that knows the owner's kind, not here.
+  //
+  // Read only when the caller SAYS the owner is a concrete class. Without that the old reading
+  // stands, so no answer changes for a declaration whose owner is unknown.
+  if (ownerKind === 'class') return false;
   if (!s.endsWith(';')) return false;
   // `declare function f(): T;` is AMBIENT — it describes code that already exists, so there is
   // no implementer to break. A keyword-led declaration (`function`, `const`, `class`, …) is a
@@ -992,6 +1005,8 @@ export function classifySignatureChange(
   beforeSig: string,
   afterSig: string,
   language: string,
+  /** What declares these signatures, when the caller knows it (issue #882). */
+  ownerKind?: DeclarationOwnerKind,
 ): { class: ChangeClass; reasons: string[]; ruleCodes: SurfaceRuleCode[] } {
   // Two signatures that are equal AND whole are the same declaration. Two that are equal and
   // MARKED were both cut at the same point, which proves nothing: the mark means "never
@@ -1239,7 +1254,8 @@ export function classifySignatureChange(
     if (before.returnType !== undefined && after.returnType !== undefined) {
       const related = relateTypes(before.returnType, after.returnType);
       const rel = related.narrowedUnsoundly ? 'incomparable' : related.relation;
-      const implementable = isImplementableDeclaration(beforeSig) || isImplementableDeclaration(afterSig);
+      const implementable = isImplementableDeclaration(beforeSig, ownerKind)
+        || isImplementableDeclaration(afterSig, ownerKind);
       if (rel === 'widened') {
         cls = worst(cls, 'breaking');
         // A change away from `any` admits no more values; what shrinks is the consumer's
@@ -1256,6 +1272,17 @@ export function classifySignatureChange(
         // only callers read. Stating the mechanism as proven was a claim this reader cannot make.
         reasons.push(`return type narrowed on a declaration written without a body, which an implementer may be required to match (${before.returnType} → ${after.returnType})`);
         codes.add('return-type-narrowed');
+      } else if (rel === 'narrowed' && ownerKind === 'class') {
+        // A concrete class's method: no implementer must match it, so this is not `breaking` — but
+        // the class can be SUBCLASSED, and an override must still return a type assignable to the
+        // declared one, so narrowing it can break an existing override. This reader cannot see
+        // whether one exists, in this repository or outside it, so it says so rather than choosing
+        // a side. `signature-unprovable`, not `return-type-narrowed`: the narrowed code asserts an
+        // implementer must match, which is the claim that is false here, and an operator gating on
+        // it would block the release this change exists to unblock.
+        cls = worst(cls, 'potentially-breaking');
+        reasons.push(`return type narrowed on a concrete class's method (${before.returnType} → ${after.returnType}); no implementer must match it, but a subclass that overrides it must still return an assignable type, and this reader cannot see whether one exists`);
+        codes.add('signature-unprovable');
       } else if (rel === 'narrowed') {
         reasons.push(`return type narrowed (${before.returnType} → ${after.returnType})`); // non-breaking for a caller
       } else if (rel === 'incomparable') {

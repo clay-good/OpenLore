@@ -6132,11 +6132,26 @@ classified member declarations are removed from both sides, and only identical r
 proves the pass explained everything. A residual that still differs — a property, an added member,
 a changed `extends` clause — SHALL stay disclosed.
 
-Still counted and not classified, each for its own reason: a member of a CONCRETE class (narrowing
-its return breaks no implementer the compiler forces to match, so the implementable reading would
-call a safe edit breaking — an open decision); a member ADDED or REMOVED (no pair to compare, and
-no rule code in the closed set says a member went away); and a member in a language whose
-signatures are not parsed.
+A member of a CONCRETE class SHALL be classified by what its owner is. A declaration an
+IMPLEMENTER must match is a member of an `interface` or of an `abstract` class; a concrete class
+owns its implementation, so its member is not one, and narrowing the return type of one SHALL NOT
+be reported `breaking` with `return-type-narrowed`. That code asserts an implementer must match,
+and an operator whose `enforcement.policy` gates on its `error` severity would block a release
+over an edit no implementer can break on. Neither SHALL it be reported safe: the class can be
+subclassed, and an override must still return an assignable type. It SHALL be
+`potentially-breaking` with `signature-unprovable`, naming the override as the thing that may
+break and saying this reader cannot see whether one exists. A removed parameter still breaks the
+method's callers whatever owns it.
+
+Where the owner's kind is NOT given, the older reading SHALL stand, so no answer moves for a
+declaration whose owner is unknown. An `abstract` modifier SHALL outrank the owner's kind.
+
+A property's two accessors share a NAME, so a reported member SHALL be qualified by its accessor
+keyword (`Both.get w`, `Both.set w`) or the two halves report as one symbol twice.
+
+Still counted and not classified: a member ADDED or REMOVED (no pair to compare, and no rule code
+in the closed set says a member went away), and a member in a language whose signatures are not
+parsed.
 
 A property's getter and setter SHALL each be their own declaration. They share a name, so keying
 either the graph node or the compared member signature by name alone collapsed them: only the
