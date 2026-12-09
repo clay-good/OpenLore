@@ -132,22 +132,58 @@ function findConstructions(content: string, providerNames: Set<string>, isTs: bo
   return out;
 }
 
-/** Local names bound to a Pulumi provider import (TS/JS). */
+/**
+ * How far back a binding form may sit before the specifier. A named-import clause can be long, a
+ * default or `require` binding cannot. Both are CONSTANTS, which is what keeps the scan linear.
+ */
+const CLAUSE_LOOKBEHIND = 2_000;
+const BINDING_LOOKBEHIND = 200;
+
+/** `import * as aws from "` / `import aws from "`, at the very end of the window. */
+const IMPORT_DEFAULT_AT_END = /import\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']$/;
+/** `aws = require("`, at the very end of the window. */
+const REQUIRE_AT_END = /([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']$/;
+/** `import { s3, ec2 as ec } from "`, at the very end of the window. */
+const IMPORT_CLAUSE_AT_END = /import\s+\{([^{}]*)\}\s+from\s+["']$/;
+
+/**
+ * Local names bound to a Pulumi provider import (TS/JS).
+ *
+ * ANCHORED ON THE SPECIFIER. The `require` form used to float its binding name
+ * (`(\w+)\s*=\s*require\(…["']@pulumi/aws["']`): on a long run of word characters with no
+ * `= require(` after it, the engine retries from every position in the run and rescans it each
+ * time, so the cost was quadratic in the length of ONE LINE rather than of the file. A committed
+ * minified bundle, a base64 blob or an inline data URI was enough — 80,000 characters on one line
+ * cost 15.8 s here, and six provider packages each paid it (issue #894).
+ *
+ * `@pulumi/` is found first with a plain `indexOf`, which also replaces eighteen passes over the
+ * file (three forms x six packages) with one. The binding is then read BACKWARDS from the
+ * specifier over a bounded window, so no pattern floats and nothing is quadratic in a line.
+ *
+ * The answers are unchanged: the same three recognized forms and the same six packages. A package
+ * name must be followed by the closing quote, which is also what keeps `@pulumi/azure` from
+ * claiming an `@pulumi/azure-native` specifier.
+ */
 function detectTsProviderNames(content: string): Set<string> {
   const names = new Set<string>();
-  for (const pkg of PROVIDER_PKGS) {
-    const esc = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // import * as aws from "@pulumi/aws";  /  import aws from "@pulumi/aws";
-    for (const m of content.matchAll(new RegExp(`import\\s+(?:\\*\\s+as\\s+)?(\\w+)\\s+from\\s+["']${esc}["']`, 'g'))) names.add(m[1]);
-    // import { s3 } from "@pulumi/aws";
-    for (const m of content.matchAll(new RegExp(`import\\s+\\{([^}]+)\\}\\s+from\\s+["']${esc}["']`, 'g'))) {
-      for (const part of m[1].split(',')) {
-        const n = (part.match(/\bas\s+(\w+)/) ?? part.match(/(\w+)/))?.[1]?.trim();
+  for (let at = content.indexOf('@pulumi/'); at !== -1; at = content.indexOf('@pulumi/', at + 1)) {
+    const pkg = PROVIDER_PKGS.find((candidate) => {
+      if (!content.startsWith(candidate, at)) return false;
+      const after = content[at + candidate.length];
+      return after === '"' || after === "'";
+    });
+    if (pkg === undefined) continue;
+    const clause = IMPORT_CLAUSE_AT_END.exec(content.slice(Math.max(0, at - CLAUSE_LOOKBEHIND), at));
+    if (clause) {
+      for (const part of clause[1].split(',')) {
+        const n = (part.match(/\bas\s+([A-Za-z_$][\w$]*)/) ?? part.match(/([A-Za-z_$][\w$]*)/))?.[1]?.trim();
         if (n) names.add(n);
       }
+      continue;
     }
-    // const aws = require("@pulumi/aws");
-    for (const m of content.matchAll(new RegExp(`(\\w+)\\s*=\\s*require\\(\\s*["']${esc}["']`, 'g'))) names.add(m[1]);
+    const before = content.slice(Math.max(0, at - BINDING_LOOKBEHIND), at);
+    const bound = IMPORT_DEFAULT_AT_END.exec(before) ?? REQUIRE_AT_END.exec(before);
+    if (bound) names.add(bound[1]);
   }
   return names;
 }
