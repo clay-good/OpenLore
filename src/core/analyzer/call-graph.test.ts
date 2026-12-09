@@ -1939,6 +1939,58 @@ describe('CallGraphBuilder — C++', () => {
     // printf, push_back, malloc are in IGNORED_CALLEES — no edges expected
     expect(result.edges).toHaveLength(0);
   });
+
+  it('stores the `template <…>` header as part of the declaration (issue #880)', async () => {
+    // tree-sitter puts the header in a `template_declaration` PARENT, so `fnNode.startIndex` is
+    // already past it and the header was not stored at all. Changing a type-parameter DEFAULT
+    // therefore left the stored signature byte-identical, so it compared EQUAL and `review`
+    // printed "**No structural changes detected.**" two lines above its own note that the changed
+    // code fell outside every indexed symbol. A type-parameter default is part of the contract: a
+    // caller relying on `U`'s default is affected.
+    const sigOf = async (content: string, name: string): Promise<string | undefined> => {
+      const result = await new CallGraphBuilder().build([{ path: 'adv.cpp', language: 'C++', content }]);
+      return Array.from(result.nodes.values()).find(n => n.name === name)?.signature;
+    };
+    const tpl = (dflt: string): string =>
+      `template <typename T, typename U = ${dflt}>\nauto zip(const T& a, const U& b) -> std::vector<std::pair<T, U>> { return {}; }\n`;
+
+    const withVector = await sigOf(tpl('std::vector<T>'), 'zip');
+    expect(withVector).toContain('template <typename T, typename U = std::vector<T>>');
+    // The whole point: the two sides must DIFFER, which is what reports the change.
+    const withList = await sigOf(tpl('std::list<T>'), 'zip');
+    expect(withList).toContain('std::list<T>');
+    expect(withList).not.toBe(withVector);
+    // And the declaration is still whole, not marked as a cut — `declarationEnd` reads past a
+    // template header, so prefixing it must not leave unbalanced text no reader may compare.
+    for (const sig of [withVector, withList]) expect(sig).not.toContain('…');
+
+    // A member template of a class template: the member's OWN header is stored and a change to it
+    // is reported. The enclosing class's header is NOT, and should not be — it is the class's
+    // contract, supplied at the class, and folding it into every member would make every member's
+    // signature change whenever the class header did. (A change to the class's own header is the
+    // class node's to report, which this change does not address and does not claim to.)
+    const nested = (dflt: string): string =>
+      `template <typename T>\nstruct S {\n  template <typename U = ${dflt}>\n  void f(U u) {}\n};\n`;
+    const memberA = await sigOf(nested('int'), 'f');
+    const memberB = await sigOf(nested('long'), 'f');
+    expect(memberA).toContain('template <typename U = int>');
+    expect(memberA).not.toContain('typename T');
+    expect(memberB).not.toBe(memberA);
+
+    // Two CONSECUTIVE headers — an out-of-class member-template definition — are both the
+    // declaration's own, and both are stored.
+    const outOfClass = (dflt: string): string =>
+      `template <typename T>\ntemplate <typename U = ${dflt}>\nvoid S<T>::g(U u) {}\n`;
+    const twoA = await sigOf(outOfClass('int'), 'g');
+    const twoB = await sigOf(outOfClass('long'), 'g');
+    expect(twoA).toContain('template <typename T>');
+    expect(twoA).toContain('template <typename U = int>');
+    expect(twoB).not.toBe(twoA);
+
+    // An ORDINARY function is untouched: nothing walks up to a header it does not have.
+    expect(await sigOf('int add(int a, int b) { return a + b; }\n', 'add'))
+      .toBe('int add(int a, int b)');
+  });
 });
 
 // ============================================================================
