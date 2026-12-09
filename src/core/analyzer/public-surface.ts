@@ -60,6 +60,7 @@ export type SurfaceRuleCode =
   | 'return-type-widened'
   | 'async-changed'
   | 'param-kind-narrowed'
+  | 'type-param-narrowed'
   | 'signature-unprovable';
 
 /** The breaking-classed rule codes; each is a registered governance finding code (severity `error`). */
@@ -75,6 +76,7 @@ export const BREAKING_SURFACE_RULE_CODES: readonly SurfaceRuleCode[] = [
   'return-type-widened',
   'async-changed',
   'param-kind-narrowed',
+  'type-param-narrowed',
 ];
 
 /** The semver bump a surface diff calls for. */
@@ -148,6 +150,15 @@ function kindStillAdmitsAll(before: ParsedParam, after: ParsedParam): boolean {
   return was.every((form) => now.includes(form));
 }
 
+/** One declared type parameter: its name, its constraint, and its default. */
+export interface ParsedTypeParam {
+  name: string;
+  /** The `extends` clause. Absent means the implicit `unknown`, which admits every type. */
+  constraint?: string;
+  /** The `= T` clause. A type parameter with a default need not be supplied explicitly. */
+  default?: string;
+}
+
 /** A best-effort structured view of a normalized signature string. */
 export interface ParsedSignature {
   params: ParsedParam[];
@@ -180,6 +191,15 @@ export interface ParsedSignature {
    * breaks. Reading only the modeled fields reported that as "no observable contract effect".
    */
   isAsync?: true;
+  /**
+   * The declaration's TYPE-PARAMETER list, in order, when it writes one.
+   *
+   * Modeled because nothing else in this view can see it: `function wide<T extends string>(a: T): T`
+   * and `function wide<T extends number>(a: T): T` have identical parameters and return type, so
+   * every modeled field agreed and the change was certified NON-BREAKING — while a consumer's
+   * `wide<string>("a")` stops compiling (TS2344).
+   */
+  typeParams?: ParsedTypeParam[];
   /**
    * `typed`     — params and return carry static types (compatibility is provable);
    * `untyped`   — parsed, but some types are absent (compatibility may be unprovable);
@@ -551,6 +571,58 @@ function pythonParams(parts: readonly string[]): ParsedParam[] {
 }
 
 /**
+ * The type-parameter list written immediately before the parameter group, if any.
+ *
+ * Found by scanning BACK from the `(` for the `<` that matches the `>` before it, counting nesting
+ * so `<T extends Array<string>>` and `<T = (a: string) => number>` are read whole. An unbalanced
+ * list yields undefined, and the comparison then withholds rather than reading half of one.
+ */
+function parseTypeParams(head: string): ParsedTypeParam[] | undefined {
+  const trimmed = head.replace(/\s+$/, '');
+  if (!trimmed.endsWith('>')) return undefined;
+  let depth = 0;
+  let open = -1;
+  for (let i = trimmed.length - 1; i >= 0; i--) {
+    const ch = trimmed[i];
+    // `=>` inside a default is not a closing angle, and `<<` / `>>` are not nesting here.
+    if (ch === '>' && trimmed[i - 1] === '=') { i--; continue; }
+    if (ch === '>') { depth++; continue; }
+    if (ch === '<') { depth--; if (depth === 0) { open = i; break; } continue; }
+  }
+  if (open < 0 || depth !== 0) return undefined;
+  const inner = trimmed.slice(open + 1, trimmed.length - 1);
+  if (inner.trim() === '') return undefined;
+  return splitTopLevel(inner, ',').map((raw) => {
+    const part = raw.trim();
+    // The default comes last; `=>` inside it is not the separator, which is why this splits on a
+    // TOP-LEVEL `=` the same way a parameter's default is found.
+    const eq = splitTopLevel(part, '=');
+    const beforeDefault = eq[0].trim();
+    const dflt = eq.length > 1 ? eq.slice(1).join('=').trim() : undefined;
+    const ext = /^([^\s]+)\s+extends\s+([\s\S]+)$/.exec(beforeDefault);
+    return {
+      name: (ext ? ext[1] : beforeDefault).replace(/^(?:const|in|out)\s+/, '').trim(),
+      ...(ext ? { constraint: ext[2].trim() } : {}),
+      ...(dflt ? { default: dflt } : {}),
+    };
+  }).filter((tp) => tp.name !== '');
+}
+
+/**
+ * The explicit type-argument counts a declaration admits, as `[low, high]`.
+ *
+ * TypeScript lets a caller omit type arguments ENTIRELY and rely on inference, whichever defaults
+ * exist, so zero is always legal and is not part of this range. When some are supplied, the count
+ * must be at least the number of parameters with no default and at most the total. Proven against
+ * `tsc`: `<T = string>` → `<U, T = string>` is compatible for `f()`, which this range says because
+ * zero is excluded from both sides, while `<T>` → `<T, U>` breaks `f<string>()` (TS2558).
+ */
+function typeArgArity(tps: readonly ParsedTypeParam[]): { low: number; high: number } {
+  const required = tps.filter((tp) => tp.default === undefined).length;
+  return { low: Math.max(required, 1), high: tps.length };
+}
+
+/**
  * Parse a normalized signature string into a best-effort structured view. Tolerant by
  * design: an unlocatable param list yields `confidence: 'unparsed'` (every change is
  * then unprovable → potentially-breaking), never a guessed shape.
@@ -651,6 +723,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
     ...(unreadTail ? { unreadTail } : {}),
     ...(annotation ? { annotation } : {}),
     ...(declaredAsync(sig.slice(0, open)) ? { isAsync: true as const } : {}),
+    ...((() => { const tps = parseTypeParams(sig.slice(0, open)); return tps ? { typeParams: tps } : {}; })()),
     confidence: allTyped ? 'typed' : 'untyped',
   };
 }
@@ -1226,6 +1299,63 @@ export function classifySignatureChange(
         ? `became \`async\`, so the result is now a ${awaitable} every existing call site must await`
         : `is no longer \`async\`, so the result is no longer a ${awaitable} and every \`await\` call site changes`);
       codes.add('async-changed');
+    }
+  }
+
+  // TYPE PARAMETERS. Nothing else in this view can see them, so two declarations differing only
+  // there agreed on every modeled field and were certified NON-BREAKING. Each rule below is pinned
+  // to `tsc --noEmit --strict` on a real consumer; the oracle is in the test beside them.
+  {
+    const btp = before.typeParams ?? [];
+    const atp = after.typeParams ?? [];
+    // ARITY. A caller may omit type arguments entirely, so zero is legal whatever the list says;
+    // when some are supplied the count must sit in [required, total]. Breaking when a count the
+    // old list admitted the new one does not.
+    if (btp.length > 0) {
+      const was = typeArgArity(btp);
+      const now = typeArgArity(atp);
+      if (was.low < now.low || was.high > now.high) {
+        cls = worst(cls, 'breaking');
+        reasons.push(`the type-parameter list no longer admits ${was.low === was.high ? `${was.low}` : `${was.low}–${was.high}`} explicit type argument(s) (it now admits ${now.high === 0 ? 'none' : now.low === now.high ? `${now.low}` : `${now.low}–${now.high}`}), so a caller writing them breaks`);
+        codes.add('type-param-narrowed');
+      }
+    }
+    // CONSTRAINTS, matched by POSITION — a type argument is supplied positionally, and the name is
+    // not the identity (renaming `T` to `U` breaks nobody). A constraint is the SET of types a
+    // caller may supply, so only WIDENING it is safe; narrowing and an incomparable change each
+    // remove members. An absent constraint is the implicit `unknown`, which admits everything, so
+    // ADDING one narrows and REMOVING one widens.
+    for (let i = 0; i < Math.min(btp.length, atp.length); i++) {
+      const bc = btp[i].constraint ?? 'unknown';
+      const ac = atp[i].constraint ?? 'unknown';
+      if (bc === ac) continue;
+      const related = relateTypes(bc, ac);
+      const rel: TypeRelation = related.narrowedUnsoundly ? 'narrowed' : related.relation;
+      if (rel === 'widened' || rel === 'same') continue; // every type a caller could supply still may be
+      cls = worst(cls, 'breaking');
+      reasons.push(`type parameter ${i + 1} ("${atp[i].name}") constraint no longer admits every type it did (${bc} → ${ac}), so a caller supplying one it dropped breaks`);
+      codes.add('type-param-narrowed');
+    }
+    // DEFAULTS, matched BY NAME — unlike arity and constraints, which a caller supplies
+    // positionally. A default's observable effect runs through the parameter types and the return
+    // type, and those name the type parameter, so the name is its identity here. Matched by
+    // position instead, `<T = string>` → `<U, T = string>` read as "T lost its default" and was
+    // withheld, though `tsc` compiles every consumer of it unchanged: `T` kept its default and only
+    // moved, and the position it moved to is the arity rule's business.
+    //
+    // Whether a change is observable depends on the CALL SITE, and both answers were measured
+    // against `tsc`: `<T = string>` → `<T = number>` is compatible for
+    // `const r: string | undefined = f()`, where the contextual type overrides the default, and
+    // breaking for `const x = f(); x.toUpperCase()` (TS2339), where nothing does. Neither answer
+    // is provable from the declaration, so the change is withheld rather than blessed.
+    const afterDefaults = new Map(atp.map((tp) => [tp.name, tp.default]));
+    for (const b of btp) {
+      if (!afterDefaults.has(b.name)) continue; // gone or renamed: that is the arity rule's business
+      const ad = afterDefaults.get(b.name);
+      if ((b.default ?? '') === (ad ?? '')) continue;
+      cls = worst(cls, 'potentially-breaking');
+      reasons.push(`type parameter "${b.name}" default changed (${b.default ?? 'none'} → ${ad ?? 'none'}); whether a caller sees it depends on the call site, so compatibility is unprovable`);
+      codes.add('signature-unprovable');
     }
   }
 

@@ -2953,6 +2953,9 @@ Every breaking or potentially-breaking change, and every added export, produced 
 `certify_public_surface` in diff mode SHALL carry stable rule codes from a closed, documented set
 (`export-removed`, `export-renamed`, `export-visibility-reduced`, `export-added`, `param-removed`,
 `param-required-added`, `param-became-required`, `param-type-narrowed`, `param-kind-narrowed`,
+`type-param-narrowed`, `return-type-narrowed`, `return-type-widened`, `async-changed`,
+`signature-unprovable`), in addition to its human-readable reasons; a non-breaking change with no
+contract effect carries none. The twelve breaking-classed codes and
 `return-type-narrowed`, `return-type-widened`, `async-changed`, `signature-unprovable`), in addition
 to its human-readable reasons; a non-breaking change with no contract effect carries none. The eleven
 breaking-classed codes and
@@ -6234,6 +6237,55 @@ admits do not include every form its old kind admitted.
 - **GIVEN** `def f(a, **kw)` becomes `def f(a)`
 - **WHEN** the signature change is classified
 - **THEN** it is breaking, because a caller passing extra keyword arguments breaks
+
+### Requirement: TypeParametersArePartOfTheComparedSignature
+
+A declaration's type-parameter list SHALL be part of the compared signature. The explicit
+type-argument counts a list admits SHALL be read as `[required, total]`, with the omit-everything
+call always legal and therefore outside that range; a change SHALL be `breaking` with code
+`type-param-narrowed` when a count the old list admitted the new one does not. A type parameter's
+CONSTRAINT SHALL be compared by POSITION, an absent constraint read as the implicit `unknown`, and
+SHALL be `breaking` with the same code unless the new constraint admits every type the old one did.
+A type parameter's DEFAULT SHALL be compared BY NAME and, when it changes, SHALL be
+`potentially-breaking` with code `signature-unprovable`, because whether a caller observes it
+depends on the call site. Two declarations that differ only in their type parameters SHALL NOT be
+classified `non-breaking` with no reason.
+
+#### Scenario: A type-parameter constraint stops admitting a type
+
+- **GIVEN** `function wide<T extends string>(a: T): T` becomes `function wide<T extends number>(a: T): T`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking with code `type-param-narrowed`
+
+#### Scenario: A type parameter is added without a default
+
+- **GIVEN** `function f<T>(a: T): T` becomes `function f<T, U>(a: T): T`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking with code `type-param-narrowed`, because a caller writing one explicit type argument breaks
+
+#### Scenario: A type parameter is added with a default
+
+- **GIVEN** `function f<T>(a: T): T` becomes `function f<T, U = string>(a: T): T`
+- **WHEN** the signature change is classified
+- **THEN** it is not breaking, because every explicit type-argument count the old list admitted the new one admits
+
+#### Scenario: A type-parameter constraint is widened or removed
+
+- **GIVEN** `function f<T extends string>(a: T): T` becomes `function f<T>(a: T): T`
+- **WHEN** the signature change is classified
+- **THEN** it is not breaking, because the implicit `unknown` admits every type the constraint did
+
+#### Scenario: A type-parameter default changes
+
+- **GIVEN** `function f<T = string>(): T` becomes `function f<T = number>(): T`
+- **WHEN** the signature change is classified
+- **THEN** it is potentially-breaking with code `signature-unprovable`, and is never reported as having no observable effect
+
+#### Scenario: A defaulted type parameter moves position
+
+- **GIVEN** `function f<T = string>(): T` becomes `function f<U, T = string>(): T`
+- **WHEN** the signature change is classified
+- **THEN** no default change is reported, because `T` keeps its default and the position it moved to is the arity rule's business
 
 ### Requirement: APayloadVerdictNeedsAProvenOperation
 

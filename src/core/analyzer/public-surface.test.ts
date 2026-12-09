@@ -1018,3 +1018,83 @@ describe('Python parameter kinds are read as kinds (issue #893)', () => {
       .toEqual(['param-required-added']);
   });
 });
+
+describe('type parameters are part of the compared signature (issue #892)', () => {
+  // Nothing else in the parsed view can see a type-parameter list, so two declarations differing
+  // ONLY there agreed on every modeled field and were certified NON-BREAKING with the reason
+  // "declaration changed without an observable contract effect" — a false proven verdict.
+  //
+  // Every expectation below is the verdict of `tsc --noEmit --strict` on a real two-file consumer
+  // (`m.ts` declaring it, `c.ts` using it). The oracle value is quoted beside each case; the
+  // compiler, not judgement, is what fixes these answers.
+  const ts = (before: string, after: string): ReturnType<typeof classifySignatureChange> =>
+    classifySignatureChange(before, after, 'TypeScript');
+
+  it('reports a constraint that stops admitting a type it took', () => {
+    // tsc: `f<string>("a")` → TS2344 Type 'string' does not satisfy the constraint 'number'.
+    const r = ts('function f<T extends string>(a: T): T', 'function f<T extends number>(a: T): T');
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toEqual(['type-param-narrowed']);
+    expect(r.reasons.join(' ')).toContain('string → number');
+    // tsc: same error in the other direction for a narrowed union, and for an ADDED constraint,
+    // because an absent constraint is the implicit `unknown` and admits everything.
+    expect(ts('function f<T extends string | number>(a: T): T', 'function f<T extends string>(a: T): T').class).toBe('breaking');
+    expect(ts('function f<T>(a: T): T', 'function f<T extends string>(a: T): T').class).toBe('breaking');
+  });
+
+  it('does not report a constraint that still admits every type it did', () => {
+    // tsc: both compile. Widening a constraint, and removing it, only ever accept more.
+    expect(ts('function f<T extends string>(a: T): T', 'function f<T extends string | number>(a: T): T').class).toBe('non-breaking');
+    expect(ts('function f<T extends string>(a: T): T', 'function f<T>(a: T): T').class).toBe('non-breaking');
+    // A union written in the other order is the same set.
+    expect(ts('function f<T extends string | number>(a: T): T', 'function f<T extends number | string>(a: T): T').class).toBe('non-breaking');
+  });
+
+  it('reads the explicit type-argument counts a list admits', () => {
+    // tsc: `f<string>("a")` → TS2558 Expected 2 type arguments, but got 1.
+    const added = ts('function f<T>(a: T): T', 'function f<T, U>(a: T): T');
+    expect(added.class).toBe('breaking');
+    expect(added.ruleCodes).toEqual(['type-param-narrowed']);
+    // tsc: `f<string, number>("a")` → TS2558 Expected 1 type arguments, but got 2.
+    expect(ts('function f<T, U>(a: T): T', 'function f<T>(a: T): T').class).toBe('breaking');
+    // tsc: `f<string>("a")` → TS2558 Expected 0 type arguments, but got 1.
+    expect(ts('function f<T>(a: number): void', 'function f(a: number): void').class).toBe('breaking');
+    // tsc: compiles — a DEFAULT means the old count is still legal.
+    expect(ts('function f<T>(a: T): T', 'function f<T, U = string>(a: T): T').class).toBe('non-breaking');
+    // tsc: compiles — a caller may always omit type arguments entirely, so gaining a list that
+    // nobody was writing breaks nobody.
+    expect(ts('function f(a: number): void', 'function f<T>(a: number): void').class).toBe('non-breaking');
+  });
+
+  it('withholds on a changed default, and says why it cannot be proven', () => {
+    // tsc BOTH WAYS on the same pair, which is the whole point:
+    //   `const r: string | undefined = f()`  compiles — the contextual type overrides the default
+    //   `const x = f(); x.toUpperCase()`     TS2339  — nothing overrides it, so the type changed
+    const r = ts('function f<T = string>(): T', 'function f<T = number>(): T');
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toContain('signature-unprovable');
+    expect(r.reasons.join(' ')).toContain('depends on the call site');
+  });
+
+  it('matches a default by NAME, so a defaulted type parameter may move', () => {
+    // tsc: compiles for `f()` AND for `f<string>()`. `T` keeps its default and only moved; the
+    // position it moved to is the arity rule's business, and the arity still admits one argument.
+    // Matched by POSITION this read as "T lost its default" and was withheld.
+    const r = ts('function f<T = string>(): T', 'function f<U, T = string>(): T');
+    expect(r.class).toBe('non-breaking');
+    expect(r.ruleCodes).toEqual([]);
+  });
+
+  it('reads a type-parameter list written with nesting, a default, or a modifier', () => {
+    expect(parseSignature('function f<T extends Array<string>>(a: T)', 'TypeScript').typeParams)
+      .toEqual([{ name: 'T', constraint: 'Array<string>' }]);
+    // A function-type default holds its own `=>` and its own parens; neither ends the list.
+    expect(parseSignature('function f<T = (a: string) => number>(fn: T)', 'TypeScript').typeParams)
+      .toEqual([{ name: 'T', default: '(a: string) => number' }]);
+    expect(parseSignature('function f<const T>(a: T)', 'TypeScript').typeParams).toEqual([{ name: 'T' }]);
+    expect(parseSignature('function f<T extends keyof U, U>(a: T)', 'TypeScript').typeParams)
+      .toEqual([{ name: 'T', constraint: 'keyof U' }, { name: 'U' }]);
+    // No list at all stays absent rather than becoming an empty one, so nothing compares.
+    expect(parseSignature('function f(a: number)', 'TypeScript').typeParams).toBeUndefined();
+  });
+});
