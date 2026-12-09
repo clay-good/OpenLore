@@ -36,7 +36,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { escapeRegExp } from '../../utils/misc.js';
 import type { ContinuityReason, ContinuityBasis } from '../../types/index.js';
 
 /**
@@ -59,14 +58,64 @@ const NAME_SENTINEL = '\uFFFF'; // U+FFFF noncharacter — cannot occur in sourc
  */
 const IDENT_CHAR = '[\\p{L}\\p{N}_$]';
 
+/** The identifier-character test, compiled ONCE. See `renameIdentifier` for why that matters. */
+const IDENT_CHAR_RE = new RegExp(`^${IDENT_CHAR}$`, 'u');
+
+/**
+ * The code point ending at `end` (exclusive), as a string, or `''` at the start of the text.
+ * Surrogate-aware: a non-BMP identifier character such as `𝑥` (U+1D465, a math letter) is two
+ * UTF-16 units, and testing the low surrogate alone against `\p{L}` says "not a letter" — which
+ * would read `f𝑥` as a boundary and rename the `f` inside a larger identifier.
+ */
+function codePointBefore(text: string, end: number): string {
+  if (end <= 0) return '';
+  const low = text.charCodeAt(end - 1);
+  if (low >= 0xDC00 && low <= 0xDFFF && end >= 2) {
+    const high = text.charCodeAt(end - 2);
+    if (high >= 0xD800 && high <= 0xDBFF) return text.slice(end - 2, end);
+  }
+  return text[end - 1]!;
+}
+
+/** The code point starting at `at`, as a string, or `''` at the end of the text. */
+function codePointAt(text: string, at: number): string {
+  if (at >= text.length) return '';
+  const cp = text.codePointAt(at)!;
+  return String.fromCodePoint(cp);
+}
+
 /**
  * Replace whole-identifier occurrences of `from` with `to` in source text. A name
  * embedded in a larger identifier (ASCII or Unicode) is left alone. Used to test
- * body-identity-modulo-name. Requires the `u` flag for the Unicode property escapes.
+ * body-identity-modulo-name.
+ *
+ * Scanned with `indexOf` and a REUSED single-character test, rather than a fresh
+ * `new RegExp(…, 'u')` per call (issue #891). The old pattern interpolated the name into a
+ * lookbehind and a lookahead built from `\p{L}\p{N}`, so every DISTINCT name compiled a new
+ * Unicode-property regex: on one file of 5,000 exports, each hashed once by name,
+ * `normalizedBodyHash` cost 572 ms of which 522 ms was compilation alone — ~25% of the whole
+ * certification — and it degraded as ICU's UnicodeSet cache thrashed (`UnicodeSet::applyPattern`
+ * and `UnifiedCache::_flush` together were the largest native cost in the profile). The scan
+ * compiles nothing per call and is byte-for-byte equivalent, which a differential test pins.
+ *
+ * `to` is now literal. `String.replace` read `$&` and `$1` in a replacement as references, so a
+ * `to` holding one substituted something other than itself; every caller passes a plain name or
+ * the sentinel, so this fixes a latent trap rather than changing an answer.
  */
 export function renameIdentifier(text: string, from: string, to: string): string {
   if (!from) return text;
-  return text.replace(new RegExp(`(?<!${IDENT_CHAR})${escapeRegExp(from)}(?!${IDENT_CHAR})`, 'gu'), to);
+  let out = '';
+  let last = 0;
+  for (let at = text.indexOf(from); at !== -1; at = text.indexOf(from, at + from.length)) {
+    const before = codePointBefore(text, at);
+    const after = codePointAt(text, at + from.length);
+    // Adjacent to an identifier character on either side: part of a larger identifier, left alone.
+    if ((before !== '' && IDENT_CHAR_RE.test(before)) || (after !== '' && IDENT_CHAR_RE.test(after))) continue;
+    out += text.slice(last, at) + to;
+    last = at + from.length;
+  }
+  // Nothing matched: return the original string rather than a rebuilt copy of it.
+  return last === 0 ? text : out + text.slice(last);
 }
 
 /**
