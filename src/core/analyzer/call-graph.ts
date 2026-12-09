@@ -885,6 +885,30 @@ export function _computeEnclosingForTesting(
   return computeEnclosing(sorted, new Map(nodes.map((n, i) => [n, i])));
 }
 
+/**
+ * Which ACCESSOR a declaration is, read from its stored signature, or undefined for an ordinary
+ * function. Read from the signature because no extraction site records the kind, and every one of
+ * them already writes the keyword (or the decorator) into the text.
+ */
+function accessorKindOf(node: FunctionNode): string | undefined {
+  const sig = node.signature;
+  if (sig === undefined) return undefined;
+  // Python: `@property def value(…)`, `@value.setter def value(…)`, `.getter`, `.deleter`.
+  // `@cached_property` is a getter too, and a name may carry all three accessors at once.
+  const decorated = /^@(?:(?:functools\.)?cached_property|property)\b/.test(sig) ? 'get'
+    : /^@[\p{L}\p{N}_$.]+\.(setter|getter|deleter)\b/u.exec(sig)?.[1];
+  if (decorated !== undefined) return decorated === 'getter' ? 'get' : decorated;
+  // JS/TS and the other brace languages: the keyword, after any modifiers.
+  //
+  // `\s+` after the keyword is what keeps a METHOD NAMED `get` or `set` out: `get(k: string)` is
+  // a method whose name is `get`, while `get w(): number` is an accessor for `w`. Reading the
+  // keyword alone would have made `G.get` and `G.set` — two ordinary methods — look like two
+  // accessors of nothing and re-keyed them for no reason.
+  const kw = /^(?:(?:public|private|protected|static|readonly|abstract|override|declare)\s+)*(get|set)\s+[^\s(]/
+    .exec(sig)?.[1];
+  return kw;
+}
+
 function ensureUniqueNodeIds(nodes: FunctionNode[]): void {
   const counts = new Map<string, number>();
   for (const n of nodes) counts.set(n.id, (counts.get(n.id) ?? 0) + 1);
@@ -900,8 +924,47 @@ function ensureUniqueNodeIds(nodes: FunctionNode[]): void {
 
   const enclosing = computeEnclosing(order, new Map(nodes.map((n, i) => [n, i])));
   const taken = new Set(nodes.map(n => n.id));
+
+  // An ACCESSOR PAIR is not an intentional collapse (issue #875). A getter and a setter of the
+  // same property are two declarations with two contracts, and they are siblings in a class — so
+  // the sibling skip below collapsed them, the store kept whichever came LAST, and the other was
+  // not in the graph at all. Changing the lost one then read as no change: `get w(): number`
+  // becoming `get w(): string` certified ✅ NON-BREAKING with a `patch` bump and zero findings,
+  // though it breaks every consumer of `b.w`. A positive conclusion beside an unnamed gap is the
+  // failure mode `confidence-boundary.ts` exists to prevent.
+  //
+  // The one the store already kept — the LAST in document order — keeps the bare id. Re-keying
+  // both would move an id that recorded anchors and decisions already point at, and today that id
+  // resolves to exactly this declaration; the earlier accessor was missing, so giving IT the new
+  // id adds a node and moves nothing. Python may carry three (`getter`/`setter`/`deleter`).
+  const accessorIdSuffix = new Map<FunctionNode, string>();
+  {
+    const byId = new Map<string, FunctionNode[]>();
+    for (const n of order) {
+      if ((counts.get(n.id) ?? 0) < 2) continue;
+      const list = byId.get(n.id);
+      if (list) list.push(n); else byId.set(n.id, [n]);
+    }
+    for (const group of byId.values()) {
+      const kinds = group.map(accessorKindOf);
+      // Every member must be an accessor, and they must not all be the same kind: two getters of
+      // one name are a genuine duplicate declaration, not a property's two halves, and splitting
+      // them would invent two symbols where the source has one name declared twice.
+      if (kinds.some((k) => k === undefined) || new Set(kinds).size < 2) continue;
+      for (let i = 0; i < group.length - 1; i++) accessorIdSuffix.set(group[i]!, kinds[i]!);
+    }
+  }
+
   for (const n of order) {
     if ((counts.get(n.id) ?? 0) < 2) continue; // bare id is unique — leave it
+    const accessor = accessorIdSuffix.get(n);
+    if (accessor !== undefined) {
+      let qualified = `${n.id}#${accessor}`;
+      for (let ord = 2; taken.has(qualified); ord++) qualified = `${n.id}#${accessor}#${ord}`;
+      n.id = qualified;
+      taken.add(qualified);
+      continue;
+    }
     const m = enclosing.get(n);
     // Skip a sibling collision (no container — an intentional collapse) AND a
     // same-id container, which is the SAME logical function matched twice: an

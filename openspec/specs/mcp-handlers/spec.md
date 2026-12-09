@@ -6116,9 +6116,15 @@ positional type.
 
 Not assessed, each the behaviour before this change and not fixed here: the members of an exported
 interface are not themselves compared — only the interface's own declaration line is — so a change
-to a member produces no change at all; an exported type alias is not part of the compared surface
-at all; and a property's getter and setter share one node id, so only the later of the two is
-stored and a change to the other reads as no change.
+to a member produces no change at all; and an exported type alias is not part of the compared
+surface at all.
+
+A property's getter and setter SHALL each be their own declaration. They share a name, so keying
+either the graph node or the compared member signature by name alone collapsed them: only the
+later of the two was kept, and a change to the other was disclosed as nothing at all — a positive
+verdict beside a gap the answer did not name. Both SHALL be keyed per declaration, so a change to
+either is disclosed exactly as a change to any other member is. Member COMPATIBILITY is still not
+assessed; what is fixed is that the gap is now named rather than silent.
 
 #### Scenario: A parameter removed behind a string-literal default
 
