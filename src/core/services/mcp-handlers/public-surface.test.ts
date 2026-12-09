@@ -749,7 +749,7 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     const head = [ts('api.ts', 'export interface Repo { find(id: string): string; extra(): void; }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
     expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
-    expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
+    expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) were compared but not classified/);
     expect(r.summary.notAssessedBreakdown).toMatchObject({ codeFiles: 2, signatures: 0 });
     expect(r.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
