@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { noSpecSourceText } from '../../core/spec-sources/state.js';
+import { noSpecSourceStateText } from '../../core/spec-sources/state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { embeddingTlsRelaxed, withRelaxedTls } from '../../core/services/tls-scope.js';
 import { access, stat, readFile, realpath } from 'node:fs/promises';
@@ -724,7 +724,7 @@ export async function checkOpenSpecDir(rootPath: string): Promise<CheckResult> {
     return { name: 'Spec source', status: 'ok', detail: `openspec: ${rel}` };
   } catch {
     // No spec source is a supported state, not a problem to fix (change: spec-framework-neutrality).
-    return { name: 'Spec source', status: 'ok', detail: `none: ${noSpecSourceText()}; code answers work in full` };
+    return { name: 'Spec source', status: 'ok', detail: `none: ${noSpecSourceStateText()}` };
   }
 }
 

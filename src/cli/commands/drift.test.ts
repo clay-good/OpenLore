@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { DriftResult } from '../../types/index.js';
 
 const execFileAsync = promisify(execFile);
@@ -281,9 +281,97 @@ describe('drift command', () => {
       expect(logger.error).toBeDefined();
     });
 
-    it('should handle missing specs gracefully', async () => {
-      const { logger } = await import('../../utils/logger.js');
-      expect(logger.error).toBeDefined();
+    // A repository with no spec source is a SUPPORTED state, not a check that could not run
+    // (issue #884). `drift` reported it with `[error]` and exit 2 while `doctor` reported the same
+    // tree as a pass, and the installed pre-commit hook then printed "Spec drift could not be
+    // checked" on every commit in any repository without an `openspec/`. The previous test here
+    // asserted only that `logger.error` was defined, which is why nothing caught it.
+    it('reports a spec-less repository as a state, exits 0, and discloses it in --json', async () => {
+      const originalCwd = process.cwd();
+      const originalWrite = process.stdout.write.bind(process.stdout);
+      const chunks: string[] = [];
+      try {
+        await rm(join(testDir, 'openspec'), { recursive: true, force: true });
+        await execFileAsync('git', ['init'], { cwd: testDir });
+        await execFileAsync('git', ['branch', '-M', 'main'], { cwd: testDir });
+        await execFileAsync('git', ['config', 'user.email', 'test@openlore.dev'], { cwd: testDir });
+        await execFileAsync('git', ['config', 'user.name', 'OpenLore Test'], { cwd: testDir });
+        await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], { cwd: testDir });
+        await writeFile(join(testDir, '.openlore', 'config.json'), JSON.stringify({
+          version: '1.0.0', projectType: 'nodejs', openspecPath: './openspec',
+          analysis: { maxFiles: 100000, includePatterns: [], excludePatterns: [] },
+          generation: { model: 'claude-sonnet-4-6', domains: 'auto' },
+          createdAt: '2026-08-22T00:00:00.000Z', lastRun: null,
+        }));
+        await writeFile(join(testDir, 'a.ts'), 'export function a(): void {}\n');
+        await execFileAsync('git', ['add', '.'], { cwd: testDir });
+        await execFileAsync('git', ['commit', '-m', 'baseline'], { cwd: testDir });
+        process.chdir(testDir);
+
+        const { driftCommand } = await import('./drift.js');
+        const { logger } = await import('../../utils/logger.js');
+        const { noSpecSourceStateText, NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR } =
+          await import('../../core/spec-sources/state.js');
+
+        // Human-readable face: the state's shared sentence, not an error, and exit 0.
+        process.exitCode = undefined;
+        vi.clearAllMocks();
+        await driftCommand.parseAsync([], { from: 'user' });
+        expect(logger.error).not.toHaveBeenCalled();
+        expect(logger.success).toHaveBeenCalledWith(
+          `spec drift not assessed: ${noSpecSourceStateText()}.`,
+        );
+        expect(process.exitCode).toBeUndefined();
+
+        // Machine-readable face: the shared vocabulary plus an explicit not-assessed statement,
+        // so `hasDrift: false` beside zeroed counts cannot be read as a proven in-sync verdict.
+        process.exitCode = undefined;
+        vi.clearAllMocks();
+        process.stdout.write = ((chunk: string | Uint8Array) => {
+          chunks.push(String(chunk));
+          return true;
+        }) as typeof process.stdout.write;
+        await driftCommand.parseAsync(['--json'], { from: 'user' });
+        process.stdout.write = originalWrite;
+        const result = JSON.parse(chunks.join('')) as DriftResult;
+        expect(result).toMatchObject({
+          reason: NO_SPEC_SOURCE,
+          lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
+          hasDrift: false,
+          totalChangedFiles: 0,
+          analyzedFiles: 0,
+        });
+        expect(result.notAssessed).toContain('spec drift not assessed');
+        expect(process.exitCode).toBeUndefined();
+
+        // The pre-commit hook's own verdict parser must read this as `clean`, not `invalid` —
+        // `invalid` is what made it print a could-not-check notice on every commit.
+        expect(result.totalChangedFiles).toBe(result.analyzedFiles + result.filesOmitted);
+        expect(result.specRelevantFiles).toBeLessThanOrEqual(result.analyzedFiles);
+      } finally {
+        process.stdout.write = originalWrite;
+        process.chdir(originalCwd);
+        process.exitCode = undefined;
+      }
+    }, 20_000);
+
+    it('states a spec-less repository the same way doctor does', async () => {
+      // The two surfaces disagreed about one tree (issue #884). They now read the sentence from
+      // one place; this fails if either grows its own wording.
+      const { noSpecSourceStateText } = await import('../../core/spec-sources/state.js');
+      const doctorSource = await readFile(
+        new URL('./doctor.ts', import.meta.url), 'utf-8',
+      );
+      const driftSource = await readFile(
+        new URL('./drift.ts', import.meta.url), 'utf-8',
+      );
+      expect(noSpecSourceStateText()).toContain('no spec source found');
+      expect(noSpecSourceStateText()).toContain('code answers work in full');
+      expect(doctorSource).toContain('noSpecSourceStateText()');
+      expect(driftSource).toContain('noSpecSourceStateText()');
+      // Neither may hand-roll the sentence's tail beside the shared helper.
+      expect(doctorSource.includes("code answers work in full'")).toBe(false);
+      expect(driftSource.includes("code answers work in full'")).toBe(false);
     });
 
     it('should handle non-git repos gracefully', async () => {

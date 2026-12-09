@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { noSpecSourceText } from '../../core/spec-sources/state.js';
+import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceStateText } from '../../core/spec-sources/state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { basename, join } from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -548,7 +548,8 @@ Pre-commit hook:
   for fast execution.
 
 Exit codes:
-  0: no drift at or above the configured threshold
+  0: no drift at or above the configured threshold, or no spec
+     source to assess (a supported state, not a failure)
   1: drift found
   2: drift could not be checked
 `
@@ -678,9 +679,37 @@ Exit codes:
 
       // Check if specs exist
       if (!(await fileExists(specsPath))) {
-        // Exit 2 = "could not check", distinct from drift (DriftHookDistinguishesFailureFromDrift).
-        logger.error(`${noSpecSourceText()}; spec drift not assessed.`);
-        process.exitCode = 2;
+        // A repository with no spec corpus is a SUPPORTED state, not a check that could not run.
+        // `confidence-boundary.ts` already settles this: `specSources` is "a state of the
+        // repository ... not a gap in the computed answer", and `doctor` reports the same tree as
+        // a pass. Reporting it with `[error]` and the could-not-check exit code (issue #884) made
+        // two faces disagree about one tree, and made the installed pre-commit hook print
+        // "Spec drift could not be checked" on EVERY commit in the majority of repositories,
+        // which have no `openspec/` at all. Exit 0 with the state's shared words instead, and
+        // disclose in `--json` that drift was not assessed so no reader mistakes the zeroed
+        // counts for a proven in-sync verdict.
+        if (opts.json) {
+          const notAssessed: DriftResult = {
+            timestamp: new Date().toISOString(),
+            baseRef: opts.base,
+            totalChangedFiles: 0,
+            analyzedFiles: 0,
+            filesOmitted: 0,
+            specRelevantFiles: 0,
+            issues: [],
+            summary: { gaps: 0, stale: 0, uncovered: 0, orphanedSpecs: 0, adrGaps: 0, adrOrphaned: 0, memoryDrifted: 0, memoryOrphaned: 0, memoryOutOfScope: 0, total: 0 },
+            hasDrift: false,
+            duration: Date.now() - startTime,
+            mode: 'static',
+            reason: NO_SPEC_SOURCE,
+            lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
+            notAssessed: `spec drift not assessed: ${noSpecSourceStateText()}.`,
+          };
+          // Straight to stdout so it bypasses the console -> stderr redirect.
+          process.stdout.write(jsonOutput(notAssessed) + '\n');
+        } else {
+          logger.success(`spec drift not assessed: ${noSpecSourceStateText()}.`);
+        }
         return;
       }
 
