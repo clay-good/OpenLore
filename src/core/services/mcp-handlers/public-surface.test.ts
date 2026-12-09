@@ -577,21 +577,71 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
     expect(JSON.stringify(r.disclosures)).toMatch(/stored only up to a cut/);
   });
 
-  it('does not call a changed interface or abstract member non-breaking', async () => {
-    // Members never reach the classifier (`buildSurface` keeps top-level functions only), so a
+  it('classifies a changed interface member, naming the rule', async () => {
+    // Members never reached the classifier (`buildSurface` kept top-level functions only), so a
     // removed required parameter on an exported interface member compared as NOTHING AT ALL and
     // the verdict read `non-breaking` with a suggested `patch` — the worst answer this tool can
-    // give. It is still not classified; it is now disclosed as not assessed.
+    // give. #874 made it a disclosed gap; issue #879 classifies it, so the rule code now carries
+    // the verdict and the gap is gone rather than merely named.
     const base = [ts('api.ts', 'export interface Repo { find(id: string, scope: string): string; }\n')];
     const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename);
-    expect(r.overall).toBe('potentially-breaking');
+    expect(r.overall).toBe('breaking');
+    expect(r.suggestedBump).toBe('major');
+    const found = r.changes.find((c) => c.name === 'Repo.find');
+    // Qualified by its owner: `find` alone does not say which interface lost the parameter.
+    expect(found?.class).toBe('breaking');
+    expect(found?.ruleCodes).toEqual(['param-removed']);
+    expect(found?.before).toBe('find(id: string, scope: string): string;');
+    expect(found?.after).toBe('find(id: string): string;');
+    // Classified is not a gap: counting it here too would withhold the bump over a change the
+    // answer just stated, and the member pass is the only reader that counted it.
+    expect(r.summary.notAssessed).toBe(0);
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(0);
+    // And it is not ALSO disclosed as an unassessed in-place declaration change. Two entries for
+    // one edit — one naming the rule, one saying nothing was assessed — would contradict.
+    expect(r.changes.filter((c) => c.name === 'Repo')).toEqual([]);
+  });
+
+  it('keeps the in-place gap when a classified member does not explain the whole declaration', async () => {
+    // The suppression above is residual-based: take the classified member declarations out of both
+    // sides, and only identical remaining text proves the member pass explained everything. A
+    // property is not a declaration the graph holds, so its change must still be disclosed.
+    const base = [ts('api.ts', 'export interface R { find(id: string, scope: string): string; limit: number; }\n')];
+    const head = [ts('api.ts', 'export interface R { find(id: string): string; limit: string; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.changes.find((c) => c.name === 'R.find')?.ruleCodes).toEqual(['param-removed']);
+    expect(r.changes.find((c) => c.name === 'R')?.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
+  it('classifies a changed abstract member', async () => {
+    const base = [ts('api.ts', 'export abstract class Base { abstract run(cmd: string, flags: string[]): void; }\n')];
+    const head = [ts('api.ts', 'export abstract class Base { abstract run(cmd: string): void; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.changes.find((c) => c.name === 'Base.run')?.ruleCodes).toEqual(['param-removed']);
+    expect(r.suggestedBump).toBe('major');
+  });
+
+  it('still only counts a CONCRETE class member, which is issue #882 to decide', async () => {
+    // A concrete class member is deliberately NOT classified here. Narrowing its return breaks no
+    // implementer the compiler forces to match, so the implementable reading would call a safe
+    // edit breaking — the open question in #882. Classifying it would ship that false verdict, so
+    // it keeps the disclosure #874 gave it.
+    const base = [ts('api.ts', 'export class C { go(a: string, b: number): void {} }\n')];
+    const head = [ts('api.ts', 'export class C { go(a: string): void {} }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.changes.find((c) => c.name === 'C.go')).toBeUndefined();
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
     expect(r.suggestedBump).toBeNull();
-    expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
-    expect(JSON.stringify(r.disclosures)).toMatch(/not assessed/);
-    // The count is stated beside the three class counts, so a non-zero verdict is never printed
-    // over three zeros with nothing to say which to believe.
-    expect(r.summary.notAssessed).toBeGreaterThan(0);
+  });
+
+  it('counts an ADDED or REMOVED member rather than classifying it', async () => {
+    // There is no pair to compare, and no rule code in the closed set says "a member went away".
+    const base = [ts('api.ts', 'export interface R { find(id: string): string; }\n')];
+    const head = [ts('api.ts', 'export interface R { find(id: string): string; extra(): void; }\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(r.suggestedBump).toBeNull();
   });
 
   it('counts a member of an owner exported only through a barrel', async () => {
@@ -654,8 +704,10 @@ describe('rule codes, suggested bump, and findings (refine-public-surface-certif
   it('names every reason the bump is withheld, not only the first', async () => {
     // An if/else chain named the language gap and left the member gap to a caveat further down,
     // so the one line a reader acts on under-reported why the bump was withheld.
-    const base = [ts('api.ts', 'export interface Repo { find(id: string, scope: string): string; }\n')];
-    const head = [ts('api.ts', 'export interface Repo { find(id: string): string; }\n')];
+    // A CONCRETE class member, which the member pass counts rather than classifies (#882), so
+    // there are still two reasons to join: the unread files and the member gap.
+    const base = [ts('api.ts', 'export class Repo { find(id: string, scope: string): string { return id; } }\n')];
+    const head = [ts('api.ts', 'export class Repo { find(id: string): string { return id; } }\n')];
     const r = await assembleSurfaceDiff(base, head, noRename, undefined, 2);
     expect(r.suggestedBumpWithheld).toMatch(/signatures are not classified/);
     expect(r.suggestedBumpWithheld).toMatch(/member method declaration\(s\) added, removed or edited/);
