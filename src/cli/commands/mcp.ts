@@ -2942,7 +2942,38 @@ async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
   // path (wired once after connect). Without this, chokidar's handles keep the
   // event loop alive after the client closes the pipe, leaking a zombie process
   // per agent session.
-  const lifecycle = createShutdownCoordinator();
+  // Every in-flight `tools/call` is answered before this process exits, even on stdin EOF. A call
+  // still computing when EOF arrived used to be killed by `process.exit` with no response line for
+  // its id, no error object, nothing on stderr and exit code 0 — a dropped answer indistinguishable
+  // from an empty one, which is the failure mode the north star exists to prevent. The ids are kept
+  // here because only this scope has the transport to write them on.
+  // A JSON-RPC id is a string or a number. Spelled out rather than imported as the SDK's
+  // `RequestId`, because the SDK is loaded dynamically here and has no static type binding.
+  const openRequests = new Map<string, string | number>();
+  const lifecycle = createShutdownCoordinator({
+    onAbandoned: async (labels) => {
+      // One JSON-RPC error per id that did not finish, written straight on the transport: the
+      // request handler that owned the id is gone, so there is nothing left to return a value to.
+      for (const label of labels) {
+        const id = openRequests.get(label);
+        if (id === undefined) continue;
+        try {
+          await transport.send({
+            jsonrpc: '2.0',
+            id,
+            error: {
+              // -32000 is the JSON-RPC "server error" range: the request was well-formed and the
+              // server simply could not finish it.
+              code: -32000,
+              message: 'The MCP server shut down (stdin closed) before this call finished. '
+                + 'No result was computed — this is not an empty answer. Retry on a session that '
+                + 'stays open.',
+            },
+          });
+        } catch { /* the pipe may already be gone; the exit code still says it happened */ }
+      }
+    },
+  });
   lifecycle.register(async () => { ledger?.dispose(); });
   enableChildProcessBuilds();
   lifecycle.register(stopChildProcessBuilds);
@@ -3008,6 +3039,13 @@ async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    // Tracked for the whole handler, released in a `finally` below, so no path — a throw, an early
+    // return, a refusal — can leave the drain waiting on a call that is already over.
+    const callLabel = `${request.params.name}#${String(extra.requestId)}`;
+    openRequests.set(callLabel, extra.requestId);
+    const callDone = lifecycle.track(callLabel);
+    const releaseCall = (): void => { callDone(); openRequests.delete(callLabel); };
+    try {
     const { name: _rawName, arguments: rawArgs = {} } = request.params;
     const hadExplicitDirectory = rawArgs !== null
       && typeof rawArgs === 'object'
@@ -3431,6 +3469,12 @@ async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
         content: [{ type: 'text', text: `Tool error [${code}]: ${message}` }],
         isError: true,
       };
+    }
+    } finally {
+      // The call is over either way: a response was returned or an error was thrown, and the
+      // transport has the answer. Leaving it tracked would make a shutdown wait out its whole
+      // drain budget on work that already finished.
+      releaseCall();
     }
   });
 

@@ -253,7 +253,28 @@ export class ShutdownManager {
 export interface ShutdownCoordinator {
   /** Register a teardown to run once, on the first shutdown. */
   register(teardown: CleanupCallback): void;
-  /** Run every teardown once (bounded), then exit. Idempotent. */
+  /**
+   * Register work that must FINISH before the process exits, and return the callback that
+   * reports it done. Call it exactly once; calling it twice is ignored.
+   *
+   * A stdio MCP session ends when the client closes stdin, and shutdown ran the teardowns and
+   * called `process.exit` — which killed any `tools/call` still computing. The caller got no
+   * response line for that id, no error object, nothing on stderr, and exit code 0: a dropped
+   * answer indistinguishable from an empty one, which is the failure mode the north star exists
+   * to prevent. Teardowns could not express it: a teardown is work shutdown STARTS, and this is
+   * work it must WAIT FOR, already running and owning the response the caller is waiting on.
+   */
+  track(label: string): () => void;
+  /** Labels of work still in flight, in the order it started. */
+  readonly inFlight: readonly string[];
+  /**
+   * Run every teardown once (bounded), then exit. Idempotent.
+   *
+   * Tracked work is drained FIRST, so a call that finishes in time still writes its response.
+   * Work still in flight when the drain budget expires is reported to `onAbandoned` — the caller
+   * answers those ids with an error — and the exit code becomes non-zero, because an exit that
+   * abandoned a request did not succeed.
+   */
   shutdown(code?: number): Promise<void>;
   /** True once shutdown has begun. */
   readonly isShuttingDown: boolean;
@@ -265,16 +286,42 @@ export function createShutdownCoordinator(
     exit?: (code: number) => void;
     /** Max ms to wait for teardowns before exiting anyway (default 2000). */
     graceMs?: number;
+    /** Max ms to wait for tracked in-flight work before abandoning it (default 10000). */
+    drainMs?: number;
+    /** Called with the labels of work abandoned at the end of the drain budget. */
+    onAbandoned?: (labels: readonly string[]) => void | Promise<void>;
   } = {},
 ): ShutdownCoordinator {
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const graceMs = options.graceMs ?? 2_000;
+  // Longer than the teardown grace on purpose: a teardown that hangs is a leak to cut, while
+  // tracked work is a request whose answer somebody is waiting for.
+  const drainMs = options.drainMs ?? 10_000;
   const teardowns: CleanupCallback[] = [];
+  const inFlight = new Map<number, string>();
+  let nextTicket = 0;
+  let drained: (() => void) | undefined;
   let shuttingDown = false;
 
   return {
     get isShuttingDown(): boolean {
       return shuttingDown;
+    },
+    track(label: string): () => void {
+      const ticket = nextTicket++;
+      inFlight.set(ticket, label);
+      let released = false;
+      return (): void => {
+        if (released) return;
+        released = true;
+        inFlight.delete(ticket);
+        // Only the LAST one to finish wakes the drain, so a shutdown already waiting proceeds the
+        // moment the work it is waiting for is done rather than at the end of its budget.
+        if (inFlight.size === 0 && drained) drained();
+      };
+    },
+    get inFlight(): readonly string[] {
+      return [...inFlight.values()];
     },
     register(teardown: CleanupCallback): void {
       if (shuttingDown) {
@@ -292,6 +339,31 @@ export function createShutdownCoordinator(
     async shutdown(code = 0): Promise<void> {
       if (shuttingDown) return;
       shuttingDown = true;
+      // Tracked work drains BEFORE the teardowns, which close the very stores and handles it is
+      // reading: tearing down first would turn a request that was about to answer into a failure.
+      let abandoned: readonly string[] = [];
+      if (inFlight.size > 0) {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve) => {
+          drained = resolve;
+          drainTimer = setTimeout(resolve, drainMs);
+          drainTimer.unref?.();
+        }).finally(() => {
+          drained = undefined;
+          if (drainTimer) clearTimeout(drainTimer);
+        });
+        abandoned = [...inFlight.values()];
+        if (abandoned.length > 0) {
+          // The caller writes the error responses. Awaited, so the lines are on the wire before
+          // the exit below, and bounded by the same grace a teardown gets.
+          try {
+            await Promise.race([
+              Promise.resolve().then(() => options.onAbandoned?.(abandoned)),
+              new Promise<void>((resolve) => { const t = setTimeout(resolve, graceMs); t.unref?.(); }),
+            ]);
+          } catch { /* best-effort: an exit must not depend on the notice landing */ }
+        }
+      }
       // Bound teardown: a watcher/store handle that hangs on close must not
       // reintroduce the very hang this coordinator exists to prevent. The grace
       // timer is unref'd so it never by itself keeps the loop alive.
@@ -308,7 +380,9 @@ export function createShutdownCoordinator(
       } finally {
         if (graceTimer) clearTimeout(graceTimer);
       }
-      exit(code);
+      // An exit that abandoned a request did not succeed, whatever the caller asked for: exit 0
+      // beside a dropped response is what made "no answer" read as "no result".
+      exit(abandoned.length > 0 ? (code === 0 ? 1 : code) : code);
     },
   };
 }
