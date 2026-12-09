@@ -2690,3 +2690,62 @@ describe('a dynamic-language call does not bind across languages by name alone (
     expect(to('web/b.ts::use')).toEqual(['web/b.ts::local:same_file']);
   });
 });
+
+describe("a property's getter and setter are two nodes, not one (issue #875)", () => {
+  const build = async (path: string, language: string, content: string): Promise<Map<string, string>> => {
+    const r = await new CallGraphBuilder().build([{ path, language, content }]);
+    return new Map(Array.from(r.nodes.values()).map((n) => [n.id, n.signature ?? '']));
+  };
+
+  it('stores both TypeScript accessors under distinct ids', async () => {
+    // Both built the id `o.ts::Both.w`, so the store kept whichever came LAST and the other
+    // declaration was not in the graph at all. `ensureUniqueNodeIds` had read the collision as a
+    // sibling collapse — which is right for an `export function` wrapper matched twice, and wrong
+    // for two accessors, which are two declarations with two contracts.
+    const got = await build('o.ts', 'TypeScript',
+      'export class Both {\n  private n = 0;\n  get w(): number { return this.n; }\n  set w(x: number) { this.n = x; }\n}\n');
+    expect(got.get('o.ts::Both.w#get')).toBe('get w(): number');
+    // The one the store already kept kept the bare id: recorded anchors point at it, and today it
+    // resolves to exactly this declaration.
+    expect(got.get('o.ts::Both.w')).toBe('set w(x: number)');
+  });
+
+  it('stores both Python accessors under distinct ids', async () => {
+    const got = await build('c.py', 'Python',
+      'class Holder:\n    @property\n    def value(self) -> int:\n        return 1\n    @value.setter\n    def value(self, n: int) -> None:\n        pass\n');
+    expect(got.get('c.py::Holder.value#get')).toBe('@property def value(self) -> int');
+    expect(got.get('c.py::Holder.value')).toBe('@value.setter def value(self, n: int) -> None');
+  });
+
+  it('keeps the kind through modifiers and on static accessors', async () => {
+    const stat = await build('st.ts', 'TypeScript',
+      'export class S {\n  static get a(): number { return 1; }\n  static set a(v: number) {}\n}\n');
+    expect([...stat.keys()].sort()).toEqual(['st.ts::S.a', 'st.ts::S.a#get']);
+    const mod = await build('md.ts', 'TypeScript',
+      'export class M {\n  public get b(): number { return 1; }\n  protected set b(v: number) {}\n}\n');
+    expect([...mod.keys()].sort()).toEqual(['md.ts::M.b', 'md.ts::M.b#get']);
+  });
+
+  it('leaves a METHOD NAMED get or set alone', async () => {
+    // `get(k: string)` is a method whose name is `get`; `get w(): number` is an accessor for `w`.
+    // Reading the keyword without requiring whitespace and a name after it would have made these
+    // two ordinary methods look like two accessors of nothing and re-keyed them for no reason.
+    const got = await build('gm.ts', 'TypeScript',
+      'export class G {\n  get(k: string): number { return 1; }\n  set(k: string, v: number): void {}\n}\n');
+    expect([...got.keys()].sort()).toEqual(['gm.ts::G.get', 'gm.ts::G.set']);
+  });
+
+  it('leaves a lone accessor at its bare id', async () => {
+    const got = await build('g.ts', 'TypeScript',
+      'export class OnlyGet {\n  get only(): number { return 1; }\n}\n');
+    expect([...got.keys()]).toEqual(['g.ts::OnlyGet.only']);
+  });
+
+  it('does not split two declarations of ONE name that are not an accessor pair', async () => {
+    // Two getters of one name are a duplicate declaration, not a property's two halves. Splitting
+    // them would invent two symbols where the source declares one name twice.
+    const got = await build('d.ts', 'TypeScript',
+      'export class D {\n  get w(): number { return 1; }\n  get w(): number { return 2; }\n}\n');
+    expect([...got.keys()]).toEqual(['d.ts::D.w']);
+  });
+});

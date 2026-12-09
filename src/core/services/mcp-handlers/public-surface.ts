@@ -1182,7 +1182,13 @@ async function buildSurface(
       // `private` is not reserved in a member position, so `private(a, b)` is a METHOD NAMED
       // private, not a modifier. `\b` matched before its `(` and skipped it.
       && !/^\s*(?:private\s+[A-Za-z_$[#]|#)/.test(node.signature)) {
-      memberSigs.set(`${node.filePath}::${node.className}.${node.name}`, normalizeMemberDeclaration(node.signature));
+      // Keyed by NODE ID, not by `${file}::${class}.${name}` (issue #875). A property's getter and
+      // setter share one name, so the reconstructed key collapsed them and kept whichever came
+      // last — making a change to the OTHER one invisible even here. A changed setter or ordinary
+      // method is disclosed as a not-assessed member; a changed getter was disclosed as nothing at
+      // all, which is the one outcome the north star rules out. The id is unique per declaration
+      // and has the same `file::rest` shape that `changedMemberCount` re-keys on.
+      memberSigs.set(node.id, normalizeMemberDeclaration(node.signature));
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
     const content = contentByFile.get(node.filePath);

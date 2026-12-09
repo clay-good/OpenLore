@@ -2762,3 +2762,51 @@ describe('an in-place change to a non-function export is not silent (issue #885)
     expect(pub.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
 });
+
+describe("a changed getter is disclosed, not silently dropped (issue #875)", () => {
+  const file = (path: string, language: string, content: string): unknown => ({ path, content, language });
+  const diff = async (path: string, language: string, before: string, after: string): ReturnType<typeof assembleSurfaceDiff> =>
+    assembleSurfaceDiff([file(path, language, before)] as never, [file(path, language, after)] as never, new Map());
+
+  const ts = (getter: string): string =>
+    `export class Both {\n  private n = 0;\n  get w(): ${getter} { return this.n as any; }\n  set w(x: number) { this.n = x as any; }\n}\n`;
+
+  it('discloses a changed getter the same way it discloses a changed setter', async () => {
+    // `memberSigs` keyed by `${file}::${class}.${name}`, so a property's two accessors collapsed
+    // and only the LAST survived. Changing the other read as no change at all: the issue's run
+    // certified ✅ NON-BREAKING with a `patch` bump and zero findings, though `get w(): number`
+    // becoming `get w(): string` breaks every consumer of `b.w`.
+    //
+    // The member pass does not CLASSIFY members (that is #879); it discloses them as not assessed.
+    // A changed setter or ordinary method was always disclosed that way. Only the lost accessor
+    // got silence, which is the one outcome "nothing new means nothing said" does not permit —
+    // a positive conclusion beside a gap nobody names.
+    const getterChanged = await diff('o.ts', 'TypeScript', ts('number'), ts('string'));
+    expect(getterChanged.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(getterChanged.suggestedBump).toBeNull();
+    expect(getterChanged.suggestedBumpWithheld).toContain('not assessed');
+
+    // The control: changing the setter instead, which was never lost, reads the same. The point is
+    // that the two halves are now EQUALLY visible, not that the getter is special.
+    const setterChanged = await diff('o.ts', 'TypeScript', ts('number'),
+      ts('number').replace('set w(x: number)', 'set w(x: string)'));
+    expect(setterChanged.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(setterChanged.suggestedBump).toBeNull();
+  });
+
+  it('discloses a changed Python @property getter', async () => {
+    const py = (t: string): string =>
+      `class Holder:\n    @property\n    def value(self) -> ${t}:\n        return 1\n    @value.setter\n    def value(self, n: int) -> None:\n        pass\n`;
+    const r = await diff('c.py', 'Python', py('int'), py('str'));
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(1);
+    expect(r.suggestedBump).toBeNull();
+  });
+
+  it('still says nothing when neither accessor changed', async () => {
+    // The other half of the bar: a disclosure that fires on an unchanged pair would be noise.
+    const r = await diff('o.ts', 'TypeScript', ts('number'), ts('number'));
+    expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(0);
+    expect(r.changes).toEqual([]);
+    expect(r.suggestedBump).toBe('patch');
+  });
+});
