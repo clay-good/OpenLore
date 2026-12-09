@@ -33,6 +33,30 @@ describe('the active tool surface', () => {
 // serve` daemon with no flag, so a daemon that never registered made the stdio default regress
 // the moment it was warm (change: fix-orient-guidance-preset).
 describe('every server registers the surface it serves', () => {
+  it('the CLI orient command registers the surface the repository is wired for (issue #877)', async () => {
+    // The CLI registered NOTHING, and an unregistered surface counts every tool as reachable —
+    // right for an embedded host, wrong here. So `openlore orient "<task>" --json`, run from a
+    // shell on a default install, advised "call `record_decision`(…)" and "run `check_spec_drift`"
+    // while the default `substrate` preset exposes neither, and `CLAUDE.md` points at
+    // `openlore decisions record` instead. Both hints already carried a CLI form; nothing selected
+    // it. The surface is read from the MCP registration `openlore install` wrote, so the advice
+    // and the agent's own server agree by construction.
+    const source = await readFile(join(import.meta.dirname, '..', '..', '..', 'cli', 'commands', 'orient.ts'), 'utf8');
+    expect(
+      source.includes('setActiveToolSurface('),
+      'the CLI orient command never registers a tool surface, so its guidance can name tools the wired preset does not expose',
+    ).toBe(true);
+    expect(
+      source.includes('resolveWiredPreset('),
+      'the CLI orient command must read the WIRED preset, not assume one',
+    ).toBe(true);
+    // The two tools the issue names are genuinely outside the default surface — the premise this
+    // guard rests on, pinned so a preset change cannot make it vacuous.
+    for (const tool of ['record_decision', 'check_spec_drift']) {
+      expect(TOOL_PRESETS.substrate.has(tool), `${tool} is in the substrate preset now`).toBe(false);
+    }
+  });
+
   it('both the stdio server and the serve daemon call setActiveToolSurface', async () => {
     for (const file of ['mcp.ts', 'serve.ts']) {
       const source = await readFile(join(import.meta.dirname, '..', '..', '..', 'cli', 'commands', file), 'utf8');

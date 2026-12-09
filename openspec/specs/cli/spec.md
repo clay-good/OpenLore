@@ -1006,6 +1006,55 @@ enumerate cached-graph commands and fail when one lacks the boundary path.
 - **WHEN** the language matches no known language
 - **THEN** the command exits non-zero with a not-found shape listing the known languages, matching the honesty of its file-path counterpart
 
+### Requirement: ASkippedAnalysisRebindsTheIndexToTheCurrentCommit
+
+When `analyze` short-circuits because the content fingerprint proves the source unchanged, it SHALL
+re-bind the published index to the CURRENT commit and tree state before returning. The fingerprint's
+`hash` and `computedAt` SHALL NOT be rewritten: the hash did not change, and `computedAt` records
+when the analysis ran. The re-bind SHALL write nothing when git cannot be read, when the published
+record is absent or is not a JSON object, or when the two fields already agree.
+
+The two git fields were written only on the full path, so indexing a dirty tree and then committing
+those very edits left the OLD commit and `dirty` on a clean, current index. Three conclusion
+commands read that as staleness and advised re-running `analyze`, which short-circuits again — an
+answer the agent was told not to trust, with no way to get a trusted one, and each of those commands
+spending its disclosure budget on a gap that did not exist.
+
+#### Scenario: Committing the edits the index already holds
+
+- **GIVEN** an index built on a dirty tree at commit A, and then a commit of exactly those edits to commit B
+- **WHEN** `analyze` runs and short-circuits on the unchanged fingerprint
+- **THEN** the published record names commit B and `clean`, and no conclusion command reports staleness
+
+#### Scenario: The analysis timestamp is not reset
+
+- **GIVEN** a re-bind on a skipped run
+- **WHEN** the published record is written
+- **THEN** `computedAt` and `hash` are unchanged, so the age every "index built …" line reports still names the run that built it
+
+#### Scenario: Git cannot be read
+
+- **GIVEN** a repository where the commit cannot be captured
+- **WHEN** a skipped run attempts the re-bind
+- **THEN** nothing is written, and the record keeps the commit it named — a known commit is never replaced with none
+
+### Requirement: CliOrientGuidanceNamesOnlyWiredTools
+
+`openlore orient` SHALL render its guidance against the MCP tool surface THIS REPOSITORY is wired
+for, read from the registration `openlore install` wrote. A surface that cannot be read SHALL leave
+the guidance as it is rather than thin it on a guess.
+
+An unregistered surface counts every tool as reachable, which is correct for an embedded host and
+wrong for the CLI: run from a shell on a default install, the advice named `record_decision` and
+`check_spec_drift`, which the default `substrate` preset does not expose and which `CLAUDE.md`
+replaces with `openlore decisions record` and `openlore drift`.
+
+#### Scenario: A default install is advised in its own terms
+
+- **GIVEN** a repository wired for the default `substrate` preset
+- **WHEN** `openlore orient "<task>" --json` renders its next steps
+- **THEN** it advises `openlore decisions record` and `openlore drift`, and names no tool that preset does not expose
+
 ### Requirement: NodeFloorMatchesSqliteCapability
 
 The declared Node.js floor (`engines.node`, the runtime guard's `MIN_NODE`, doctor's constants,

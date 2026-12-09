@@ -36,10 +36,12 @@ import {
   ARTIFACT_LLM_CONTEXT,
   ARTIFACT_SLIM_DIGEST,
   ARTIFACT_DEPENDENCY_GRAPH,
+  ARTIFACT_FINGERPRINT,
   DEFAULT_MAX_FILES,
   OPENLORE_ANALYSIS_REL_PATH,
   OPENLORE_CONFIG_REL_PATH,
 } from '../../constants.js';
+import { refreshPublishedSourceState } from '../../core/analyzer/source-state.js';
 import type { AnalyzeOptions, OpenLoreConfig } from '../../types/index.js';
 import { readOpenLoreConfig, retargetPrimaryConfigRoot } from '../../core/services/config-manager.js';
 import type { RepositoryMap } from '../../core/analyzer/repository-mapper.js';
@@ -628,6 +630,23 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
           logger.discovery(`Analysis is up to date — source unchanged (${formatAge(analysisAge)})`);
           logger.info('Tip', 'Use --reanalyze to run anyway, or --force to also re-extract every file');
           logger.blank();
+
+          // The index's git identity is re-bound to the CURRENT commit before anything else runs.
+          // Only the full path used to write `commit` / `sourceTreeState`, so indexing a dirty tree
+          // and then committing those edits left the OLD commit and `dirty` on a clean, current
+          // index — and three commands (`certify-public-surface`, `coverage-gaps`, `review`) read
+          // that as staleness and told the agent to run this command, which short-circuits here and
+          // says there is nothing to do. The agent had an answer it was told not to trust and no
+          // way to get a trusted one. The skip has already proven the source identical, which is
+          // exactly what makes the re-bind sound (`refreshPublishedSourceState`).
+          const rebound = await refreshPublishedSourceState(rootPath, join(outputPath, ARTIFACT_FINGERPRINT));
+          if (rebound?.refreshed === true) {
+            logger.discovery(
+              `Index re-bound to the current commit ${rebound.commit!.slice(0, 8)} (${rebound.treeState}) — ` +
+              'the source is unchanged, so the existing index describes it',
+            );
+            logger.blank();
+          }
 
           // Show existing analysis stats
           try {

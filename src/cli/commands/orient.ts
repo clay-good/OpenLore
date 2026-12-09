@@ -23,6 +23,8 @@ import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { withQuietStdout } from '../../utils/quiet-stdout.js';
 import { jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
+import { resolveWiredPreset, presetToolNames } from '../../core/services/wired-preset.js';
+import { setActiveToolSurface } from '../../core/services/mcp-handlers/active-surface.js';
 import { estimateTokens } from '../../core/services/llm-service.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH, OPENLORE_DIR } from '../../constants.js';
 import { DECISIONS_REVIEW_COMMAND, takeAutoAcceptsSinceLastSession } from '../../core/decisions/autopilot.js';
@@ -591,6 +593,20 @@ prints a short session-start primer (used by the install SessionStart hook).
     }
 
     try {
+      // The guidance is written against the surface THIS REPOSITORY is wired for, read from the
+      // MCP registration `openlore install` wrote.
+      //
+      // `toolIsWired` treats an unregistered surface as "everything reachable", which is right for
+      // an embedded host but wrong here: run from a shell, `orient --json` advised "call
+      // `record_decision`(…)" and "run `check_spec_drift`" on a default install, and the default
+      // `substrate` preset exposes neither — so the agent was told to call a tool its own session
+      // cannot call, while `CLAUDE.md` points at `openlore decisions record` instead. Each of
+      // those hints already carries a CLI form; nothing registered the surface that selects it.
+      //
+      // Unreadable or unwired registration leaves the surface unset, so the guidance stays as it
+      // was rather than thinning on a guess.
+      const wiredNames = await presetToolNames((await resolveWiredPreset(root)).preset);
+      if (wiredNames !== null) setActiveToolSurface(wiredNames);
       // In --json mode keep stdout clean (validateDirectory logs to stdout);
       // in human mode let diagnostics through normally.
       const lean = opts.lean ?? false;
