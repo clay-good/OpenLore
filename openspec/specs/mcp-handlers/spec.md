@@ -6154,12 +6154,47 @@ in the closed set says a member went away), and a member in a language whose sig
 parsed. The disclosure for those SHALL NOT say that members are not in the compared set, which
 stopped being true when they became classified; it SHALL name the remaining gap instead.
 
+An OVERLOAD SET SHALL be classified head by head, not disclosed, wherever its heads can be
+paired. The heads are the whole public contract: the implementation signature cannot be called, so
+a change to it alone SHALL say nothing — reporting it would name a break no consumer can observe.
+The set SHALL take the class of its WORST head, and each reason SHALL name which head it came
+from. No new graph node is required or created for this: a head's text is already read here, and a
+bodiless head SHALL NOT become a graph node, because a graph node is the unit of CALLABLE code and
+N nodes for one callable would multiply the targets every fan-in count, reachability walk and
+coverage answer sees.
+
+The disclosure SHALL stand instead of a verdict where the heads cannot be paired: when the two
+sides hold different numbers of declarations (a head was added or removed, and whether a REMAINING
+head still accepts the calls that resolved to the lost one cannot be read from the text), when a
+declaration of another meaning under the name also changed (a merged `interface` or `namespace`
+block is not a function signature, and these rules do not describe one), or when this reader did
+not read the declarations whole. Guessing in any of those cases would be the false proven verdict
+this reader exists to avoid.
+
 A property's getter and setter SHALL each be their own declaration. They share a name, so keying
 either the graph node or the compared member signature by name alone collapsed them: only the
 later of the two was kept, and a change to the other was disclosed as nothing at all — a positive
 verdict beside a gap the answer did not name. Both SHALL be keyed per declaration, so a change to
 either is disclosed exactly as a change to any other member is. Member COMPATIBILITY is still not
 assessed; what is fixed is that the gap is now named rather than silent.
+
+#### Scenario: One overload head loses a parameter
+
+- **GIVEN** an overload set whose first head drops its second parameter
+- **WHEN** the set's change is classified
+- **THEN** it is breaking with `param-removed`, and the reason names overload 1
+
+#### Scenario: Only the implementation signature changed
+
+- **GIVEN** an overload set whose heads are untouched and whose implementation signature changed
+- **WHEN** the set's change is classified
+- **THEN** nothing is reported for the name
+
+#### Scenario: A head was removed
+
+- **GIVEN** an overload set that loses one of its heads
+- **WHEN** the set's change is classified
+- **THEN** it stays `potentially-breaking` with `signature-unprovable`
 
 #### Scenario: A parameter removed behind a string-literal default
 

@@ -51,6 +51,7 @@ import {
   type SurfaceChange,
   type SurfaceKind,
   type ChangeClass,
+  type SurfaceRuleCode,
   type SuggestedBump,
 } from '../../analyzer/public-surface.js';
 import { FINDING_CODE_REGISTRY, type GovernanceFinding } from './enforcement-policy.js';
@@ -765,6 +766,85 @@ function overloadSkew(base: Declarations | undefined, head: Declarations | undef
     if (a.some((x) => !x.closed) || b.some((x) => !x.closed)) return 'unreadable';
   }
   return 'same';
+}
+
+/**
+ * Whether a declaration is a BODILESS function head — an overload head, or an ambient `declare`.
+ * The heads are the whole public contract of an overload set: TypeScript forbids calling the
+ * implementation signature, so the implementation is NOT part of what a consumer can rely on and
+ * classifying it would report a break no consumer can see (an implementation `any` tightened to
+ * `unknown` is invisible to every caller).
+ *
+ * Read by shape rather than by looking for `{`, which a parameter's own type literal carries:
+ * `function f(o: { a: string }): void;` is bodiless, and `function f(): void { … }` is not.
+ */
+function isBodilessFunctionHead(text: string): boolean {
+  const t = text.trim();
+  if (!/^(?:export\s+)?(?:default\s+)?(?:declare\s+)?function\b/.test(t)) return false;
+  return t.endsWith(';');
+}
+
+/**
+ * An overload set's change, classified head by head (issue #913) — or undefined when this reader
+ * cannot speak for it, leaving the caller's disclosure in place.
+ *
+ * The graph holds ONE signature per name, which is why the set used to be disclosed rather than
+ * assessed. But the declaration TEXTS are already read here, so the heads are in hand and no new
+ * graph node is needed to compare them: see the note on the call site for why bodiless heads are
+ * deliberately NOT emitted as nodes.
+ *
+ * Undefined, and the gap stays disclosed, when: the brace scan did not balance or a declaration
+ * ran past the span cap (so the texts are not proven whole); a group other than `value` also
+ * differs (a merged `interface`/`namespace` block is not a function signature and these rules do
+ * not describe it); the two sides hold different numbers of declarations (a head was added or
+ * removed, which the caller words specifically); or the bodiless heads do not sit at the same
+ * positions on both sides, since then no pairing is the obvious one.
+ */
+function overloadHeadChange(
+  base: Declarations,
+  head: Declarations,
+  language: string,
+): { class: ChangeClass; reasons: string[]; ruleCodes: SurfaceRuleCode[] } | undefined {
+  // Belt and braces, deliberately: `overloadSkew` is measured to answer `unreadable` rather than
+  // `differ` both when the brace scan did not balance and when a declaration ran past the span
+  // cap, so neither case reaches here today (two tests pin that). This check is kept anyway
+  // because what it prevents is comparing two FRAGMENTS and classifying the difference between
+  // them — a false PROVEN verdict, the one error class that costs most here — and it would
+  // otherwise depend on a screening rule in another function staying as strict as it is now.
+  if (base.matches.some((x) => !x.closed) || head.matches.some((x) => !x.closed)) return undefined;
+
+  for (const g of ['type', 'namespace'] as const) {
+    const a = base.matches.filter((x) => x.topLevel && x.group === g).map((x) => x.text);
+    const b = head.matches.filter((x) => x.topLevel && x.group === g).map((x) => x.text);
+    if (a.length !== b.length || a.some((t, i) => t !== b[i])) return undefined;
+  }
+
+  const a = base.matches.filter((x) => x.topLevel && x.group === 'value').map((x) => x.text);
+  const b = head.matches.filter((x) => x.topLevel && x.group === 'value').map((x) => x.text);
+  if (a.length !== b.length || a.length < 2) return undefined;
+
+  const aHeads = a.map(isBodilessFunctionHead);
+  const bHeads = b.map(isBodilessFunctionHead);
+  if (!aHeads.some(Boolean) || aHeads.some((x, i) => x !== bHeads[i])) return undefined;
+
+  // The set is as broken as its worst head: one head that loses a parameter breaks every call
+  // that resolved to it, whatever the others say.
+  const rank = (c: ChangeClass): number =>
+    c === 'breaking' ? 2 : c === 'potentially-breaking' ? 1 : 0;
+  let cls: ChangeClass = 'non-breaking';
+  const reasons: string[] = [];
+  const codes = new Set<SurfaceRuleCode>();
+  for (let i = 0; i < a.length; i++) {
+    if (!aHeads[i] || a[i] === b[i]) continue;
+    const r = classifySignatureChange(a[i]!, b[i]!, language);
+    if (rank(r.class) > rank(cls)) cls = r.class;
+    for (const reason of r.reasons) reasons.push(`overload ${i + 1}: ${reason}`);
+    for (const code of r.ruleCodes ?? []) codes.add(code);
+  }
+  // Only the implementation signature changed. The heads ARE the contract, and they are
+  // unchanged, so there is nothing for a consumer to break on.
+  if (reasons.length === 0) return { class: 'non-breaking', reasons: [], ruleCodes: [] };
+  return { class: cls, reasons, ruleCodes: [...codes] };
 }
 
 /** One line with any comment that starts on it cut off, quotes respected. */
@@ -2385,6 +2465,28 @@ export async function assembleSurfaceDiff(
     }
     const skew = overloadSkew(baseDecl, headDecl);
     if (skew !== 'same') {
+      // An OVERLOAD SET is classified head by head where the heads can be paired (issue #913).
+      // The heads are already read above, so no new graph node is needed to compare them — and
+      // bodiless heads are deliberately NOT emitted as nodes: a graph node is the unit of
+      // CALLABLE code, and a head has no body, so N nodes for one callable would multiply the
+      // targets every fan-in count, reachability walk and coverage answer sees. The contract
+      // question is a signature question, and this is the layer that compares signatures.
+      if (skew === 'differ' && baseDecl !== undefined && headDecl !== undefined) {
+        const byHead = overloadHeadChange(baseDecl, headDecl, head.language);
+        if (byHead !== undefined) {
+          if (byHead.reasons.length === 0) continue; // the heads are the contract, and they held
+          changes.push({
+            changeKind: 'signature',
+            class: byHead.class,
+            name: head.name,
+            file: head.file,
+            kind: kindFromSignature(head.signature),
+            reasons: byHead.reasons,
+            ruleCodes: byHead.ruleCodes,
+          });
+          continue;
+        }
+      }
       if (skew === 'unreadable') unreadableDeclarations++;
       changes.push({
         changeKind: 'signature',

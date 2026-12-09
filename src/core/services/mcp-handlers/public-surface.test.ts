@@ -2177,9 +2177,13 @@ describe('the declaration rule under verification (adversarial round 22)', () =>
       [ts('a.ts', base.replace('): string;', '): string | null;'))],
       noRename,
     );
-    expect(change(r, 'N')?.class).toBe('potentially-breaking');
-    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/declared more than once/);
-    expect(r.suggestedBump).toBeNull();
+    // The wrapped head is read whole, and since #913 the set is CLASSIFIED head by head rather
+    // than disclosed: widening a return type breaks every consumer that reads the result, so the
+    // proof that the head was read whole is now the verdict itself.
+    expect(change(r, 'N')?.class).toBe('breaking');
+    expect(change(r, 'N')?.reasons.join(' ')).toMatch(/overload 1: return type widened/);
+    expect(change(r, 'N')?.ruleCodes).toEqual(['return-type-widened']);
+    expect(r.suggestedBump).toBe('major');
     // And the same set with nothing touched says nothing at all.
     const quiet = await assembleSurfaceDiff(
       [ts('a.ts', `${base}export const other = 1;\n`)],
@@ -2409,7 +2413,10 @@ describe('a brace at depth zero is not always a body (adversarial round 26)', ()
       [ts('a.ts', base.replace('>(x: T): void;', '>(x: T, y: number): void;'))],
       noRename,
     );
-    expect([change(r, 'N')?.class, r.suggestedBump]).toEqual(['potentially-breaking', null]);
+    // Since #913 this is classified, not disclosed — and it lands on the verdict this test's own
+    // comment already named: `tsc` fails on the consumer, so it is breaking.
+    expect([change(r, 'N')?.class, r.suggestedBump]).toEqual(['breaking', 'major']);
+    expect(change(r, 'N')?.ruleCodes).toEqual(['param-required-added']);
     // The same brace in an interface's constraint, with a member made optional below it.
     const iface = 'export interface Opts<T extends {\n  id: string\n}\n> {\n  v: T;\n}\nexport function Opts(): void {}\n';
     const opt = await assembleSurfaceDiff(
@@ -2902,5 +2909,132 @@ describe("a changed getter is disclosed, not silently dropped (issue #875)", () 
     expect(r.summary.notAssessedBreakdown.memberDeclarations).toBe(0);
     expect(r.changes).toEqual([]);
     expect(r.suggestedBump).toBe('patch');
+  });
+});
+
+describe('an overload set is classified head by head (issue #913)', () => {
+  // The graph holds ONE signature per name, so the set used to be DISCLOSED rather than assessed:
+  // `potentially-breaking` / `signature-unprovable` / "this pass compares one signature, so the
+  // change is not assessed". That is the honest fallback, not a false verdict — so this change
+  // turns a RECALL gap into a verdict, exactly as #879 did for interface and abstract members.
+  //
+  // The heads are read from the file here, not from the graph, so no new graph node is needed.
+  // Bodiless heads are deliberately NOT emitted as nodes: a graph node is the unit of CALLABLE
+  // code and a head has no body, so N nodes for one callable would multiply the targets that
+  // every fan-in count, reachability walk and coverage answer sees.
+
+  it('classifies the head that lost a parameter, and names which head it was', async () => {
+    const base = 'export function pick(a: string, b: number): string;\n'
+      + 'export function pick(a: number, b: number): number;\n'
+      + 'export function pick(a: any, b: number): any { return a; }\n';
+    const head = 'export function pick(a: string): string;\n'
+      + 'export function pick(a: number, b: number): number;\n'
+      + 'export function pick(a: any, b?: number): any { return a; }\n';
+    const r = await assembleSurfaceDiff([ts('a.ts', base)], [ts('a.ts', head)], noRename);
+    expect(change(r, 'pick')?.class).toBe('breaking');
+    expect(change(r, 'pick')?.ruleCodes).toEqual(['param-removed']);
+    expect(change(r, 'pick')?.reasons.join(' ')).toBe('overload 1: parameter 2 ("b") was removed');
+    expect(r.suggestedBump).toBe('major');
+  });
+
+  it('says NOTHING when only the implementation signature changed', async () => {
+    // TypeScript forbids calling the implementation signature, so it is not part of what any
+    // consumer can rely on. Classifying it would report a break nobody can observe — tightening
+    // an implementation's `any` to `unknown` is invisible to every caller.
+    const heads = 'export function pick(a: string): string;\nexport function pick(a: number): number;\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `${heads}export function pick(a: any): any { return a; }\n`)],
+      [ts('a.ts', `${heads}export function pick(a: unknown): unknown { return a; }\n`)],
+      noRename,
+    );
+    expect(change(r, 'pick')).toBeUndefined();
+  });
+
+  it('keeps the disclosure when a head was ADDED or REMOVED', async () => {
+    // Removing a head is very likely breaking, but proving it needs to know that no REMAINING
+    // head accepts the calls that resolved to the lost one, and comparing text cannot show that.
+    // A guess either way would be the one error class the north star rules out, so the honest
+    // disclosure stands rather than a verdict this reader cannot support.
+    const three = 'export function pick(a: string): string;\n'
+      + 'export function pick(a: number): number;\n'
+      + 'export function pick(a: any): any { return a; }\n';
+    const two = 'export function pick(a: string): string;\n'
+      + 'export function pick(a: any): any { return a; }\n';
+    const removed = await assembleSurfaceDiff([ts('a.ts', three)], [ts('a.ts', two)], noRename);
+    expect(removed.suggestedBump).toBeNull();
+    expect([change(removed, 'pick')?.class, change(removed, 'pick')?.ruleCodes])
+      .toEqual(['potentially-breaking', ['signature-unprovable']]);
+
+    const added = await assembleSurfaceDiff([ts('a.ts', two)], [ts('a.ts', three)], noRename);
+    expect(change(added, 'pick')?.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
+  it('keeps the disclosure when a MERGED declaration of another meaning changed', async () => {
+    // A merged `namespace`/`interface` block under the same name is not a function signature, and
+    // these rules do not describe one. Reaching for them here would classify a change by a rule
+    // that does not apply to it.
+    const fn = 'export function go(a: string): void;\nexport function go(a: unknown): void { void a; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `${fn}export namespace go {\n  export const version = '1';\n}\n`)],
+      [ts('a.ts', `${fn}export namespace go {\n  export const version = '2';\n}\n`)],
+      noRename,
+    );
+    expect(change(r, 'go')?.ruleCodes).toEqual(['signature-unprovable']);
+  });
+
+  it('says nothing about an overload set nobody touched', async () => {
+    const set = 'export function pick(a: string): string;\n'
+      + 'export function pick(a: number): number;\n'
+      + 'export function pick(a: any): any { return a; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', `${set}export const other = 1;\n`)],
+      [ts('a.ts', `${set}export const other = 2;\n`)],
+      noRename,
+    );
+    expect([change(r, 'pick'), r.suggestedBump]).toEqual([undefined, 'patch']);
+  });
+
+  it('reports the WORST head when several changed', async () => {
+    const base = 'export function pick(a: string, b: number): string;\n'
+      + 'export function pick(a: number): number;\n'
+      + 'export function pick(a: any, b?: number): any { return a; }\n';
+    const head = 'export function pick(a: string, b?: number): string;\n'
+      + 'export function pick(a: number, b: number): number;\n'
+      + 'export function pick(a: any, b?: number): any { return a; }\n';
+    const r = await assembleSurfaceDiff([ts('a.ts', base)], [ts('a.ts', head)], noRename);
+    // Head 1 relaxed a parameter (safe); head 2 gained a required one (breaking). The set is as
+    // broken as its worst head.
+    expect(change(r, 'pick')?.class).toBe('breaking');
+    expect(change(r, 'pick')?.reasons.join(' ')).toMatch(/overload 2/);
+  });
+
+  it('keeps the disclosure for a head past the span cap', async () => {
+    // Not this branch's doing, and pinned because that is what makes the branch safe:
+    // `overloadSkew` answers `unreadable` rather than `differ` for a declaration it read only as
+    // far as its span cap, so a head-by-head comparison of two FRAGMENTS is never reached.
+    const long = `export function pick(\n  a: '${'x'.repeat(21_000)}',\n): string;\n`;
+    const rest = 'export function pick(a: number): number;\n'
+      + 'export function pick(a: any): any { return a; }\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', long + rest)],
+      [ts('a.ts', long.replace('): string;', ', b: number): string;') + rest)],
+      noRename,
+    );
+    expect(change(r, 'pick')?.ruleCodes).toEqual(['signature-unprovable']);
+    expect(change(r, 'pick')?.reasons.join(' ')).toMatch(/could not read that file's declarations whole/);
+  });
+
+  it('keeps the disclosure for an unbalanced file, as it already did', async () => {
+    // The other half of the same guarantee: an unbalanced brace also makes `overloadSkew` answer
+    // `unreadable`, so nothing untrusted reaches head-by-head comparison either.
+    const base = 'export function pick(a: string): string;\n'
+      + 'export function pick(a: any): any { return a; }\n'
+      + 'const broken = "{";\nfunction unbalanced() {\n';
+    const r = await assembleSurfaceDiff(
+      [ts('a.ts', base)],
+      [ts('a.ts', base.replace('(a: string): string;', '(a: string, b: number): string;'))],
+      noRename,
+    );
+    expect(change(r, 'pick')?.ruleCodes).toEqual(['signature-unprovable']);
   });
 });
