@@ -3095,7 +3095,7 @@ export async function assembleSurfaceDiff(
         ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration longer than the span this pass reads), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
-        ? [`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${changedMembers} member method declaration(s) this reader compared but did not classify — a member added or removed, so there is no pair to compare, or one in a language whose signatures are not parsed. A member of an exported owner present on both sides IS classified; these are the rest, and for them compatibility is not assessed — "not assessed", NOT "unchanged".`]
         : []),
     ],
     findings: publicSurfaceFindings(changes),
@@ -3132,7 +3132,7 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
     causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so anything past the cut was not assessed`);
   }
   if (changedMembers > 0) {
-    causes.push(`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited, and members are not in the compared set, so compatibility was not assessed`);
+    causes.push(`${changedMembers} member method declaration(s) were compared but not classified (a member added or removed, so there is no pair, or a language whose signatures are not parsed), so compatibility for them was not assessed`);
   }
   return {
     suggestedBump: null,

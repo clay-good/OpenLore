@@ -6151,7 +6151,8 @@ keyword (`Both.get w`, `Both.set w`) or the two halves report as one symbol twic
 
 Still counted and not classified: a member ADDED or REMOVED (no pair to compare, and no rule code
 in the closed set says a member went away), and a member in a language whose signatures are not
-parsed.
+parsed. The disclosure for those SHALL NOT say that members are not in the compared set, which
+stopped being true when they became classified; it SHALL name the remaining gap instead.
 
 A property's getter and setter SHALL each be their own declaration. They share a name, so keying
 either the graph node or the compared member signature by name alone collapsed them: only the
