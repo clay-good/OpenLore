@@ -2952,9 +2952,10 @@ pair safe to land in either order.
 Every breaking or potentially-breaking change, and every added export, produced by
 `certify_public_surface` in diff mode SHALL carry stable rule codes from a closed, documented set
 (`export-removed`, `export-renamed`, `export-visibility-reduced`, `export-added`, `param-removed`,
-`param-required-added`, `param-became-required`, `param-type-narrowed`, `return-type-narrowed`,
-`return-type-widened`, `async-changed`, `signature-unprovable`), in addition to its human-readable
-reasons; a non-breaking change with no contract effect carries none. The ten breaking-classed codes and
+`param-required-added`, `param-became-required`, `param-type-narrowed`, `param-kind-narrowed`,
+`return-type-narrowed`, `return-type-widened`, `async-changed`, `signature-unprovable`), in addition
+to its human-readable reasons; a non-breaking change with no contract effect carries none. The eleven
+breaking-classed codes and
 `signature-unprovable` SHALL be registered in `FINDING_CODE_REGISTRY` with source `public-surface`
 and default class `advisory`, and the diff verdict SHALL include one governance finding per such
 code per changed export — severity `error` for a breaking-classed code and `warning` for
@@ -6187,6 +6188,52 @@ stored and a change to the other reads as no change.
 - **GIVEN** `export async function run(a: number): Promise<void>` becomes `export function run(a: number): Promise<void>`
 - **WHEN** its signature change is classified
 - **THEN** no `async-changed` code is reported, because the written return type is the whole contract a caller reads and it did not change
+
+### Requirement: PythonParameterKindsAreReadAsKinds
+
+`*` and `/` in a Python parameter list are MARKERS, not parameters, and SHALL NOT be compared as
+parameters. The classifier SHALL align positional-only and positional-or-keyword parameters BY
+POSITION, keyword-only parameters BY NAME, and `*args`/`**kwargs` by PRESENCE; it SHALL NOT classify
+a `*args` or `**kwargs` parameter as required. A parameter present under one name on both sides
+whose KIND changed SHALL be reported as its own finding and SHALL be excluded from both alignments,
+and SHALL be `breaking` with code `param-kind-narrowed` exactly when the call forms its new kind
+admits do not include every form its old kind admitted.
+
+#### Scenario: A bare `*` marker is not a parameter
+
+- **GIVEN** `def mix(a, *, b)` becomes `def mix(a, c, b)`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking because required parameter `c` was added, and no reason names `*` as a parameter
+
+#### Scenario: A parameter becomes keyword-only
+
+- **GIVEN** `def kwonly(a, b)` becomes `def kwonly(a, *, b)`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking with code `param-kind-narrowed`, naming `b` and the call form that breaks, and no parameter is reported added
+
+#### Scenario: A keyword-only parameter becomes positional-or-keyword
+
+- **GIVEN** `def f(a, *, b)` becomes `def f(a, b)`
+- **WHEN** the signature change is classified
+- **THEN** it is not breaking, because every existing call spelling still works
+
+#### Scenario: Keyword-only parameters are reordered
+
+- **GIVEN** `def f(a, *, b, c)` becomes `def f(a, *, c, b)`
+- **WHEN** the signature change is classified
+- **THEN** it is not breaking, because a keyword-only parameter is addressed by name
+
+#### Scenario: `**kwargs` is never required
+
+- **GIVEN** `def varargs(a, *args, **kw)` becomes `def varargs(a, b, *args, **kw)`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking because required parameter `b` was added, and no reason calls `**kw` required or added
+
+#### Scenario: `**kwargs` is removed
+
+- **GIVEN** `def f(a, **kw)` becomes `def f(a)`
+- **WHEN** the signature change is classified
+- **THEN** it is breaking, because a caller passing extra keyword arguments breaks
 
 ### Requirement: APayloadVerdictNeedsAProvenOperation
 
