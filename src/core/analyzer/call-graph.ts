@@ -2586,6 +2586,27 @@ async function extractCppGraph(
       }
 
       const id = className ? `${filePath}::${className}.${name}` : `${filePath}::${name}`;
+      // The DECLARATION of a function template begins at its `template <…>` header, which
+      // tree-sitter puts in a `template_declaration` PARENT — so `fnNode.startIndex` is already
+      // past it and the header was not stored at all. `template <typename T, typename U =
+      // std::vector<T>>` changing its default to `std::list<T>` left the stored signature
+      // byte-identical, so it compared EQUAL and `review` printed "**No structural changes
+      // detected.**" two lines above its own note that the changed code fell outside every
+      // indexed symbol. A type-parameter default is part of the contract: a caller relying on
+      // `U`'s default is affected.
+      //
+      // Walked in a LOOP over CONSECUTIVE headers, because an out-of-class member-template
+      // definition writes two of its own (`template <class T> template <class U> void S<T>::g(U)`).
+      // It stops at the first parent that is not one, so the header of an ENCLOSING class template
+      // is not folded in: that is the class's contract, supplied at the class, and folding it in
+      // would make every member's signature change whenever the class header did. A change to the
+      // class's own header is the class node's to report, which this does not address.
+      //
+      // Only the SIGNATURE span moves. `startIndex`/`endIndex` stay the function node's, because
+      // they anchor the symbol itself — its identity, its content hash, its CFG key — and the
+      // symbol is the function, not the header above it.
+      let sigStart = fnNode.startIndex;
+      for (let t = fnNode.parent; t?.type === 'template_declaration'; t = t.parent) sigStart = t.startIndex;
       nodes.push({
         id, name, filePath, className,
         isAsync: false, // C++ has no async keyword at language level
@@ -2593,8 +2614,10 @@ async function extractCppGraph(
         startIndex: fnNode.startIndex,
         endIndex: fnNode.endIndex,
         fanIn: 0, fanOut: 0,
-        docstring: extractDocstringBefore(content, fnNode.startIndex, 'C++'),
-        signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, 'C++'),
+        // Read from the FUNCTION's start: a doc comment sits above the whole declaration, header
+        // included, and `template_declaration` already starts after it.
+        docstring: extractDocstringBefore(content, sigStart, 'C++'),
+        signature: extractDeclaration(content, sigStart, fnNode.endIndex, 'C++'),
       });
 
       const fnCfg = buildCfgFor(fnNode, 'C++');

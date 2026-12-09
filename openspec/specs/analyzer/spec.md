@@ -9187,6 +9187,36 @@ top-level `;`; and a body that follows a separator rather than a brace — a Kot
 C# `=>`, an endless Ruby `def` — SHALL be cut at that separator. A rule written for one language's
 syntax SHALL be applied to that language only.
 
+A declaration written with a `template <…>` header SHALL store that header as part of the
+declaration. The stored span SHALL extend over every CONSECUTIVE header the declaration itself
+writes, and SHALL stop at the header of an enclosing class template, which is that class's
+contract. The symbol's own start and end SHALL NOT move: they anchor its identity, its content
+hash and its CFG, and the symbol is the function, not the header above it.
+
+tree-sitter puts the header in a `template_declaration` PARENT, so the function node already began
+past it and the header was not stored at all. Changing a type-parameter DEFAULT left the stored
+signature byte-identical, so it compared equal and `review` reported "No structural changes
+detected" two lines above its own note that the changed code fell outside every indexed symbol — a
+type-parameter default is part of the contract, and a caller relying on it is affected.
+
+#### Scenario: A changed type-parameter default is reported
+
+- **GIVEN** `template <typename T, typename U = std::vector<T>> auto zip(const T& a, const U& b) -> std::vector<std::pair<T, U>>` whose default becomes `std::list<T>`
+- **WHEN** the repository is analyzed and the change reviewed
+- **THEN** the signature is reported as changed, and the stored declaration holds the header
+
+#### Scenario: Two headers the declaration writes itself
+
+- **GIVEN** an out-of-class member-template definition `template <typename T> template <typename U> void S<T>::g(U u)`
+- **WHEN** the repository is analyzed
+- **THEN** both headers are part of the stored declaration
+
+#### Scenario: An enclosing class template's header is not folded in
+
+- **GIVEN** `template <typename T> struct S { template <typename U> void f(U u); };`
+- **WHEN** the repository is analyzed
+- **THEN** the stored declaration of `f` holds its own header and not the class's, so a change to the class header does not change every member's signature
+
 #### Scenario: An object type inside a generic
 
 - **GIVEN** an exported function that returns `Promise<{ total: number }>`
