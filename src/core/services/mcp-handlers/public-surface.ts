@@ -1256,7 +1256,10 @@ async function buildSurface(
       // and has the same `file::rest` shape that `changedMemberCount` re-keys on.
       // One read of the ONE rule that decides this, shared with the module that keys the node id
       // by it: two copies could disagree, and then an id would say `#get` while the name did not.
-      const accessor = accessorKindOfSignature(node.signature);
+      // The language is part of the rule, not decoration (issue #911): `get(k)` is a METHOD
+      // named get in TypeScript and a property's GETTER in Kotlin, so the same text means
+      // different things and the reader must say which language it is reading.
+      const accessor = accessorKindOfSignature(node.signature, node.language);
       const ownerContent = contentByFile.get(node.filePath);
       let kinds = ownerKindCache.get(node.filePath);
       if (kinds === undefined) {

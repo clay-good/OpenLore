@@ -891,8 +891,24 @@ export function _computeEnclosingForTesting(
  * them already writes the keyword (or the decorator) into the text.
  */
 function accessorKindOf(node: FunctionNode): string | undefined {
-  return node.signature === undefined ? undefined : accessorKindOfSignature(node.signature);
+  return node.signature === undefined
+    ? undefined
+    : accessorKindOfSignature(node.signature, node.language);
 }
+
+/**
+ * Languages whose accessor keyword is NOT followed by the property's name (issue #911). In
+ * TypeScript an accessor reads `get w(): number` — the name follows the keyword — so `get(k)` with
+ * no name is an ordinary method CALLED `get`, and the rule below requires the name to keep that
+ * method out. These three languages put the name on the property instead, so their accessors read
+ * `get;` · `get => v;` · `get() = field` · `set(value) { … }`: the very shape TypeScript uses to
+ * mean "a method named get". The keyword alone is decisive here and misleading there, so the rule
+ * is chosen by language rather than widened for everyone.
+ *
+ * Nothing else in these languages can reach the permissive rule: a method needs `fun` (Kotlin),
+ * `func` (Swift) or a return type (C#) before its name, none of which this rule's prefix admits.
+ */
+const KEYWORD_ONLY_ACCESSOR_LANGS = new Set(['C#', 'Swift', 'Kotlin']);
 
 /**
  * Which accessor a DECLARATION is, read from its text. Exported because the public-surface reader
@@ -901,7 +917,18 @@ function accessorKindOf(node: FunctionNode): string | undefined {
  * would otherwise report as one symbol twice). Two copies of this rule could disagree, and then an
  * id would say `#get` while the name did not.
  */
-export function accessorKindOfSignature(sig: string): 'get' | 'set' | 'deleter' | undefined {
+export function accessorKindOfSignature(
+  sig: string,
+  language?: string,
+): 'get' | 'set' | 'deleter' | undefined {
+  if (language !== undefined && KEYWORD_ONLY_ACCESSOR_LANGS.has(language)) {
+    // The keyword, then whatever that language puts next: `;` (C# auto-property), `=>` (C#
+    // expression body), `(` (Kotlin and a named Swift setter), `{` (a Swift or C# block) or the
+    // end of the declaration.
+    const only = /^(?:(?:public|private|protected|internal|open|override|final|static)\s+)*(get|set)\s*(?:[;({]|=>|$)/
+      .exec(sig)?.[1];
+    return only === 'get' || only === 'set' ? only : undefined;
+  }
   // Python: `@property def value(…)`, `@value.setter def value(…)`, `.getter`, `.deleter`.
   // `@cached_property` is a getter too, and a name may carry all three accessors at once.
   const decorated = /^@(?:(?:functools\.)?cached_property|property)\b/.test(sig) ? 'get'
@@ -2822,11 +2849,20 @@ async function extractCppGraph(
 // ============================================================================
 
 // function_declaration covers free functions and methods inside class_body
+// A COMPUTED PROPERTY's accessors are declarations too (issue #911). Swift names them
+// `computed_getter`/`computed_setter` rather than C#'s one accessor node, and the name that
+// identifies them belongs to the property, so it is captured from there. An implicit getter
+// (`var r: Int { return 2 }`) has no accessor node and no keyword, so it is left alone: it is the
+// property's only half, and nothing distinguishes it from the property itself.
 const SWIFT_FN_QUERY = `
   (function_declaration
     name: (simple_identifier) @fn.name) @fn.node
 
   (init_declaration) @fn.node
+
+  (property_declaration
+    name: (pattern) @fn.name
+    computed_value: (computed_property [(computed_getter) (computed_setter)] @fn.node))
 `;
 
 // Direct calls: foo()
@@ -3330,6 +3366,13 @@ interface QueryLangSpec {
   classTypes: Set<string>;
   /** Optional per-language hook to compute an extra className (e.g. Kotlin receiver). */
   extraClassName?: (fnNode: TsNodeLike) => string | undefined;
+  /**
+   * Optional per-language hook for a declaration whose name a QUERY cannot reach, used only when
+   * the match captured no `@fn.name` (issue #911). A Kotlin accessor is a SIBLING of the property
+   * it belongs to, not a child, and a query cannot walk back to a sibling; a C# indexer has no
+   * name node at all. Returning undefined drops the match, as a missing capture always did.
+   */
+  nameOf?: (fnNode: TsNodeLike) => string | undefined;
   /** Optional filter: only emit a call edge when this returns true. */
   callFilter?: (calleeName: string, definedNames: Set<string>) => boolean;
   /** Optional receiver recovery for grammars whose call query historically captured only a name. */
@@ -3357,13 +3400,21 @@ async function extractByQueries(
     for (const match of runQuery(spec.fnQuery)) {
       const nameCapture = match.captures.find(c => c.name === 'fn.name');
       const nodeCapture = match.captures.find(c => c.name === 'fn.node');
-      if (!nameCapture || !nodeCapture) continue;
-      const name = nameCapture.node.text;
+      if (!nodeCapture) continue;
       const fnNode = nodeCapture.node;
+      const name = nameCapture?.node.text ?? spec.nameOf?.(fnNode);
+      if (name === undefined) continue;
       const className = (spec.classTypes.size ? enclosingGroupName(fnNode, spec.classTypes) : undefined)
         ?? spec.extraClassName?.(fnNode);
       const id = className ? `${filePath}::${className}.${name}` : `${filePath}::${name}`;
-      if (nodeIds.has(id)) {
+      const signature = extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, spec.language);
+      // An ACCESSOR PAIR is not a multi-clause definition (issue #911). Both halves of a property
+      // are named after the property, so they collide here — and the collapse below would drop
+      // the second before `ensureUniqueNodeIds` ever saw it, which is how every C# and Kotlin
+      // SETTER stayed missing after its getter was found. An accessor is never an overload
+      // clause, so it is let through to be re-keyed by kind.
+      const isAccessor = accessorKindOfSignature(signature, spec.language) !== undefined;
+      if (nodeIds.has(id) && !isAccessor) {
         // A colliding id is normally a multi-clause definition / overload and collapses
         // to one node. But a genuinely NESTED function — byte-contained in an already-seen
         // function with a DIFFERENT id — must survive so ensureUniqueNodeIds can re-key it
@@ -3389,7 +3440,7 @@ async function extractByQueries(
         startIndex: fnNode.startIndex,
         endIndex: fnNode.endIndex,
         fanIn: 0, fanOut: 0,
-        signature: extractDeclaration(content, fnNode.startIndex, fnNode.endIndex, spec.language),
+        signature,
       });
       nodeIds.add(id);
     }
@@ -3442,12 +3493,36 @@ const CSHARP_SPEC: QueryLangSpec = {
   // `name` field — the symbol lives in the `operator` field — so it was in no query and absent
   // from the graph, the same loss as C++'s `operator=`. The node's name is the operator token
   // itself; its signature carries the whole declaration, so it is findable either way.
+  // A PROPERTY ACCESSOR is a declaration too (issue #911), and its contract is its own: a getter
+  // and a setter are two halves with two signatures, which #875 settled for the languages that
+  // already had them. The accessor's own `name` field is the anonymous `get`/`set` token, so
+  // capturing THAT would name every accessor in a class `get` and collide across unrelated
+  // properties. The property's name is what identifies it; the two halves then collide with each
+  // other and `ensureUniqueNodeIds` splits them by kind.
+  //
+  // An INDEXER (`public int this[int i]`) has no name node at all — `this` is an anonymous token
+  // — so `nameOf` supplies one. A CONVERSION OPERATOR (`public static explicit operator int(C o)`)
+  // names no method either; the type it converts TO is what distinguishes one from another.
   fnQuery: `
     (method_declaration name: (identifier) @fn.name) @fn.node
     (constructor_declaration name: (identifier) @fn.name) @fn.node
     (local_function_statement name: (identifier) @fn.name) @fn.node
     (operator_declaration operator: _ @fn.name) @fn.node
+    (property_declaration
+      name: (identifier) @fn.name
+      accessors: (accessor_list (accessor_declaration) @fn.node))
+    (indexer_declaration
+      accessors: (accessor_list (accessor_declaration) @fn.node))
+    (conversion_operator_declaration type: _ @fn.name) @fn.node
   `,
+  nameOf: (fnNode) => {
+    // Only the indexer accessors reach here: every other C# clause captures a name.
+    let cursor: TsNodeLike | null = fnNode.parent;
+    for (let hops = 0; cursor && hops < 4; hops++, cursor = cursor.parent) {
+      if (cursor.type === 'indexer_declaration') return 'this[]';
+    }
+    return undefined;
+  },
   callQuery: `
     (invocation_expression function: (member_access_expression name: (identifier) @call.name)) @call.node
     (invocation_expression function: (identifier) @call.name) @call.node
@@ -3474,9 +3549,30 @@ const KOTLIN_SPEC: QueryLangSpec = {
     );
     return receiver?.text;
   },
+  // A PROPERTY ACCESSOR is a declaration too (issue #911). Kotlin puts `getter`/`setter` AFTER
+  // the property as its SIBLING, not inside it, so no query can reach the property's name from
+  // here — `nameOf` walks back to it.
   fnQuery: `
     (function_declaration (simple_identifier) @fn.name) @fn.node
+    (getter) @fn.node
+    (setter) @fn.node
   `,
+  nameOf: (fnNode) => {
+    if (fnNode.type !== 'getter' && fnNode.type !== 'setter') return undefined;
+    // Walk back over the other accessor of the same property: for `var w … get() … set(…)` the
+    // setter's previous sibling is the GETTER, and the property is one further back.
+    let prev: TsNodeLike | null = fnNode.previousNamedSibling;
+    for (let hops = 0; prev && hops < 4; hops++, prev = prev.previousNamedSibling) {
+      if (prev.type === 'getter' || prev.type === 'setter') continue;
+      if (prev.type !== 'property_declaration') return undefined;
+      // `var w: Int = 0` → variable_declaration → simple_identifier. A DESTRUCTURING property
+      // (`val (a, b) = p`) has several, and no one accessor belongs to one of them: skip it.
+      const decls = prev.namedChildren.filter(c => c.type === 'variable_declaration');
+      if (decls.length !== 1) return undefined;
+      return decls[0]!.namedChildren.find(c => c.type === 'simple_identifier')?.text;
+    }
+    return undefined;
+  },
   callQuery: `
     (call_expression (simple_identifier) @call.name) @call.node
     (call_expression (navigation_expression (navigation_suffix (simple_identifier) @call.name))) @call.node
