@@ -31,7 +31,7 @@ import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
 import { parseJSExports, extractsExports } from '../../analyzer/import-parser.js';
 import { detectLanguage } from '../../analyzer/signature-extractor.js';
 import { isTestFile } from '../../analyzer/test-file.js';
-import { CallGraphBuilder, serializeCallGraph } from '../../analyzer/call-graph.js';
+import { CallGraphBuilder, serializeCallGraph, accessorKindOfSignature } from '../../analyzer/call-graph.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import { hashSpan } from '../../decisions/anchor.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
@@ -955,7 +955,14 @@ interface MemberDecl {
   readonly file: string;
   readonly language: string;
   readonly ownerKind: MemberOwnerKind;
+  /**
+   * `get` or `set` for a property accessor, else undefined. A property's two accessors share a
+   * NAME (#875 gave them distinct node ids but not distinct names), so without this both halves
+   * reported as one symbol — two entries called `Both.w`, with nothing to say which changed.
+   */
+  readonly accessor?: 'get' | 'set';
 }
+
 
 /**
  * Every type-or-class name a file declares, mapped to its kind.
@@ -1247,6 +1254,9 @@ async function buildSurface(
       // method is disclosed as a not-assessed member; a changed getter was disclosed as nothing at
       // all, which is the one outcome the north star rules out. The id is unique per declaration
       // and has the same `file::rest` shape that `changedMemberCount` re-keys on.
+      // One read of the ONE rule that decides this, shared with the module that keys the node id
+      // by it: two copies could disagree, and then an id would say `#get` while the name did not.
+      const accessor = accessorKindOfSignature(node.signature);
       const ownerContent = contentByFile.get(node.filePath);
       let kinds = ownerKindCache.get(node.filePath);
       if (kinds === undefined) {
@@ -1261,6 +1271,7 @@ async function buildSurface(
         file: node.filePath,
         language: node.language,
         ownerKind: kinds.get(node.className) ?? 'class',
+        ...(accessor === 'get' || accessor === 'set' ? { accessor } : {}),
       });
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
@@ -1364,18 +1375,20 @@ function normalizeOutsideLiterals(text: string): string {
  * Which members CHANGED, split into the ones whose contract this reader classified and the ones it
  * only counted (issue #879).
  *
- * The classified ones are a member of an exported `interface` or `abstract class` present on BOTH
- * sides in a language whose parameters are read. For such a member the declaration IS the
+ * The classified ones are a member of an exported `interface`, `abstract class` or class present
+ * on BOTH sides in a language whose parameters are read. For such a member the declaration IS the
  * contract — `classifySignatureChange` already reads it correctly, and the only reason
  * `param-removed` never fired for one was that `buildSurface` dropped members before the
  * classifier ever saw them. The certificate said `✅ NON-BREAKING` with a `patch` bump over a
  * proven parameter removal, while `openlore review` on the same tree said the signature changed:
  * two faces of one substrate, opposite answers.
  *
+ * A member of a CONCRETE class is classified too, with its owner's kind passed to the classifier
+ * (issue #882): a removed parameter still breaks its callers, while a narrowed return is only
+ * `potentially-breaking`, since no implementer must match it but an overriding subclass must still
+ * return an assignable type.
+ *
  * Everything else still only counts, and the answer still says it did not assess it:
- *  - A member of a CONCRETE class. Narrowing its return breaks no implementer the compiler forces
- *    to match, so today's implementable reading would call a safe edit breaking — the open
- *    question in #882. Classifying it here would ship that false verdict, so it stays disclosed.
  *  - A member ADDED or REMOVED. There is no pair to compare, and no rule code in the closed set
  *    says "a member went away"; inventing a classification for it is a separate decision.
  *  - A language whose signatures are not parsed (`signatureClassifiable`).
@@ -1398,10 +1411,14 @@ function compareMembers(
     const h = head.get(key);
     if (b?.normalized === h?.normalized) continue; // nothing changed, so nothing is said
     if (b === undefined || h === undefined
-      || h.ownerKind === 'class'
       || !signatureClassifiable(h.language)
       || h.language !== b.language) { notAssessed++; continue; }
-    const { class: cls, reasons, ruleCodes } = classifySignatureChange(b.signature, h.signature, h.language);
+    // The owner's kind goes to the classifier (issue #882). A member of a CONCRETE class is not a
+    // declaration an implementer must match, so narrowing its return is not `breaking`; the class
+    // can still be subclassed, so it is not provably safe either. Without the kind the classifier
+    // reads a body-less, keyword-less member as implementable and reports an `error`-severity
+    // `return-type-narrowed` for a safe edit, which blocks a release.
+    const { class: cls, reasons, ruleCodes } = classifySignatureChange(b.signature, h.signature, h.language, h.ownerKind);
     // A contract this reader read and found unchanged is not a finding: the text differed only in
     // what `normalizeMemberDeclaration` does not erase, such as a renamed parameter of a type the
     // caller passes positionally.
@@ -1409,8 +1426,10 @@ function compareMembers(
     changes.push({
       changeKind: 'signature',
       class: cls,
-      // Qualified, because `find` alone does not say which interface lost the parameter.
-      name: `${h.owner}.${h.member}`,
+      // Qualified by its owner, because `find` alone does not say which interface lost the
+      // parameter — and by the accessor keyword, because a property's getter and setter share a
+      // name and would otherwise report as one symbol twice (`Both.get w` / `Both.set w`).
+      name: h.accessor === undefined ? `${h.owner}.${h.member}` : `${h.owner}.${h.accessor} ${h.member}`,
       file: h.file,
       kind: h.ownerKind === 'interface' ? 'interface' : 'class',
       before: b.signature,
@@ -3064,7 +3083,7 @@ export async function assembleSurfaceDiff(
         ? [`${unreadableDeclarations} compared symbol(s) have declarations this reader could not read whole (past its scan cap, braces that did not balance, or a declaration longer than the span this pass reads), so whether each is an overload set is not assessed — "not assessed", NOT "unchanged".`]
         : []),
       ...(changedMembers > 0
-        ? [`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited; members are not in the compared set, so compatibility for them is not assessed — "not assessed", NOT "unchanged".`]
+        ? [`${changedMembers} member method declaration(s) this reader compared but did not classify — a member added or removed, so there is no pair to compare, or one in a language whose signatures are not parsed. A member of an exported owner present on both sides IS classified; these are the rest, and for them compatibility is not assessed — "not assessed", NOT "unchanged".`]
         : []),
     ],
     findings: publicSurfaceFindings(changes),
@@ -3101,7 +3120,7 @@ function bumpVerdict(changes: readonly SurfaceChange[], signaturesAssessed: bool
     causes.push(`${markedSignatures} compared symbol(s) have a signature stored only up to a cut, so anything past the cut was not assessed`);
   }
   if (changedMembers > 0) {
-    causes.push(`${changedMembers} class, interface or abstract member method declaration(s) added, removed or edited, and members are not in the compared set, so compatibility was not assessed`);
+    causes.push(`${changedMembers} member method declaration(s) were compared but not classified (a member added or removed, so there is no pair, or a language whose signatures are not parsed), so compatibility for them was not assessed`);
   }
   return {
     suggestedBump: null,

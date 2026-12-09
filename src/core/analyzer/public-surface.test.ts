@@ -6,6 +6,7 @@ import {
   parseSignature,
   compareTypes,
   classifySignatureChange,
+  isImplementableDeclaration,
   overallClass,
   signatureClassifiable,
   type SurfaceChange,
@@ -1096,5 +1097,39 @@ describe('type parameters are part of the compared signature (issue #892)', () =
       .toEqual([{ name: 'T', constraint: 'keyof U' }, { name: 'U' }]);
     // No list at all stays absent rather than becoming an empty one, so nothing compares.
     expect(parseSignature('function f(a: number)', 'TypeScript').typeParams).toBeUndefined();
+  });
+});
+
+describe('isImplementableDeclaration reads the owner when it is given one (issue #882)', () => {
+  it('calls a concrete class\'s member NOT implementable', () => {
+    // A concrete class's overload head is body-less and keyword-less — exactly the shape read as
+    // implementable — so narrowing its return was reported `breaking` / `return-type-narrowed`,
+    // an `error`-severity enforceable code, for an edit no implementer can break on.
+    expect(isImplementableDeclaration('public static parse(a: string): string | number;', 'class')).toBe(false);
+    expect(isImplementableDeclaration('parse(a: string): string | number;', 'class')).toBe(false);
+  });
+
+  it('still calls an interface or abstract member implementable', () => {
+    expect(isImplementableDeclaration('find(id: string): string;', 'interface')).toBe(true);
+    expect(isImplementableDeclaration('run(cmd: string): void;', 'abstract-class')).toBe(true);
+    // `abstract` wins over the owner's kind: an abstract member of a class someone declared
+    // concrete is still a declaration an implementer must match.
+    expect(isImplementableDeclaration('abstract run(cmd: string): void;', 'class')).toBe(true);
+  });
+
+  it('changes nothing when the owner is not given', () => {
+    // The old reading stands without a kind, so no answer moves for a declaration whose owner this
+    // reader does not know.
+    expect(isImplementableDeclaration('public static parse(a: string): string | number;')).toBe(true);
+    expect(isImplementableDeclaration('export function parse(a: string): string | number;')).toBe(false);
+  });
+
+  it('reports a concrete member\'s narrowed return as unproven, not as narrowed', () => {
+    const r = classifySignatureChange('go(): string | number;', 'go(): string;', 'TypeScript', 'class');
+    expect(r.class).toBe('potentially-breaking');
+    expect(r.ruleCodes).toEqual(['signature-unprovable']);
+    const iface = classifySignatureChange('go(): string | number;', 'go(): string;', 'TypeScript', 'interface');
+    expect(iface.class).toBe('breaking');
+    expect(iface.ruleCodes).toEqual(['return-type-narrowed']);
   });
 });
