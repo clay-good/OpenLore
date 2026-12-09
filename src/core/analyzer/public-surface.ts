@@ -59,6 +59,7 @@ export type SurfaceRuleCode =
   | 'return-type-narrowed'
   | 'return-type-widened'
   | 'async-changed'
+  | 'param-kind-narrowed'
   | 'signature-unprovable';
 
 /** The breaking-classed rule codes; each is a registered governance finding code (severity `error`). */
@@ -73,6 +74,7 @@ export const BREAKING_SURFACE_RULE_CODES: readonly SurfaceRuleCode[] = [
   'return-type-narrowed',
   'return-type-widened',
   'async-changed',
+  'param-kind-narrowed',
 ];
 
 /** The semver bump a surface diff calls for. */
@@ -111,6 +113,39 @@ export interface ParsedParam {
   rest: boolean;
   /** The declared type, when statically present; omitted for untyped params. */
   type?: string;
+  /**
+   * How a caller may pass this parameter, for PYTHON only. Absent means positional-or-keyword,
+   * which is also every TypeScript/JavaScript parameter, so that path is untouched.
+   *
+   * Python writes `*` and `/` as MARKERS in the parameter list, not as parameters, and they move
+   * every parameter after them into a different kind. Reading them as parameters shifted positions
+   * and produced both a false `non-breaking` and reason sentences naming a parameter that did not
+   * change at an index that does not exist.
+   */
+  kind?: 'positional-only' | 'keyword-only' | 'var-positional' | 'var-keyword';
+}
+
+/** The call forms a parameter of each kind admits. A change is breaking exactly when the new set
+ *  does not contain the old one: some caller spelling that worked stops working. */
+const CALL_FORMS: Record<NonNullable<ParsedParam['kind']> | 'positional-or-keyword', readonly string[]> = {
+  'positional-only': ['positional'],
+  'positional-or-keyword': ['positional', 'keyword'],
+  'keyword-only': ['keyword'],
+  // A variadic admits any number of either; it is compared by PRESENCE, not by this table.
+  'var-positional': ['positional'],
+  'var-keyword': ['keyword'],
+};
+
+/** A parameter's kind, with the default spelled out. */
+function kindOf(p: ParsedParam): NonNullable<ParsedParam['kind']> | 'positional-or-keyword' {
+  return p.kind ?? 'positional-or-keyword';
+}
+
+/** Can every caller spelling that `before` admitted still be used against `after`? */
+function kindStillAdmitsAll(before: ParsedParam, after: ParsedParam): boolean {
+  const was = CALL_FORMS[kindOf(before)];
+  const now = CALL_FORMS[kindOf(after)];
+  return was.every((form) => now.includes(form));
 }
 
 /** A best-effort structured view of a normalized signature string. */
@@ -478,6 +513,44 @@ function declaredAsync(head: string): boolean {
 }
 
 /**
+ * Python parameters, with `*` and `/` read as the MARKERS they are.
+ *
+ * `def f(a, /, b, *args, c, **kw)` declares six things of four kinds, and two of its tokens are
+ * not parameters at all. Reading them as parameters named `*` and `/` shifted every position after
+ * them: `def mix(a, *, b)` → `def mix(a, c, b)` compared `*`-against-`c` and `b`-against-`b` and
+ * was certified NON-BREAKING, though `mix(1, b=2)` stops working. It also produced sentences
+ * naming `**kwargs` as a "required parameter 4" that was "added" while it sat on both sides.
+ *
+ * `*args` and `**kwargs` are parameters, never required: a caller passing neither is always legal.
+ */
+function pythonParams(parts: readonly string[]): ParsedParam[] {
+  const out: ParsedParam[] = [];
+  // Everything before a `/` is positional-only; everything after a `*` or `*args` is keyword-only.
+  let keywordOnly = false;
+  let positionalOnlyUpTo = -1;
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (part === '') continue;
+    if (part === '/') { positionalOnlyUpTo = out.length - 1; continue; }
+    if (part === '*') { keywordOnly = true; continue; }
+    if (part.startsWith('**')) {
+      out.push({ ...parseParam(part.slice(2)), name: part.slice(2).split(/[:=]/)[0].trim(), optional: true, rest: false, kind: 'var-keyword' });
+      continue;
+    }
+    if (part.startsWith('*')) {
+      out.push({ ...parseParam(part.slice(1)), name: part.slice(1).split(/[:=]/)[0].trim(), optional: true, rest: false, kind: 'var-positional' });
+      keywordOnly = true;
+      continue;
+    }
+    out.push({ ...parseParam(part), ...(keywordOnly ? { kind: 'keyword-only' as const } : {}) });
+  }
+  for (let i = 0; i <= positionalOnlyUpTo && i < out.length; i++) {
+    if (out[i].kind === undefined) out[i] = { ...out[i], kind: 'positional-only' };
+  }
+  return out;
+}
+
+/**
  * Parse a normalized signature string into a best-effort structured view. Tolerant by
  * design: an unlocatable param list yields `confidence: 'unparsed'` (every change is
  * then unprovable → potentially-breaking), never a guessed shape.
@@ -514,7 +587,7 @@ export function parseSignature(signature: string, language: string): ParsedSigna
   // An unclosed type-argument `<` means the parameter boundaries past it are not proven. Reading
   // them anyway merged parameters, and two sides merged alike compared equal.
   if (!split.anglesReconciled) return { params: [], confidence: 'unparsed' };
-  const params = split.parts.map(parseParam);
+  const params = language === 'Python' ? pythonParams(split.parts) : split.parts.map(parseParam);
   // TypeScript's `this` parameter is an annotation of the call's receiver, not an argument
   // position: `f(this: Ctx, a: string)` is called `f(a)`. Comparing it positionally shifted every
   // parameter by one, so dropping it was certified `breaking` with two false reasons.
@@ -897,15 +970,128 @@ export function classifySignatureChange(
       : 'the return type could not be read as written, so a change to it is not assessed');
     codes.add('signature-unprovable');
   }
-  const max = Math.max(before.params.length, after.params.length);
+  // PARTITION, for Python. A positional caller depends on a parameter's POSITION; a keyword-only
+  // caller depends on its NAME; a variadic is never required and is compared by presence. Aligning
+  // all three by position read `*` and `/` as parameters and shifted every position after them.
+  //
+  // A name on BOTH sides whose KIND changed is taken out of both alignments first and reported on
+  // its own. It is the only change there, and leaving it in would make one edit look like a
+  // removal plus an unrelated addition: `def f(a, b)` → `def f(a, *, b)` reported "required
+  // parameter 3 (\"b\") was added" — a parameter that existed, at an index that does not exist.
+  //
+  // For TypeScript and JavaScript every parameter is positional-or-keyword and no kind is ever
+  // set, so all three groups below collapse to the existing positional comparison unchanged.
+  const kindChanged = new Set<string>();
+  {
+    const afterByName = new Map(after.params.map((p) => [p.name, p]));
+    for (const b of before.params) {
+      const a = afterByName.get(b.name);
+      if (!a || kindOf(b) === kindOf(a)) continue;
+      // A variadic's kind is its identity, not a modifier: `*args` becoming `**kwargs` is a
+      // removal and an addition, which the presence comparison below reports.
+      if (kindOf(b).startsWith('var-') || kindOf(a).startsWith('var-')) continue;
+      kindChanged.add(b.name);
+      if (kindStillAdmitsAll(b, a)) {
+        // Widening: every spelling that worked still works. `def f(a, *, b)` → `def f(a, b)` adds
+        // the positional form, and no caller of the keyword form breaks.
+        reasons.push(`parameter "${b.name}" became ${kindOf(a)} (from ${kindOf(b)}); every existing call spelling still works`);
+      } else {
+        cls = worst(cls, 'breaking');
+        reasons.push(`parameter "${b.name}" became ${kindOf(a)} (from ${kindOf(b)}), so a caller passing it by ${CALL_FORMS[kindOf(b)].filter((f) => !CALL_FORMS[kindOf(a)].includes(f)).join(' or ')} breaks`);
+        codes.add('param-kind-narrowed');
+      }
+    }
+  }
+  const positionalOf = (sig: ParsedSignature): ParsedParam[] =>
+    sig.params.filter((p) => !kindOf(p).startsWith('var-') && kindOf(p) !== 'keyword-only' && !kindChanged.has(p.name));
+  const keywordOnlyOf = (sig: ParsedSignature): ParsedParam[] =>
+    sig.params.filter((p) => kindOf(p) === 'keyword-only' && !kindChanged.has(p.name));
+  const variadicsOf = (sig: ParsedSignature): ParsedParam[] => sig.params.filter((p) => kindOf(p).startsWith('var-'));
+
+  // Keyword-only parameters are addressed BY NAME, so order among them is not a contract: a
+  // reorder is safe, a removal breaks every caller that named it, and a rename IS a removal plus
+  // an addition. Compared positionally, a reorder read as two renames and reported nothing.
+  for (const b of keywordOnlyOf(before)) {
+    if (keywordOnlyOf(after).some((a) => a.name === b.name)) continue;
+    cls = worst(cls, 'breaking');
+    reasons.push(`keyword-only parameter "${b.name}" was removed`);
+    codes.add('param-removed');
+  }
+  for (const a of keywordOnlyOf(after)) {
+    const b = keywordOnlyOf(before).find((p) => p.name === a.name);
+    if (b === undefined) {
+      if (a.optional) reasons.push(`optional keyword-only parameter "${a.name}" was added`); // non-breaking
+      else {
+        cls = worst(cls, 'breaking');
+        reasons.push(`required keyword-only parameter "${a.name}" was added`);
+        codes.add('param-required-added');
+      }
+      continue;
+    }
+    if (b.optional && !a.optional) {
+      cls = worst(cls, 'breaking');
+      reasons.push(`keyword-only parameter "${a.name}" became required`);
+      codes.add('param-became-required');
+    }
+    if (b.type !== undefined && a.type !== undefined) {
+      const related = relateTypes(withOptionality(b.type, b.optional), withOptionality(a.type, a.optional));
+      const rel: TypeRelation = related.narrowedUnsoundly ? 'narrowed' : related.relation;
+      const narrowingIsTheOptionalityChange = b.optional === true && a.optional !== true
+        && compareTypes(b.type, a.type) === 'same';
+      if (rel === 'narrowed' && !narrowingIsTheOptionalityChange) {
+        cls = worst(cls, 'breaking');
+        reasons.push(`keyword-only parameter "${a.name}" type narrowed (${b.type} → ${a.type})`);
+        codes.add('param-type-narrowed');
+      } else if (rel === 'incomparable') {
+        cls = worst(cls, 'potentially-breaking');
+        reasons.push(`keyword-only parameter "${a.name}" type changed (${b.type} → ${a.type}); compatibility unprovable`);
+        codes.add('signature-unprovable');
+      }
+    } else if ((b.type ?? '') !== (a.type ?? '')) {
+      cls = worst(cls, 'potentially-breaking');
+      reasons.push(`keyword-only parameter "${a.name}" changed but is untyped; compatibility unprovable`);
+      codes.add('signature-unprovable');
+    }
+  }
+
+  // `*args` / `**kwargs` are never required — a caller passing neither is always legal — so only
+  // their PRESENCE is a contract. Losing one breaks every caller that passed extras; gaining one
+  // breaks nobody. Read positionally they were reported as required parameters that were "added"
+  // while sitting unchanged on both sides.
+  for (const b of variadicsOf(before)) {
+    if (variadicsOf(after).some((a) => kindOf(a) === kindOf(b))) continue;
+    cls = worst(cls, 'breaking');
+    reasons.push(kindOf(b) === 'var-positional'
+      ? `\`*${b.name}\` was removed, so a caller passing extra positional arguments breaks`
+      : `\`**${b.name}\` was removed, so a caller passing extra keyword arguments breaks`);
+    codes.add('param-removed');
+  }
+  for (const a of variadicsOf(after)) {
+    if (variadicsOf(before).some((b) => kindOf(b) === kindOf(a))) continue;
+    reasons.push(kindOf(a) === 'var-positional'
+      ? `\`*${a.name}\` was added, which accepts more than before`
+      : `\`**${a.name}\` was added, which accepts more than before`); // non-breaking
+  }
+
+  const beforePositional = positionalOf(before);
+  const afterPositional = positionalOf(after);
+  const max = Math.max(beforePositional.length, afterPositional.length);
   // A rest parameter absorbs every positional parameter from its own index on, so `f(a, b)` →
   // `f(...args)` removes nothing: `f(1, 2)` still compiles. Reading the shortened list
   // positionally reported `param-removed` — a breaking, enforceable rule code — on a plain
   // refactor, overriding the rest-parameter disclosure below.
-  const afterRestAt = after.params.findIndex((p) => p.rest);
+  // A Python `*args` absorbs every positional parameter from its own index on, exactly as a
+  // TypeScript rest parameter does: `def f(a, b)` → `def f(a, *args)` removes nothing.
+  const afterRestAt = (() => {
+    const rest = afterPositional.findIndex((p) => p.rest);
+    if (rest >= 0) return rest;
+    const varPos = after.params.findIndex((p) => kindOf(p) === 'var-positional');
+    if (varPos < 0) return -1;
+    return after.params.slice(0, varPos).filter((p) => !kindOf(p).startsWith('var-') && kindOf(p) !== 'keyword-only' && !kindChanged.has(p.name)).length;
+  })();
   for (let i = 0; i < max; i++) {
-    const b = before.params[i];
-    const a = after.params[i];
+    const b = beforePositional[i];
+    const a = afterPositional[i];
     if (b && !a && afterRestAt >= 0 && i >= afterRestAt) continue;
     if (b && !a) {
       cls = worst(cls, 'breaking');

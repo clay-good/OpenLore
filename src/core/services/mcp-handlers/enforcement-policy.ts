@@ -215,6 +215,11 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'A parameter type of an exported signature was narrowed.',
     remediation: 'Parameter type narrowed: {subject}; accept the wider type, or release as a major version.',
   },
+  'param-kind-narrowed': {
+    defaultClass: 'advisory', source: 'public-surface',
+    description: 'A Python parameter changed kind so that a caller spelling it admitted no longer works.',
+    remediation: 'Parameter kind narrowed: {subject}; keep the parameter callable the way it was, or release as a major version.',
+  },
   'return-type-narrowed': {
     defaultClass: 'advisory', source: 'public-surface',
     description: 'The return type of a declaration an implementer must match (an interface or abstract member, or an overload) was narrowed.',

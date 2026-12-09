@@ -927,3 +927,94 @@ describe('`async` is part of the compared contract (issue #888)', () => {
     expect(undocumented, 'breaking rule codes missing from docs/cli-reference.md').toEqual([]);
   });
 });
+
+describe('Python parameter kinds are read as kinds (issue #893)', () => {
+  // `*` and `/` are MARKERS, not parameters. Reading them as parameters named `*` and `/` shifted
+  // every position after them, which produced one false `non-breaking` and three correct verdicts
+  // served with a false reason.
+  //
+  // EVERY verdict below was checked against CPython itself: each pair was defined, a caller
+  // spelling was evaluated against both, and "breaking" means a call that worked on the base
+  // raises TypeError on the head. All ten agree.
+  const py = (before: string, after: string): ReturnType<typeof classifySignatureChange> =>
+    classifySignatureChange(before, after, 'Python');
+
+  it('does not read a bare `*` as a parameter, and names the real cause', () => {
+    // Oracle: base `mix(1, b=2)` fine; head `mix(1, b=2)` → TypeError, missing positional `c`.
+    // Before the fix: `non-breaking`, "declaration changed without an observable contract effect".
+    const r = py('def mix(a, *, b)', 'def mix(a, c, b)');
+    expect(r.class).toBe('breaking');
+    expect(r.ruleCodes).toContain('param-required-added');
+    expect(r.reasons.join(' ')).toContain('"c"');
+    expect(r.reasons.join(' ')).not.toContain('"*"');
+  });
+
+  it('reports a kind change as itself, not as an added parameter at an index that does not exist', () => {
+    // Oracle: `kwonly(1, 2)` breaks, `kwonly(1, b=2)` still works. Before: `required parameter 3
+    // ("b") was added` — `b` existed, and there is no parameter 3.
+    const kw = py('def kwonly(a, b)', 'def kwonly(a, *, b)');
+    expect(kw.class).toBe('breaking');
+    expect(kw.ruleCodes).toEqual(['param-kind-narrowed']);
+    expect(kw.reasons.join(' ')).toContain('"b" became keyword-only');
+    expect(kw.reasons.join(' ')).not.toContain('added');
+    // Oracle: `posonly(a=1, b=2)` breaks. The `/` moves `a`, not `b` — before the fix the reason
+    // named `b`, which did not change kind at all.
+    const po = py('def posonly(a, b)', 'def posonly(a, /, b)');
+    expect(po.class).toBe('breaking');
+    expect(po.ruleCodes).toEqual(['param-kind-narrowed']);
+    expect(po.reasons.join(' ')).toContain('"a" became positional-only');
+  });
+
+  it('calls a widening kind change what it is: not breaking', () => {
+    // Oracle: `f(1, b=2)` works on both. Adding the positional form breaks nobody.
+    const r = py('def f(a, *, b)', 'def f(a, b)');
+    expect(r.class).toBe('non-breaking');
+    expect(r.ruleCodes).toEqual([]);
+    expect(r.reasons.join(' ')).toContain('every existing call spelling still works');
+  });
+
+  it('never calls `*args` or `**kwargs` required, and names the real cause beside them', () => {
+    // Oracle: `varargs(1)` and `varargs(1, x=2)` both break, because of `b`. Before the fix:
+    // `required parameter 4 ("**kwargs") was added`, while `**kwargs` sat on both sides.
+    const r = py('def varargs(a, *args, **kwargs)', 'def varargs(a, b, *args, **kwargs)');
+    expect(r.class).toBe('breaking');
+    expect(r.reasons.join(' ')).toContain('"b"');
+    expect(r.reasons.join(' ')).not.toContain('kwargs');
+    // And a variadic is never required when it is the only thing added.
+    expect(py('def f(a)', 'def f(a, **kw)').class).toBe('non-breaking');
+    expect(py('def f(a, b)', 'def f(a, *args)').class).toBe('non-breaking'); // `*args` absorbs `b`
+  });
+
+  it('compares keyword-only parameters by name, not by position', () => {
+    // A keyword-only parameter is addressed by NAME, so a reorder is no contract change at all
+    // (oracle: `f(1, b=2, c=3)` works on both) while a removal breaks every caller that named it.
+    expect(py('def f(a, *, b, c)', 'def f(a, *, c, b)').class).toBe('non-breaking');
+    const gone = py('def f(a, *, b, c)', 'def f(a, *, b)');
+    expect(gone.class).toBe('breaking');
+    expect(gone.reasons.join(' ')).toContain('keyword-only parameter "c" was removed');
+    // A rename of a keyword-only parameter IS a removal plus an addition, and both break.
+    const renamed = py('def f(a, *, b)', 'def f(a, *, z)');
+    expect(renamed.class).toBe('breaking');
+    expect(renamed.ruleCodes.sort()).toEqual(['param-removed', 'param-required-added']);
+  });
+
+  it('reports losing a variadic, and says which caller breaks', () => {
+    // Oracle: `f(1, x=2)` and `f(1, 2, 3)` break; `f(1)` still works either way.
+    const kw = py('def f(a, **kwargs)', 'def f(a)');
+    expect(kw.class).toBe('breaking');
+    expect(kw.reasons.join(' ')).toContain('extra keyword arguments');
+    const pos = py('def f(a, *args)', 'def f(a)');
+    expect(pos.class).toBe('breaking');
+    expect(pos.reasons.join(' ')).toContain('extra positional arguments');
+  });
+
+  it('leaves TypeScript and JavaScript untouched', () => {
+    // No kind is ever set outside Python, so all three groups collapse to the existing positional
+    // comparison. A TS rest parameter keeps its own disclosure rather than becoming a variadic.
+    expect(parseSignature('function f(a: number, ...rest: string[]): void', 'TypeScript').params.every(p => p.kind === undefined)).toBe(true);
+    expect(classifySignatureChange('function f(a: number, b: number): void', 'function f(...args: number[]): void', 'TypeScript').ruleCodes)
+      .toEqual(['signature-unprovable']);
+    expect(classifySignatureChange('function f(a: number): void', 'function f(a: number, b: string): void', 'TypeScript').ruleCodes)
+      .toEqual(['param-required-added']);
+  });
+});

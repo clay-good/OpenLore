@@ -337,6 +337,7 @@ The governable finding codes (the **finding-code catalogue** — every code defa
 | `param-required-added` | public-surface | advisory | A required parameter was added to an exported signature. |
 | `param-became-required` | public-surface | advisory | An optional parameter of an exported signature became required. |
 | `param-type-narrowed` | public-surface | advisory | A parameter type of an exported signature was narrowed. |
+| `param-kind-narrowed` | public-surface | advisory | A Python parameter changed kind so that a caller spelling it admitted no longer works. |
 | `return-type-narrowed` | public-surface | advisory | The return type of a declaration an implementer must match (an interface or abstract member, or an overload) was narrowed. |
 | `return-type-widened` | public-surface | advisory | The return type of an exported signature was widened, so a caller may receive a value its own type does not hold. |
 | `async-changed` | public-surface | advisory | An exported signature gained or lost `async`, changing whether its result must be awaited. |
