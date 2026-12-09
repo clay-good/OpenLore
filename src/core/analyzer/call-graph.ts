@@ -891,13 +891,27 @@ export function _computeEnclosingForTesting(
  * them already writes the keyword (or the decorator) into the text.
  */
 function accessorKindOf(node: FunctionNode): string | undefined {
-  const sig = node.signature;
-  if (sig === undefined) return undefined;
+  return node.signature === undefined ? undefined : accessorKindOfSignature(node.signature);
+}
+
+/**
+ * Which accessor a DECLARATION is, read from its text. Exported because the public-surface reader
+ * needs the same answer for a different purpose: this module keys the node ID by it (a property's
+ * two accessors would otherwise collapse), and that reader keys the reported NAME by it (they
+ * would otherwise report as one symbol twice). Two copies of this rule could disagree, and then an
+ * id would say `#get` while the name did not.
+ */
+export function accessorKindOfSignature(sig: string): 'get' | 'set' | 'deleter' | undefined {
   // Python: `@property def value(…)`, `@value.setter def value(…)`, `.getter`, `.deleter`.
   // `@cached_property` is a getter too, and a name may carry all three accessors at once.
   const decorated = /^@(?:(?:functools\.)?cached_property|property)\b/.test(sig) ? 'get'
     : /^@[\p{L}\p{N}_$.]+\.(setter|getter|deleter)\b/u.exec(sig)?.[1];
-  if (decorated !== undefined) return decorated === 'getter' ? 'get' : decorated;
+  if (decorated !== undefined) {
+    return decorated === 'getter' ? 'get'
+      : decorated === 'setter' ? 'set'
+      : decorated === 'deleter' ? 'deleter'
+      : 'get';
+  }
   // JS/TS and the other brace languages: the keyword, after any modifiers.
   //
   // `\s+` after the keyword is what keeps a METHOD NAMED `get` or `set` out: `get(k: string)` is
@@ -906,7 +920,7 @@ function accessorKindOf(node: FunctionNode): string | undefined {
   // accessors of nothing and re-keyed them for no reason.
   const kw = /^(?:(?:public|private|protected|static|readonly|abstract|override|declare)\s+)*(get|set)\s+[^\s(]/
     .exec(sig)?.[1];
-  return kw;
+  return kw === 'get' || kw === 'set' ? kw : undefined;
 }
 
 function ensureUniqueNodeIds(nodes: FunctionNode[]): void {

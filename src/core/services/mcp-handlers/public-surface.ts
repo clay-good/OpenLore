@@ -31,7 +31,7 @@ import { assembleBoundary, computeStaleness } from './confidence-boundary.js';
 import { parseJSExports, extractsExports } from '../../analyzer/import-parser.js';
 import { detectLanguage } from '../../analyzer/signature-extractor.js';
 import { isTestFile } from '../../analyzer/test-file.js';
-import { CallGraphBuilder, serializeCallGraph } from '../../analyzer/call-graph.js';
+import { CallGraphBuilder, serializeCallGraph, accessorKindOfSignature } from '../../analyzer/call-graph.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import { hashSpan } from '../../decisions/anchor.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
@@ -963,19 +963,6 @@ interface MemberDecl {
   readonly accessor?: 'get' | 'set';
 }
 
-/**
- * Which accessor a member declaration is, read from its signature, or undefined for an ordinary
- * member. The whitespace after the keyword is what keeps a METHOD NAMED `get` or `set` out:
- * `get(k: string)` is a method, `get w(): number` is an accessor for `w`.
- */
-function memberAccessorKind(signature: string): 'get' | 'set' | undefined {
-  if (/^@(?:(?:functools\.)?cached_property|property)\b/.test(signature)) return 'get';
-  const decorated = /^@[\p{L}\p{N}_$.]+\.(setter|getter)\b/u.exec(signature)?.[1];
-  if (decorated !== undefined) return decorated === 'getter' ? 'get' : 'set';
-  const kw = /^(?:(?:public|private|protected|static|readonly|abstract|override|declare)\s+)*(get|set)\s+[^\s(]/
-    .exec(signature)?.[1];
-  return kw === 'get' || kw === 'set' ? kw : undefined;
-}
 
 /**
  * Every type-or-class name a file declares, mapped to its kind.
@@ -1267,6 +1254,9 @@ async function buildSurface(
       // method is disclosed as a not-assessed member; a changed getter was disclosed as nothing at
       // all, which is the one outcome the north star rules out. The id is unique per declaration
       // and has the same `file::rest` shape that `changedMemberCount` re-keys on.
+      // One read of the ONE rule that decides this, shared with the module that keys the node id
+      // by it: two copies could disagree, and then an id would say `#get` while the name did not.
+      const accessor = accessorKindOfSignature(node.signature);
       const ownerContent = contentByFile.get(node.filePath);
       let kinds = ownerKindCache.get(node.filePath);
       if (kinds === undefined) {
@@ -1281,9 +1271,7 @@ async function buildSurface(
         file: node.filePath,
         language: node.language,
         ownerKind: kinds.get(node.className) ?? 'class',
-        ...(memberAccessorKind(node.signature) !== undefined
-          ? { accessor: memberAccessorKind(node.signature)! }
-          : {}),
+        ...(accessor === 'get' || accessor === 'set' ? { accessor } : {}),
       });
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
