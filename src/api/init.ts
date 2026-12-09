@@ -75,7 +75,26 @@ async function init(options: InitApiOptions): Promise<InitResult> {
   progress(onProgress, 'Creating configuration', 'start');
   const recordedSpecPath = options.openspecPath ?? (await detectExistingSpecDir(rootPath))?.root;
   const config = getDefaultConfig(detection.projectType, recordedSpecPath);
+  // A forced overwrite must not discard a governance posture the operator chose: it is the one
+  // setting that decides whether a commit can be blocked, and `getDefaultConfig` carries no
+  // `governance` key (issue #878).
+  const priorGovernance = configExists
+    ? (await readOpenLoreConfig(rootPath, options.configPath))?.governance
+    : undefined;
+  if (typeof priorGovernance?.autopilot === 'boolean') {
+    config.governance = { ...config.governance, ...priorGovernance };
+  }
   await writeOpenLoreConfig(rootPath, config, options.configPath);
+  // Record the governance default explicitly, as background auto-init does, so no create path
+  // leaves `governance.autopilot` absent — which every gate check reads as blocking review
+  // (issue #878). Scoped to the default config path: the helper reads and writes
+  // `.openlore/config.json` by name, so for a caller-supplied path it would act on a different
+  // file. A custom path keeps the prior behavior rather than having its default recorded
+  // somewhere it is not read from.
+  if (configPath === OPENLORE_CONFIG_REL_PATH) {
+    const { recordAutoInitAutopilot } = await import('../core/decisions/autopilot.js');
+    await recordAutoInitAutopilot(rootPath);
+  }
   progress(onProgress, 'Creating configuration', 'complete');
 
   // No spec folder is created at first run: OpenLore works without one, and `openlore generate`

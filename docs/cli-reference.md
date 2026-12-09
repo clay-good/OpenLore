@@ -373,8 +373,11 @@ openlore decisions record --title <text> --rationale <text>
                          # Under autopilot it is auto-approved at once (anchored files must exist,
                          # a superseded decision must be live) and synced in background; else a draft
 
-# Decision autopilot: on when `governance.autopilot` is absent, unless a blocking decisions gate
-# is installed; `false` turns it off, `true` forces it on. `decisions record` and the gate
+# Decision autopilot: `true` turns it on, `false` off. Every path that creates a configuration
+# records `true` in it, unless a blocking decisions gate is installed or a linked worktree's main
+# checkout chooses. In a configuration that EXISTS, an absent key means blocking review, so a
+# recorded decision waits as a draft; with no configuration at all the gate blocks nothing but a
+# recorded decision still waits. `decisions record` and the gate
 # auto-accept (distinct `auto-approved` status), sync to specs with an "Auto-accepted
 # (unreviewed)" marker, and never block a commit. Every status transition — in every mode —
 # lands on an append-only ledger. `openlore status` shows the mode and the trail.

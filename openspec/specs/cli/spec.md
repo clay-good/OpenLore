@@ -3282,11 +3282,14 @@ opt-outs as auto-initialization.
 - **WHEN** the worktree's first call runs
 - **THEN** no artifact is copied and the ordinary cold build starts
 
-### Requirement: AutopilotIsTheDefaultForAutoInitializedRepositories
+### Requirement: AutopilotIsTheDefaultForEveryPathThatCreatesAConfiguration
 
-When background auto-initialization creates a repository's configuration, it SHALL record
+EVERY path that creates a repository's configuration — background auto-initialization, the
+`openlore init` command, and the programmatic initializer — SHALL record
 `governance.autopilot: true` in it, unless a blocking decisions gate is installed or the directory is
-a linked worktree whose main checkout sets the key. An absent key IN A CONFIGURATION THAT EXISTS
+a linked worktree whose main checkout sets the key. A path that overwrites an existing
+configuration SHALL preserve an explicit `governance.autopilot` value it finds there, because that
+value is the repository's choice about whether its commits can be blocked. An absent key IN A CONFIGURATION THAT EXISTS
 SHALL keep meaning blocking review, so a gate OpenLore cannot see (a CI-only gate, a hook manager, a
 fresh clone with empty hooks) never turns into auto-accept. The complete ABSENCE of a configuration
 SHALL resolve, FOR THE GATE, to autopilot instead: governance is advisory and never blocks by
@@ -3320,6 +3323,20 @@ reported wherever governance state is shown.
 - **GIVEN** a configuration with no `governance.autopilot` and no OpenLore hook in the checkout
 - **WHEN** a decision is recorded
 - **THEN** it stays a draft for review
+
+#### Scenario: An explicit init records the default too
+
+- **GIVEN** a git repository with no prior OpenLore configuration and no gate
+- **WHEN** `openlore init` (or the programmatic initializer) creates its configuration
+- **THEN** that configuration carries `governance.autopilot: true`, so a decision recorded next is
+  accepted rather than held for a review nobody asked for
+
+#### Scenario: A forced overwrite keeps a chosen blocking-review mode
+
+- **GIVEN** a configuration setting `governance.autopilot: false`
+- **WHEN** initialization overwrites it
+- **THEN** the written configuration still sets `governance.autopilot: false`, and the run says it
+  kept that value
 
 ### Requirement: AWorktreeFollowsTheMainCheckoutsGovernance
 
