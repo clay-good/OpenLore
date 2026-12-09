@@ -2749,3 +2749,81 @@ describe("a property's getter and setter are two nodes, not one (issue #875)", (
     expect([...got.keys()]).toEqual(['d.ts::D.w']);
   });
 });
+
+describe('a declaration whose name is not a bare identifier is still extracted (issue #876)', () => {
+  const names = async (path: string, language: string, content: string): Promise<string[]> => {
+    const r = await new CallGraphBuilder().build([{ path, language, content }]);
+    return Array.from(r.nodes.values()).map((n) => n.name).sort();
+  };
+  const sigOf = async (path: string, language: string, content: string, name: string): Promise<string | undefined> => {
+    const r = await new CallGraphBuilder().build([{ path, language, content }]);
+    return Array.from(r.nodes.values()).find((n) => n.name === name)?.signature;
+  };
+
+  it('keeps Ruby setters and operator methods', async () => {
+    // `name: (identifier)` alone. Ruby's grammar gives `def width=` a `setter` name and
+    // `def []` / `def []=` an `operator` name, so all three were absent from the graph while the
+    // file read as fully analyzed. A Ruby setter is ordinary public API.
+    expect(await names('o.rb', 'Ruby',
+      'class O\n  def width\n    @w\n  end\n  def width=(v)\n    @w = v\n  end\n  def [](k)\n    1\n  end\n  def []=(k, v)\n    @h[k] = v\n  end\nend\n',
+    )).toEqual(['[]', '[]=', 'width', 'width=']);
+    expect(await sigOf('o.rb', 'Ruby', 'class O\n  def width=(v)\n    @w = v\n  end\nend\n', 'width='))
+      .toBe('def width=(v)');
+  });
+
+  it('keeps every C++ function whose return type carries a pointer or a reference', async () => {
+    // The larger half of this issue, and the reason `T& operator=` was missing: the queries reached
+    // the name only when `function_declarator` was the DIRECT declarator of the definition. It is
+    // not whenever the return type carries a pointer or reference — `int& at()` parses as
+    // `reference_declarator > function_declarator` — so EVERY pointer-returning and
+    // reference-returning C++ function was absent from the graph, operators or not.
+    expect(await names('r.cpp', 'C++',
+      'int plainVal(int x) { return x; }\nint& plainRef(int& x) { return x; }\nint* plainPtr(int* x) { return x; }\nint&& plainRv(int&& x) { return 1; }\nstruct T {\n  int& memberRef() { return v; }\n  int v;\n};\n',
+    )).toEqual(['memberRef', 'plainPtr', 'plainRef', 'plainRv', 'plainVal']);
+  });
+
+  it('keeps C++ operator methods', async () => {
+    expect(await names('o.cpp', 'C++',
+      'struct T {\n  T() = default;\n  T& operator=(const T& o) { return *this; }\n  bool operator==(const T& o) const { return true; }\n  void plain(int x) {}\n};\n',
+    )).toEqual(['T', 'operator=', 'operator==', 'plain']);
+  });
+
+  it('attributes an out-of-class reference-returning method to its class', async () => {
+    // The class was read from `fnNode.children`, so for `Bar& Bar::operator=` — where the
+    // `function_declarator` sits inside a `reference_declarator` — the direct child search found
+    // nothing and the method was attributed to no class.
+    const r = await new CallGraphBuilder().build([{
+      path: 'q.cpp', language: 'C++',
+      content: 'struct Bar { int v; };\nBar& Bar::operator=(const Bar& o) { return *this; }\n',
+    }]);
+    const n = Array.from(r.nodes.values()).find((x) => x.name === 'operator=');
+    expect(n?.className).toBe('Bar');
+    expect(n?.id).toBe('q.cpp::Bar.operator=');
+  });
+
+  it('keeps a C# operator declaration', async () => {
+    // `public static O operator +(O x, O y)` has no `name` field — the symbol is in the `operator`
+    // field — so it matched no pattern. The node's name is the operator token; its signature
+    // carries the whole declaration.
+    expect(await names('o.cs', 'C#',
+      'public class O {\n  public static O operator +(O x, O y) => x;\n  public void Plain(int x) {}\n}\n',
+    )).toEqual(['+', 'Plain']);
+    expect(await sigOf('o.cs', 'C#', 'public class O {\n  public static O operator +(O x, O y) => x;\n}\n', '+'))
+      .toBe('public static O operator +(O x, O y)');
+  });
+
+  it('does not double-count a definition both routes can name', async () => {
+    // The sweep over every `function_definition` runs LAST, and `seen` is keyed by the NAME node,
+    // which both routes resolve to the same node. An ordinary function must stay one node.
+    const r = await new CallGraphBuilder().build([{
+      path: 'd.cpp', language: 'C++', content: 'int once(int x) { return x; }\n',
+    }]);
+    expect(Array.from(r.nodes.values()).filter((n) => n.name === 'once')).toHaveLength(1);
+  });
+
+  it('still skips an ALL_CAPS macro-shaped name', async () => {
+    // The pre-existing macro guard must survive the new route.
+    expect(await names('m.cpp', 'C++', 'int MACRO_LIKE(int x) { return x; }\nint ok(int x) { return x; }\n'))
+      .toEqual(['ok']);
+  });
+});
