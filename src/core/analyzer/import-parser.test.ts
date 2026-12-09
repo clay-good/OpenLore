@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -11,6 +11,7 @@ import {
   parseFile,
   parseFiles,
   parseJSExports,
+  parseJSImports,
   resolveImport,
 } from './import-parser.js';
 
@@ -1935,6 +1936,89 @@ describe('`$` is an identifier character (adversarial round 15)', () => {
       ['export enum $E { a }\n', '$E'],
     ] as Array<[string, string]>) {
       expect(parseJSExports(src).map((e) => e.name)).toEqual([name]);
+    }
+  });
+});
+
+describe('an identifier is unicode, in both parsers (issue #890)', () => {
+  // `\w` is `[A-Za-z0-9_]`. Every reader built on it was blind to a name spelled with a letter
+  // outside ASCII, in two shapes — and the second is worse than the first:
+  //
+  //   `export function ñoño` → NO export read, so the symbol never enters the compared public
+  //                            surface and removing or re-signing it reports `non-breaking`
+  //                            with a green `patch` bump while `tsc` rejects every consumer;
+  //   `export const café`    → an export read as `caf`, a TRUNCATED name that is not in the
+  //                            file at all, so the surface carries a symbol that does not exist.
+  //
+  // Both are false proven verdicts, the worst class under the north star.
+  it('reads every export form under a non-ASCII name', () => {
+    for (const [src, names] of [
+      ['export function ñoño(): void {}\nexport function plain(): void {}\n', ['ñoño', 'plain']],
+      ['export const café = 1;\nexport const plain = 2;\n', ['café', 'plain']],
+      ['export class Привет {}\n', ['Привет']],
+      ['export type Größe = string;\n', ['Größe']],
+      ['export interface 日本語 { a: string }\n', ['日本語']],
+      ['export enum Ünite { A }\n', ['Ünite']],
+      ['export default function ñoño(): void {}\n', ['ñoño']],
+      ['exports.ñoño = 1;\n', ['ñoño']],
+      ["export * as ñs from './a.js';\n", ['ñs']],
+      ['module.exports = ñoño;\n', ['ñoño']],
+      // A later declarator of one statement: the surface gates membership on this set, so a
+      // dropped declarator hid the symbol entirely.
+      ['export const a = 1, ñoño = 2, b = 3;\n', ['a', 'ñoño', 'b']],
+    ] as Array<[string, string[]]>) {
+      expect(parseJSExports(src).map((e) => e.name)).toEqual(names);
+    }
+  });
+
+  it('reads every import form under a non-ASCII name', () => {
+    for (const [src, names] of [
+      ["import ñoño from './a.js';\n", ['ñoño']],
+      ["import * as ñs from './a.js';\n", ['ñs']],
+      ["import type ñoño from './a.js';\n", ['ñoño']],
+      ["const ñoño = require('./a.js');\n", ['ñoño']],
+      ["import ñoño, { b } from './a.js';\n", ['ñoño', 'b']],
+      // `X as Y` keeps the LOCAL name, which is what a consumer reference resolves against.
+      ["import { ñoño as p } from './a.js';\n", ['p']],
+    ] as Array<[string, string[]]>) {
+      expect(parseJSImports(src).flatMap((i) => i.importedNames)).toEqual(names);
+    }
+  });
+
+  it('still requires a non-digit start, which `[\\w$]+` did not', () => {
+    // `[\w$]+` accepted a leading digit, so `export const 1bad` read as an export named `1bad`.
+    expect(parseJSExports('export const 1bad = 1;\nexport const ok = 2;\n').map((e) => e.name))
+      .toEqual(['ok']);
+    expect(parseJSImports("const 1bad = require('./a.js');\n")).toEqual([]);
+  });
+
+  it('keeps the name class identical to the downstream declaration readers', async () => {
+    // A name this parser admits but `public-surface.ts`'s declaration reader cannot see would be
+    // a new gap of the same kind, so the two classes must not drift apart.
+    //
+    // Comments are stripped first: both files DISCUSS these classes in prose, and an assertion
+    // that a class appears "somewhere in the file" is satisfied by the comment that explains it,
+    // which makes the guard vacuous.
+    const codeOf = async (url: URL): Promise<string> => (await readFile(url, 'utf-8'))
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/^[^\n]*\/\/.*$/gm, (line) => (/^\s*\/\//.test(line) ? ' ' : line));
+    const parser = await codeOf(new URL('./import-parser.ts', import.meta.url));
+    const surface = await codeOf(new URL('../services/mcp-handlers/public-surface.ts', import.meta.url));
+    const CLASS = String.raw`[\p{L}_$][\p{L}\p{N}_$]*`;
+    // The parser declares it once, as the constant every reader in the file is built from.
+    expect(parser).toContain('const JS_IDENT = String.raw`' + CLASS + '`;');
+    // The declaration readers downstream use the same class in their own patterns.
+    expect(surface).toContain(CLASS);
+    // No JS/TS export or import reader may still be built on an ASCII class. Scoped to the
+    // JS/TS section: the Java and Kotlin readers further down have their own identifier rules and
+    // are not what this change is about.
+    const jsStart = parser.indexOf('export function parseJSImports');
+    const jsEnd = parser.indexOf('const PYTHON_BUILTINS');
+    expect(jsStart, 'the JS/TS section was not located').toBeGreaterThan(0);
+    expect(jsEnd).toBeGreaterThan(jsStart);
+    const jsSection = parser.slice(jsStart, jsEnd);
+    for (const dead of ['[\\w$]+)', '[$A-Z_a-z][$\\w]*', '[A-Za-z_$][\\w$]*', '(\\w+)']) {
+      expect(jsSection.includes(dead), `an ASCII identifier class survives: ${dead}`).toBe(false);
     }
   });
 });

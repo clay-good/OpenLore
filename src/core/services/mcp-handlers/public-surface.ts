@@ -597,8 +597,9 @@ function declarationsByName(file: { content: string }): ReadonlyMap<string, Decl
   // every generator overload, and allowing NO whitespace (`function\s*`) broke the keyword's own
   // word boundary, so the identifier `functionName` read as a declaration of `Name`.
   // The name class is UNICODE: `[A-Za-z_$]` would not have matched `ñoño`, and a declaration the
-  // reader cannot see reads as one that did not change. The export parser upstream is still
-  // ASCII-only, so such a name does not reach this reader at all yet (#890).
+  // reader cannot see reads as one that did not change. The export parser upstream reads the same
+  // class now (issue #890), so such a name reaches this reader; `import-parser.ts` pins the two
+  // classes to each other, because a name one admits and the other cannot see is the same gap.
   const pattern = /\b(const|let|var|class|interface|type|enum|namespace|function)(?:\s+\*?|\s*\*)\s*([\p{L}_$][\p{L}\p{N}_$]*)/gu;
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(blanked)) !== null) {

@@ -203,7 +203,38 @@ function getLineNumber(content: string, position: number): number {
  * from code a human wrote.
  */
 const AS_SEPARATOR = /\s{1,200}as\s{1,200}/;
-const AS_RENAME = /(\w+)\s{1,200}as\s{1,200}(\w+)/;
+/**
+ * A JavaScript/TypeScript identifier, unicode-aware.
+ *
+ * `\w` is `[A-Za-z0-9_]`, so every export and import reader built on it was blind to any name
+ * spelled with a letter outside ASCII (issue #890). Two failure shapes, both silent:
+ *
+ *   - the name is not read at all (`export function ñoño` → no export), so the symbol never
+ *     enters the compared public surface and removing or re-signing it reports `non-breaking`
+ *     with a green `patch` bump while `tsc` rejects every consumer;
+ *   - worse, the name is read TRUNCATED at the first non-ASCII letter (`export const café` → an
+ *     export named `caf`), which puts a symbol on the surface that does not exist in the file.
+ *
+ * `[\p{L}_$][\p{L}\p{N}_$]*` is the class the rest of the repository already uses for an
+ * identifier (`continuity.ts`, `symbol-content-hash.ts`, `skipped-source.ts`,
+ * `symbol-changed-set.ts`, and the public-surface declaration readers). Matching it exactly
+ * matters: a name this parser admitted but the downstream declaration reader could not see would
+ * be a new gap of the same kind. It also fixes a smaller ASCII-era bug — `[\w$]+` accepted a
+ * leading digit, and this class requires a non-digit start, as JavaScript does.
+ *
+ * Not assessed: a name whose continuation uses a combining mark (`\p{Mn}`/`\p{Mc}`) or a
+ * connector other than `_` is still cut there. Widening only here would admit names the
+ * declaration readers cannot see, so that is a repository-wide convention change, not this one.
+ */
+const JS_IDENT = String.raw`[\p{L}_$][\p{L}\p{N}_$]*`;
+
+const AS_RENAME = new RegExp(`(${JS_IDENT})\\s{1,200}as\\s{1,200}(${JS_IDENT})`, 'u');
+
+/** A whole identifier, and one anchored at a position. Both are hot — one runs per name of an
+ *  import clause, the other per declarator position of an export statement — so they are built
+ *  once here rather than per call. */
+const JS_IDENT_WHOLE = new RegExp(`^${JS_IDENT}$`, 'u');
+const JS_IDENT_AT_START = new RegExp(`^${JS_IDENT}`, 'u');
 
 /**
  * Parse named imports from a string like "X, Y as Z, W"
@@ -232,7 +263,7 @@ function parseNamedImportSources(namesStr: string): string[] {
   return namesStr
     .split(',')
     .map(name => name.trim().replace(/^type\s+/, '').split(AS_SEPARATOR)[0]?.trim())
-    .filter((name): name is string => !!name && /^[$A-Z_a-z][$\w]*$/.test(name));
+    .filter((name): name is string => !!name && JS_IDENT_WHOLE.test(name));
 }
 
 // ============================================================================
@@ -255,7 +286,7 @@ export function parseJSImports(content: string): ImportInfo[] {
 
   // ES Module: import X from 'module'
   let match: RegExpExecArray | null;
-  const defaultImportRegex = /import\s+(\w+)\s+from\s+['"]([^'"]+)['"]/g;
+  const defaultImportRegex = new RegExp(`import\\s+(${JS_IDENT})\\s+from\\s+['"]([^'"]+)['"]`, 'gu');
   while ((match = defaultImportRegex.exec(cleanContent)) !== null) {
     const source = match[2];
     imports.push({
@@ -273,7 +304,7 @@ export function parseJSImports(content: string): ImportInfo[] {
   }
 
   // ES Module: import X, { Y, Z } from 'module' (mixed import - default + named)
-  const mixedImportRegex = /import\s+(\w+)\s*,\s*\{([^{}]+)\}\s+from\s+['"]([^'"]+)['"]/g;
+  const mixedImportRegex = new RegExp(`import\\s+(${JS_IDENT})\\s*,\\s*\\{([^{}]+)\\}\\s+from\\s+['"]([^'"]+)['"]`, 'gu');
   while ((match = mixedImportRegex.exec(cleanContent)) !== null) {
     const source = match[3];
     const names = [match[1], ...parseNamedImports(match[2])];
@@ -324,7 +355,7 @@ export function parseJSImports(content: string): ImportInfo[] {
   }
 
   // ES Module: import * as X from 'module'
-  const namespaceImportRegex = /import\s+\*\s+as\s+(\w+)\s+from\s+['"]([^'"]+)['"]/g;
+  const namespaceImportRegex = new RegExp(`import\\s+\\*\\s+as\\s+(${JS_IDENT})\\s+from\\s+['"]([^'"]+)['"]`, 'gu');
   while ((match = namespaceImportRegex.exec(cleanContent)) !== null) {
     const source = match[2];
     imports.push({
@@ -360,7 +391,7 @@ export function parseJSImports(content: string): ImportInfo[] {
   }
 
   // Type-only imports: import type { X } from 'module'
-  const typeImportRegex = /import\s+type\s+(?:\{([^{}]+)\}|(\w+))\s+from\s+['"]([^'"]+)['"]/g;
+  const typeImportRegex = new RegExp(`import\\s+type\\s+(?:\\{([^{}]+)\\}|(${JS_IDENT}))\\s+from\\s+['"]([^'"]+)['"]`, 'gu');
   while ((match = typeImportRegex.exec(cleanContent)) !== null) {
     const source = match[3];
     const names = match[1] ? parseNamedImports(match[1]) : [match[2]];
@@ -380,7 +411,7 @@ export function parseJSImports(content: string): ImportInfo[] {
   }
 
   // CommonJS: require('module')
-  const requireRegex = /(?:const|let|var)\s+(?:(\w+)|\{([^{}]+)\})\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  const requireRegex = new RegExp(`(?:const|let|var)\\s+(?:(${JS_IDENT})|\\{([^{}]+)\\})\\s*=\\s*require\\s*\\(\\s*['"]([^'"]+)['"]\\s*\\)`, 'gu');
   while ((match = requireRegex.exec(cleanContent)) !== null) {
     const source = match[3];
     const names = match[1] ? [match[1]] : parseNamedImports(match[2]);
@@ -473,7 +504,7 @@ function siblingDeclarators(text: string, at: number): string[] {
     if (depth > 0) { lastSig = c; continue; }
     if (c === ',') { afterComma = true; lastSig = c; continue; }
     if (afterComma) {
-      const m = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+      const m = JS_IDENT_AT_START.exec(text.slice(i));
       if (m) {
         // Horizontal whitespace only, and no `m` flag: with it, `^` matched after the file's
         // last newline and `$` there too, so EVERY name passed — `number` in
@@ -508,7 +539,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   // `export default async function foo` captures `foo` (not `async`), and skip
   // `abstract` before a default class.
   const defaultExportRegex =
-    /export\s+default\s+(?:(?:async\s+)?(?:abstract\s+)?(class|function)\s*\*?\s*(\w+)|(\w+))/g;
+    new RegExp(`export\\s+default\\s+(?:(?:async\\s+)?(?:abstract\\s+)?(class|function)\\s*\\*?\\s*(${JS_IDENT})|(${JS_IDENT}))`, 'gu');
   while ((match = defaultExportRegex.exec(cleanContent)) !== null) {
     const kind = match[1] as 'class' | 'function' | undefined;
     const name = match[2] || match[3] || 'default';
@@ -559,7 +590,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   // set — so a break on any of those names, or the name deleted outright, was reported nowhere.
   // `$` is a legal identifier character in JavaScript (`$fetch`, `$store`), and `\w` excludes
   // it: such an export was read as no export at all, so removing one read as no change.
-  const varExportRegex = /export\s+(?:declare\s+)?(?:const|let|var)\s+(?!enum\b)([\w$]+)/g;
+  const varExportRegex = new RegExp(`export\\s+(?:declare\\s+)?(?:const|let|var)\\s+(?!enum\\b)(${JS_IDENT})`, 'gu');
   while ((match = varExportRegex.exec(cleanContent)) !== null) {
     const line = getLineNumber(content, match.index);
     for (const name of [match[1], ...siblingDeclarators(cleanContent, match.index + match[0].length)]) {
@@ -570,7 +601,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   // export function — tolerate `async` and a generator `*` so
   // `export async function`, `export function* gen`, and
   // `export async function* agen` are not silently dropped.
-  const funcExportRegex = /export\s+(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)/g;
+  const funcExportRegex = new RegExp(`export\\s+(?:declare\\s+)?(?:async\\s+)?function\\s*\\*?\\s*(${JS_IDENT})`, 'gu');
   while ((match = funcExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -583,7 +614,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export class — tolerate the `abstract` modifier.
-  const classExportRegex = /export\s+(?:declare\s+)?(?:abstract\s+)?class\s+([\w$]+)/g;
+  const classExportRegex = new RegExp(`export\\s+(?:declare\\s+)?(?:abstract\\s+)?class\\s+(${JS_IDENT})`, 'gu');
   while ((match = classExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -596,7 +627,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export type
-  const typeExportRegex = /export\s+(?:declare\s+)?type\s+([\w$]+)/g;
+  const typeExportRegex = new RegExp(`export\\s+(?:declare\\s+)?type\\s+(${JS_IDENT})`, 'gu');
   while ((match = typeExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -609,7 +640,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export interface
-  const interfaceExportRegex = /export\s+(?:declare\s+)?interface\s+([\w$]+)/g;
+  const interfaceExportRegex = new RegExp(`export\\s+(?:declare\\s+)?interface\\s+(${JS_IDENT})`, 'gu');
   while ((match = interfaceExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -623,7 +654,7 @@ export function parseJSExports(content: string): ExportInfo[] {
 
   // export enum — tolerate `declare` and `const` (a TS const-enum) so the real
   // enum name is captured instead of the bare `enum` glitch.
-  const enumExportRegex = /export\s+(?:declare\s+)?(?:const\s+)?enum\s+([\w$]+)/g;
+  const enumExportRegex = new RegExp(`export\\s+(?:declare\\s+)?(?:const\\s+)?enum\\s+(${JS_IDENT})`, 'gu');
   while ((match = enumExportRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -636,7 +667,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // export * from 'module'
-  const reExportAllRegex = /export\s+\*\s+(?:as\s+(\w+)\s+)?from\s+['"]([^'"]+)['"]/g;
+  const reExportAllRegex = new RegExp(`export\\s+\\*\\s+(?:as\\s+(${JS_IDENT})\\s+)?from\\s+['"]([^'"]+)['"]`, 'gu');
   while ((match = reExportAllRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1] || '*',
@@ -650,7 +681,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // module.exports
-  const moduleExportsRegex = /module\.exports\s*=\s*(\w+)/g;
+  const moduleExportsRegex = new RegExp(`module\\.exports\\s*=\\s*(${JS_IDENT})`, 'gu');
   while ((match = moduleExportsRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
@@ -663,7 +694,7 @@ export function parseJSExports(content: string): ExportInfo[] {
   }
 
   // exports.X
-  const exportsRegex = /exports\.(\w+)\s*=/g;
+  const exportsRegex = new RegExp(`exports\\.(${JS_IDENT})\\s*=`, 'gu');
   while ((match = exportsRegex.exec(cleanContent)) !== null) {
     exports.push({
       name: match[1],
