@@ -137,9 +137,27 @@ async function gitCommonDirectory(rootPath: string): Promise<string | null> {
   }
 }
 
-/** The platform's bit bucket, the conventional `core.hooksPath` value for "no hooks". */
-function isNullDevice(path: string): boolean {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+/**
+ * The platform's bit bucket, the conventional `core.hooksPath` value for "no hooks".
+ *
+ * Trailing separators are stripped by index rather than with `/\/+$/`: that pattern is
+ * anchored but unbounded, so on a run of n separators the string does not end with, the
+ * engine retries the run from every start position. Measured: 400,000 separators cost
+ * 54s through the regex and under a millisecond through the loop below — and
+ * `.slice(0, -1)` per separator would only trade the quadratic for a copying one
+ * (CodeQL js/polynomial-redos, alert 608).
+ *
+ * The value reaching here is attacker-authored, for the reason `isHookWriteTargetConfined`
+ * gives. Today's single caller happens to bound it anyway — `resolveGitHookTarget` stats
+ * the directory first, and a path past the platform's limit returns `ENAMETOOLONG` before
+ * this function is reached, which caps the input at `PATH_MAX`. That gate belongs to the
+ * caller, not to this check, so the cost here does not lean on it.
+ */
+export function isNullDevice(path: string): boolean {
+  const slashed = path.replace(/\\/g, '/');
+  let end = slashed.length;
+  while (end > 0 && slashed[end - 1] === '/') end--;
+  const normalized = slashed.slice(0, end);
   return normalized === '/dev/null' || /^(?:[A-Za-z]:\/)?NUL$/i.test(normalized);
 }
 

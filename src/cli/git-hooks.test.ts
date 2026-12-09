@@ -18,7 +18,7 @@ import {
 } from './commands/drift.js';
 import { installBlastRadiusHook } from './commands/blast-radius.js';
 import { installImpactCertificateHook } from './commands/impact-certificate.js';
-import { insertHookBlock } from './git-hooks.js';
+import { insertHookBlock, isNullDevice } from './git-hooks.js';
 import { installPostCommitHook as installRefreshStoriesHook } from './commands/refresh-stories.js';
 import { logger } from '../utils/logger.js';
 
@@ -726,4 +726,32 @@ describe('insertHookBlock', () => {
     expect(two).toContain('openlore y');
     expect(two).toContain('npm run lint\nexit 0');
   });
+});
+
+describe('isNullDevice', () => {
+  it('reads the bit bucket through trailing separators and Windows backslashes', () => {
+    expect(isNullDevice('/dev/null')).toBe(true);
+    expect(isNullDevice('/dev/null/')).toBe(true);
+    expect(isNullDevice('/dev/null///')).toBe(true);
+    expect(isNullDevice('NUL')).toBe(true);
+    expect(isNullDevice('nul')).toBe(true);
+    expect(isNullDevice('C:\\NUL\\')).toBe(true);
+    // Not the bit bucket: these must stay subject to the confinement check.
+    expect(isNullDevice('/dev/nullish')).toBe(false);
+    expect(isNullDevice('/dev/null/hooks')).toBe(false);
+    expect(isNullDevice('///')).toBe(false);
+    expect(isNullDevice('.githooks')).toBe(false);
+  });
+
+  it('costs the same on a long separator run as on a short one (#608)', () => {
+    // `core.hooksPath` is attacker-authored, so the guard that reads it must not be
+    // quadratic in its length. Measured on this payload: the `/\/+$/` strip this
+    // replaced took 54,362ms, the index strip takes under 1ms. Three orders of
+    // magnitude apart, so an absolute ceiling cannot flake on a loaded CI box the way
+    // a tight budget would — and only the unfixed implementation can exceed it.
+    const hostile = `${'/'.repeat(400_000)}x`;
+    const started = performance.now();
+    expect(isNullDevice(hostile)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  }, 120_000);
 });
