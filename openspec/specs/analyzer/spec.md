@@ -9177,8 +9177,7 @@ misses every pointer-returning and reference-returning function, since `int& at(
 names its inner declarator with the `declarator` field while `reference_declarator` holds it as an
 unnamed positional child, so a field lookup alone finds pointers and misses references.
 
-Not assessed, and not fixed here: C#, Swift and Kotlin property accessors are not function nodes
-(tracked separately). Member COMPATIBILITY is not assessed in any language.
+Not assessed: member COMPATIBILITY, in any language.
 
 #### Scenario: A Ruby setter is extracted
 
@@ -9197,6 +9196,60 @@ Not assessed, and not fixed here: C#, Swift and Kotlin property accessors are no
 - **GIVEN** an ordinary `int once(int x)`
 - **WHEN** the file is analyzed
 - **THEN** exactly one node is stored for it
+
+### Requirement: APropertyAccessorIsADeclarationInEveryLanguageThatHasOne
+
+A property accessor SHALL be a function node, in every language whose grammar models one. A getter
+and a setter are two declarations with two contracts, and each SHALL be keyed per declaration so a
+change to either is visible.
+
+The consequence of omitting one is not only that the accessor is missing. With no node for it there
+is no caller to attribute its body's calls to, so EVERY call made inside a property body is
+discarded: the callee reads as called by no one, fan-in is understated, and a reachability,
+dead-code or coverage answer over such a file is wrong rather than incomplete. The accessors of
+C#, Swift and Kotlin were absent on these grounds, so a C# `get => Helper();` produced no edge to
+`Helper` at all.
+
+An accessor's name SHALL be the property's, not the accessor keyword, or every accessor in a type
+would carry one name and collide across unrelated properties. Where a grammar puts the accessor
+somewhere a query cannot reach the property's name from — Kotlin makes `getter`/`setter` a SIBLING
+of the property rather than a child — the name SHALL be resolved in code instead. A declaration
+that names several variables at once (a Kotlin destructuring `val (a, b)`) SHALL NOT lend its name
+to an accessor, since no one of its names owns it.
+
+Two accessors of one property collide by name by construction, so an accessor SHALL NOT be treated
+as the multi-clause definition a colliding name otherwise means; collapsing it dropped every
+setter whose getter had already been seen.
+
+Which keyword marks an accessor SHALL be read per language. In TypeScript an accessor names the
+property after the keyword (`get w(): number`), so `get(k)` with no name is an ordinary method
+CALLED `get`; in C#, Swift and Kotlin the name lives on the property and the accessor reads `get;`,
+`get => v;`, `get() = field` or `set(value) { … }` — the very shape that means a method elsewhere.
+One rule for every language would therefore have to be wrong in one of them.
+
+#### Scenario: Both halves of a C# property are extracted
+
+- **GIVEN** a class declaring `public int Prop { get => v; set => v = value; }`
+- **WHEN** the file is analyzed
+- **THEN** the getter and the setter are two nodes under distinct ids
+
+#### Scenario: A Kotlin accessor is named after the property it follows
+
+- **GIVEN** `var w: Int = 0` followed by its sibling `get() = field` and `set(value) { … }`
+- **WHEN** the file is analyzed
+- **THEN** both accessors are named `w`, under distinct ids
+
+#### Scenario: A call inside an accessor is attributed
+
+- **GIVEN** a C# property whose getter body calls `Helper()`
+- **WHEN** the file is analyzed
+- **THEN** an edge runs from the accessor to `Helper`
+
+#### Scenario: A method named get is not an accessor
+
+- **GIVEN** a TypeScript class declaring `get(k: string): number`
+- **WHEN** the file is analyzed
+- **THEN** it is one ordinary method named `get`, not an accessor
 
 ### Requirement: SignaturesAreNeverTruncated
 

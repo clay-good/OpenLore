@@ -2827,3 +2827,128 @@ describe('a declaration whose name is not a bare identifier is still extracted (
       .toEqual(['ok']);
   });
 });
+
+describe('C#, Swift and Kotlin property accessors are function nodes (issue #911)', () => {
+  const build = async (path: string, language: string, content: string): Promise<Map<string, string>> => {
+    const r = await new CallGraphBuilder().build([{ path, language, content }]);
+    return new Map(Array.from(r.nodes.values()).map((n) => [n.id, n.signature ?? '']));
+  };
+
+  // #875 settled the rule for the languages that already had accessors; these three followed the
+  // same loss in three more languages. The accessor was absent from the graph ENTIRELY, so a
+  // change to it read as no change at all — the one outcome the north star rules out.
+
+  it('stores both C# property accessors under distinct ids', async () => {
+    const got = await build('p.cs', 'C#',
+      'class C {\n  public int Prop { get => v; set => v = value; }\n}\n');
+    expect(got.get('p.cs::C.Prop#get')).toBe('get');
+    expect(got.get('p.cs::C.Prop')).toBe('set');
+  });
+
+  it('stores both halves of a C# auto-property, which have no body at all', async () => {
+    // `{ get; set; }` is the common C# shape. The keyword is followed by `;`, not by the
+    // property's name, so the TypeScript rule (`get` then a NAME) never matched it.
+    const got = await build('a.cs', 'C#', 'class C {\n  public int Auto { get; set; }\n}\n');
+    expect([...got.keys()].sort()).toEqual(['a.cs::C.Auto', 'a.cs::C.Auto#get']);
+  });
+
+  it('names a C# indexer accessor, which has no name node at all', async () => {
+    // `public int this[int i]` — `this` is an anonymous token, so no query can capture a name
+    // and the whole indexer was missing from the graph.
+    const got = await build('i.cs', 'C#',
+      'class C {\n  public int this[int i] { get => 0; set { } }\n}\n');
+    expect([...got.keys()].sort()).toEqual(['i.cs::C.this[]', 'i.cs::C.this[]#get']);
+  });
+
+  it('extracts a C# conversion operator, which names no method', async () => {
+    const got = await build('c.cs', 'C#',
+      'class C {\n  public static explicit operator int(C o) => 0;\n}\n');
+    expect(got.get('c.cs::C.int')).toBe('public static explicit operator int(C o)');
+  });
+
+  it('stores both Swift computed-property accessors under distinct ids', async () => {
+    // Swift has no single accessor node: it names them `computed_getter` / `computed_setter`,
+    // and a setter may name its own parameter (`set(nv)`), so the keyword is followed by `(`.
+    const got = await build('w.swift', 'Swift',
+      'class C {\n  var w: Int { get { return 1 } set(nv) { v = nv } }\n}\n');
+    expect(got.get('w.swift::C.w#get')).toBe('get');
+    expect(got.get('w.swift::C.w')).toBe('set(nv)');
+  });
+
+  it('stores both Kotlin accessors, which are SIBLINGS of the property, not children', async () => {
+    // This is why Kotlin needed a code hook rather than a query: `getter`/`setter` sit after the
+    // `property_declaration` inside the class body, and a query cannot walk back to a sibling.
+    const got = await build('w.kt', 'Kotlin',
+      'class C {\n  var w: Int = 0\n    get() = field\n    set(value) { field = value }\n}\n');
+    expect(got.get('w.kt::C.w#get')).toBe('get()');
+    expect(got.get('w.kt::C.w')).toBe('set(value)');
+  });
+
+  it('walks back PAST the getter to name a Kotlin setter', async () => {
+    // The setter's previous sibling is the GETTER, not the property — reading one sibling back
+    // would have named the setter after whatever the getter is.
+    const got = await build('o.kt', 'Kotlin',
+      'class C {\n  val onlyGet: Int\n    get() = 7\n  fun plain() {}\n}\n');
+    expect(got.get('o.kt::C.onlyGet')).toBe('get()');
+    expect(got.has('o.kt::C.plain')).toBe(true);
+  });
+
+  it('leaves a METHOD NAMED get alone in all three languages', async () => {
+    // The whole risk of reading the keyword without a following name: in these languages `get(k)`
+    // IS an accessor, and in TypeScript the same text is a method called `get`. A method here
+    // always carries `fun` / `func` / a return type first, which is what keeps the two apart.
+    const cs = await build('m.cs', 'C#', 'class C {\n  int get(int k) { return k; }\n}\n');
+    expect([...cs.keys()]).toEqual(['m.cs::C.get']);
+    const sw = await build('m.swift', 'Swift', 'class C {\n  func get() {}\n}\n');
+    expect([...sw.keys()]).toEqual(['m.swift::C.get']);
+    const kt = await build('m.kt', 'Kotlin', 'class C {\n  fun get(k: Int) = k\n}\n');
+    expect([...kt.keys()]).toEqual(['m.kt::C.get']);
+  });
+
+  it('still treats a TypeScript get(k) as a method, not an accessor', async () => {
+    // The rule is now chosen by language. This is the regression guard for that: widening it for
+    // everyone would have turned two ordinary TypeScript methods into two accessors of nothing.
+    const got = await build('g.ts', 'TypeScript',
+      'export class G {\n  get(k: string): number { return 1; }\n  set(k: string, v: number): void {}\n}\n');
+    expect([...got.keys()].sort()).toEqual(['g.ts::G.get', 'g.ts::G.set']);
+  });
+
+  it('attributes a call made INSIDE an accessor, which was dropped entirely', async () => {
+    // The larger loss behind this issue, and the one worth measuring: with no node for the
+    // accessor there was no caller to attribute its calls to, so `findEnclosingFunction` found
+    // nothing and every edge out of a property body was discarded. On `main` all three of these
+    // files yield ZERO edges, and `Helper`/`helper` read as called by no one — so fan-in was
+    // understated and a reachability or dead-code answer over these languages was simply wrong.
+    const edges = async (path: string, language: string, content: string): Promise<string[]> => {
+      const r = await new CallGraphBuilder().build([{ path, language, content }]);
+      return r.edges
+        .map((e) => `${r.nodes.get(e.callerId)?.name ?? '?'}\u2192${e.calleeName}`)
+        .sort();
+    };
+
+    expect(await edges('e.cs', 'C#',
+      'class C {\n  int Helper() { return 1; }\n'
+      + '  public int Prop { get => Helper(); set => Sink(value); }\n'
+      + '  void Sink(int x) {}\n}\n',
+    )).toEqual(['Prop\u2192Helper', 'Prop\u2192Sink']);
+
+    expect(await edges('e.kt', 'Kotlin',
+      'class C {\n  fun helper(): Int = 1\n  var w: Int = 0\n'
+      + '    get() = helper()\n    set(value) { sink(value) }\n  fun sink(x: Int) {}\n}\n',
+    )).toEqual(['w\u2192helper', 'w\u2192sink']);
+
+    expect(await edges('e.swift', 'Swift',
+      'class C {\n  func helper() -> Int { return 1 }\n'
+      + '  var w: Int { get { return helper() } set { sink(newValue) } }\n'
+      + '  func sink(_ x: Int) {}\n}\n',
+    )).toEqual(['w\u2192helper', 'w\u2192sink']);
+  });
+
+  it('does not name an accessor after a Kotlin destructuring property', async () => {
+    // `val (a, b) = p` declares two names and no one accessor belongs to either, so naming it
+    // after the first would invent a symbol the source does not have.
+    const got = await build('d.kt', 'Kotlin',
+      'class C {\n  val (a, b) = p\n    get() = field\n  fun plain() {}\n}\n');
+    expect([...got.keys()]).toEqual(['d.kt::C.plain']);
+  });
+});
