@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { execFileGitSync } from '../../../utils/git-exec.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assembleSurfaceDiff, breakDiscriminator, maskPython, computeCertifyPublicSurface, publicSurfaceFindings, reExportSpecifiers, resolveModulePath } from './public-surface.js';
+import { assembleSurfaceDiff, breakDiscriminator, exportedNames, maskNonCode, maskPython, computeCertifyPublicSurface, publicSurfaceFindings, reExportSpecifiers, resolveModulePath } from './public-surface.js';
 import { getChangedFiles } from '../../drift/git-diff.js';
 import { FINDING_CODE_REGISTRY, resolveEnforcementClass } from './enforcement-policy.js';
 import { BREAKING_SURFACE_RULE_CODES } from '../../analyzer/public-surface.js';
@@ -57,6 +57,59 @@ const noRename = new Map<string, string>();
 function change(result: Awaited<ReturnType<typeof assembleSurfaceDiff>>, name: string) {
   return result.changes.find((c) => c.name === name);
 }
+
+const py = (path: string, content: string): File => ({ path, content, language: 'Python' });
+
+describe('the non-code mask is the one for the file\'s language (issue #889)', () => {
+  // `blankLiterals` is the JAVASCRIPT blanker. Three of its constructs have no Python counterpart
+  // and none is line-bounded, so running it on Python erased real code and every declaration below
+  // the opener vanished — and "not in the mask" reads identically to "not in the file".
+  //
+  // Each case below is an ordinary Python comment. Nothing about the code changes.
+  const SWALLOWERS: Array<[string, string]> = [
+    // A backtick opens a template literal that runs to the END OF THE FILE.
+    ['an unpaired backtick in a comment', '# use `run to start\n'],
+    // `/*` opens a block comment with the same reach. Any comment naming a glob has one.
+    ['a glob in a comment', '# scans src/* for inputs\n'],
+    // A backslash at a comment's end continues an apostrophe-opened string onto the next line.
+    ['a trailing backslash after an apostrophe', "# don't \\\n"],
+  ];
+
+  for (const [label, comment] of SWALLOWERS) {
+    it(`keeps every export past ${label}`, () => {
+      const source = `${comment}def run(a, b):\n    return a\n\ndef helper(c):\n    return c\n`;
+      expect([...exportedNames(source, 'Python')].sort()).toEqual(['helper', 'run']);
+    });
+  }
+
+  it('reports a Python parameter removal that a glob comment used to hide', async () => {
+    // The end-to-end false verdict: a removed REQUIRED parameter on a public function read as
+    // "no change to the public surface", bump `patch`, because of the comment alone.
+    const base = [py('mod.py', '# scans src/* for inputs\ndef run(a, b):\n    return a + b\n')];
+    const head = [py('mod.py', '# scans src/* for inputs\ndef run(a):\n    return a\n')];
+    const r = await assembleSurfaceDiff(base, head, noRename);
+    expect(r.overall).toBe('breaking');
+    expect(change(r, 'run')?.ruleCodes).toContain('param-removed');
+  });
+
+  it('dispatches by language, and leaves JavaScript on the JavaScript blanker', () => {
+    // The dispatch must go BOTH ways. A `#` is not a comment in TypeScript (it is a private
+    // field) and a backtick there IS a template literal, so handing JavaScript the Python mask
+    // would be the mirror defect.
+    const source = 'const s = `one ${two} three`;\nexport function keep(): void {}\n';
+    const js = maskNonCode(source, 'JavaScript');
+    // The JavaScript blanker erases the template literal's body; Python's mask has no such
+    // construct and keeps it, which is exactly why the two cannot be swapped.
+    expect(js).not.toContain('one');
+    expect(maskNonCode(source, 'TypeScript')).toBe(js);
+    expect(maskNonCode(source, 'Python')).toContain('one ${two} three');
+    expect(maskNonCode(source, undefined)).toBe(js);
+    expect([...exportedNames(source, 'TypeScript')]).toEqual(['keep']);
+    // Length is preserved on both sides: every reader locates the raw text by these offsets.
+    expect(js).toHaveLength(source.length);
+    expect(maskPython(source)).toHaveLength(source.length);
+  });
+});
 
 describe('assembleSurfaceDiff — breaking-change classification over file contents', () => {
   it('removed export → breaking', async () => {

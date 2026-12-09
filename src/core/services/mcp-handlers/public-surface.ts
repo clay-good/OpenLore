@@ -236,7 +236,7 @@ const RESERVED_NAMES = new Set(['enum', 'interface', 'class', 'function', 'const
 
 /** Top-level exported names for a file's content, per language. Fail-soft (empty set) for unsupported. */
 export function exportedNames(rawContent: string, language: string): Set<string> {
-  const content = blankLiterals(rawContent);
+  const content = maskNonCode(rawContent, language);
   if (language === 'TypeScript' || language === 'JavaScript') {
     // Skip RE-EXPORTS (`export { x } from './a'`): their identity and breaking-ness are governed at
     // the definition site (tracked there), and counting them here double-reports a barrel'd symbol
@@ -272,7 +272,7 @@ export function exportedNames(rawContent: string, language: string): Set<string>
  * comment never matches. Undefined when no single line can be found.
  */
 function declarationLine(rawContent: string, name: string, language: string): DeclarationText | undefined {
-  const blanked = blankLiterals(rawContent).split('\n');
+  const blanked = maskNonCode(rawContent, language).split('\n');
   const raw = rawContent.split('\n');
   const id = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = language === 'Python'
@@ -399,6 +399,33 @@ export function maskPython(content: string): string {
     out.push(c);
   }
   return out.join('');
+}
+
+/**
+ * The non-code mask for a file of `language`: Python's own mask, or the JavaScript blanker.
+ *
+ * Running `blankLiterals` on Python is not merely imprecise, it erases real code, because three
+ * JavaScript constructs have no Python counterpart and none of them is line-bounded (issue #889):
+ *
+ *   - a backtick in a `#` comment or a docstring (`# use \`foo\``) opens a template literal that
+ *     runs to the END OF THE FILE, so every declaration below it disappears;
+ *   - a `/*` in a comment (`# see /* this`) opens a block comment with the same reach;
+ *   - a backslash at a comment's end continues an apostrophe-opened string onto the next line.
+ *
+ * Each makes a declaration invisible to whatever reads the mask, and "not in the mask" reads
+ * identically to "not in the file" — so a removed or changed export reported no change at all.
+ * `maskPython` erases `#` comments and single- and triple-quoted strings, keeps every offset, and
+ * has no construct that outlives its line except a triple-quoted string, which is Python's own.
+ *
+ * Callers that hold a path rather than a language pass `languageOfPath`.
+ */
+export function maskNonCode(content: string, language: string | undefined): string {
+  return language === 'Python' ? maskPython(content) : blankLiterals(content);
+}
+
+/** The language name `maskNonCode` expects, for a caller that holds only a path. */
+export function languageOfPath(path: string): string {
+  return /\.pyi?$/.test(path) ? 'Python' : 'TypeScript';
 }
 
 /** The Python mask, once per file: it was rebuilt for every compared symbol. */
@@ -1051,7 +1078,11 @@ async function buildSurface(
       // Past the cap the scan is not run at all: no offset is provably top level, which withholds
       // rather than asserting a pick (see `ambiguousNames`).
       if (content.length > DECLARATION_SCAN_LIMIT) { scans.set(path, { depth: [], trusted: false }); return false; }
-      const blanked = blankLiterals(content);
+      // Language-aware: the JavaScript blanker erases real Python code past a backtick or a `/*`
+      // in a comment, which made the depth array — and so this answer — describe a file with its
+      // tail missing (issue #889). Python's top level is column zero rather than brace depth, but
+      // this reader is what picks between two same-named definitions, so a wrong depth picks wrong.
+      const blanked = maskNonCode(content, languageOfPath(path));
       const depth: number[] = new Array(blanked.length + 1);
       let d = 0;
       let balanced = true;
