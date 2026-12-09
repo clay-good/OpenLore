@@ -1587,3 +1587,42 @@ describe('handleGetArchitectureOverview', () => {
     expect(result.clusters[1].id).toBe('small');
   });
 });
+
+describe('every tools/call is answered before the process exits (issue #881)', () => {
+  /**
+   * A SOURCE guard. The drop is a process-lifecycle race — a call still computing when stdin
+   * reaches EOF — so reproducing it needs a tool slower than the shutdown, which no tool on a
+   * real index reliably is. The behaviour of the drain itself is pinned deterministically in
+   * `src/utils/shutdown.test.ts`; what this guards is the WIRING, which is what regressed:
+   * `process.exit` on EOF with no accounting of the calls in flight. The caller then got no
+   * response line for that id, no error object, nothing on stderr and exit code 0.
+   */
+  it('tracks each call on the coordinator and releases it on every exit path', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const source = await readFile(join(import.meta.dirname, 'mcp.ts'), 'utf8');
+    expect(
+      source.includes('lifecycle.track('),
+      'the tools/call handler does not track itself, so stdin EOF can exit while it is still computing',
+    ).toBe(true);
+    expect(
+      source.includes('releaseCall()'),
+      'nothing releases the tracked call, so a shutdown would wait out its whole drain budget on finished work',
+    ).toBe(true);
+    // Released in a `finally`: a throw, an early return and a refusal all end the call, and any
+    // path that skipped the release would hold the drain open on work that is already over.
+    expect(
+      /\}\s*finally\s*\{[^}]*releaseCall\(\);/s.test(source),
+      'releaseCall is not in a finally, so a throwing or early-returning call stays tracked',
+    ).toBe(true);
+    // And the ids are answered rather than dropped, with an error that says what happened.
+    expect(
+      source.includes('onAbandoned:'),
+      'the coordinator is created without onAbandoned, so an abandoned id is answered with nothing at all',
+    ).toBe(true);
+    expect(
+      source.includes("code: -32000"),
+      'an abandoned id must carry a JSON-RPC server error, not a result and not silence',
+    ).toBe(true);
+  });
+});

@@ -1756,6 +1756,43 @@ acquired during tool dispatch SHALL, by itself, keep the process alive after its
 - **WHEN** it is shut down by stdin EOF, by `SIGINT`, or by `SIGTERM`
 - **THEN** the same teardown runs in each case and running it twice is harmless
 
+### Requirement: NoToolsCallIsAbandonedWithoutAnAnswer
+
+Shutdown SHALL drain in-flight `tools/call` work BEFORE running its teardowns, which close the
+stores and handles that work is reading. A call that finishes within the drain budget SHALL have its
+response written as usual. Every call still in flight when the budget expires SHALL be answered with
+a JSON-RPC error that says the server shut down before the call finished and that no result was
+computed, and the process SHALL exit non-zero.
+
+A call still computing when stdin reached EOF was killed by `process.exit`: no response line for its
+id, no error object, nothing on stderr, and exit code 0 — a dropped answer indistinguishable from an
+empty one. A teardown could not express this: a teardown is work shutdown STARTS, and this is work
+it must WAIT FOR, already running and owning the response the caller is waiting on.
+
+#### Scenario: A call finishes during the drain
+
+- **GIVEN** a `tools/call` still computing when stdin closes
+- **WHEN** it completes within the drain budget
+- **THEN** its response is written and the exit code is unchanged
+
+#### Scenario: A call outlives the drain budget
+
+- **GIVEN** a `tools/call` still computing when the drain budget expires
+- **WHEN** the process exits
+- **THEN** that id carries a JSON-RPC error naming the shutdown, and the exit code is non-zero
+
+#### Scenario: Teardowns do not run first
+
+- **GIVEN** a shutdown with both registered teardowns and tracked in-flight work
+- **WHEN** the shutdown runs
+- **THEN** the work drains before any teardown runs, so a request about to answer is not turned into a failure
+
+#### Scenario: Finished work does not delay the exit
+
+- **GIVEN** a `tools/call` that has already returned
+- **WHEN** a shutdown begins
+- **THEN** it does not wait out the drain budget on that call
+
 ### Requirement: AFailedCommandExitsWithoutWaitingOutItsTimeout
 
 A command that has reported a fatal error SHALL release its in-flight resources and exit promptly.

@@ -335,3 +335,93 @@ describe('createShutdownCoordinator', () => {
     expect(late).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('createShutdownCoordinator drains in-flight work (issue #881)', () => {
+  // A stdio MCP session ends when the client closes stdin, and shutdown ran the teardowns and
+  // called `process.exit` — which killed any `tools/call` still computing. The caller got no
+  // response line for that id, no error object, nothing on stderr, and EXIT CODE 0: a dropped
+  // answer indistinguishable from an empty one, and "no answer" read as "no result" is the
+  // failure mode the north star exists to prevent.
+  //
+  // Teardowns could not express it. A teardown is work shutdown STARTS; this is work it must
+  // WAIT FOR — already running, and owning the response the caller is waiting on.
+
+  it('waits for tracked work, then exits with the code it was given', async () => {
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 50, drainMs: 5_000 });
+    const done = c.track('blast_radius#2');
+    expect(c.inFlight).toEqual(['blast_radius#2']);
+    const shutting = c.shutdown(0);
+    // The exit has NOT happened: the work is still in flight.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(exit).not.toHaveBeenCalled();
+    done();
+    await shutting;
+    // Finished in time, so nothing was abandoned and the code is untouched.
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(c.inFlight).toEqual([]);
+  });
+
+  it('answers what it abandons, and never exits 0 after abandoning it', async () => {
+    const onAbandoned = vi.fn();
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 50, drainMs: 60, onAbandoned });
+    c.track('blast_radius#2');
+    c.track('verify_claim#3');
+    await c.shutdown(0);
+    // Both ids are named, in the order they started, so the caller can answer each one.
+    expect(onAbandoned).toHaveBeenCalledWith(['blast_radius#2', 'verify_claim#3']);
+    // Exit 0 beside a dropped response is precisely what made "no answer" read as "no result".
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('keeps a non-zero code the caller asked for', async () => {
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 20, drainMs: 20, onAbandoned: () => {} });
+    c.track('t#1');
+    await c.shutdown(2);
+    expect(exit).toHaveBeenCalledWith(2);
+  });
+
+  it('drains BEFORE the teardowns, which close what the work is reading', async () => {
+    // Tearing down first would turn a request that was about to answer into a failure: the
+    // teardowns close the very graph stores and handles an in-flight tool call is reading.
+    const order: string[] = [];
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 100, drainMs: 5_000 });
+    c.register(() => { order.push('teardown'); });
+    const done = c.track('work');
+    const shutting = c.shutdown(0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual([]);
+    order.push('work-finished');
+    done();
+    await shutting;
+    expect(order).toEqual(['work-finished', 'teardown']);
+  });
+
+  it('does not wait at all when nothing is tracked, or when it already finished', async () => {
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 20, drainMs: 60_000 });
+    // A one-minute drain budget beside work that is already over: leaving a finished call tracked
+    // would make every shutdown wait out the whole budget.
+    c.track('finished-already')();
+    const started = Date.now();
+    await c.shutdown(0);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('releases once however many times the callback is called', async () => {
+    const exit = vi.fn();
+    const c = createShutdownCoordinator({ exit, graceMs: 20, drainMs: 5_000 });
+    const first = c.track('a');
+    const second = c.track('b');
+    first(); first(); first();
+    // A double release must not drop a DIFFERENT ticket: `b` is still in flight.
+    expect(c.inFlight).toEqual(['b']);
+    second();
+    await c.shutdown(0);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+});
