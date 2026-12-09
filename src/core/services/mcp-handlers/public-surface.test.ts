@@ -2282,7 +2282,13 @@ describe('the declaration, clipped to its own characters (adversarial round 26)'
       [ts('a.ts', base.replace('type B = 2', 'type B = 3'))],
       noRename,
     );
-    expect([change(r, 'A'), r.suggestedBump]).toEqual([undefined, 'patch']);
+    // `A` is silent, which is this test's subject. `B` is NOT: the neighbour edited here is itself
+    // an exported type alias whose body changed, and since issue #885 that is reported rather than
+    // passed over — so the bump is withheld for `B`, and naming it is what proves `A` is not the
+    // one reported. (It read `patch` while nothing at all was said about `B`.)
+    expect(change(r, 'A')).toBeUndefined();
+    expect(r.changes.map((c) => c.name)).toEqual(['B']);
+    expect(r.suggestedBump).toBeNull();
     // The same shape with a function body ahead of the declaration on its line.
     const body = 'export function C(): void {}\nfunction helper(): number { return 1; } export type C = 1;\n';
     const quiet = await assembleSurfaceDiff(
@@ -2677,5 +2683,82 @@ describe('an aliased local export is on the compared surface (issue #887)', () =
     expect(plain.changes[0].ruleCodes).toContain('param-removed');
     // `as default` is not a named export, and is skipped on every other path here too.
     expect([...exportedNames('function run(a: string): void {}\nexport { run as default };\n', 'TypeScript')]).toEqual([]);
+  });
+});
+
+describe('an in-place change to a non-function export is not silent (issue #885)', () => {
+  // The signature pass compares function nodes; the two membership passes compare a name that
+  // APPEARED or DISAPPEARED. A declaration that stayed in the same file and changed its text was
+  // compared by none of them, so the answer was `non-breaking`, the line "no change to the public
+  // surface", `suggestedBump: patch` — and zero entries, zero counts, zero disclosures.
+  //
+  // That is the worst class of error by the north-star bar: proven and false. An agent told
+  // `non-breaking` stops looking.
+  const ts2 = (content: string): unknown => ({ path: 'a.ts', content, language: 'TypeScript' });
+  const noRename2 = new Map();
+  const diff = async (before: string, after: string): ReturnType<typeof assembleSurfaceDiff> =>
+    assembleSurfaceDiff([ts2(before)] as never, [ts2(after)] as never, noRename2);
+
+  it('discloses each shape the issue reports, and withholds the bump', async () => {
+    const shapes: Array<[string, string, string]> = [
+      // tsc on a consumer of each: TS2345, TS2322, TS2345 respectively.
+      ['interface gains a required member', 'export interface Opt { a: string }\n', 'export interface Opt { a: string; b: number }\n'],
+      ['interface property type changes', 'export interface Shape { kind: string; size: number }\n', 'export interface Shape { kind: string; size: string }\n'],
+      ['exported const annotation changes', 'export const LIMIT: number = 1;\n', 'export const LIMIT: string = "1";\n'],
+      ['type alias narrows', "export type Kind = 'a' | 'b';\n", "export type Kind = 'a';\n"],
+      ['enum loses a member', 'export enum E { A = 1, B = 2 }\n', 'export enum E { A = 1 }\n'],
+    ];
+    for (const [label, before, after] of shapes) {
+      const r = await diff(before, after);
+      expect(r.overall, label).toBe('potentially-breaking');
+      expect(r.suggestedBump, label).toBeNull();
+      expect(r.changes.length, label).toBe(1);
+      expect(r.changes[0].ruleCodes, label).toEqual(['signature-unprovable']);
+      // The two texts are stated, so an agent can read what changed rather than be told nothing did.
+      expect(r.changes[0].before, label).toBeDefined();
+      expect(r.changes[0].after, label).toBeDefined();
+      expect(r.changes[0].before, label).not.toBe(r.changes[0].after);
+    }
+  });
+
+  it('stays silent where there is nothing new to say', async () => {
+    // "Nothing new means nothing said": each of these changed the FILE but not any exported
+    // declaration's contract, and a gap nobody can act on is the noise the north star forbids.
+    const quiet: Array<[string, string, string]> = [
+      ['a comment on the declaration', 'export const L: number = 1; // v1\n', 'export const L: number = 1; // v2\n'],
+      ['reformatting', 'export const L: number = 1;\n', 'export const L:   number   =   1;\n'],
+      ['a module-private declaration', 'export interface A { x: string }\ninterface B { y: string }\n', 'export interface A { x: string }\ninterface B { y: number }\n'],
+      ['a function body', 'export function f(a: string): void { const x = 1; }\n', 'export function f(a: string): void { const x = 2; }\n'],
+      // A variable's INITIALIZER is its value, not its contract — the same line `declarationLine`
+      // draws for the move path. Comparing it withheld the bump for a version bump, and, where a
+      // statement ends by ASI rather than a semicolon, read an unrelated call below it as part of
+      // the const.
+      ['an exported const value', 'export const other = 1;\n', 'export const other = 2;\n'],
+      ['a call below an ASI-terminated const', "export const cfg = 1 as const\nparse('x');\nexport function parse(a: string): string { return a; }\n", "export const cfg = 1 as const\nparse('yy');\nexport function parse(a: string): string { return a; }\n"],
+    ];
+    for (const [label, before, after] of quiet) {
+      const r = await diff(before, after);
+      expect(r.changes.filter((c) => c.ruleCodes.includes('signature-unprovable')), label).toEqual([]);
+      expect(r.suggestedBump, label).toBe('patch');
+    }
+  });
+
+  it('leaves a class to the member pass, so a `#private` body is not a surface change', async () => {
+    // A class's declaration span is its WHOLE BODY, so comparing it as text reported every private
+    // edit. Its public members have their own comparison; its FIELDS are still not compared, which
+    // is issue #879's work and is stated rather than silently claimed.
+    const priv = await diff(
+      'export class C {\n  #h(): number { return 1; }\n  pub(): number { return this.#h(); }\n}\n',
+      'export class C {\n  #h(): number { return 2; }\n  pub(): number { return this.#h(); }\n}\n',
+    );
+    expect(priv.changes).toEqual([]);
+    expect(priv.suggestedBump).toBe('patch');
+    // A public MEMBER signature change is still counted, by the pass that owns it.
+    const pub = await diff(
+      'export class C {\n  pub(a: string): void {}\n}\n',
+      'export class C {\n  pub(a: number): void {}\n}\n',
+    );
+    expect(pub.overall).toBe('potentially-breaking');
+    expect(pub.summary.notAssessedBreakdown.memberDeclarations).toBeGreaterThan(0);
   });
 });
