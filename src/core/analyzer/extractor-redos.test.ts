@@ -36,6 +36,7 @@ import { extractJavaRouteDefinitions } from './http-route-parser.js';
 import { tokenize } from './bm25-tokenizer.js';
 import { classifyYaml } from './iac/classify-yaml.js';
 import { extractTerraform } from './iac/terraform.js';
+import { extractPulumi } from './iac/pulumi.js';
 import { kotlinCodeMask, scanKotlinFile } from './kotlin-source.js';
 
 /** An opening token repeated with no closer — the whole attack. */
@@ -752,6 +753,56 @@ describe('extractors are not quadratic on a whitespace-run or blank-line flood',
       'extractTerraform json refs',
     );
   }, TIMEOUT_MS);
+
+  it('extractPulumi survives a giant word run on one line', async () => {
+    // The `require` form floated its binding name (`(\w+)\s*=\s*require\(…"@pulumi/aws"`): on a
+    // long run of word characters with no `= require(` after it, the engine retries from every
+    // position in the run and rescans it each time, so the cost was quadratic in the length of
+    // ONE LINE rather than of the file — and six provider packages each paid it. A committed
+    // minified bundle, a base64 blob or an inline data URI was enough: measured before the fix,
+    // 80,000 characters on one line cost 15.8 s, and 40,000 cost 4.2 s (issue #894).
+    expectLinearAndFast(
+      await measure(b => {
+        extractPulumi([{
+          path: 'a.ts',
+          content: `export const BLOB = \`${'A'.repeat(b)}\`;\nexport function f(): void {}\n`,
+          language: 'TypeScript',
+        }]);
+      }),
+      'extractPulumi one-line word run',
+    );
+  }, TIMEOUT_MS);
+
+  it('still detects every Pulumi binding form, and no other package', () => {
+    // The scan is anchored on the specifier now, so each recognized form must still be read.
+    const names = (content: string): string[] => extractPulumi([
+      { path: 'a.ts', content: `${content}const b = new aws.s3.Bucket("logs", {});\n`, language: 'TypeScript' },
+    ]).resources.map(r => r.address);
+    // A form that binds `aws` reaches the construction scanner and yields the resource.
+    for (const bound of [
+      'import * as aws from "@pulumi/aws";\n',
+      'import aws from "@pulumi/aws";\n',
+      "import * as aws from '@pulumi/aws';\n",
+      'const aws = require("@pulumi/aws");\n',
+      'let aws = require("@pulumi/aws");\n',
+      'import { aws } from "@pulumi/kubernetes";\n',
+      'import { s3 as aws } from "@pulumi/aws";\n',
+      'import {\n  aws,\n} from "@pulumi/gcp";\n',
+    ]) {
+      expect(names(bound), `binding form not read: ${JSON.stringify(bound)}`).toEqual(['Bucket:logs']);
+    }
+    // And a package outside the recognized six binds nothing. `@pulumi/azure` must not claim an
+    // `@pulumi/azure-native` specifier either, which the closing-quote check is what prevents.
+    for (const unbound of [
+      'import * as aws from "@pulumi/unknown";\n',
+      'import * as aws from "aws-sdk";\n',
+      'import * as aws from "@pulumi/awsx";\n',
+    ]) {
+      expect(names(unbound), `bound a package it should not: ${JSON.stringify(unbound)}`).toEqual([]);
+    }
+    // `@pulumi/azure-native` is read as itself, not as `@pulumi/azure` plus stray text.
+    expect(names('import * as aws from "@pulumi/azure-native";\n')).toEqual(['Bucket:logs']);
+  });
 
   it('still records Terraform references and still ignores dotless tokens', () => {
     const graph = extractTerraform([
