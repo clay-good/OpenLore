@@ -339,6 +339,7 @@ The governable finding codes (the **finding-code catalogue** — every code defa
 | `param-type-narrowed` | public-surface | advisory | A parameter type of an exported signature was narrowed. |
 | `return-type-narrowed` | public-surface | advisory | The return type of a declaration an implementer must match (an interface or abstract member, or an overload) was narrowed. |
 | `return-type-widened` | public-surface | advisory | The return type of an exported signature was widened, so a caller may receive a value its own type does not hold. |
+| `async-changed` | public-surface | advisory | An exported signature gained or lost `async`, changing whether its result must be awaited. |
 | `signature-unprovable` | public-surface | advisory | An exported signature changed and its compatibility cannot be proven from the available types; emitted at severity `warning`, never breaking-classed. |
 | `contract-breaking` | service-contract | advisory | An API schema element changed in a way existing clients may not handle (a breaking or dangerous rule of `certify_service_contract`). |
 | `contract-declared-unimplemented` | service-contract | advisory | An API operation is declared in a specification but no indexed route handler serves it. |

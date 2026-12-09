@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { readFile } from 'node:fs/promises';
 import {
+  BREAKING_SURFACE_RULE_CODES,
   suggestedBump,
   parseSignature,
   compareTypes,
@@ -853,5 +855,75 @@ describe('angles, defaults and the receiver (adversarial round 13)', () => {
     expect(classifySignatureChange('export function f(a: string): void', 'export function f(this: Ctx, a: string): void', 'TypeScript').class).toBe('non-breaking');
     // and a real removal beside it is still proven
     expect(classifySignatureChange('export function f(this: Ctx, a: string, b: number): void', 'export function f(this: Ctx, a: string): void', 'TypeScript').ruleCodes).toEqual(['param-removed']);
+  });
+});
+
+describe('`async` is part of the compared contract (issue #888)', () => {
+  // Awaitability is a contract: `await run()` on one side and `run().length` on the other cannot
+  // both be right. Every case below used to report "declaration changed without an observable
+  // contract effect" — a FALSE PROVEN VERDICT of non-breaking on a proven break.
+  const breaks = (lang: string, before: string, after: string): void => {
+    const r = classifySignatureChange(before, after, lang);
+    expect(r.class, `${lang}: ${before} -> ${after}`).toBe('breaking');
+    expect(r.ruleCodes, `${lang}: ${before} -> ${after}`).toContain('async-changed');
+  };
+
+  it('a Python def that loses or gains `async` is breaking, annotation unchanged', () => {
+    // Python's annotation names the AWAITED type and never the coroutine, so `-> None` is
+    // identical on both sides and the keyword is the only evidence there is.
+    breaks('Python', 'async def run(a: int) -> None', 'def run(a: int) -> None');
+    breaks('Python', 'def run(a: int) -> None', 'async def run(a: int) -> None');
+    breaks('Python', 'async def run(a: int)', 'def run(a: int)');
+    // Named in Python's own terms: a coroutine, not a promise.
+    const r = classifySignatureChange('async def run(a: int) -> None', 'def run(a: int) -> None', 'Python');
+    expect(r.reasons.join(' ')).toContain('coroutine');
+    expect(r.reasons.join(' ')).not.toContain('promise');
+  });
+
+  it('a function with no written return type that loses `async` is breaking', () => {
+    breaks('TypeScript', 'export async function run(a: number)', 'export function run(a: number)');
+    breaks('JavaScript', 'export async function run(a)', 'export function run(a)');
+    breaks('JavaScript', 'export const run = async (a) =>', 'export const run = (a) =>');
+    // JS/TS get the JS term.
+    const r = classifySignatureChange('export async function run(a)', 'export function run(a)', 'JavaScript');
+    expect(r.reasons.join(' ')).toContain('promise');
+  });
+
+  it('a written promise return type IS the contract, so losing `async` beside it reports nothing', () => {
+    // In TypeScript the declared return type is the whole contract a caller reads. Dropping
+    // `async` while keeping `): Promise<void>` changes the BODY's obligation, not the caller's.
+    // Reporting a break here would be the opposite error — a false positive on a safe refactor.
+    const r = classifySignatureChange(
+      'export async function run(a: number): Promise<void>',
+      'export function run(a: number): Promise<void>',
+      'TypeScript',
+    );
+    expect(r.ruleCodes).not.toContain('async-changed');
+    expect(r.class).toBe('non-breaking');
+  });
+
+  it('reads `async` only as a declaration modifier, never from a parameter or a type', () => {
+    // A parameter named `async`, a type whose name contains it, and an identifier it prefixes are
+    // not the keyword. Each pair below differs only in a parameter NAME, which is not a contract
+    // change, so a false `isAsync` on one side would invent a break.
+    for (const [b, a] of [
+      ['export function run(async: number): void', 'export function run(other: number): void'],
+      ['export function run(cb: AsyncHandler): void', 'export function run(fn: AsyncHandler): void'],
+      ['export function asyncRun(a: number): void', 'export function asyncRun(b: number): void'],
+    ]) {
+      expect(classifySignatureChange(b, a, 'TypeScript').ruleCodes, `${b} -> ${a}`).not.toContain('async-changed');
+    }
+    expect(parseSignature('export function run(async: number): void', 'TypeScript').isAsync).toBeUndefined();
+    expect(parseSignature('async def run(a: int) -> None', 'Python').isAsync).toBe(true);
+  });
+
+  it('every breaking rule code is listed in the CLI reference', async () => {
+    // `async-changed` was added here, and nothing tied the code set to the docs: the rule-code
+    // list in `cli-reference.md` is written out in full and would have gone stale silently. An
+    // operator reads that list to write `enforcement.policy`, so a code missing from it is a
+    // rule they cannot discover.
+    const doc = await readFile(new URL('../../../docs/cli-reference.md', import.meta.url), 'utf-8');
+    const undocumented = BREAKING_SURFACE_RULE_CODES.filter(code => !doc.includes(`\`${code}\``));
+    expect(undocumented, 'breaking rule codes missing from docs/cli-reference.md').toEqual([]);
   });
 });
