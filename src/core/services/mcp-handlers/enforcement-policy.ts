@@ -235,6 +235,11 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'An exported signature gained or lost `async`, changing whether its result must be awaited.',
     remediation: 'Awaitability changed: {subject}; keep the keyword, or release as a major version.',
   },
+  'type-param-narrowed': {
+    defaultClass: 'advisory', source: 'public-surface',
+    description: 'A type-parameter list of an exported signature no longer admits every type argument it did.',
+    remediation: 'Type parameters narrowed: {subject}; keep the list callable the way it was, or release as a major version.',
+  },
   'signature-unprovable': {
     defaultClass: 'advisory', source: 'public-surface',
     description: 'An exported signature changed and its compatibility cannot be proven from the available types (potentially-breaking, never breaking-classed).',
