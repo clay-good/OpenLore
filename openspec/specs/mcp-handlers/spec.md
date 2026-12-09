@@ -6119,6 +6119,25 @@ interface are not themselves compared — only the interface's own declaration l
 to a member produces no change at all; and an exported type alias is not part of the compared
 surface at all.
 
+A member of an exported `interface` or `abstract class` SHALL be CLASSIFIED, not merely counted.
+For such a member the declaration IS the contract, so the rule codes (`param-removed`,
+`param-required-added`, `return-type-narrowed`, …) SHALL carry the verdict and the member SHALL
+NOT also be counted as not assessed — a change the answer states is no longer a gap. The reported
+symbol SHALL be qualified by its owner (`Repo.find`), because the member name alone does not say
+which owner changed.
+
+Where the member pass classifies every difference in an owner's declaration, that declaration
+SHALL NOT also be disclosed as an unassessed in-place change. Suppression SHALL be residual: the
+classified member declarations are removed from both sides, and only identical remaining text
+proves the pass explained everything. A residual that still differs — a property, an added member,
+a changed `extends` clause — SHALL stay disclosed.
+
+Still counted and not classified, each for its own reason: a member of a CONCRETE class (narrowing
+its return breaks no implementer the compiler forces to match, so the implementable reading would
+call a safe edit breaking — an open decision); a member ADDED or REMOVED (no pair to compare, and
+no rule code in the closed set says a member went away); and a member in a language whose
+signatures are not parsed.
+
 A property's getter and setter SHALL each be their own declaration. They share a name, so keying
 either the graph node or the compared member signature by name alone collapsed them: only the
 later of the two was kept, and a change to the other was disclosed as nothing at all — a positive

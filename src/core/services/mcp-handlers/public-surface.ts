@@ -922,6 +922,62 @@ export function reExportSpecifiers(content: string): string[] {
   return out;
 }
 
+/**
+ * What declares a member: the kind decides whether its signature is a REQUIREMENT on the code
+ * below it or only a promise to the code above it (issue #879).
+ */
+type MemberOwnerKind = 'interface' | 'abstract-class' | 'class';
+
+/** Whitespace collapsed to single spaces, so two texts differing only in layout compare equal. */
+function collapseSpaces(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** `text` with the first occurrence of each piece removed, longest first so no piece eats another. */
+function stripAll(text: string, pieces: readonly string[]): string {
+  let out = text;
+  for (const piece of [...pieces].sort((a, b) => b.length - a.length)) {
+    if (!piece) continue;
+    const at = out.indexOf(piece);
+    if (at !== -1) out = out.slice(0, at) + out.slice(at + piece.length);
+  }
+  return collapseSpaces(out);
+}
+
+/** A member declaration kept for comparison, with what it takes to read its contract. */
+interface MemberDecl {
+  /** Formatting removed — the text comparison that decides whether anything changed at all. */
+  readonly normalized: string;
+  /** The declaration AS WRITTEN: what the classifier reads and what `before`/`after` report. */
+  readonly signature: string;
+  readonly owner: string;
+  readonly member: string;
+  readonly file: string;
+  readonly language: string;
+  readonly ownerKind: MemberOwnerKind;
+}
+
+/**
+ * Every type-or-class name a file declares, mapped to its kind.
+ *
+ * Swept once per file rather than looked up per member: the kind is read for every member of every
+ * exported owner, and a per-member search over the content would be quadratic in a large file.
+ * A name the sweep does not find is reported `class`, the conservative reading — a member of an
+ * owner this reader could not identify is not treated as an interface requirement.
+ */
+function ownerKindsOf(content: string): ReadonlyMap<string, MemberOwnerKind> {
+  const kinds = new Map<string, MemberOwnerKind>();
+  const RE = /(?:^|[\n;{}])[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:declare[ \t]+)?(abstract[ \t]+class|class|interface)[ \t]+([\p{L}_$][\p{L}\p{N}_$]*)/gu;
+  for (let m = RE.exec(content); m !== null; m = RE.exec(content)) {
+    const kind: MemberOwnerKind = m[1] === 'interface' ? 'interface'
+      : m[1]!.startsWith('abstract') ? 'abstract-class' : 'class';
+    // FIRST declaration wins: a later merged `interface` block for the same name does not turn a
+    // class into one, and re-declaring does not change what the first declaration said.
+    if (!kinds.has(m[2]!)) kinds.set(m[2]!, kind);
+  }
+  return kinds;
+}
+
 /** A public-surface function with the spans/hashes continuity needs to detect a rename. */
 interface SurfaceFn {
   name: string;
@@ -973,13 +1029,14 @@ async function buildSurface(
    */
   contextFiles: Array<{ path: string; content: string; language: string }> = [],
   /**
+/**
    * Whether a relative specifier names NO module the caller can find — a provable removal. Without
    * it, an unresolved specifier is only a file this reader did not read. The caller answers from
    * the DISK, not from a file list: generated code is in the repository and on disk while absent
    * from `git ls-files`, and calling it missing certified a `major` break over a tree that compiles.
    */
   moduleAbsent?: (fromFile: string, spec: string) => boolean,
-): Promise<{ exported: SurfaceFn[]; contextExported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, string>; reExportsByFile: Map<string, Map<string, ReExport>>; starsByFile: Map<string, ReExport[]>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>>; ambiguousNames: Set<string> }> {
+): Promise<{ exported: SurfaceFn[]; contextExported: SurfaceFn[]; normBodyCount: Map<string, number>; allFnNames: Map<string, Set<string>>; memberSigs: Map<string, MemberDecl>; reExportsByFile: Map<string, Map<string, ReExport>>; starsByFile: Map<string, ReExport[]>; localExportNames: Set<string>; ownExportsByFile: Map<string, Set<string>>; ambiguousNames: Set<string> }> {
   const exported: SurfaceFn[] = [];
   /** Exports of a context file: looked up when a definition moved there, never compared. */
   const contextExported: SurfaceFn[] = [];
@@ -988,7 +1045,9 @@ async function buildSurface(
   // `${file}::${owner}.${name}`. They are not classified, but a change to one must still be
   // DISCLOSED: an interface member that lost a required parameter was reported `NON-BREAKING`
   // with a `patch` bump, which is the worst answer this tool can give.
-  const memberSigs = new Map<string, string>();
+  const memberSigs = new Map<string, MemberDecl>();
+  /** Owner kinds per file, swept once: the kind is read for every member of every exported owner. */
+  const ownerKindCache = new Map<string, ReadonlyMap<string, MemberOwnerKind>>();
   // All top-level function names per file (exported OR not) — lets the diff tell a removed export
   // (the symbol is gone) apart from a visibility reduction (still defined, no longer exported).
   const allFnNames = new Map<string, Set<string>>();
@@ -1188,7 +1247,21 @@ async function buildSurface(
       // method is disclosed as a not-assessed member; a changed getter was disclosed as nothing at
       // all, which is the one outcome the north star rules out. The id is unique per declaration
       // and has the same `file::rest` shape that `changedMemberCount` re-keys on.
-      memberSigs.set(node.id, normalizeMemberDeclaration(node.signature));
+      const ownerContent = contentByFile.get(node.filePath);
+      let kinds = ownerKindCache.get(node.filePath);
+      if (kinds === undefined) {
+        kinds = ownerContent === undefined ? new Map() : ownerKindsOf(ownerContent);
+        ownerKindCache.set(node.filePath, kinds);
+      }
+      memberSigs.set(node.id, {
+        normalized: normalizeMemberDeclaration(node.signature),
+        signature: node.signature,
+        owner: node.className,
+        member: node.name,
+        file: node.filePath,
+        language: node.language,
+        ownerKind: kinds.get(node.className) ?? 'class',
+      });
     }
     if (node.isExternal || node.isTest || node.className || isModuleCaller(node)) continue; // top-level functions only
     const content = contentByFile.get(node.filePath);
@@ -1287,22 +1360,66 @@ function normalizeOutsideLiterals(text: string): string {
     .replace(/\s+([)\]}>])/g, '$1');
 }
 
-function changedMemberCount(
-  base: Map<string, string>,
-  head: Map<string, string>,
+/**
+ * Which members CHANGED, split into the ones whose contract this reader classified and the ones it
+ * only counted (issue #879).
+ *
+ * The classified ones are a member of an exported `interface` or `abstract class` present on BOTH
+ * sides in a language whose parameters are read. For such a member the declaration IS the
+ * contract — `classifySignatureChange` already reads it correctly, and the only reason
+ * `param-removed` never fired for one was that `buildSurface` dropped members before the
+ * classifier ever saw them. The certificate said `✅ NON-BREAKING` with a `patch` bump over a
+ * proven parameter removal, while `openlore review` on the same tree said the signature changed:
+ * two faces of one substrate, opposite answers.
+ *
+ * Everything else still only counts, and the answer still says it did not assess it:
+ *  - A member of a CONCRETE class. Narrowing its return breaks no implementer the compiler forces
+ *    to match, so today's implementable reading would call a safe edit breaking — the open
+ *    question in #882. Classifying it here would ship that false verdict, so it stays disclosed.
+ *  - A member ADDED or REMOVED. There is no pair to compare, and no rule code in the closed set
+ *    says "a member went away"; inventing a classification for it is a separate decision.
+ *  - A language whose signatures are not parsed (`signatureClassifiable`).
+ */
+function compareMembers(
+  base: Map<string, MemberDecl>,
+  head: Map<string, MemberDecl>,
   headPathOf: Map<string, string>,
-): number {
-  const rekeyed = new Map<string, string>();
-  for (const [key, sig] of base) {
+): { changes: SurfaceChange[]; notAssessed: number } {
+  const rekeyed = new Map<string, MemberDecl>();
+  for (const [key, decl] of base) {
     const sep = key.indexOf('::');
     const file = key.slice(0, sep);
-    rekeyed.set(`${headPathOf.get(file) ?? file}${key.slice(sep)}`, sig);
+    rekeyed.set(`${headPathOf.get(file) ?? file}${key.slice(sep)}`, decl);
   }
-  let changed = 0;
+  const changes: SurfaceChange[] = [];
+  let notAssessed = 0;
   for (const key of new Set([...rekeyed.keys(), ...head.keys()])) {
-    if (rekeyed.get(key) !== head.get(key)) changed++;
+    const b = rekeyed.get(key);
+    const h = head.get(key);
+    if (b?.normalized === h?.normalized) continue; // nothing changed, so nothing is said
+    if (b === undefined || h === undefined
+      || h.ownerKind === 'class'
+      || !signatureClassifiable(h.language)
+      || h.language !== b.language) { notAssessed++; continue; }
+    const { class: cls, reasons, ruleCodes } = classifySignatureChange(b.signature, h.signature, h.language);
+    // A contract this reader read and found unchanged is not a finding: the text differed only in
+    // what `normalizeMemberDeclaration` does not erase, such as a renamed parameter of a type the
+    // caller passes positionally.
+    if (cls === 'non-breaking' && reasons.length === 0) continue;
+    changes.push({
+      changeKind: 'signature',
+      class: cls,
+      // Qualified, because `find` alone does not say which interface lost the parameter.
+      name: `${h.owner}.${h.member}`,
+      file: h.file,
+      kind: h.ownerKind === 'interface' ? 'interface' : 'class',
+      before: b.signature,
+      after: h.signature,
+      reasons,
+      ruleCodes,
+    });
   }
-  return changed;
+  return { changes, notAssessed };
 }
 
 function kindFromSignature(sig: string): SurfaceKind {
@@ -2677,6 +2794,23 @@ export async function assembleSurfaceDiff(
   // path tells the other path's `added` side that the name is not new there. One pass reported the
   // moved definition as an addition whenever its target happened to come first.
   const surfacePaths = new Set([...baseNamesByPath.keys(), ...headNamesByPath.keys()]);
+  // Members of exported interfaces and abstract classes, CLASSIFIED (issue #879). The graph held
+  // these declarations all along; `buildSurface` dropped them before the classifier saw them.
+  // Computed BEFORE the in-place pass below, which consults it: an interface whose only change is
+  // a member this pass classified must not ALSO be disclosed there as a declaration that changed
+  // unassessed. Two entries for one edit — one naming the rule, one saying nothing was assessed —
+  // would contradict each other, and the second would be a gap that is not there.
+  const memberComparison = compareMembers(baseSurface.memberSigs, headSurface.memberSigs, headPathOf);
+  /** Classified member declarations per owner, both sides, whitespace-collapsed. */
+  const classifiedMembers = new Map<string, { before: string[]; after: string[] }>();
+  for (const c of memberComparison.changes) {
+    const owner = c.name.slice(0, c.name.lastIndexOf('.'));
+    const key = `${c.file}::${owner}`;
+    const entry = classifiedMembers.get(key) ?? classifiedMembers.set(key, { before: [], after: [] }).get(key)!;
+    if (c.before !== undefined) entry.before.push(collapseSpaces(c.before));
+    if (c.after !== undefined) entry.after.push(collapseSpaces(c.after));
+  }
+
   for (const path of surfacePaths) {
     const baseN = baseNamesByPath.get(path) ?? new Set<string>();
     const headN = headNamesByPath.get(path) ?? new Set<string>();
@@ -2821,6 +2955,15 @@ export async function assembleSurfaceDiff(
       }
       const beforeText = allDeclarationTexts(baseDecl).map(contractTextOf).join(' ');
       const afterText = allDeclarationTexts(headDecl).map(contractTextOf).join(' ');
+      // Already assessed, member by member? Take the classified member declarations out of both
+      // sides; if what is LEFT is the same text, every difference in this declaration is one the
+      // member pass just classified, and a second entry saying it was not assessed would be
+      // false. A residual that still differs is a real gap — a property, an added member, a
+      // changed extends clause — and is disclosed as before.
+      const classified = classifiedMembers.get(`${path}::${name}`);
+      if (classified !== undefined
+        && stripAll(collapseSpaces(beforeText), classified.before)
+          === stripAll(collapseSpaces(afterText), classified.after)) continue;
       changes.push({
         changeKind: 'signature',
         class: 'potentially-breaking',
@@ -2834,6 +2977,8 @@ export async function assembleSurfaceDiff(
       });
     }
   }
+
+  changes.push(...memberComparison.changes);
 
   changes.sort((a, b) => a.file.localeCompare(b.file) || a.name.localeCompare(b.name) || a.changeKind.localeCompare(b.changeKind));
 
@@ -2871,7 +3016,10 @@ export async function assembleSurfaceDiff(
   // — with a green check and a suggested bump — turned the mark, which exists to stop a reader
   // comparing a cut, into a clean bill of health for a removed parameter past the cut.
   // A changed member declaration is a third gap of the same kind: it is not compared at all.
-  const changedMembers = changedMemberCount(baseSurface.memberSigs, headSurface.memberSigs, headPathOf);
+  // Only what the member pass could NOT classify. A member it DID classify is no longer a gap:
+  // its rule code carries the verdict, so counting it here too would withhold the bump over a
+  // change the answer just stated.
+  const changedMembers = memberComparison.notAssessed;
   const assessedOverall = overallClass(changes);
   const notAssessedCount = unassessedCodeFiles + markedSignatures + changedMembers;
   const notAssessed = notAssessedCount > 0;
