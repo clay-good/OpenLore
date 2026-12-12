@@ -107,7 +107,8 @@ export async function handleAnalyzeCodebase(
   force: boolean
 ): Promise<Record<string, unknown>> {
   const absDir = await validateDirectory(directory);
-  const outputPath = join(absDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
+  // Confined like the CLI's: a committed `.openlore/analysis` symlink must not carry the index out.
+  const outputPath = safeJoin(absDir, join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR));
 
   if (!force && await isCacheFresh(absDir)) {
     const ctx = await readCachedContext(absDir);

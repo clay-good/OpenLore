@@ -28,7 +28,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, basename, dirname } from 'node:path';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable, safeJoin } from './utils.js';
 import {
   loadDynamicBoundaryReport,
@@ -701,9 +701,10 @@ function certFileName(change: string): string {
 
 /** Persist a certificate under `.openlore/impact-certificates/` for later decay re-checks. */
 export function persistCertificate(absDir: string, cert: ImpactCertificate): void {
-  const dir = certDir(absDir);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, certFileName(cert.change)), JSON.stringify(cert, null, 2), 'utf-8');
+  // Confined, file included: `writeFileSync` follows a symlink planted at the directory or the file.
+  const path = safeJoin(absDir, join(OPENLORE_DIR, CERT_SUBDIR, certFileName(cert.change)));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(cert, null, 2), 'utf-8');
 }
 
 export interface CertificateLeaseStatus {

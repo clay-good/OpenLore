@@ -15,10 +15,10 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
-import { readFileConfined } from '../../utils/path-confinement.js';
+import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 
 const MAX_FILES = 200;
 const MAX_RUNS = 50;
@@ -90,7 +90,8 @@ const empty = (): RunState => ({ shellSeen: 0, editedFiles: [], runs: [], atLast
 
 function statePath(root: string, sessionId: string): string {
   const id = createHash('sha256').update(sessionId).digest('hex').slice(0, 24);
-  return join(root, OPENLORE_DIR, 'session-ledger', 'test-runs', `${id}.json`);
+  // Confined: a committed symlink on this path must not take the write out of the repository.
+  return safeJoin(resolve(root), join(OPENLORE_DIR, 'session-ledger', 'test-runs', `${id}.json`));
 }
 
 export function readRunState(root: string, sessionId: string): RunState {

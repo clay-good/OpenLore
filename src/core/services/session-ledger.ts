@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { isShortenedSignature } from '../analyzer/call-graph-extract.js';
 import { readdirSync, readFileSync, unlinkSync, appendFileSync, mkdirSync, openSync, fstatSync, closeSync, realpathSync, writeFileSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { safeJoin } from '../../utils/path-confinement.js';
 import { detectLanguage, isDockerfilePath } from '../analyzer/language-detection.js';
@@ -292,8 +292,9 @@ function hhmm(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** Confined: a committed symlink at `.openlore` or the ledger directory must not take session writes out. */
 function ledgerDir(root: string): string {
-  return join(root, OPENLORE_DIR, SESSION_LEDGER_DIR);
+  return safeJoin(resolve(root), join(OPENLORE_DIR, SESSION_LEDGER_DIR));
 }
 
 /** Create the ledger directory with its own `.gitignore`: session files are never committed. */
@@ -307,7 +308,8 @@ export function ensureLedgerDir(root: string): string {
 /** Append one agent edit to the worktree's log (the after-edit hook's only write). Never throws. */
 export function recordAgentEdit(root: string, file: string, at = Date.now()): void {
   try {
-    const path = join(ensureLedgerDir(root), AGENT_EDITS_FILE);
+    // `safeJoin` on the file too: `openSync(…, 'a+')` would follow a symlink planted at the log itself.
+    const path = safeJoin(ensureLedgerDir(root), AGENT_EDITS_FILE);
     // One descriptor for the append, the size check and the read, so they see the same file.
     const fd = openSync(path, 'a+');
     let keep: string | undefined;

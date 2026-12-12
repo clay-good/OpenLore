@@ -5,24 +5,32 @@
  */
 
 import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
+import { safeJoin } from '../../utils/path-confinement.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import { execFileGit } from '../../utils/git-exec.js';
+
+/**
+ * The repository's .gitignore, refused when a symlink there leads outside the repository
+ * (a dangling one included): `writeFile` would follow it and create or change that file.
+ */
+function gitignorePathOf(rootPath: string): string {
+  return safeJoin(resolve(rootPath), '.gitignore');
+}
 
 /**
  * Check if .gitignore exists
  */
 export async function gitignoreExists(rootPath: string): Promise<boolean> {
-  return fileExists(join(rootPath, '.gitignore'));
+  return fileExists(resolve(rootPath, '.gitignore'));
 }
 
 /**
  * Read .gitignore content
  */
 export async function readGitignore(rootPath: string): Promise<string | null> {
-  const gitignorePath = join(rootPath, '.gitignore');
   try {
-    return await readFile(gitignorePath, 'utf-8');
+    return await readFile(gitignorePathOf(rootPath), 'utf-8');
   } catch {
     return null;
   }
@@ -66,7 +74,8 @@ export async function addToGitignore(
   rootPath: string,
   entry: string,
 ): Promise<boolean> {
-  const gitignorePath = join(rootPath, '.gitignore');
+  // Resolved before anything else: a symlinked .gitignore that leads outside throws here.
+  const gitignorePath = gitignorePathOf(rootPath);
 
   // Check if already present
   if (await isInGitignore(rootPath, entry)) {
@@ -141,6 +150,5 @@ export async function createGitignore(
     content += `${entry}\n`;
   }
 
-  const gitignorePath = join(rootPath, '.gitignore');
-  await writeFile(gitignorePath, content, 'utf-8');
+  await writeFile(gitignorePathOf(rootPath), content, 'utf-8');
 }
