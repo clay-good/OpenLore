@@ -21,7 +21,7 @@
 import { Command } from 'commander';
 import { existsSync } from 'node:fs';
 import { readFile, mkdtemp, open, readdir, rm } from 'node:fs/promises';
-import { readFileConfined } from '../../utils/path-confinement.js';
+import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { basename, resolve, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { logger } from '../../utils/logger.js';
@@ -655,7 +655,14 @@ async function readBundleFileBounded(artifactPath: string): Promise<Buffer> {
 
 async function runImportWithEffectiveConfig(artifact: string, opts: ImportOptions): Promise<number> {
   const projectRoot = resolve(opts.projectRoot ?? process.cwd());
-  const analysisDir = join(projectRoot, OPENLORE_ANALYSIS_REL_PATH);
+  // Confined: a committed `.openlore/analysis` symlink must not receive the promoted bundle.
+  let analysisDir: string;
+  try {
+    analysisDir = safeJoin(projectRoot, OPENLORE_ANALYSIS_REL_PATH);
+  } catch (error) {
+    logger.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
   const artifactPath = resolve(artifact);
 
   if (!existsSync(artifactPath)) {
