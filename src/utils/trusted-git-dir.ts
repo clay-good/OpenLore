@@ -21,9 +21,13 @@ import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { execFileGit } from './git-exec.js';
 
+/**
+ * `.native`: the JS `realpathSync` keeps a Windows 8.3 short name (`RUNNER~1`) that git reports
+ * in long form, so the two would never compare equal.
+ */
 function canonical(path: string): string | null {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return null;
   }

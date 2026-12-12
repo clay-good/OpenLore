@@ -20,7 +20,7 @@ const execFileAsync = promisify(execFile);
 const created: string[] = [];
 
 async function tempDir(prefix: string): Promise<string> {
-  const dir = realpathSync(await mkdtemp(join(tmpdir(), prefix)));
+  const dir = realpathSync.native(await mkdtemp(join(tmpdir(), prefix)));
   created.push(dir);
   return dir;
 }
@@ -48,14 +48,14 @@ afterEach(async () => {
 describe('trustedGitCommonDir accepts the layouts git makes', () => {
   it('an ordinary clone', async () => {
     const root = await gitRepo(await tempDir('openlore-trust-clone-'));
-    expect(realpathSync(String(await trustedGitCommonDir(root)))).toBe(join(root, '.git'));
+    expect(realpathSync.native(String(await trustedGitCommonDir(root)))).toBe(join(root, '.git'));
   });
 
   it('a linked worktree, through its back-link', async () => {
     const base = await tempDir('openlore-trust-wt-');
     const main = await gitRepo(join(base, 'main'));
     await execFileAsync('git', ['worktree', 'add', '-q', join(base, 'linked'), '-b', 'linked'], { cwd: main });
-    expect(realpathSync(String(await trustedGitCommonDir(join(base, 'linked'))))).toBe(join(main, '.git'));
+    expect(realpathSync.native(String(await trustedGitCommonDir(join(base, 'linked'))))).toBe(join(main, '.git'));
   });
 
   it('a submodule, through its core.worktree', async () => {
@@ -63,7 +63,7 @@ describe('trustedGitCommonDir accepts the layouts git makes', () => {
     const lib = await gitRepo(join(base, 'lib'));
     const app = await gitRepo(join(base, 'app'));
     await execFileAsync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib'], { cwd: app });
-    expect(realpathSync(String(await trustedGitCommonDir(join(app, 'lib'))))).toBe(join(app, '.git', 'modules', 'lib'));
+    expect(realpathSync.native(String(await trustedGitCommonDir(join(app, 'lib'))))).toBe(join(app, '.git', 'modules', 'lib'));
   });
 });
 
