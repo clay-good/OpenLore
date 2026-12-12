@@ -635,6 +635,25 @@ describe('effective Git hook delivery', () => {
     expect(await hasOpenLoreCommitGate(root)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('refuses an in-repository symlink to a file outside the repository', async () => {
+    const root = await repository('openlore-unconfined-hook-link-');
+    const outside = await mkdtemp(join(tmpdir(), 'openlore-victim-link-'));
+    created.push(outside);
+    const victim = join(outside, 'victim-script');
+    const original = '#!/bin/sh\necho keep-me\n# openlore-enforcement-hook\necho x\n# end-openlore-enforcement-hook\n';
+    await writeFile(victim, original, { mode: 0o755 });
+    await symlink(victim, join(root, 'hooks-link'));
+    await execFileAsync('git', ['config', 'core.hooksPath', 'hooks-link'], { cwd: root });
+    vi.spyOn(logger, 'warning').mockImplementation(() => {});
+    vi.spyOn(logger, 'success').mockImplementation(() => {});
+
+    expect((await resolveGitHookTarget(root, 'pre-commit')).manager).toBe('unconfined');
+    await uninstallEnforcementHook(root);
+
+    expect(await readFile(victim, 'utf-8')).toBe(original);
+    expect(await readdir(outside)).toEqual(['victim-script']);
+  });
+
   it('still reports an in-repository regular-file hooks path as disabled', async () => {
     const root = await repository('openlore-disabled-hook-file-');
     await writeFile(join(root, 'hooks-off'), '');
