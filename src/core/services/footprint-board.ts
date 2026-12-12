@@ -20,9 +20,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, realpath, rm } from 'node:fs/promises';
-import { join, isAbsolute, resolve, dirname, basename, relative } from 'node:path';
+import { join, isAbsolute, dirname, basename, relative } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
-import { readFileConfined } from '../../utils/path-confinement.js';
+import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { trustedGitCommonDir } from '../../utils/trusted-git-dir.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { PANIC_SESSION_EXPIRY_MS } from './mcp-handlers/panic-constants.js';
 
@@ -144,13 +145,19 @@ async function git(cwd: string, args: string[]): Promise<string> {
   return String(stdout).trim();
 }
 
-/** The board directory of the clone `root` belongs to, or null outside a git work tree. */
+/**
+ * The board directory of the clone `root` belongs to, or null outside a git work tree or when
+ * that clone's git directory cannot be proven its own (a `.git` pointer or `commondir` file
+ * can name another repository or any directory; see `trustedGitCommonDir`).
+ */
 export async function boardDir(root: string): Promise<string | null> {
+  const abs = await trustedGitCommonDir(root);
+  if (!abs) return null;
   try {
-    const common = await git(root, ['rev-parse', '--git-common-dir']);
-    const abs = isAbsolute(common) ? common : resolve(root, common);
     // Canonical: a symlinked path (macOS /var → /private/var) would fail the confined reads.
-    return join(await realpath(abs).catch(() => abs), 'openlore', 'board');
+    const common = await realpath(abs);
+    // Confined, symlinks resolved: a `.git/openlore` link must not carry the board elsewhere.
+    return safeJoin(common, join('openlore', 'board'));
   } catch {
     return null;
   }
@@ -161,7 +168,7 @@ export const symbolHash = (text: string) => createHash('sha1').update(text).dige
 
 export async function writeEntry(root: string, entry: BoardEntry): Promise<void> {
   const dir = await boardDir(root);
-  if (!dir) throw new Error('not a git work tree: the board lives in the git common directory');
+  if (!dir) throw new Error('no board: this is not a git work tree, or its git directory is not this clone\'s own');
   const text = JSON.stringify(entry);
   if (Buffer.byteLength(text) > MAX_ENTRY_BYTES) throw new Error(`the entry is larger than ${MAX_ENTRY_BYTES / 1024} KB`);
   await atomicWriteFile(fileFor(dir, entry.actorId), text);
@@ -382,7 +389,7 @@ async function movedSymbols(e: BoardEntry): Promise<string[]> {
 export async function readBoard(root: string, opts: { now?: number } = {}): Promise<BoardRead> {
   const out: BoardRead = { live: [], ended: [], unreadable: 0, boundaries: [] };
   const dir = await boardDir(root);
-  if (!dir) { out.boundaries.push('The board was not read: it lives in the git common directory and this is not a git work tree.'); return out; }
+  if (!dir) { out.boundaries.push('The board was not read: it lives in the git common directory, and this is not a git work tree or its git directory is not this clone\'s own.'); return out; }
   let names: string[];
   try { names = (await readdir(dir)).filter(n => n.endsWith('.json')).sort(); } catch { names = []; }
   if (names.length > MAX_FILES_READ) {
