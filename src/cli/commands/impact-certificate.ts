@@ -22,6 +22,7 @@ import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import type { CoveringSurfaceSeverity } from '../../types/index.js';
 import {
   displayHookPath,
+  hookUninstallRefusal,
   hookManagerWarning,
   isResolvedGitRepository,
   resolveGitHookTarget,
@@ -79,7 +80,13 @@ export async function installImpactCertificateHook(rootPath: string): Promise<vo
 }
 
 export async function uninstallImpactCertificateHook(rootPath: string): Promise<void> {
-  const { hookPath } = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const target = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const refusal = hookUninstallRefusal(target);
+  if (refusal) {
+    logger.warning(refusal);
+    return;
+  }
+  const { hookPath } = target;
   let found = false;
   let blockFound = false;
   const result = await updateHookFile(hookPath, (existing) => {

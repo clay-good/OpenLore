@@ -40,6 +40,7 @@ import { confinedOpenspecRel, resolveOpenspecDir } from '../../utils/openspec-di
 import { jsonOutput } from '../output.js';
 import {
   displayHookPath,
+  hookUninstallRefusal,
   hookManagerWarning,
   isResolvedGitRepository,
   resolveGitHookTarget,
@@ -421,7 +422,13 @@ export async function installPreCommitHook(rootPath: string): Promise<void> {
 }
 
 export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
-  const { hookPath } = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const target = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const refusal = hookUninstallRefusal(target);
+  if (refusal) {
+    logger.warning(refusal);
+    return;
+  }
+  const { hookPath } = target;
   let hookFound = false;
   let blockFound = false;
   let malformedReason: string | null = null;

@@ -45,7 +45,8 @@ export async function hasOpenLoreCommitGate(rootPath: string): Promise<boolean> 
   try {
     // Lazy: git-hooks reaches node:child_process, which several suites mock partially.
     const { resolveGitHookTarget } = await import('../../cli/git-hooks.js');
-    const { hookPath } = await resolveGitHookTarget(rootPath, 'pre-commit');
+    const { hookPath, manager } = await resolveGitHookTarget(rootPath, 'pre-commit');
+    if (manager === 'unconfined') return false; // outside the repository: not a gate of ours
     return (await readFile(hookPath, 'utf-8')).includes(DECISIONS_HOOK_MARKER);
   } catch {
     return false; // no hook, or unreadable — either way, no gate we must preserve

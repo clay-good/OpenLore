@@ -231,13 +231,15 @@ describe('carryForwardContinuity (disk)', () => {
     st.insertNodes([n]);
     st.setFileHash(file, createHash('sha256').update(v1).digest('hex'));
     st.close();
-    // 4,000-deep nesting: compact it is ~8 KB; pretty-printed it is ~16 MB.
-    const pad = JSON.parse('['.repeat(4000) + ']'.repeat(4000));
+    // 4,000-deep nesting: compact it is ~8 KB; pretty-printed it is ~16 MB. Spliced in as
+    // text: `JSON.stringify` on the parsed value recurses once per level, which overflows
+    // the smaller default stack of a Windows worker before the code under test runs.
+    const pad = '['.repeat(4000) + ']'.repeat(4000);
     const notesPath = join(root, OPENLORE_DIR, OPENLORE_MEMORY_SUBDIR, 'notes.json');
     await writeFile(notesPath, JSON.stringify({ version: '1', updatedAt: '', sequence: 0, memories: [{
-      id: 'mem-span', kind: 'note', content: 'rate', recordedAt: new Date(0).toISOString(), pad,
+      id: 'mem-span', kind: 'note', content: 'rate', recordedAt: new Date(0).toISOString(), pad: null,
       anchors: [{ nodeId: n.id, stableId: n.stableId, symbolName: 'computeTax', filePath: file, contentHash: 'deadbeef', spanText: 'return amount * 0.2;' }],
-    }] }));
+    }] }).replace('"pad":null', `"pad":${pad}`));
     const before = (await readFile(notesPath, 'utf-8')).length;
     await carryForwardContinuity(root, snapshotOldNodes(storeDir), storeDir);
     expect((await readFile(notesPath, 'utf-8')).length).toBe(before);

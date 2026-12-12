@@ -18,6 +18,7 @@ import { configuredSpecRoot, isUnderSpecRoot } from '../../core/services/mcp-han
 import { OPENSPEC_DIR } from '../../constants.js';
 import {
   displayHookPath,
+  hookUninstallRefusal,
   hookManagerWarning,
   isResolvedGitRepository,
   resolveGitHookTarget,
@@ -79,7 +80,13 @@ export async function installPostCommitHook(rootPath: string): Promise<void> {
 }
 
 export async function uninstallPostCommitHook(rootPath: string): Promise<void> {
-  const { hookPath } = await resolveGitHookTarget(rootPath, 'post-commit');
+  const target = await resolveGitHookTarget(rootPath, 'post-commit');
+  const refusal = hookUninstallRefusal(target);
+  if (refusal) {
+    logger.warning(refusal);
+    return;
+  }
+  const { hookPath } = target;
   let found = false;
   let blockFound = false;
   let deleted = false;
