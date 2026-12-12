@@ -38,6 +38,8 @@ They intentionally do not move with the current schema.
 - `3.9.0-default.json` captures the unchanged default configuration factory shape for v3.9.0 and
   schema 1.2.0. `3.9.0-customized.json` captures the `hooks.after-read` key v3.9.0 adds, set to
   `false` to turn off the first-read briefing.
+- `3.10.0-default.json` captures the unchanged default configuration factory shape for v3.10.0 and
+  schema 1.2.0 (the release is accuracy and security fixes, not config behavior).
 
 For each release, add at least one `<package-version>-*.json` fixture before changing the package
 version. Include both a factory-default shape and a realistic customized shape when the release

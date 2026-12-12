@@ -5,6 +5,51 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-12
+
+Security fixes for untrusted repositories, and more exact answers about what code is used and what
+a change breaks. No breaking changes.
+
+### Security
+
+- **Hook paths stay inside the repository.** A repository's own `core.hooksPath` that names a file
+  outside it no longer lets a hook uninstall rewrite that file (GHSA-mrjc-3vg8-4c9g, reported by
+  @nicholaswilliamsons09). (#921)
+- **No writes through committed symlinks.** A symlink under `.openlore/` or at `.gitignore` can no
+  longer send the index, an import, the session ledgers, an impact certificate, or a `.gitignore`
+  line outside the repository. (#922)
+- **The git directory must be the checkout's own.** A `.git` pointer file or `commondir` file can no
+  longer send an installed hook or the footprint board into another repository. (#923)
+- The hooks-path guard strips trailing separators in linear time. (#918)
+- Git hardening flags now apply after a leading global option. (#856)
+
+### Accuracy
+
+- `find_dead_code` and the safe-to-change lists no longer call used code dead: a name used
+  elsewhere, a Next.js convention, or a call outside a named function now counts. (#846–#849, #851)
+- The public-surface check compares more of a signature: `async`, type parameters, aliased exports,
+  Python `*` and `/`, overloads, interface and abstract members, and in-place export changes.
+  (#898, #901–#905, #914, #916, #920)
+- The analyzer extracts more declarations: properties as accessors (C#, Swift, Kotlin), getters and
+  setters, C++ templates, non-identifier names, and Unicode identifiers. (#899, #908, #910–#912, #919)
+- A folder skipped by name is still indexed for the source git tracks in it. (#853)
+- Client calls and signatures are read from the syntax tree. (#874)
+- A filesystem clock ahead of the system clock no longer mislabels a clean file. (#872)
+
+### Fixes
+
+- The stop hook is quiet and fast, and hands back only an open break. (#852)
+- The MCP server answers every call before it exits on stdin EOF. (#907)
+- `analyze` re-binds the index to the current commit when it skips work. (#906)
+- `drift` treats a spec-less repository as supported, not as a failed check. (#896)
+- The OpenAI default model moves to `gpt-6-luna` before `gpt-4o` shuts down. (#886)
+- Clearer errors for an oversized artifact and a blocked generation publish. (#858, #865)
+- A session record is never written without its lock. (#867, #870)
+- `certify_service_contract` reports a `confidenceBoundary`. (#850)
+- Every path that creates a config records the autopilot default. (#897)
+- Faster: vector search on large tables (HNSW), provenance git calls, the Pulumi scan, and
+  identifier renames. (#855, #857, #900, #909)
+
 ## [3.9.0] - 2026-11-29
 
 Your agent now gets short, exact facts when it needs them, and much less standing text every turn.
