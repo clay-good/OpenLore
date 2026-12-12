@@ -72,6 +72,7 @@ import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
 import { jsonOutput } from '../output.js';
 import {
   displayHookPath,
+  hookUninstallRefusal,
   hookManagerWarning,
   isResolvedGitRepository,
   resolveGitHookTarget,
@@ -430,11 +431,13 @@ export async function installPreCommitHook(
 }
 
 export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
-  const { hookPath } = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const preTarget = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const preRefusal = hookUninstallRefusal(preTarget);
+  const { hookPath } = preTarget;
   let preFound = false;
   let preBlockFound = false;
   let preDeleted = false;
-  const preResult = await updateHookFile(hookPath, (existing) => {
+  const preResult = preRefusal ? null : await updateHookFile(hookPath, (existing) => {
     if (existing === null) return null;
     preFound = true;
     if (!existing.includes(HOOK_MARKER)) return null;
@@ -449,7 +452,9 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
     }
     return cleaned + '\n';
   });
-  if (preResult.status === 'unavailable') {
+  if (preRefusal) {
+    logger.warning(preRefusal);
+  } else if (preResult?.status === 'unavailable') {
     logger.warning(`Cannot uninstall the decisions hook at ${displayHookPath(hookPath)}: ${preResult.reason}`);
   } else if (!preFound) {
     logger.warning('No pre-commit hook found.');
@@ -462,10 +467,12 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
   }
 
   // Remove post-commit bypass detector
-  const { hookPath: postCommitPath } = await resolveGitHookTarget(rootPath, 'post-commit');
+  const postTarget = await resolveGitHookTarget(rootPath, 'post-commit');
+  const postRefusal = hookUninstallRefusal(postTarget);
+  const { hookPath: postCommitPath } = postTarget;
   let postRemoved = false;
   let postDeleted = false;
-  const postResult = await updateHookFile(postCommitPath, (existing) => {
+  const postResult = postRefusal ? null : await updateHookFile(postCommitPath, (existing) => {
     if (!existing?.includes(POST_COMMIT_HOOK_MARKER)) return null;
     postRemoved = true;
     const cleaned = existing
@@ -477,7 +484,9 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
     }
     return cleaned + '\n';
   });
-  if (postResult.status === 'unavailable') {
+  if (postRefusal) {
+    // Same hooks path as the pre-commit hook: its warning already said so.
+  } else if (postResult?.status === 'unavailable') {
     logger.warning(`Cannot uninstall the decisions post-commit hook at ${displayHookPath(postCommitPath)}: ${postResult.reason}`);
   } else if (postRemoved) {
     logger.success(postDeleted ? 'Post-commit hook removed.' : 'OpenLore bypass detector removed from post-commit hook.');

@@ -83,6 +83,7 @@ import type { OpenLoreConfig } from '../../types/index.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
 import {
   displayHookPath,
+  hookUninstallRefusal,
   hookManagerWarning,
   isResolvedGitRepository,
   resolveGitHookTarget,
@@ -148,7 +149,13 @@ export async function installEnforcementHook(rootPath: string): Promise<void> {
 }
 
 export async function uninstallEnforcementHook(rootPath: string): Promise<void> {
-  const { hookPath } = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const target = await resolveGitHookTarget(rootPath, 'pre-commit');
+  const refusal = hookUninstallRefusal(target);
+  if (refusal) {
+    logger.warning(refusal);
+    return;
+  }
+  const { hookPath } = target;
   let hookFound = false;
   let blockFound = false;
   const result = await updateHookFile(hookPath, (existing) => {
