@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileExists } from '../utils/command-helpers.js';
 import { sanitizeForTerminal } from '../utils/misc.js';
 import { isConfinedPath } from '../utils/path-confinement.js';
+import { trustedGitCommonDir } from '../utils/trusted-git-dir.js';
 import { stableHomebrewPath } from '../utils/platform-command.js';
 import { execFileGit as execFileAsync } from '../utils/git-exec.js';
 
@@ -119,10 +120,10 @@ async function effectiveHooksDirectory(rootPath: string): Promise<{
 /**
  * The repository proper (`--git-common-dir`), or null when Git cannot say.
  *
- * Needed as a SECOND confinement base beside the checkout: for a linked worktree
- * and for an explicit `GIT_DIR`, the hooks Git runs live under the common dir,
- * which is outside the checkout. Unlike `core.hooksPath`, this value is not
- * something a cloned repository's own config can redirect.
+ * Where Git looks for hooks when `core.hooksPath` is unset. NOT a confinement base on
+ * its own: a checkout's `.git` pointer file and a `commondir` file can redirect it to
+ * another repository or any directory. `isHookWriteTargetConfined` uses
+ * `trustedGitCommonDir`, which checks git's back-links first.
  */
 async function gitCommonDirectory(rootPath: string): Promise<string | null> {
   try {
@@ -180,7 +181,10 @@ async function isHookWriteTargetConfined(rootPath: string, hooksDir: string): Pr
   // as an escape would report a deliberate disable as an attack.
   if (isNullDevice(hooksDir)) return true;
   if (isConfinedPath(rootPath, hooksDir)) return true;
-  const commonDir = await gitCommonDirectory(rootPath);
+  // Not `gitCommonDirectory`: the checkout's `.git` pointer file and `commondir` can name another
+  // repository's git dir, or any directory, so the common dir counts as a base only when git's own
+  // back-links prove it belongs to this checkout.
+  const commonDir = await trustedGitCommonDir(rootPath);
   return commonDir !== null && isConfinedPath(commonDir, hooksDir);
 }
 
