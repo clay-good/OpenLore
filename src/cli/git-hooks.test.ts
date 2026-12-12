@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
@@ -16,10 +16,14 @@ import {
   installPreCommitHook as installDriftHook,
   uninstallPreCommitHook as uninstallDriftHook,
 } from './commands/drift.js';
-import { installBlastRadiusHook } from './commands/blast-radius.js';
-import { installImpactCertificateHook } from './commands/impact-certificate.js';
-import { insertHookBlock, isNullDevice } from './git-hooks.js';
-import { installPostCommitHook as installRefreshStoriesHook } from './commands/refresh-stories.js';
+import { installBlastRadiusHook, uninstallBlastRadiusHook } from './commands/blast-radius.js';
+import { installImpactCertificateHook, uninstallImpactCertificateHook } from './commands/impact-certificate.js';
+import { insertHookBlock, isNullDevice, resolveGitHookTarget } from './git-hooks.js';
+import {
+  installPostCommitHook as installRefreshStoriesHook,
+  uninstallPostCommitHook as uninstallRefreshStoriesHook,
+} from './commands/refresh-stories.js';
+import { hasOpenLoreCommitGate } from '../core/decisions/autopilot.js';
 import { logger } from '../utils/logger.js';
 
 const execFileAsync = promisify(execFile);
@@ -590,6 +594,75 @@ describe('effective Git hook delivery', () => {
     expect(warning).toHaveBeenCalledWith(expect.stringMatching(/outside this repository/i));
     expect(success).not.toHaveBeenCalled();
     await expect(readFile(join(outside, 'pre-commit'), 'utf-8')).rejects.toThrow();
+  });
+
+  // GHSA-mrjc-3vg8-4c9g: a core.hooksPath naming a regular FILE outside the repository
+  // used to skip the confinement check, and every uninstaller rewrote that file.
+  it('refuses a core.hooksPath naming a regular file outside the repository, on uninstall too', async () => {
+    const root = await repository('openlore-unconfined-hook-file-');
+    const outside = await mkdtemp(join(tmpdir(), 'openlore-victim-file-'));
+    created.push(outside);
+    const victim = join(outside, 'victim-profile');
+    const blocks = [
+      'openlore-decisions-hook', 'openlore-decisions-post-hook', 'openlore-drift-hook',
+      'openlore-enforcement-hook', 'openlore-blast-radius-hook',
+      'openlore-impact-certificate-hook', 'openlore-refresh-hook',
+    ].map((name) => `# ${name}\necho ${name}\n# end-${name}\n`).join('');
+    const original = `#!/bin/sh\necho keep-me\n${blocks}`;
+    // Executable, like a script in ~/.local/bin: a non-executable file is already
+    // refused by updateHookFile's mode-promotion check on POSIX, so it would not prove this.
+    await writeFile(victim, original, { mode: 0o755 });
+    await execFileAsync('git', ['config', 'core.hooksPath', victim], { cwd: root });
+    const warning = vi.spyOn(logger, 'warning').mockImplementation(() => {});
+    vi.spyOn(logger, 'success').mockImplementation(() => {});
+    vi.spyOn(logger, 'discovery').mockImplementation(() => {});
+
+    for (const hookName of ['pre-commit', 'post-commit'] as const) {
+      expect((await resolveGitHookTarget(root, hookName)).manager).toBe('unconfined');
+    }
+    await uninstallDecisionsHook(root);
+    await uninstallDriftHook(root);
+    await uninstallEnforcementHook(root);
+    await uninstallBlastRadiusHook(root);
+    await uninstallImpactCertificateHook(root);
+    await uninstallRefreshStoriesHook(root);
+
+    expect(await readFile(victim, 'utf-8')).toBe(original);
+    if (process.platform !== 'win32') expect((await stat(victim)).mode & 0o777).toBe(0o755);
+    // No lock directory or temp file was left beside it either.
+    expect(await readdir(outside)).toEqual(['victim-profile']);
+    expect(warning).toHaveBeenCalledWith(expect.stringMatching(/outside this repository/i));
+    expect(await hasOpenLoreCommitGate(root)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses an in-repository symlink to a file outside the repository', async () => {
+    const root = await repository('openlore-unconfined-hook-link-');
+    const outside = await mkdtemp(join(tmpdir(), 'openlore-victim-link-'));
+    created.push(outside);
+    const victim = join(outside, 'victim-script');
+    const original = '#!/bin/sh\necho keep-me\n# openlore-enforcement-hook\necho x\n# end-openlore-enforcement-hook\n';
+    await writeFile(victim, original, { mode: 0o755 });
+    await symlink(victim, join(root, 'hooks-link'));
+    await execFileAsync('git', ['config', 'core.hooksPath', 'hooks-link'], { cwd: root });
+    vi.spyOn(logger, 'warning').mockImplementation(() => {});
+    vi.spyOn(logger, 'success').mockImplementation(() => {});
+
+    expect((await resolveGitHookTarget(root, 'pre-commit')).manager).toBe('unconfined');
+    await uninstallEnforcementHook(root);
+
+    expect(await readFile(victim, 'utf-8')).toBe(original);
+    expect(await readdir(outside)).toEqual(['victim-script']);
+  });
+
+  it('still reports an in-repository regular-file hooks path as disabled', async () => {
+    const root = await repository('openlore-disabled-hook-file-');
+    await writeFile(join(root, 'hooks-off'), '');
+    await execFileAsync('git', ['config', 'core.hooksPath', 'hooks-off'], { cwd: root });
+
+    const target = await resolveGitHookTarget(root, 'pre-commit');
+
+    expect(target.manager).toBe('disabled');
+    expect(target.canInstall).toBe(false);
   });
 
   it('preserves boundary whitespace in Git paths while keeping logs single-line', async () => {

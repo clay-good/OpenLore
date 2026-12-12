@@ -228,6 +228,23 @@ export async function resolveGitHookTarget(
 ): Promise<GitHookTarget> {
   const resolved = await effectiveHooksDirectory(rootPath);
   const executionPath = join(resolved.path, hookName);
+  // Refuse a hooks path the repository pointed outside itself BEFORE anything else
+  // looks at it, whatever it names — a directory, a regular file, a dangling link.
+  // Every branch below hands `hookPath` to a caller that may write to it, and an
+  // uninstall rewrites (or deletes) `hookPath` itself when it is a regular file: the
+  // `disabled` branch below returns the configured path unchanged, so a committed
+  // `core.hooksPath = ~/.profile` would otherwise reach `updateHookFile` past this
+  // check (GHSA-mrjc-3vg8-4c9g). Callers that write MUST refuse `unconfined`.
+  if (!(await isHookWriteTargetConfined(rootPath, resolved.path))) {
+    return {
+      effectiveHooksDir: resolved.path,
+      hookPath: resolved.path,
+      executionPath: resolved.path,
+      resolvedByGit: resolved.resolvedByGit,
+      manager: 'unconfined',
+      canInstall: false,
+    };
+  }
   try {
     const targetStat = await stat(resolved.path);
     if (typeof targetStat.isDirectory === 'function' && !targetStat.isDirectory()) {
@@ -265,23 +282,6 @@ export async function resolveGitHookTarget(
         canInstall: false,
       };
     }
-  }
-  // Refuse a hooks directory the repository pointed outside itself BEFORE deciding
-  // which manager owns it: every branch below ends in a write, and none of them is
-  // one OpenLore may make into the operator's home or PATH.
-  if (!(await isHookWriteTargetConfined(rootPath, resolved.path))) {
-    return {
-      effectiveHooksDir: resolved.path,
-      // The directory, not the hook file: the `unavailable`/`disabled` branches do the
-      // same, and it keeps an uninstall caller that reads `hookPath` without checking
-      // `canInstall` from writing to the escaped location (a directory is not a
-      // regular file, so `updateHookFile` refuses it).
-      hookPath: resolved.path,
-      executionPath: resolved.path,
-      resolvedByGit: resolved.resolvedByGit,
-      manager: 'unconfined',
-      canInstall: false,
-    };
   }
   const husky = huskyRoot(resolved.path);
   if (husky) {
@@ -553,6 +553,18 @@ export async function isResolvedGitRepository(
 
 export function displayHookPath(path: string): string {
   return sanitizeForTerminal(path);
+}
+
+/**
+ * The warning an uninstall gives instead of writing, or null when it may write.
+ *
+ * An uninstall does not need `canInstall` (it removes OpenLore's block from wherever
+ * Git would run it), but it still rewrites or deletes `hookPath`, so it must not touch
+ * a path the repository's own config pointed outside the repository.
+ */
+export function hookUninstallRefusal(target: GitHookTarget): string | null {
+  if (target.manager !== 'unconfined') return null;
+  return `Git's effective hooks path ${displayHookPath(target.effectiveHooksDir)} is outside this repository, so OpenLore will not change it; core.hooksPath comes from the checkout's own config. Remove the OpenLore block there by hand if you added one.`;
 }
 
 export function hookManagerWarning(target: GitHookTarget, wiringLine: string): string {
