@@ -16,6 +16,7 @@ import { runImport } from '../../cli/commands/import.js';
 import { logger } from '../../utils/logger.js';
 import { addRepo, removeRepo } from '../federation/registry.js';
 import { handleFederationStatus } from './mcp-handlers/federation.js';
+import { openBuildProgress } from './build-progress.js';
 import { casWritePanicState, defaultPanicState, writePanicState } from './mcp-handlers/panic-response.js';
 
 const created: string[] = [];
@@ -160,6 +161,30 @@ describe.skipIf(process.platform === 'win32')('writes under a committed symlink 
     await symlink(outside, join(root, '.openlore'));
     const other = await tempDir('openlore-symlink-other-');
     expect(() => addRepo(root, other)).toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+    // The read-only MCP tool degrades to "unreadable" and writes nothing.
+    expect(await handleFederationStatus(root)).toMatchObject({ code: 'registry-unreadable' });
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('federation registry: a manifest linked outside the repository is not read or written', async () => {
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target.json');
+    const outsideRegistry = JSON.stringify({ schemaVersion: 1, repos: [{ name: 'x', path: root, fingerprint: '' }] });
+    await writeFile(victim, outsideRegistry);
+    await symlink(victim, join(root, '.openlore', 'federation.json'));
+    expect(await handleFederationStatus(root)).toMatchObject({ code: 'registry-unreadable' });
+    const other = await tempDir('openlore-symlink-other-');
+    expect(() => addRepo(root, other)).toThrow(/Path escape blocked/);
+    expect(await readFile(victim, 'utf-8')).toBe(outsideRegistry);
+  });
+
+  it('build progress: the record is not written through a symlinked .openlore', async () => {
+    const { root, outside } = await setup();
+    await rm(join(root, '.openlore'), { recursive: true });
+    await symlink(outside, join(root, '.openlore'));
+    const close = openBuildProgress(root);
+    close();
     expect(await readdir(outside)).toEqual([]);
   });
 

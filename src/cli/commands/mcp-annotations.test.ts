@@ -22,7 +22,7 @@ const WRITE_PRIMITIVE = /^(__promisify__|Worker|writeFile|writeFileSync|appendFi
 const PRIMITIVE_MODULE = /node_modules[\\/]@types[\\/]node[\\/](fs|fs[\\/]promises|child_process|worker_threads)\.d\.ts$/;
 
 /** Shared write helpers: a write inside one is attributed to the function that called it. */
-const WRITE_HELPERS = new Set(['atomicWriteFile', 'renameWithContentionRetry', 'casUpdate', 'writeJsonAtomicStreaming']);
+const WRITE_HELPERS = new Set(['atomicWriteFile', 'confinedAtomicWriteFileSync', 'renameWithContentionRetry', 'casUpdate', 'writeJsonAtomicStreaming']);
 
 /**
  * Audited writes a read-only tool may reach (`function@file`), each with why it is not user-visible

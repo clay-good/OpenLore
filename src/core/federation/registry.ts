@@ -9,7 +9,7 @@
  */
 
 import { existsSync, readFileSync, statSync, realpathSync } from 'node:fs';
-import { confinedAtomicWriteFileSync } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFileSync, safeJoin } from '../../utils/path-confinement.js';
 import { isAbsolute, join, resolve, basename } from 'node:path';
 import {
   ARTIFACT_FINGERPRINT,
@@ -74,7 +74,9 @@ export function readRepoFingerprint(repoPath: string): string | null {
  * silently degrades to "no federation".
  */
 export function loadRegistry(homeDir: string): FederationRegistry {
-  const manifest = federationManifestPath(homeDir);
+  // Confined: a committed symlink at the manifest or at `.openlore` must not make the registry
+  // read a file outside the repository (throws `Path escape blocked`, reported as unreadable).
+  const manifest = safeJoin(resolve(homeDir), join(OPENLORE_DIR, FEDERATION_MANIFEST_FILENAME));
   if (!existsSync(manifest)) {
     return { schemaVersion: FEDERATION_SCHEMA_VERSION, repos: [] };
   }

@@ -10,9 +10,10 @@
  *
  * Reporting is a no-op when no sink is open (MCP, tests, the library API), and never throws.
  */
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
+import { confinedAtomicWriteFileSync } from '../../utils/path-confinement.js';
 
 export interface BuildProgress {
   phase: string;
@@ -41,14 +42,12 @@ function write(force: boolean): void {
   sink.record.updatedAt = new Date(now).toISOString();
   // Synchronous temp-file-and-rename: a reader never sees half a record, and two writes cannot
   // land out of order (an async write could).
+  // Confined: a committed `.openlore` or temp-path symlink must not redirect the write.
   const path = buildProgressPath(sink.root);
-  const tmp = `${path}.${process.pid}.tmp`;
+  if (!existsSync(dirname(path))) return; // never create `.openlore/` here
   try {
-    writeFileSync(tmp, JSON.stringify(sink.record));
-    renameSync(tmp, path);
-  } catch {
-    try { rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
-  }
+    confinedAtomicWriteFileSync(sink.root, path, JSON.stringify(sink.record));
+  } catch { /* best-effort: never throws */ }
 }
 
 /** Open the sink for a build of `root`. Returns the function that closes it and removes the record. */
