@@ -5,13 +5,19 @@
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { applyEditCase, EDIT_CASES, judgeEditCase, ORDERS_SERVICE, type EditCase, type EditFailure, type EditOutcome } from './edit-cases.js';
 import type { FixtureFiles } from './fixtures.js';
 
-/** Git with no user or system config, so a developer's settings cannot change a run. */
+/**
+ * Git with no user or system config and no inherited `GIT_*` variable (a hook's `GIT_DIR` would
+ * point `git init` at the real repository), so a developer's settings cannot change a run. The
+ * default global ignore file (`$XDG_CONFIG_HOME/git/ignore`) is moved out of reach too.
+ */
 export const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))),
+  XDG_CONFIG_HOME: join(tmpdir(), 'openlore-accuracy-no-config'),
   GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_AUTHOR_NAME: 'accuracy', GIT_AUTHOR_EMAIL: 'accuracy@example.invalid',

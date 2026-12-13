@@ -206,8 +206,9 @@ jobs:
   # pinned snapshot of OpenLore's source and on a fixture, Python's ast on a fixture, and the
   # 24-edit replay through the real verify_change and stop hook. No model, key, or network service.
   # Fails on a false "dead" or "safe to change" answer, a missed break, a harmless edit handed
-  # back, or recall below bench/accuracy/baseline.json. A pull request that lowers the baseline
-  # fails unless the owner adds the `accuracy-baseline-lowered` label and re-runs this job
+  # back, a measure below or above bench/accuracy/baseline.json (a higher one must be written in
+  # the pull request), or a changed fixture, checker or population. A pull request that lowers the
+  # baseline fails unless the owner adds the `accuracy-baseline-lowered` label and re-runs this job
   # (change: gate-releases-on-agent-outcomes, group 1; ADR-0043).
   accuracy:
     name: Accuracy (independent sources)
@@ -228,6 +229,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      # The Python oracle's version is pinned, so the runner image cannot move its answers. A bump
+      # of it, of typescript, or of a tree-sitter grammar can move a pinned count: re-run with
+      # --write-baseline and the owner's label.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - run: npm ci
 
       - name: Check answers against the compiler, Python's ast, and the edit replay
@@ -243,7 +251,9 @@ jobs:
           if [ "$EVENT_NAME" = pull_request ]; then
             # Read at run time, so a re-run after the owner adds the label sees it.
             # The token reaches this one call only, not the code under test. One label per line.
-            ACCURACY_PR_LABELS="$(GH_TOKEN="$TOKEN" gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '.[].name')"
+            # A failed read counts as no label: a lowered baseline then fails, nothing else does.
+            ACCURACY_PR_LABELS="$(GH_TOKEN="$TOKEN" gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '.[].name')" \
+              || { echo "::warning::could not read the pull request's labels"; ACCURACY_PR_LABELS=''; }
             export ACCURACY_PR_LABELS
             set -- "$@" --base-ref "origin/$BASE_REF"
           fi

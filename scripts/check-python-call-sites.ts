@@ -17,6 +17,7 @@
  *
  * Exits 1 when a used function is confirmed dead or safe to change.
  */
+import { ISOLATED_GIT_ENV } from '../src/bench/accuracy/edit-replay.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -72,7 +73,8 @@ def package_of(f):
 def absolute(f, level, module):
     base = package_of(f)
     if level:
-        base = base[:len(base) - (level - 1)] if level > 1 else base
+        # A level above the top package resolves to nothing, not to a slice from the end.
+        base = base[:max(0, len(base) - (level - 1))] if level > 1 else base
     else:
         base = []
     return [p for p in base + (module.split('.') if module else []) if p]
@@ -306,7 +308,7 @@ export async function checkPythonCallSites(root: string): Promise<PythonReport> 
   const cg = ctx?.callGraph as SerializedCallGraph | undefined;
   if (!cg) throw new Error(`No index at ${root}. Run \`openlore analyze\` first.`);
 
-  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.py'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.py'], { cwd: root, encoding: 'utf8', env: ISOLATED_GIT_ENV, maxBuffer: 1 << 28 })
     .split('\0').filter(Boolean);
   // -I: isolated mode, so nothing in the scanned directory is imported.
   const defs = JSON.parse(execFileSync('python3', ['-I', '-c', AST_TRUTH], { cwd: root, input: files.join('\n'), encoding: 'utf8', maxBuffer: 1 << 28 })) as AstDef[];

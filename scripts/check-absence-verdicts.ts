@@ -32,6 +32,7 @@ import { deadCodeIds } from '../src/core/services/mcp-handlers/reachability.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
 import { seededOrder } from '../src/bench/accuracy/sample.js';
+import { ISOLATED_GIT_ENV } from '../src/bench/accuracy/edit-replay.js';
 import { declaredNamePosition, rootCompilerOptions } from '../src/bench/accuracy/ts-oracle.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
@@ -124,7 +125,7 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
   const cg = ctx?.callGraph as SerializedCallGraph | undefined;
   if (!cg) throw new Error(`No index at ${root}. Run \`openlore analyze\` first.`);
 
-  const tracked = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const tracked = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', env: ISOLATED_GIT_ENV, maxBuffer: 1 << 28 })
     .split('\0').filter(f => TS_FILE.test(f) && !f.endsWith('.d.ts') && !f.includes('node_modules/'));
   const service = languageService(root, tracked.map(f => join(root, f)));
 

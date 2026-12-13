@@ -6,8 +6,9 @@
  *
  * The baseline can only go up. A run fails on any false absence answer, on recall, precision or
  * true-absence answers below the baseline, and on any edit case that fails and is not a known
- * failure. A pull request that lowers the baseline (a lower count, a new known failure, changed
- * fixtures, a moved pin) fails unless it carries the owner's label.
+ * failure; and on any population (`AccuracyBaseline.population`) that differs. A pull request that
+ * lowers the baseline (a lower count, a new known failure, changed fixtures or checker code, a
+ * changed population, a moved pin) fails unless it carries the owner's label.
  */
 
 /** The label the owner puts on a pull request that may lower the baseline. */
@@ -75,12 +76,8 @@ export interface AccuracyRun {
   failedEdits: Record<string, string>;
 }
 
-/** `a` is below `b` (exact, with no rounding). An empty corpus counts as full recall. */
+/** `a` is below `b`, exactly: the fractions are cross-multiplied (both totals are at least 1). */
 export function recallBelow(a: RecallCount, b: RecallCount): boolean {
-  const fa = a.total === 0 ? 1 : a.found / a.total;
-  const fb = b.total === 0 ? 1 : b.found / b.total;
-  // Cross-multiply to compare the fractions exactly.
-  if (a.total === 0 || b.total === 0) return fa < fb;
   return a.found * b.total < b.found * a.total;
 }
 
@@ -88,7 +85,7 @@ export interface Verdict {
   pass: boolean;
   /** Why the run fails. */
   failures: string[];
-  /** What should change in the baseline: a recall above it, or a known failure that now passes. */
+  /** Measures above the baseline: notes in a local run, failures in CI mode (`ciVerdict`). */
   raise: string[];
 }
 
@@ -102,7 +99,7 @@ export function judgeRun(run: AccuracyRun, baseline: AccuracyBaseline): Verdict 
   // `sameTotal`: the total is the ground truth's size, so a different one is a different measure.
   const ratchet = (metric: string, unit: string, got: Record<string, RecallCount>, want: Record<string, RecallCount>, sameTotal: boolean) => {
     for (const [corpus, base] of Object.entries(want)) {
-      const g = got[corpus];
+      const g = Object.hasOwn(got, corpus) ? got[corpus] : undefined;
       if (!g) { failures.push(`${metric} for ${corpus} was not measured`); continue; }
       // A run that measures nothing proves nothing.
       if (g.total === 0) failures.push(`${metric} for ${corpus} measured no ${unit}`);
@@ -110,19 +107,19 @@ export function judgeRun(run: AccuracyRun, baseline: AccuracyBaseline): Verdict 
       else if (recallBelow(g, base)) failures.push(`${metric} for ${corpus} is ${g.found}/${g.total}, below the baseline ${base.found}/${base.total}`);
       else if (recallBelow(base, g)) raise.push(`${metric} for ${corpus} is ${g.found}/${g.total}, above the baseline ${base.found}/${base.total}: raise the baseline`);
     }
-    for (const corpus of Object.keys(got)) if (!want[corpus]) failures.push(`${metric} for ${corpus} has no baseline`);
+    for (const corpus of Object.keys(got)) if (!Object.hasOwn(want, corpus)) failures.push(`${metric} for ${corpus} has no baseline`);
   };
   ratchet('recall', 'call site', run.recall, baseline.recall, true);
   ratchet('precision', 'graph call site', run.precision, baseline.precision, false);
   ratchet('true absence answers', 'unused function', run.trueAbsence, baseline.trueAbsence, true);
   for (const [corpus, base] of Object.entries(baseline.absenceChecked)) {
-    const got = run.absenceChecked[corpus];
+    const got = Object.hasOwn(run.absenceChecked, corpus) ? run.absenceChecked[corpus] : undefined;
     if (got === undefined) failures.push(`absence answers for ${corpus} were not checked`);
     else if (got === 0) failures.push(`absence answers for ${corpus} checked no function`);
     else if (got !== base) failures.push(`absence answers for ${corpus} checked ${got} functions, the baseline ${base}: ${stale}`);
   }
   for (const corpus of Object.keys(run.absenceChecked)) {
-    if (baseline.absenceChecked[corpus] === undefined) failures.push(`absence answers for ${corpus} have no baseline`);
+    if (!Object.hasOwn(baseline.absenceChecked, corpus)) failures.push(`absence answers for ${corpus} have no baseline`);
   }
   for (const [name, base] of Object.entries(baseline.population)) {
     const got = Object.hasOwn(run.population, name) ? run.population[name] : undefined;
@@ -144,7 +141,11 @@ export function judgeRun(run: AccuracyRun, baseline: AccuracyBaseline): Verdict 
   return { pass: failures.length === 0, failures, raise };
 }
 
-/** How `next` lowers `prev`: each recall that dropped, and each new known failure. Empty when it does not. */
+/**
+ * How `next` lowers `prev`: a lower or removed measure, a smaller ground truth, a new or changed
+ * known failure, changed fixtures or checker code, a changed population, a moved pin or sample.
+ * Empty when it does not.
+ */
 export function loweredBy(prev: AccuracyBaseline, next: AccuracyBaseline): string[] {
   const out: string[] = [];
   const lowered = (metric: string, unit: string, a: Record<string, RecallCount> | undefined, b: Record<string, RecallCount> | undefined, sameTotal: boolean) => {
@@ -163,7 +164,7 @@ export function loweredBy(prev: AccuracyBaseline, next: AccuracyBaseline): strin
     if (after === undefined) out.push(`absence answers for ${corpus} were removed`);
     else if (after < before) out.push(`absence answers for ${corpus} check fewer functions: ${before} to ${after}`);
   }
-  if (prev.fixtureDigest !== undefined && prev.fixtureDigest !== next.fixtureDigest) out.push('the fixtures, edit cases or checker code changed');
+  if (prev.fixtureDigest !== next.fixtureDigest) out.push('the fixtures, edit cases or checker code changed');
   for (const name of new Set([...Object.keys(prev.population ?? {}), ...Object.keys(next.population ?? {})])) {
     const a = prev.population?.[name], b = next.population?.[name];
     if (a !== b) out.push(`${name} changed from ${a ?? 'none'} to ${b ?? 'none'}`);
@@ -212,4 +213,31 @@ export function parseBaseline(text: string): AccuracyBaseline {
     if (typeof f.outcome !== 'string' || !f.outcome.trim()) throw new Error(`baseline: knownFailingEdits.${k} needs the run's outcome`);
   }
   return v as AccuracyBaseline;
+}
+
+/** What CI mode adds to a run's verdict. */
+export interface CiContext {
+  /** How this baseline lowers the base branch's (`loweredBy`, by the base's own rule). */
+  lowered: readonly string[];
+  /** The pull request's labels. */
+  labels: readonly string[];
+  /** The pinned snapshot is on the base branch, so it survives a squash merge. */
+  snapshotOnBase: boolean;
+  /** The pinned snapshot, for the message. */
+  sha: string;
+}
+
+/**
+ * The verdict in CI mode: a higher measure must be written by the pull request that reaches it, so
+ * a later one cannot fall back unnoticed (round 2 review); a lowered baseline needs the owner's
+ * label; the pinned snapshot must be on the base branch.
+ */
+export function ciVerdict(v: Verdict, ctx: CiContext): Verdict {
+  const failures = [...v.failures];
+  for (const r of v.raise) failures.push(`${r} with --write-baseline in this pull request`);
+  if (!ctx.labels.includes(BASELINE_LOWERED_LABEL)) {
+    for (const l of ctx.lowered) failures.push(`the baseline is lowered without the owner's "${BASELINE_LOWERED_LABEL}" label: ${l}`);
+  }
+  if (!ctx.snapshotOnBase) failures.push(`the pinned snapshot ${ctx.sha.slice(0, 12)} is not on the base branch`);
+  return { pass: failures.length === 0, failures, raise: v.raise };
 }

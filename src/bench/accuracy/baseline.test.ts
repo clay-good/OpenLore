@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judgeRun, loweredBy, parseBaseline, recallBelow, type AccuracyBaseline, type AccuracyRun } from './baseline.js';
+import { ciVerdict, judgeRun, loweredBy, parseBaseline, recallBelow, type AccuracyBaseline, type AccuracyRun } from './baseline.js';
 import { fixtureDigest } from './digest.js';
 
 const SHA = 'a'.repeat(40);
@@ -37,10 +37,6 @@ describe('recallBelow', () => {
     expect(recallBelow({ found: 6666, total: 10000 }, { found: 2, total: 3 })).toBe(true);
     // A different total with the same ratio is not lower.
     expect(recallBelow({ found: 1552, total: 1600 }, { found: 776, total: 800 })).toBe(false);
-  });
-  it('counts an empty corpus as full recall', () => {
-    expect(recallBelow({ found: 0, total: 0 }, { found: 9, total: 9 })).toBe(false);
-    expect(recallBelow({ found: 8, total: 9 }, { found: 0, total: 0 })).toBe(true);
   });
 });
 
@@ -154,13 +150,48 @@ describe('loweredBy', () => {
   });
 });
 
+describe('loweredBy on every measure (round 3 review)', () => {
+  it('names a lower precision and a lower true-absence count', () => {
+    expect(loweredBy(base(), base({ precision: { snap: { found: 700, total: 846 }, py: { found: 8, total: 8 } } })))
+      .toEqual(['precision for snap lowered from 776/846 to 700/846']);
+    expect(loweredBy(base(), base({ trueAbsence: { py: { found: 0, total: 1 } } })))
+      .toEqual(['true absence answers for py lowered from 1/1 to 0/1']);
+  });
+  it('does not take an inherited key for a population', () => {
+    expect(judgeRun(run({ population: { 'snap functions': 4000, 'py unknown': 1, toString: 0 } }), base()).failures).toEqual(['toString has no baseline']);
+  });
+});
+
+describe('ciVerdict', () => {
+  const ctx = { lowered: [] as string[], labels: [] as string[], snapshotOnBase: true, sha: SHA };
+  const ok = { pass: true, failures: [], raise: [] };
+  it('passes a run that passes, with nothing lowered and the pin on the base', () => {
+    expect(ciVerdict(ok, ctx)).toEqual(ok);
+  });
+  it('fails a measure above the baseline until it is written (round 2 review)', () => {
+    expect(ciVerdict({ ...ok, raise: ['recall for py is 9/9, above the baseline 8/9: raise the baseline'] }, ctx).failures)
+      .toEqual(['recall for py is 9/9, above the baseline 8/9: raise the baseline with --write-baseline in this pull request']);
+  });
+  it('fails a lowered baseline without the label, and passes it with the label alone on its line', () => {
+    const lowered = { ...ctx, lowered: ['recall for py was removed'] };
+    expect(ciVerdict(ok, lowered).pass).toBe(false);
+    expect(ciVerdict(ok, { ...lowered, labels: ['accuracy-baseline-lowered, other'] }).pass).toBe(false);
+    expect(ciVerdict(ok, { ...lowered, labels: ['bug', 'accuracy-baseline-lowered'] })).toEqual(ok);
+  });
+  it('fails a pin that is not on the base branch, label or not', () => {
+    expect(ciVerdict(ok, { ...ctx, snapshotOnBase: false, labels: ['accuracy-baseline-lowered'] }).failures)
+      .toEqual(['the pinned snapshot aaaaaaaaaaaa is not on the base branch']);
+  });
+  it('keeps the failures of the run', () => {
+    expect(ciVerdict({ pass: false, failures: ['x'], raise: [] }, ctx)).toEqual({ pass: false, failures: ['x'], raise: [] });
+  });
+});
+
 describe('parseBaseline', () => {
   it('reads the committed baseline', () => {
     const b = parseBaseline(readFileSync(join(import.meta.dirname, '../../../bench/accuracy/baseline.json'), 'utf8'));
     expect(Object.keys(b.recall).sort()).toEqual(['openlore-snapshot', 'py-call-shapes', 'ts-call-shapes']);
     expect(Object.keys(b.absenceChecked).sort()).toEqual(['openlore-snapshot', 'py-call-shapes', 'ts-call-shapes']);
-    // The committed baseline was measured with the committed fixtures.
-    expect(b.fixtureDigest).toBe(fixtureDigest());
     for (const f of Object.values(b.knownFailingEdits)) {
       expect(f.reason.length).toBeGreaterThan(20);
       expect(f.reason).not.toMatch(/^TODO/);
@@ -183,6 +214,11 @@ describe('parseBaseline', () => {
 });
 
 describe('fixtureDigest', () => {
+  // Kept apart: any edit to the checker fails this one test, and only this one.
+  it('matches the committed baseline, which was measured with the committed fixtures and checker', () => {
+    const b = parseBaseline(readFileSync(join(import.meta.dirname, '../../../bench/accuracy/baseline.json'), 'utf8'));
+    expect(b.fixtureDigest).toBe(fixtureDigest());
+  });
   it('covers the checker code, so a pull request cannot weaken an oracle with the baseline unchanged (round 2 review)', async () => {
     const { CHECKER_FILES } = await import('./digest.js');
     expect(CHECKER_FILES).toContain('scripts/check-python-call-sites.ts');
