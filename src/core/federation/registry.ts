@@ -8,7 +8,8 @@
  * repo builds its own index independently) — never a global rebuild.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, realpathSync } from 'node:fs';
+import { confinedAtomicWriteFileSync, safeJoin } from '../../utils/path-confinement.js';
 import { isAbsolute, join, resolve, basename } from 'node:path';
 import {
   ARTIFACT_FINGERPRINT,
@@ -73,7 +74,9 @@ export function readRepoFingerprint(repoPath: string): string | null {
  * silently degrades to "no federation".
  */
 export function loadRegistry(homeDir: string): FederationRegistry {
-  const manifest = federationManifestPath(homeDir);
+  // Confined: a committed symlink at the manifest or at `.openlore` must not make the registry
+  // read a file outside the repository (throws `Path escape blocked`, reported as unreadable).
+  const manifest = safeJoin(resolve(homeDir), join(OPENLORE_DIR, FEDERATION_MANIFEST_FILENAME));
   if (!existsSync(manifest)) {
     return { schemaVersion: FEDERATION_SCHEMA_VERSION, repos: [] };
   }
@@ -93,14 +96,13 @@ export function loadRegistry(homeDir: string): FederationRegistry {
   };
 }
 
-/** Persist the registry atomically (write-tmp-then-rename) under `.openlore/`. */
+/**
+ * Persist the registry atomically (write-tmp-then-rename) under `.openlore/`. The home repo is
+ * untrusted input: a committed symlink at `.openlore/` or at a temp path must not redirect the
+ * write out of the repository, so the write is confined (throws `Path escape blocked`).
+ */
 export function saveRegistry(homeDir: string, registry: FederationRegistry): void {
-  const manifest = federationManifestPath(homeDir);
-  mkdirSync(join(resolve(homeDir), OPENLORE_DIR), { recursive: true });
-  const tmp = `${manifest}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(registry, null, 2)}\n`, 'utf8');
-  // rename is atomic on the same filesystem; avoids a torn manifest on crash.
-  renameSync(tmp, manifest);
+  confinedAtomicWriteFileSync(homeDir, federationManifestPath(homeDir), `${JSON.stringify(registry, null, 2)}\n`);
 }
 
 /**

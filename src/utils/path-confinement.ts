@@ -13,7 +13,19 @@
  * motivated this file happened in the first place.
  */
 
-import { constants, realpathSync, lstatSync, readlinkSync, type Stats } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  lstatSync,
+  readlinkSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
 import { link, lstat, mkdir, open, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -337,6 +349,39 @@ export async function recoverConfinedAtomicWriteFile(
   if (!targetExists) await link(guard, target);
   await unlink(guard);
   await unlink(recoveryJournalPath);
+}
+
+/**
+ * Synchronously and atomically replace a file under `absRoot` without following a repository
+ * symlink. The target must stay inside the root after symlink resolution (`safeJoin`), and the
+ * temp file is a fresh, unpredictable name opened with `O_CREAT|O_EXCL|O_NOFOLLOW`, so a committed
+ * link at the temp path or at any parent directory cannot redirect the write. The rename replaces a
+ * link at the target itself; it does not follow it. Throws `Path escape blocked` on a refusal.
+ * For small sync writers (federation registry, panic state); async callers use
+ * `confinedAtomicWriteFile`.
+ */
+export function confinedAtomicWriteFileSync(absRoot: string, absPath: string, data: string): void {
+  const root = resolve(absRoot);
+  const target = safeJoin(root, relative(root, resolve(absPath)));
+  mkdirSync(dirname(target), { recursive: true });
+  // Re-check after mkdir: the parent must still resolve inside the root.
+  safeJoin(root, relative(root, dirname(target)));
+  const tmp = join(dirname(target), `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  let renamed = false;
+  try {
+    const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o666);
+    try {
+      writeFileSync(fd, data, 'utf-8');
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, target);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      try { unlinkSync(tmp); } catch { /* temp may not exist */ }
+    }
+  }
 }
 
 /** Atomically replace a repository file without following any repository symlink. */

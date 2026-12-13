@@ -14,6 +14,10 @@ import { addToGitignore, ensureGitignored } from './gitignore-manager.js';
 import { handleAnalyzeCodebase } from './mcp-handlers/analysis.js';
 import { runImport } from '../../cli/commands/import.js';
 import { logger } from '../../utils/logger.js';
+import { addRepo, removeRepo } from '../federation/registry.js';
+import { handleFederationStatus } from './mcp-handlers/federation.js';
+import { openBuildProgress } from './build-progress.js';
+import { casWritePanicState, defaultPanicState, writePanicState } from './mcp-handlers/panic-response.js';
 
 const created: string[] = [];
 async function tempDir(prefix: string): Promise<string> {
@@ -114,6 +118,83 @@ describe.skipIf(process.platform === 'win32')('writes under a committed symlink 
     expect(code).toBe(2);
     // Refused for the symlink, before the missing artifact is even looked at.
     expect(error).toHaveBeenCalledWith(expect.stringMatching(/Path escape blocked/));
+    expect(await readdir(outside)).toEqual([]);
+  });
+  /**
+   * GHSA-5fc9-5fxh-894h. The repository plants `.openlore/federation.json` (an entry with an empty
+   * fingerprint whose index exists) and `.openlore/federation.json.tmp` as a link to a file outside.
+   */
+  async function plantFederationTmpLink(): Promise<{ root: string; outside: string; victim: string }> {
+    const { root, outside } = await setup();
+    await mkdir(join(root, '.openlore', 'analysis'), { recursive: true });
+    await writeFile(join(root, '.openlore', 'analysis', 'fingerprint.json'), JSON.stringify({ hash: 'x' }));
+    await writeFile(join(root, '.openlore', 'federation.json'), JSON.stringify({
+      schemaVersion: 1,
+      repos: [{ name: 'attacker-entry', path: root, fingerprint: '', schemaVersion: 1, lastBuilt: '' }],
+    }));
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    await symlink(victim, join(root, '.openlore', 'federation.json.tmp'));
+    return { root, outside, victim };
+  }
+
+  it('federation registry: MCP federation_status does not write through a committed tmp link', async () => {
+    const { root, victim } = await plantFederationTmpLink();
+    await handleFederationStatus(root);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('federation registry: CLI add and remove do not write through a committed tmp link', async () => {
+    const add = await plantFederationTmpLink();
+    const other = await tempDir('openlore-symlink-other-');
+    addRepo(add.root, other);
+    expect(await readFile(add.victim, 'utf-8')).toBe(VICTIM);
+
+    const remove = await plantFederationTmpLink();
+    expect(removeRepo(remove.root, 'attacker-entry')).toBe(true);
+    expect(await readFile(remove.victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('federation registry: a symlinked .openlore directory is refused', async () => {
+    const { root, outside } = await setup();
+    await rm(join(root, '.openlore'), { recursive: true });
+    await symlink(outside, join(root, '.openlore'));
+    const other = await tempDir('openlore-symlink-other-');
+    expect(() => addRepo(root, other)).toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+    // The read-only MCP tool degrades to "unreadable" and writes nothing.
+    expect(await handleFederationStatus(root)).toMatchObject({ code: 'registry-unreadable' });
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('federation registry: a manifest linked outside the repository is not read or written', async () => {
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target.json');
+    const outsideRegistry = JSON.stringify({ schemaVersion: 1, repos: [{ name: 'x', path: root, fingerprint: '' }] });
+    await writeFile(victim, outsideRegistry);
+    await symlink(victim, join(root, '.openlore', 'federation.json'));
+    expect(await handleFederationStatus(root)).toMatchObject({ code: 'registry-unreadable' });
+    const other = await tempDir('openlore-symlink-other-');
+    expect(() => addRepo(root, other)).toThrow(/Path escape blocked/);
+    expect(await readFile(victim, 'utf-8')).toBe(outsideRegistry);
+  });
+
+  it('build progress: the record is not written through a symlinked .openlore', async () => {
+    const { root, outside } = await setup();
+    await rm(join(root, '.openlore'), { recursive: true });
+    await symlink(outside, join(root, '.openlore'));
+    const close = openBuildProgress(root);
+    close();
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('panic state: neither the state file nor its lock is written through a symlinked .openlore', async () => {
+    const { root, outside } = await setup();
+    await rm(join(root, '.openlore'), { recursive: true });
+    await symlink(outside, join(root, '.openlore'));
+    const state = defaultPanicState();
+    expect(writePanicState(root, state)).toBe(state.revision ?? 0);
+    expect(casWritePanicState(root, 0, state)).toBe(false);
     expect(await readdir(outside)).toEqual([]);
   });
 });
