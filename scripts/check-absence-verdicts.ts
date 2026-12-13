@@ -13,14 +13,17 @@
  * graph before the search runs, so skipping it changes no count.
  *
  * Run on an analyzed repository (`openlore analyze` first):
- *   npx tsx scripts/check-absence-verdicts.ts [repoDir] [--json]
+ *   npx tsx scripts/check-absence-verdicts.ts [repoDir] [--json] [--askable-only [--sample N] [--seed S]]
  *
- * Exits 1 when a used function is confirmed. Manual check; CI wiring is
- * `gate-releases-on-agent-outcomes` task 1.2.
+ * Exits 1 when a used function is confirmed. CI runs it through `scripts/check-accuracy.ts`
+ * (`gate-releases-on-agent-outcomes` task 1.2) with `--askable-only`: the compiler is asked only
+ * about the functions a claim can be confirmed for, which gives the same wrong-answer list in a
+ * fraction of the time (the counts of unused functions then cover those functions only).
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { handleVerifyClaim } from '../src/core/services/mcp-handlers/claim-verification.js';
 import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
@@ -28,11 +31,9 @@ import { deadCodeIds } from '../src/core/services/mcp-handlers/reachability.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
 import { escapeRegExp } from '../src/utils/misc.js';
+import { seededOrder } from '../src/bench/accuracy/sample.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
-const args = process.argv.slice(2);
-const asJson = args.includes('--json');
-const root = resolve(args.find(a => !a.startsWith('--')) ?? process.cwd());
 const TS_FILE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
 
 /** A compiler reference outside the declaration's own body. */
@@ -57,7 +58,7 @@ interface Row {
 /** `typescript` keeps `isInComment` internal; it has been stable since 2.x. */
 const isInComment = (ts as unknown as { isInComment(sf: ts.SourceFile, pos: number): unknown }).isInComment;
 
-function languageService(files: string[]): ts.LanguageService {
+function languageService(root: string, files: string[]): ts.LanguageService {
   const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
   const options: ts.CompilerOptions = configPath
     ? ts.parseJsonConfigFileContent(ts.readConfigFile(configPath, ts.sys.readFile).config, ts.sys, root).options
@@ -94,7 +95,31 @@ function isExported(text: string, n: FunctionNode): boolean {
   return /^\s*export\b/.test(text.slice(lineStart, n.startIndex + 60));
 }
 
-async function main(): Promise<void> {
+/** A used function that `verify_claim` confirms dead or safe to change: a false absence answer. */
+export interface WrongAbsence { id: string; dead?: string; safe?: string; uses: string[] }
+
+export interface AbsenceReport {
+  root: string;
+  /** Functions a claim could be confirmed for, and how many of them were checked (`askableOnly`). */
+  askable?: { total: number; checked: number; seed?: number };
+  functions: number;
+  usedByCompiler: number;
+  unusedByCompiler: number;
+  confirmedAlthoughUsed: WrongAbsence[];
+  confirmedDeadChains: number;
+  confirmedWithOnlyCommentLinks: string[];
+  /** The rule's cost; `not measured` with `askableOnly`, where unused functions are not asked. */
+  unusedExportedConfirmed: string;
+  unusedMethodsConfirmed: string;
+  unusedConfirmed: string;
+  unusedNotConfirmed: Array<{ id: string; dead?: string; safe?: string }>;
+}
+
+/**
+ * Every TypeScript or JavaScript function the index of `root` holds, judged against the compiler.
+ * `askableOnly`: ask the compiler only about the functions a claim can be confirmed for.
+ */
+export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: boolean; sample?: number; seed?: number } = {}): Promise<AbsenceReport> {
   configureLogger({ quiet: true });
   const ctx = await readCachedContext(root);
   const cg = ctx?.callGraph as SerializedCallGraph | undefined;
@@ -102,13 +127,17 @@ async function main(): Promise<void> {
 
   const tracked = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
     .split('\0').filter(f => TS_FILE.test(f) && !f.endsWith('.d.ts') && !f.includes('node_modules/'));
-  const service = languageService(tracked.map(f => join(root, f)));
+  const service = languageService(root, tracked.map(f => join(root, f)));
 
-  const candidates = cg.nodes.filter(n => !n.isExternal && !n.isTest && TS_FILE.test(n.filePath)
+  const all = cg.nodes.filter(n => !n.isExternal && !n.isTest && TS_FILE.test(n.filePath)
     && !isTestFile(n.filePath) && n.name !== 'constructor' && /^[A-Za-z_$][\w$]*$/.test(n.name));
   const deadIds = await deadCodeIds(root, cg);
   const hasCaller = new Set(cg.edges.filter(e => e.calleeId && e.callerId !== e.calleeId
     && (!e.kind || e.kind === 'calls' || e.kind === 'overrides')).map(e => e.calleeId!));
+  // A claim is asked below only for these; for any other function no answer can be wrong.
+  const askable = opts.askableOnly ? all.filter(n => deadIds.has(n.id) || !hasCaller.has(n.id)) : all;
+  // `sample`: a fixed-seed sample of them, so a run fits a CI time limit.
+  const candidates = opts.sample !== undefined ? seededOrder(askable, n => n.id, opts.seed ?? 1).slice(0, opts.sample) : askable;
 
   const spans = new Map<string, FunctionNode[]>();
   for (const n of cg.nodes) if (!n.isExternal) spans.set(n.filePath, [...(spans.get(n.filePath) ?? []), n]);
@@ -148,12 +177,14 @@ async function main(): Promise<void> {
     rows.push({ id: n.id, exported: isExported(text, n), method: !!n.className, uses });
   }
 
+  const realUses = (r: Row) => r.uses.filter(u => !u.comment);
   for (const r of rows) {
+    // Only a used function can get a wrong answer: with `askableOnly`, the unused are not asked.
+    if (opts.askableOnly && realUses(r).length === 0) continue;
     if (deadIds.has(r.id)) r.dead = ((await handleVerifyClaim({ directory: root, kind: 'dead', subject: r.id })) as { verdict: string }).verdict;
     if (!hasCaller.has(r.id)) r.safe = ((await handleVerifyClaim({ directory: root, kind: 'safe-to-change', subject: r.id })) as { verdict: string }).verdict;
   }
 
-  const realUses = (r: Row) => r.uses.filter(u => !u.comment);
   const used = rows.filter(r => realUses(r).length > 0);
   const unused = rows.filter(r => realUses(r).length === 0);
   // `dead` may be confirmed when every use sits in another dead function (a dead chain);
@@ -165,20 +196,35 @@ async function main(): Promise<void> {
   const confirmedUnused = (set: Row[]) => set.filter(confirmed).length;
   const unusedExported = unused.filter(r => r.exported);
   const unusedMethods = unused.filter(r => r.method);
-  const report = {
+  const cost = (set: Row[]) => (opts.askableOnly ? 'not measured' : `${confirmedUnused(set)} of ${set.length}`);
+  return {
     root,
+    ...(opts.askableOnly ? { askable: { total: askable.length, checked: candidates.length, ...(opts.sample !== undefined ? { seed: opts.seed ?? 1 } : {}) } } : {}),
     functions: rows.length,
     usedByCompiler: used.length,
     unusedByCompiler: unused.length,
     confirmedAlthoughUsed: wrong.map(r => ({ id: r.id, dead: r.dead, safe: r.safe, uses: realUses(r).slice(0, 3).map(u => u.at) })),
     confirmedDeadChains: used.filter(r => r.dead === 'confirmed' && !wrongDead(r)).length,
     confirmedWithOnlyCommentLinks: rows.filter(r => confirmed(r) && r.uses.length > 0 && realUses(r).length === 0).map(r => r.id),
-    unusedExportedConfirmed: `${confirmedUnused(unusedExported)} of ${unusedExported.length}`,
-    unusedMethodsConfirmed: `${confirmedUnused(unusedMethods)} of ${unusedMethods.length}`,
-    unusedConfirmed: `${confirmedUnused(unused)} of ${unused.length}`,
-    unusedNotConfirmed: unused.filter(r => !confirmed(r)).map(r => ({ id: r.id, dead: r.dead, safe: r.safe })),
+    unusedExportedConfirmed: cost(unusedExported),
+    unusedMethodsConfirmed: cost(unusedMethods),
+    unusedConfirmed: cost(unused),
+    unusedNotConfirmed: opts.askableOnly ? [] : unused.filter(r => !confirmed(r)).map(r => ({ id: r.id, dead: r.dead, safe: r.safe })),
   };
-  if (asJson) {
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const flag = (name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+  const sample = flag('--sample');
+  const valueArgs = new Set([sample, flag('--seed')]);
+  const root = resolve(args.find(a => !a.startsWith('--') && !valueArgs.has(a)) ?? process.cwd());
+  const report = await checkAbsenceVerdicts(root, {
+    askableOnly: args.includes('--askable-only'),
+    ...(sample !== undefined ? { sample: Number(sample), seed: Number(flag('--seed') ?? 1) } : {}),
+  });
+  const wrong = report.confirmedAlthoughUsed;
+  if (args.includes('--json')) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     console.log(`Functions and methods checked: ${report.functions} (${report.usedByCompiler} used, ${report.unusedByCompiler} unused, by the compiler)`);
@@ -193,4 +239,6 @@ async function main(): Promise<void> {
   process.exitCode = wrong.length > 0 ? 1 : 0;
 }
 
-main().catch(err => { console.error(err instanceof Error ? err.message : err); process.exitCode = 2; });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(err => { console.error(err instanceof Error ? err.message : err); process.exitCode = 2; });
+}

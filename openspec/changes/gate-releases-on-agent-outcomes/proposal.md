@@ -1,6 +1,6 @@
 # Check accuracy in CI, and agent results before a release claims value
 
-> Priority: P0 (group 1); groups 2-3 need the owner · Not built
+> Priority: P0 (group 1); groups 2-3 need the owner · Group 1 built (ADR-0043); groups 2-3 not built
 > Reaches the agent through: nothing at run time; it decides which facts and claims ship
 > Why it helps the agent: OpenLore is judged on correct answers and real outcomes, not on features or messages sent.
 

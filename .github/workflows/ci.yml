@@ -202,6 +202,61 @@ jobs:
       - name: Run deterministic integration tests
         run: npm run test:integration:ci
 
+  # Answer accuracy against sources that do not use OpenLore's graph: the TypeScript compiler on a
+  # pinned snapshot of OpenLore's source and on a fixture, Python's ast on a fixture, and the
+  # 24-edit replay through the real verify_change and stop hook. No model, key, or network service.
+  # Fails on a false "dead" or "safe to change" answer, a missed break, a harmless edit handed
+  # back, or recall below bench/accuracy/baseline.json. A pull request that lowers the baseline
+  # fails unless the owner adds the `accuracy-baseline-lowered` label and re-runs this job
+  # (change: gate-releases-on-agent-outcomes, group 1; ADR-0043).
+  accuracy:
+    name: Accuracy (independent sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # Full history: the pinned snapshot commit and the base branch's baseline must be present.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Check answers against the compiler, Python's ast, and the edit replay
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -- --json accuracy-report.json
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # Read at run time, so a re-run after the owner adds the label sees it.
+            ACCURACY_PR_LABELS="$(gh api "repos/$REPO/issues/$PR_NUMBER/labels" --jq '[.[].name] | join(",")')"
+            export ACCURACY_PR_LABELS
+            set -- "$@" --base-ref "origin/$BASE_REF"
+          fi
+          npm run check:accuracy -- "$@"
+
+      - name: Upload the accuracy report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: accuracy-report
+          path: accuracy-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   node-floor:
     name: Node 22.22 Compatibility
     runs-on: ubuntu-latest
@@ -647,7 +702,7 @@ jobs:
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
-    needs: [lint, test, build, integration, node-floor, windows-smoke, windows-unit, plugin-smoke]
+    needs: [lint, test, build, integration, accuracy, node-floor, windows-smoke, windows-unit, plugin-smoke]
     if: always()
     permissions:
       contents: read
@@ -658,6 +713,7 @@ jobs:
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.build.result }}" != "success" ]] || \
              [[ "${{ needs.integration.result }}" != "success" ]] || \
+             [[ "${{ needs.accuracy.result }}" != "success" ]] || \
              [[ "${{ needs.node-floor.result }}" != "success" ]] || \
              [[ "${{ needs.windows-smoke.result }}" != "success" ]] || \
              [[ "${{ needs.windows-unit.result }}" != "success" ]] || \

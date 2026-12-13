@@ -36,7 +36,7 @@ A wrong fact found later goes here, ordered by harm to an agent that trusts the 
 | # | Change | What it fixes for the agent | Needs |
 |---|--------|-----------------------------|-------|
 | 1 | `fix-unproven-absence-verdicts` (shipped; [archived](openspec/changes/archive/2026-12-04-fix-unproven-absence-verdicts)) | "Dead", "safe to change", "no caller" and "complete" are no longer stated when a use exists | — |
-| 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall | Owner decision 1 |
+| 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 (built; groups 2-3 open) | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall (`npm run check:accuracy`) | Owner decision 1 (ADR-0043) |
 | 3 | `record-every-call-site` (shipped; [archived](openspec/changes/archive/2026-12-04-record-every-call-site)) | Module-level calls, and Python `_private` and dunder functions, are in the graph | — |
 | 4 | `parse-clients-and-types-from-syntax` (shipped; [archived](openspec/changes/archive/2026-12-08-parse-clients-and-types-from-syntax)) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |
 | 5 | `make-stop-quiet-and-fast` (shipped; [archived](openspec/changes/archive/2026-12-05-make-stop-quiet-and-fast)) | Stop is quick, and hands back only an exact, open break | — |
@@ -57,8 +57,9 @@ and put on hold (cost +22%, limit +10%). OpenCode has no work planned; it can us
 
 **Owner decisions.**
 
-1. `gate-releases-on-agent-outcomes` group 1 partly restores the cut calibration CI job (row
-   below). It needs a decision that refines ADR-0038 item 6, "proof from daily use".
+1. Decided 2026-12-13 (ADR-0043): `gate-releases-on-agent-outcomes` group 1 partly restores the
+   cut calibration CI job (row below), refining ADR-0038 item 6, "proof from daily use". Daily use
+   still decides value; the CI check is a floor for correctness.
 2. ADR-0039 keeps `verify_change` out of the default tools. The options are in the
    [design](openspec/changes/serve-every-client-from-one-core/design.md); the recommendation is to
    keep ADR-0039 for now.
@@ -128,7 +129,7 @@ path's `tasks.md`.
 | `add-migration-impact-certificate` | Merged into `add-datastore-access-graph`; its lock-hazard rule table is dropped | `0dd75dbef` |
 | `add-shared-state-hazard-conclusions` | Merged into `add-effect-purity-inference`; Go support and the reader census are dropped | `0dd75dbef` |
 | `add-symbol-provenance-conclusions` | Merged into `add-refactoring-aware-churn`; the separate tool is dropped | `0dd75dbef` |
-| `add-callgraph-soundness-calibration` tasks: CI job; execution-witnessed recall harness, results doc, its checks | Benchmark track; proof comes from daily use. A small accuracy check is proposed again in `gate-releases-on-agent-outcomes` group 1 (owner decision 1) | `0dd75dbef` |
+| `add-callgraph-soundness-calibration` tasks: CI job; execution-witnessed recall harness, results doc, its checks | Benchmark track; proof comes from daily use. **Partly restored** by ADR-0043: `gate-releases-on-agent-outcomes` group 1 is a small CI accuracy check. The execution-witnessed harness stays cut | `0dd75dbef` |
 | `add-change-provenance-certificate` tasks: CLI; public-surface field; addendum fold-ins; in-toto check against an external validator | New surface; the MCP tool stays as shipped | `0dd75dbef` |
 | `add-merge-semantic-certificate` tasks: retained edges; diff-union build scoping; CLI | New surface or low value for the agent loop | `0dd75dbef` |
 | `add-fleet-coordination-arc` tasks: `carried` state and invalidating commit; live arc execution; CLI; lease test for both | No tool records a verdict yet, so these add surface with no user | `0dd75dbef` |
@@ -170,6 +171,7 @@ Reports that sat in `openspec/changes/` but were not changes. Restore with
 
 | Question | Decision | Where |
 |---|---|---|
+| Accuracy in CI (2026-12-13) | A CI check against the compiler, Python's `ast` and a 24-edit replay; its baseline only goes up | ADR-0043; `gate-releases-on-agent-outcomes` group 1 |
 | Direction (2026-11-27) | Trusted like grep: exact or silent, pushed while the agent works, the agent settles governance, a human only when warranted | ADR-0038 |
 | A fifth moment (2026-11-27) | The first touch of a file is a moment (`after-read`) | ADR-0038; `add-first-touch-file-briefing` |
 | Plugin tool set | `verify_change` stays out of `substrate`; `plugin` is `substrate`'s evidence tools plus `verify_change`, with no spec-generation tool | ADR-0039 (supersedes ADR-0037) |

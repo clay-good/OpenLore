@@ -1,0 +1,30 @@
+{
+  "snapshot": {
+    "sha": "4a395afbb388443df3acc743777bf47bfa5c1d58",
+    "paths": [
+      "src",
+      "package.json",
+      "tsconfig.json"
+    ],
+    "recallSample": 300,
+    "absenceSample": 200,
+    "seed": 1
+  },
+  "recall": {
+    "openlore-snapshot": {
+      "found": 776,
+      "total": 800
+    },
+    "ts-call-shapes": {
+      "found": 14,
+      "total": 15
+    },
+    "py-call-shapes": {
+      "found": 8,
+      "total": 9
+    }
+  },
+  "knownFailingEdits": {
+    "renamed-with-every-caller": "Noise: an exported function renamed with every caller updated, in a private package, is handed back as export-renamed. The consumer census is empty, and an empty census is not proof that nothing uses the old name, so the item keeps its 'decide' action. Needs a second source (a working-tree search for the old name) before the action can be cleared."
+  }
+}
