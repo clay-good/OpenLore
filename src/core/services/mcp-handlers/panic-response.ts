@@ -9,9 +9,10 @@
  * Hook consumer: `openlore panic-check` reads this file before every agent tool call.
  */
 
-import { writeFileSync, renameSync, readFileSync, existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../../constants.js';
+import { confinedAtomicWriteFileSync, safeJoin } from '../../../utils/path-confinement.js';
 import {
   PANIC_UP_THRESHOLD,
   PANIC_DOWN_THRESHOLD,
@@ -220,24 +221,16 @@ export function readPanicState(directory: string): PanicState {
   }
 }
 
-// Per-process unique temp suffix — two processes must NOT write to the same `.tmp` path
-// (that races into a torn temp that one of them then renames into place).
-let _tmpSeq = 0;
-function uniqueTmp(path: string): string {
-  return `${path}.${process.pid}.${_tmpSeq++}.tmp`;
-}
-
-/** Atomically replace `path` with `state@revision` via a unique temp + rename. On ANY failure the
- *  temp is unlinked (so a persistent error — disk full, dir-typed target — can't leak temp files)
- *  and false is returned. Never throws. */
-function atomicWriteState(path: string, state: PanicState, revision: number): boolean {
-  const tmp = uniqueTmp(path);
+/** Atomically replace `path` with `state@revision`, confined to `directory` (a committed
+ *  `.openlore` symlink must not move the write out of the repository). On ANY failure, a refusal
+ *  included, false is returned and no temp is left behind. Never throws. */
+function atomicWriteState(directory: string, path: string, state: PanicState, revision: number): boolean {
+  // Like the plain write it replaces, never create `.openlore/` here: no directory, no write.
+  if (!existsSync(dirname(path))) return false;
   try {
-    writeFileSync(tmp, JSON.stringify({ ...state, revision }, null, 2), 'utf-8');
-    renameSync(tmp, path);
+    confinedAtomicWriteFileSync(directory, path, JSON.stringify({ ...state, revision }, null, 2));
     return true;
   } catch {
-    try { unlinkSync(tmp); } catch { /* temp may not exist */ }
     return false;
   }
 }
@@ -251,7 +244,7 @@ function atomicWriteState(path: string, state: PanicState, revision: number): bo
 export function writePanicState(directory: string, state: PanicState): number {
   const newRevision = (state.revision ?? 0) + 1;
   const path = join(directory, OPENLORE_DIR, PANIC_STATE_FILE);
-  return atomicWriteState(path, state, newRevision) ? newRevision : (state.revision ?? 0);
+  return atomicWriteState(directory, path, state, newRevision) ? newRevision : (state.revision ?? 0);
 }
 
 // ── Cross-process lock for read-modify-write on panic-state.json ──────────────
@@ -277,7 +270,13 @@ function sleepSyncMs(ms: number): void {
  * the panic subsystem must never block or crash a tool call over a contended/failed write).
  */
 function withPanicStateLock<T>(directory: string, fn: () => T, fallback: T, maxAttempts = LOCK_MAX_ATTEMPTS): T {
-  const lockPath = `${join(directory, OPENLORE_DIR, PANIC_STATE_FILE)}.lock`;
+  let lockPath: string;
+  try {
+    // Confined like the state file: a symlinked `.openlore` must not get a lock file created outside.
+    lockPath = safeJoin(resolve(directory), join(OPENLORE_DIR, `${PANIC_STATE_FILE}.lock`));
+  } catch {
+    return fallback;
+  }
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let fd: number;
     try {
@@ -323,7 +322,7 @@ export function casWritePanicState(
       catch { currentRevision = 0; }
     }
     if (currentRevision !== expectedRevision) return false;
-    return atomicWriteState(path, state, expectedRevision + 1);
+    return atomicWriteState(directory, path, state, expectedRevision + 1);
   }, false, maxAttempts);
 }
 
