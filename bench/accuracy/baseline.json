@@ -10,6 +10,7 @@
     "absenceSample": 200,
     "seed": 1
   },
+  "fixtureDigest": "c1f089f79496d373e1416daa00d0e376aa440206a524f3ca922c0bd07e3ef506",
   "recall": {
     "openlore-snapshot": {
       "found": 776,
@@ -24,7 +25,47 @@
       "total": 9
     }
   },
+  "precision": {
+    "openlore-snapshot": {
+      "found": 776,
+      "total": 846
+    },
+    "ts-call-shapes": {
+      "found": 14,
+      "total": 15
+    },
+    "py-call-shapes": {
+      "found": 8,
+      "total": 8
+    }
+  },
+  "trueAbsence": {
+    "ts-call-shapes": {
+      "found": 1,
+      "total": 1
+    },
+    "py-call-shapes": {
+      "found": 1,
+      "total": 1
+    }
+  },
+  "absenceChecked": {
+    "openlore-snapshot": 199,
+    "ts-call-shapes": 17,
+    "py-call-shapes": 10
+  },
   "knownFailingEdits": {
-    "renamed-with-every-caller": "Noise: an exported function renamed with every caller updated, in a private package, is handed back as export-renamed. The consumer census is empty, and an empty census is not proof that nothing uses the old name, so the item keeps its 'decide' action. Needs a second source (a working-tree search for the old name) before the action can be cleared."
+    "renamed-with-every-caller": {
+      "reason": "Noise: an exported function renamed with every caller updated, in a private package, is handed back twice. As export-renamed: the consumer census is empty, and an empty census is not proof that nothing uses the old name, so the item keeps its 'decide' action; it needs a second source (a working-tree search for the old name) before the action can be cleared. As changed-symbol-no-asserting-test: the renamed function is reached by its tests only through other functions.",
+      "outcome": "handed-back"
+    }
+  },
+  "population": {
+    "openlore-snapshot functions": 7111,
+    "openlore-snapshot askable functions": 587,
+    "openlore-snapshot not located": 1,
+    "ts-call-shapes functions": 17,
+    "ts-call-shapes not located": 0,
+    "py-call-shapes unknown": 0
   }
 }

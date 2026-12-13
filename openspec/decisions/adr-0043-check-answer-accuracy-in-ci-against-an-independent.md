@@ -24,10 +24,16 @@ edits through the real `verify_change` and before-stop hook.
 
 ## Consequences
 
-- CI fails on a false `dead` or `safe-to-change` answer, a missed break, a harmless edit handed back,
-  or call-site recall below `bench/accuracy/baseline.json`.
-- The baseline only goes up. A pull request that lowers it (a lower recall, a new known failure, a
-  moved snapshot) fails unless the owner adds the `accuracy-baseline-lowered` label.
+- CI fails on a false `dead` or `safe-to-change` answer, a missed break, a break handed back without
+  naming the broken item, a harmless edit handed back, or call-site recall, call-site precision or
+  true-absence answers below `bench/accuracy/baseline.json`. A known failure that fails in another
+  way also fails.
+- The baseline only goes up, and a higher measure must be written into it by the pull request that
+  reaches it. A pull request that lowers it (a lower count, a new known failure, a moved snapshot)
+  fails unless the owner adds the `accuracy-baseline-lowered` label. So does any change to the
+  fixtures, the checker and oracle code (it runs from the pull request's head), or a population the
+  graph under test decides (the functions a sample is drawn from, the functions an oracle could not
+  locate or judge): the label is the owner's review of that change, not a check of it.
 - ADR-0038 item 6 still holds for value: daily use decides which pushed kinds stay. This check is a
   floor for correctness, not a claim of value. The "Not doing" row for the calibration CI job is
   partly restored; the execution-witnessed recall harness stays cut.

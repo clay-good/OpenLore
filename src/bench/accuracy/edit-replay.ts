@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { applyEditCase, EDIT_CASES, judgeEditCase, ORDERS_SERVICE, type EditCase, type EditOutcome } from './edit-cases.js';
+import { applyEditCase, EDIT_CASES, judgeEditCase, ORDERS_SERVICE, type EditCase, type EditFailure, type EditOutcome } from './edit-cases.js';
 import type { FixtureFiles } from './fixtures.js';
 
 /** Git with no user or system config, so a developer's settings cannot change a run. */
@@ -65,9 +65,10 @@ export async function replayEditCase(root: string, c: EditCase): Promise<EditOut
   const { handleVerifyChange } = await import('../../core/services/mcp-handlers/verify-change.js');
   const { runHook } = await import('../../cli/commands/hook.js');
   const { readSession, writeSession } = await import('../../core/services/hook-session.js');
+  const { withLoggerOptions } = await import('../../utils/logger.js');
   writeFiles(root, edit);
   try {
-    const receipt = await handleVerifyChange({ directory: root }) as VerifyChangeReceipt;
+    const receipt = await withLoggerOptions({ quiet: true }, () => handleVerifyChange({ directory: root })) as VerifyChangeReceipt;
     if (receipt.error) throw new Error(`${c.id}: verify_change failed: ${receipt.error}`);
     // The edit is the session's own change: an empty record of what was dirty at its start.
     const session = `accuracy-${c.id}`;
@@ -76,8 +77,9 @@ export async function replayEditCase(root: string, c: EditCase): Promise<EditOut
     rec.startedAt = new Date().toISOString();
     await writeSession(root, session, rec);
     const out = (await runHook('before-stop', JSON.stringify({ session_id: session, cwd: root }))).stdout;
-    const said = out ? JSON.parse(out) as { decision?: string } : {};
-    return { codes: receiptCodes(receipt), handedBack: said.decision === 'block' };
+    const said = out ? JSON.parse(out) as { decision?: string; reason?: string } : {};
+    const handedBack = said.decision === 'block';
+    return { codes: receiptCodes(receipt), handedBack, handBackText: handedBack ? said.reason ?? '' : '' };
   } finally {
     for (const rel of Object.keys(edit)) {
       const base = ORDERS_SERVICE[rel];
@@ -92,7 +94,9 @@ export interface ReplayResult {
   kind: EditCase['kind'];
   codes: readonly string[];
   handedBack: boolean;
+  handBackText: string;
   pass: boolean;
+  failure?: EditFailure;
   why?: string;
 }
 

@@ -180,13 +180,21 @@ export const PY_CALL_SHAPES: FixtureFiles = {
     'LIMIT = _normalize("7")',
     '',
   ].join('\n'),
+  // `triple` is used only as a table value: no call edge, so only the second source can show the use.
   'pkg/util.py': [
     'def double(n):',
     '    return n * 2',
     '',
     '',
+    'def triple(n):',
+    '    return n * 3',
+    '',
+    '',
     'def _never_called():',
     '    return 0',
+    '',
+    '',
+    'OPERATIONS = {"triple": triple}',
     '',
   ].join('\n'),
   'pkg/app.py': [

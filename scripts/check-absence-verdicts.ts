@@ -18,7 +18,8 @@
  * Exits 1 when a used function is confirmed. CI runs it through `scripts/check-accuracy.ts`
  * (`gate-releases-on-agent-outcomes` task 1.2) with `--askable-only`: the compiler is asked only
  * about the functions a claim can be confirmed for, which gives the same wrong-answer list in a
- * fraction of the time (the counts of unused functions then cover those functions only).
+ * fraction of the time (the counts of unused functions then cover those functions only). With
+ * `--sample N` it checks a fixed-seed sample of them, so its list is that sample's part of the list.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -30,8 +31,8 @@ import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
 import { deadCodeIds } from '../src/core/services/mcp-handlers/reachability.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
-import { escapeRegExp } from '../src/utils/misc.js';
 import { seededOrder } from '../src/bench/accuracy/sample.js';
+import { declaredNamePosition, rootCompilerOptions } from '../src/bench/accuracy/ts-oracle.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
 const TS_FILE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
@@ -42,8 +43,8 @@ interface Use {
   at: string;
   /** In a comment (a `{@link}`): the design counts it as no use. */
   comment: boolean;
-  /** Inside another function the graph finds dead: a dead chain, which `dead` may confirm. */
-  inDeadCaller: boolean;
+  /** The innermost indexed function the use sits in, if any. */
+  callerId?: string;
 }
 
 interface Row {
@@ -59,10 +60,7 @@ interface Row {
 const isInComment = (ts as unknown as { isInComment(sf: ts.SourceFile, pos: number): unknown }).isInComment;
 
 function languageService(root: string, files: string[]): ts.LanguageService {
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
-  const options: ts.CompilerOptions = configPath
-    ? ts.parseJsonConfigFileContent(ts.readConfigFile(configPath, ts.sys.readFile).config, ts.sys, root).options
-    : {};
+  const options = rootCompilerOptions(root);
   options.allowJs = true;
   options.noEmit = true;
   const host: ts.LanguageServiceHost = {
@@ -81,14 +79,6 @@ function languageService(root: string, files: string[]): ts.LanguageService {
   return ts.createLanguageService(host, ts.createDocumentRegistry());
 }
 
-/** The offset of the declared name inside the node's span, or -1. */
-function namePosition(text: string, n: FunctionNode): number {
-  const body = text.slice(n.startIndex, n.endIndex);
-  const re = new RegExp(`(?<![\\w$])${escapeRegExp(n.name)}(?![\\w$])`);
-  const m = re.exec(body);
-  return m ? n.startIndex + m.index : -1;
-}
-
 function isExported(text: string, n: FunctionNode): boolean {
   if (n.className) return false;
   const lineStart = text.lastIndexOf('\n', n.startIndex - 1) + 1;
@@ -100,18 +90,27 @@ export interface WrongAbsence { id: string; dead?: string; safe?: string; uses: 
 
 export interface AbsenceReport {
   root: string;
-  /** Functions a claim could be confirmed for, and how many of them were checked (`askableOnly`). */
+  /**
+   * Functions a claim could be confirmed for, and how many of them the compiler was asked about
+   * (`askableOnly`). A checked function the compiler finds unused gets no claim: no answer for it
+   * can be a false absence answer.
+   */
   askable?: { total: number; checked: number; seed?: number };
   functions: number;
+  /** Functions passed over because the compiler finds no declared name for them. */
+  notLocated: number;
   usedByCompiler: number;
   unusedByCompiler: number;
   confirmedAlthoughUsed: WrongAbsence[];
   confirmedDeadChains: number;
-  confirmedWithOnlyCommentLinks: string[];
+  /** Absent with `askableOnly`, where unused functions are not asked. */
+  confirmedWithOnlyCommentLinks?: string[];
   /** The rule's cost; `not measured` with `askableOnly`, where unused functions are not asked. */
   unusedExportedConfirmed: string;
   unusedMethodsConfirmed: string;
   unusedConfirmed: string;
+  /** The same as counts, for the gate; absent with `askableOnly`. */
+  unusedCounts?: { confirmed: number; total: number };
   unusedNotConfirmed: Array<{ id: string; dead?: string; safe?: string }>;
 }
 
@@ -146,17 +145,21 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
     .filter(n => pos >= n.startIndex && pos < n.endIndex)
     .sort((a, b) => (a.endIndex - a.startIndex) - (b.endIndex - b.startIndex))[0];
 
-  const rows: Row[] = [];
+  const byId = new Map(cg.nodes.map(n => [n.id, n]));
   const texts = new Map<string, string>();
-  for (const n of candidates) {
+  const usesMemo = new Map<string, Use[] | null>();
+  /** Every compiler reference to `n` outside its own body; null when the compiler cannot be asked. */
+  const usesOf = (n: FunctionNode): Use[] | null => {
+    if (usesMemo.has(n.id)) return usesMemo.get(n.id)!;
     const abs = join(root, n.filePath);
     let text = texts.get(abs);
     if (text === undefined) {
-      try { text = readFileSync(abs, 'utf8'); } catch { continue; }
+      try { text = readFileSync(abs, 'utf8'); } catch { usesMemo.set(n.id, null); return null; }
       texts.set(abs, text);
     }
-    const at = namePosition(text, n);
-    if (at < 0 || !service.getProgram()?.getSourceFile(abs)) continue;
+    const sf = service.getProgram()?.getSourceFile(abs);
+    const at = sf ? declaredNamePosition(sf, n) : -1;
+    if (at < 0) { usesMemo.set(n.id, null); return null; }
     const uses: Use[] = [];
     for (const group of service.findReferences(abs, at) ?? []) {
       for (const ref of group.references) {
@@ -167,15 +170,37 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
         const line = src ? src.getLineAndCharacterOfPosition(ref.textSpan.start).line + 1 : 0;
         const rel = ref.fileName.startsWith(`${root}/`) ? ref.fileName.slice(root.length + 1) : ref.fileName;
         const caller = enclosing(rel, ref.textSpan.start);
-        uses.push({
-          at: `${rel}:${line}`,
-          comment: !!src && !!isInComment(src, ref.textSpan.start),
-          inDeadCaller: !!caller && caller.id !== n.id && deadIds.has(caller.id),
-        });
+        uses.push({ at: `${rel}:${line}`, comment: !!src && !!isInComment(src, ref.textSpan.start), callerId: caller?.id });
       }
     }
-    rows.push({ id: n.id, exported: isExported(text, n), method: !!n.className, uses });
+    usesMemo.set(n.id, uses);
+    return uses;
+  };
+
+  const rows: Row[] = [];
+  let notLocated = 0;
+  for (const n of candidates) {
+    const uses = usesOf(n);
+    if (!uses) { notLocated++; continue; }
+    rows.push({ id: n.id, exported: isExported(texts.get(join(root, n.filePath))!, n), method: !!n.className, uses });
   }
+
+  const deadMemo = new Map<string, boolean>();
+  /**
+   * The compiler finds no live use of `id`: every use is in a comment or in a function that is
+   * itself unused by this rule. The graph's own dead set is not trusted for the caller (round 1
+   * review). A cycle counts as live: a mutually recursive pair is not excused.
+   */
+  const compilerDead = (id: string): boolean => {
+    const memo = deadMemo.get(id);
+    if (memo !== undefined) return memo;
+    deadMemo.set(id, false);
+    const node = byId.get(id);
+    const uses = node ? usesOf(node) : null;
+    const dead = !!uses && uses.every(u => u.comment || (!!u.callerId && u.callerId !== id && compilerDead(u.callerId)));
+    deadMemo.set(id, dead);
+    return dead;
+  };
 
   const realUses = (r: Row) => r.uses.filter(u => !u.comment);
   for (const r of rows) {
@@ -187,9 +212,9 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
 
   const used = rows.filter(r => realUses(r).length > 0);
   const unused = rows.filter(r => realUses(r).length === 0);
-  // `dead` may be confirmed when every use sits in another dead function (a dead chain);
-  // `safe-to-change` may not, since that caller still breaks.
-  const wrongDead = (r: Row) => r.dead === 'confirmed' && realUses(r).some(u => !u.inDeadCaller);
+  // `dead` may be confirmed when every use sits in another function the compiler finds dead (a
+  // dead chain); `safe-to-change` may not, since that caller still breaks.
+  const wrongDead = (r: Row) => r.dead === 'confirmed' && realUses(r).some(u => !(u.callerId && u.callerId !== r.id && compilerDead(u.callerId)));
   const wrongSafe = (r: Row) => r.safe === 'confirmed' && realUses(r).length > 0;
   const wrong = used.filter(r => wrongDead(r) || wrongSafe(r));
   const confirmed = (r: Row) => r.dead === 'confirmed' || r.safe === 'confirmed';
@@ -199,16 +224,18 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
   const cost = (set: Row[]) => (opts.askableOnly ? 'not measured' : `${confirmedUnused(set)} of ${set.length}`);
   return {
     root,
-    ...(opts.askableOnly ? { askable: { total: askable.length, checked: candidates.length, ...(opts.sample !== undefined ? { seed: opts.seed ?? 1 } : {}) } } : {}),
+    ...(opts.askableOnly ? { askable: { total: askable.length, checked: rows.length, ...(opts.sample !== undefined ? { seed: opts.seed ?? 1 } : {}) } } : {}),
     functions: rows.length,
+    notLocated,
     usedByCompiler: used.length,
     unusedByCompiler: unused.length,
     confirmedAlthoughUsed: wrong.map(r => ({ id: r.id, dead: r.dead, safe: r.safe, uses: realUses(r).slice(0, 3).map(u => u.at) })),
     confirmedDeadChains: used.filter(r => r.dead === 'confirmed' && !wrongDead(r)).length,
-    confirmedWithOnlyCommentLinks: rows.filter(r => confirmed(r) && r.uses.length > 0 && realUses(r).length === 0).map(r => r.id),
+    ...(opts.askableOnly ? {} : { confirmedWithOnlyCommentLinks: rows.filter(r => confirmed(r) && r.uses.length > 0 && realUses(r).length === 0).map(r => r.id) }),
     unusedExportedConfirmed: cost(unusedExported),
     unusedMethodsConfirmed: cost(unusedMethods),
     unusedConfirmed: cost(unused),
+    ...(opts.askableOnly ? {} : { unusedCounts: { confirmed: confirmedUnused(unused), total: unused.length } }),
     unusedNotConfirmed: opts.askableOnly ? [] : unused.filter(r => !confirmed(r)).map(r => ({ id: r.id, dead: r.dead, safe: r.safe })),
   };
 }
@@ -231,7 +258,7 @@ async function main(): Promise<void> {
     console.log(`Confirmed dead or safe to change although the compiler finds a use: ${wrong.length}`);
     for (const w of report.confirmedAlthoughUsed) console.log(`  ${w.id} (dead ${w.dead ?? '-'}, safe ${w.safe ?? '-'}): ${w.uses.join(', ')}`);
     console.log(`Confirmed dead, used only by other dead functions (a dead chain): ${report.confirmedDeadChains}`);
-    console.log(`Confirmed, referenced only in comments: ${report.confirmedWithOnlyCommentLinks.length}`);
+    console.log(`Confirmed, referenced only in comments: ${report.confirmedWithOnlyCommentLinks?.length ?? 'not measured'}`);
     console.log(`Unused exported functions still confirmed: ${report.unusedExportedConfirmed}`);
     console.log(`Unused methods still confirmed: ${report.unusedMethodsConfirmed}`);
     console.log(`All unused still confirmed: ${report.unusedConfirmed}`);

@@ -14,6 +14,18 @@ describe('the 24-edit replay fixture', () => {
     for (const c of EDIT_CASES) expect(c.expected.length > 0, c.id).toBe(c.kind === 'break');
   });
 
+  it('no break expects a check that every receipt carries, which would make it pass on anything (round 1 review)', () => {
+    const always = ['blast_radius', 'structural_diff'];
+    for (const c of EDIT_CASES) expect(c.expected.filter(code => always.includes(code)), c.id).toEqual([]);
+  });
+
+  it('every break the stop must hand back names the item the hand-back must mention (round 1 review)', () => {
+    for (const c of EDIT_CASES.filter(x => x.kind === 'break')) {
+      if (c.handBack === false) expect(c.mentions, c.id).toBeUndefined();
+      else expect(c.mentions?.trim().length ?? 0, c.id).toBeGreaterThan(3);
+    }
+  });
+
   it('every edit applies to the base files and changes them', () => {
     for (const c of EDIT_CASES) {
       const out = applyEditCase(ORDERS_SERVICE, c);
@@ -43,22 +55,26 @@ describe('the 24-edit replay fixture', () => {
 });
 
 describe('judgeEditCase', () => {
-  const brk: EditCase = { id: 'b', kind: 'break', expected: ['export-removed', 'export-visibility-reduced'], steps: [] };
+  const brk: EditCase = { id: 'b', kind: 'break', expected: ['export-removed', 'export-visibility-reduced'], mentions: 'discount', steps: [] };
   const ok: EditCase = { id: 'h', kind: 'harmless', expected: [], steps: [] };
 
   it('passes a break that is reported with an expected code and handed back', () => {
-    expect(judgeEditCase(brk, { codes: ['blast_radius', 'export-visibility-reduced'], handedBack: true })).toEqual({ pass: true });
+    expect(judgeEditCase(brk, { codes: ['blast_radius', 'export-visibility-reduced'], handedBack: true, handBackText: '- exported discount …' })).toEqual({ pass: true });
+  });
+  it('fails a break handed back for some other item (round 1 review)', () => {
+    expect(judgeEditCase(brk, { codes: ['export-removed'], handedBack: true, handBackText: '- unitPrice changed …' }))
+      .toEqual({ pass: false, failure: 'wrong-item', why: 'the stop handed back an edit, but not about discount' });
   });
   it('fails a break reported with another code, or not handed back', () => {
-    expect(judgeEditCase(brk, { codes: ['blast_radius'], handedBack: true }).pass).toBe(false);
-    expect(judgeEditCase(brk, { codes: ['export-removed'], handedBack: false }).why).toBe('reported, but the stop did not hand it back');
+    expect(judgeEditCase(brk, { codes: ['blast_radius'], handedBack: true, handBackText: 'discount' })).toMatchObject({ pass: false, failure: 'missing-code' });
+    expect(judgeEditCase(brk, { codes: ['export-removed'], handedBack: false, handBackText: '' })).toMatchObject({ failure: 'not-handed-back', why: 'reported, but the stop did not hand it back' });
   });
   it('does not require a hand-back for a break that is advisory by design', () => {
-    expect(judgeEditCase({ ...brk, handBack: false }, { codes: ['export-removed'], handedBack: false })).toEqual({ pass: true });
+    expect(judgeEditCase({ ...brk, handBack: false }, { codes: ['export-removed'], handedBack: false, handBackText: '' })).toEqual({ pass: true });
   });
   it('fails a harmless edit only when it is handed back', () => {
-    expect(judgeEditCase(ok, { codes: ['blast_radius', 'structural_diff'], handedBack: false })).toEqual({ pass: true });
-    expect(judgeEditCase(ok, { codes: ['export-renamed'], handedBack: true }).pass).toBe(false);
+    expect(judgeEditCase(ok, { codes: ['blast_radius', 'structural_diff'], handedBack: false, handBackText: '' })).toEqual({ pass: true });
+    expect(judgeEditCase(ok, { codes: ['export-renamed'], handedBack: true, handBackText: 'x' })).toMatchObject({ pass: false, failure: 'handed-back' });
   });
 });
 

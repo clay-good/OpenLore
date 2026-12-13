@@ -3,11 +3,11 @@
  * `ast` module finds, and does `verify_claim` ever confirm "dead" or "safe to change" for a Python
  * function `ast` finds used? (change: gate-releases-on-agent-outcomes, task 1.4)
  *
- * `ast` is the independent source. Its truth is conservative: a call by name to a module-level
- * function defined in the same file or imported from a file of the repository (`from m import f`,
- * `from m import f as g`), and `m.f()` after `from pkg import m` or `import pkg.m as m`. A name the
- * file rebinds anywhere (a parameter, an assignment) is left out. Any other load of such a name
- * (passed as a callback, put in a table) is a use, not a call.
+ * `ast` is the independent source. It resolves a name to a module-level function by Python's scope
+ * rules: a def in the same module, `from m import f [as g]` (following re-exports), and
+ * `m.f()` / `a.b.f()` after `import m`, `import a.b`, `import m as x` or `from pkg import m`. Any
+ * other load of such a name (a callback, a table value) is a use, not a call. A function whose name
+ * is written on a line where no use resolves is unknown, and its absence answers are not judged.
  *   recall    = ast call sites the graph records / ast call sites
  *   precision = graph call sites into the same functions that ast confirms / those graph call sites
  * Precision is a lower bound: `ast` resolves no method or dynamic call.
@@ -28,9 +28,15 @@ import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
-/** Reads the files named on stdin (one per line, relative to the cwd); prints the truth as JSON. */
+/**
+ * Reads the files named on stdin (one per line, relative to the cwd); prints the truth as JSON.
+ * Names resolve by Python's own scope rules: a function, class or lambda scope shadows a module
+ * binding with its parameters, assignments, nested definitions and imports; a class body's names
+ * are not visible inside its methods; `global` reaches the module. A name the module itself assigns
+ * as well as defines or imports is unknown, not a use (round 1 review).
+ */
 const AST_TRUTH = String.raw`
-import ast, json, sys
+import ast, json, re, sys
 
 files = [f for f in sys.stdin.read().split('\n') if f]
 modules = {}
@@ -42,10 +48,12 @@ for f in files:
         parts = parts[:-1]
     modules['.'.join(parts)] = f
 
+texts = {}
 trees = {}
 for f in files:
     try:
-        trees[f] = ast.parse(open(f, encoding='utf-8').read(), filename=f)
+        texts[f] = open(f, encoding='utf-8').read()
+        trees[f] = ast.parse(texts[f], filename=f)
     except Exception:
         pass
 
@@ -69,56 +77,202 @@ def absolute(f, level, module):
         base = []
     return [p for p in base + (module.split('.') if module else []) if p]
 
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+def import_bindings(f, node):
+    """(bound name, binding) for one import: ('func', def key), ('mod', dotted module) or ('local', None)."""
+    out = []
+    if isinstance(node, ast.ImportFrom):
+        base = absolute(f, node.level, node.module)
+        for alias in node.names:
+            if alias.name == '*':
+                continue
+            bound = alias.asname or alias.name
+            target = modules.get('.'.join(base))
+            key = resolve_def(target, alias.name, 1) if target else None
+            sub = '.'.join(base + [alias.name])
+            out.append((bound, ('func', key) if key else ('mod', sub) if sub in modules else ('local', None)))
+    elif isinstance(node, ast.Import):
+        for alias in node.names:
+            if alias.asname:
+                out.append((alias.asname, ('mod', alias.name) if alias.name in modules else ('local', None)))
+            else:
+                top = alias.name.split('.')[0]
+                out.append((top, ('mod', top)))
+    return out
+
+def own_nodes(scope):
+    """Nodes evaluated in this scope: not inside a nested scope's body or parameters."""
+    body = scope.body if not isinstance(scope, ast.Lambda) else [scope.body]
+    if isinstance(scope, ast.Module):
+        body = scope.body
+    stack = list(body)
+    while stack:
+        n = stack.pop()
+        yield n
+        if isinstance(n, SCOPES):
+            outer = list(getattr(n, 'decorator_list', []))
+            if not isinstance(n, ast.ClassDef):
+                outer += [d for d in n.args.defaults + n.args.kw_defaults if d is not None]
+            else:
+                outer += list(n.bases) + [k.value for k in n.keywords]
+            stack.extend(outer)
+        else:
+            stack.extend(ast.iter_child_nodes(n))
+
+def scope_bindings(f, scope):
+    b = {}
+    stored = set()
+    globals_ = set()
+    if not isinstance(scope, (ast.Module, ast.ClassDef)):
+        a = scope.args
+        for arg in a.posonlyargs + a.args + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]:
+            b[arg.arg] = ('local', None)
+    for n in own_nodes(scope):
+        if isinstance(n, ast.Global):
+            globals_ |= set(n.names)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for name, v in import_bindings(f, n):
+                if name in b and b[name] != v:
+                    stored.add(name)
+                b[name] = v
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            v = ('func', (f, n.name)) if isinstance(scope, ast.Module) else ('local', None)
+            if n.name in b and b[n.name] != v:
+                stored.add(n.name)
+            b[n.name] = v
+        elif isinstance(n, ast.ClassDef):
+            stored.add(n.name)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            stored.add(n.id)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            stored.add(n.name)
+        elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+            stored.add(n.name)
+        elif isinstance(n, ast.arg):
+            stored.add(n.arg)
+    for name in stored:
+        b[name] = ('local', None)
+    for name in globals_:
+        b.pop(name, None)
+    return b
+
+module_bindings = {}
+
+def resolve_def(file, name, depth):
+    """The def a module's name stands for, following re-exports (from .x import f) at most 3 deep."""
+    if (file, name) in defs:
+        return (file, name)
+    if depth > 3 or file not in trees:
+        return None
+    for node in trees[file].body:
+        if isinstance(node, ast.ImportFrom):
+            base = absolute(file, node.level, node.module)
+            target = modules.get('.'.join(base))
+            for alias in node.names:
+                if (alias.asname or alias.name) == name and target:
+                    return resolve_def(target, alias.name, depth + 1)
+    return None
+
+def lookup(stack, name):
+    for i in range(len(stack) - 1, -1, -1):
+        kind, b = stack[i]
+        # A class body's names are not visible inside its methods.
+        if kind == 'class' and i != len(stack) - 1:
+            continue
+        if name in b:
+            return b[name]
+    return None
+
+def chain_of(node):
+    attrs = []
+    while isinstance(node, ast.Attribute):
+        attrs.insert(0, node.attr)
+        node = node.value
+    return (node.id, attrs) if isinstance(node, ast.Name) else (None, attrs)
+
 uses = {}
 for f, tree in trees.items():
-    funcs = {}
-    mods = {}
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            funcs[node.name] = (f, node.name)
+    def add(key, node, call, scope):
+        uses.setdefault(key, []).append({'file': f, 'line': node.lineno, 'call': call, 'scope': scope})
+    def visit(node, parent, stack, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, SCOPES) and child is not node:
+                # Decorators, defaults and bases are evaluated in this scope; the body in its own.
+                outer = list(getattr(child, 'decorator_list', []))
+                if isinstance(child, ast.ClassDef):
+                    outer += list(child.bases) + [k.value for k in child.keywords]
+                else:
+                    outer += [d for d in child.args.defaults + child.args.kw_defaults if d is not None]
+                for o in outer:
+                    visit_one(o, child, stack, scope)
+                kind = 'class' if isinstance(child, ast.ClassDef) else 'function'
+                name = getattr(child, 'name', '<lambda>')
+                inner = name if scope is None else scope + '.' + name
+                body = [child.body] if isinstance(child, ast.Lambda) else child.body
+                frame = stack + [(kind, scope_bindings(f, child))]
+                for b in body:
+                    visit_one(b, child, frame, inner)
+            else:
+                visit_one(child, node, stack, scope)
+    def visit_one(child, parent, stack, scope):
+        is_callee = isinstance(parent, ast.Call) and child is parent.func
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load):
+            v = lookup(stack, child.id)
+            if v and v[0] == 'func' and v[1]:
+                add(v[1], child, is_callee, scope)
+        elif isinstance(child, ast.Attribute) and not (isinstance(parent, ast.Attribute) and parent.value is child):
+            root, attrs = chain_of(child)
+            v = lookup(stack, root) if root else None
+            if v and v[0] == 'mod' and attrs:
+                module = '.'.join([v[1]] + attrs[:-1])
+                key = resolve_def(modules[module], attrs[-1], 0) if module in modules else None
+                if key:
+                    add(key, child, is_callee, scope)
+                    return
+        if isinstance(child, SCOPES):
+            visit(ast.Module(body=[child], type_ignores=[]), None, stack, scope)
+        else:
+            visit(child, parent, stack, scope)
+    visit(tree, None, [('module', scope_bindings(f, tree))], None)
+
+# The lines of each import that binds a def: they name it, but are not a missed use.
+import_lines = {}
+for f, tree in trees.items():
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            base = absolute(f, node.level, node.module)
+            target = modules.get('.'.join(absolute(f, node.level, node.module)))
             for alias in node.names:
-                bound = alias.asname or alias.name
-                target = modules.get('.'.join(base))
-                if target and (target, alias.name) in defs:
-                    funcs[bound] = (target, alias.name)
-                sub = modules.get('.'.join(base + [alias.name]))
-                if sub:
-                    mods[bound] = sub
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.asname and alias.name in modules:
-                    mods[alias.asname] = modules[alias.name]
-    rebound = {a.arg for a in ast.walk(tree) if isinstance(a, ast.arg)}
-    rebound |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))}
-    def add(target, node, call, scope):
-        uses.setdefault(target, []).append({'file': f, 'line': node.lineno, 'call': call, 'scope': scope})
-    def visit(node, scope):
-        for child in ast.iter_child_nodes(node):
-            inner = scope
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                inner = child.name if scope is None else scope + '.' + child.name
-            elif isinstance(child, ast.ClassDef):
-                inner = child.name if scope is None else scope + '.' + child.name
-            is_callee = isinstance(node, ast.Call) and child is node.func
-            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id in funcs and child.id not in rebound:
-                add(funcs[child.id], child, is_callee, scope)
-            elif isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name) and child.value.id in mods \
-                    and child.value.id not in rebound and (mods[child.value.id], child.attr) in defs:
-                add((mods[child.value.id], child.attr), child, is_callee, scope)
-            visit(child, inner)
-    visit(tree, None)
+                key = resolve_def(target, alias.name, 1) if target and alias.name != '*' else None
+                if key:
+                    import_lines.setdefault(key, set()).update((f, i) for i in range(node.lineno, node.end_lineno + 1))
+
+def mentioned_elsewhere(key, span):
+    """The name appears as a word outside its own definition, on a line with no resolved use: a use
+    the rules above may miss (a star import, getattr, a string)."""
+    word = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(key[1]) + r'(?![A-Za-z0-9_])')
+    resolved = {(u['file'], u['line']) for u in uses.get(key, [])} | import_lines.get(key, set())
+    for f, text in texts.items():
+        for i, line in enumerate(text.split('\n'), 1):
+            if f == key[0] and span[0] <= i <= span[1]:
+                continue
+            if (f, i) not in resolved and word.search(line):
+                return True
+    return False
 
 print(json.dumps([
-    {'file': k[0], 'name': k[1], 'line': v[0], 'endLine': v[1], 'uses': uses.get(k, [])}
+    {'file': k[0], 'name': k[1], 'line': v[0], 'endLine': v[1], 'uses': uses.get(k, []),
+     'mentionedElsewhere': mentioned_elsewhere(k, v)}
     for k, v in sorted(defs.items())
 ]))
 `;
 
 interface AstUse { file: string; line: number; call: boolean; scope: string | null }
-interface AstDef { file: string; name: string; line: number; endLine: number; uses: AstUse[] }
+interface AstDef {
+  file: string; name: string; line: number; endLine: number; uses: AstUse[];
+  /** The name is written outside the def on a line with no resolved use. */
+  mentionedElsewhere: boolean;
+}
 
 export interface PythonReport {
   root: string;
@@ -131,6 +285,10 @@ export interface PythonReport {
   precision: number;
   misses: string[];
   unconfirmed: string[];
+  /** Functions `ast` finds unused, and how many of them `verify_claim` confirms dead or safe to change. */
+  unusedCounts: { confirmed: number; total: number };
+  /** Functions whose name is written where no use resolves: their absence answers are not judged. */
+  unknown: number;
   /** A used function `verify_claim` confirms dead or safe to change: a false absence answer. */
   confirmedAlthoughUsed: Array<{ id: string; dead?: string; safe?: string; uses: string[] }>;
 }
@@ -172,11 +330,33 @@ export async function checkPythonCallSites(root: string): Promise<PythonReport> 
   const hasCaller = new Set(cg.edges.filter(e => e.calleeId && e.callerId !== e.calleeId
     && (!e.kind || e.kind === 'calls' || e.kind === 'overrides')).map(e => e.calleeId!));
 
+  /** Uses outside a def's own body; test files count, as they do for the compiler check. */
+  const usesOutside = (d: AstDef) => d.uses.filter(u => !(u.file === d.file && u.line >= d.line && u.line <= d.endLine));
+  const defById = new Map(defs.map(d => [`${d.file}::${d.name}`, d]));
+  const astDeadMemo = new Map<string, boolean>();
+  /**
+   * `ast` finds no live use of `id`: every use sits in a def that is itself dead by this rule. The
+   * graph's own dead set is not trusted for the caller (round 2 review). A cycle, a use at module
+   * level, a caller `ast` does not list, and an unknown caller all count as live.
+   */
+  const astDead = (id: string): boolean => {
+    const memo = astDeadMemo.get(id);
+    if (memo !== undefined) return memo;
+    astDeadMemo.set(id, false);
+    const d = defById.get(id);
+    const uses = d ? usesOutside(d) : [];
+    const dead = !!d && !d.mentionedElsewhere
+      && uses.every(u => { const c = enclosing(u.file, u.line); return !!c && c.id !== id && astDead(c.id); });
+    astDeadMemo.set(id, dead);
+    return dead;
+  };
+
   let astTotal = 0, found = 0, graphTotal = 0, confirmed = 0;
   const misses: string[] = [];
   const unconfirmed: string[] = [];
   const wrong: PythonReport['confirmedAlthoughUsed'] = [];
   let functions = 0;
+  let unusedTotal = 0, unusedConfirmed = 0, unknown = 0;
   for (const d of defs) {
     if (isTestFile(d.file)) continue;
     const id = `${d.file}::${d.name}`;
@@ -195,21 +375,29 @@ export async function checkPythonCallSites(root: string): Promise<PythonReport> 
     for (const t of truth) { if (graph.has(t)) found++; else misses.push(`${id} ← ${t}`); }
     for (const g of graph) { if (truth.has(g)) confirmed++; else unconfirmed.push(`${id} ← ${g}`); }
 
-    // Uses outside the function's own body; test files count, as they do for the compiler check.
-    const uses = d.uses.filter(u => !(u.file === d.file && u.line >= d.line && u.line <= d.endLine));
-    if (!uses.length) continue;
+    const uses = usesOutside(d);
     const ask = async (kind: 'dead' | 'safe-to-change') => ((await handleVerifyClaim({ directory: root, kind, subject: id })) as { verdict?: string }).verdict;
     const dead = deadIds.has(id) ? await ask('dead') : undefined;
     const safe = !hasCaller.has(id) ? await ask('safe-to-change') : undefined;
-    // `dead` may stand when every use sits in another dead function (a dead chain); a use at
-    // module level, or in a live function, makes it wrong. `safe-to-change` is wrong with any use.
-    const wrongDead = dead === 'confirmed' && uses.some(u => { const c = enclosing(u.file, u.line); return !c || (c.id !== id && !deadIds.has(c.id)); });
+    // A name written on a line where the rules resolve no use (a star import, getattr, a string)
+    // makes the def unknown: its absence answers are neither judged nor counted, so an oracle gap
+    // can never pass as a right answer (round 2 review). The count is pinned in the baseline.
+    if (d.mentionedElsewhere) { unknown++; continue; }
+    if (!uses.length) {
+      unusedTotal++;
+      if (dead === 'confirmed' || safe === 'confirmed') unusedConfirmed++;
+      continue;
+    }
+    // `dead` may stand when every use sits in another function `ast` finds dead (a dead chain); a
+    // use at module level, or in a live function, makes it wrong. `safe-to-change` is wrong with any use.
+    const wrongDead = dead === 'confirmed' && !astDead(id);
     if (wrongDead || safe === 'confirmed') wrong.push({ id, ...(dead ? { dead } : {}), ...(safe ? { safe } : {}), uses: uses.slice(0, 3).map(u => `${u.file}:${u.line}`) });
   }
   const pct = (a: number, b: number) => (b === 0 ? 100 : Math.round((a / b) * 1000) / 10);
   return {
     root, functions, astCallSites: astTotal, graphCallSites: graphTotal, found, confirmed,
-    recall: pct(found, astTotal), precision: pct(confirmed, graphTotal), misses, unconfirmed, confirmedAlthoughUsed: wrong,
+    recall: pct(found, astTotal), precision: pct(confirmed, graphTotal), misses, unconfirmed,
+    unusedCounts: { confirmed: unusedConfirmed, total: unusedTotal }, unknown, confirmedAlthoughUsed: wrong,
   };
 }
 

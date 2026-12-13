@@ -23,17 +23,14 @@ import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
 import { ARTIFACT_DEPENDENCY_GRAPH, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../src/constants.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
-import { escapeRegExp } from '../src/utils/misc.js';
 import { seededOrder } from '../src/bench/accuracy/sample.js';
-import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
+import { declaredNamePosition, rootCompilerOptions } from '../src/bench/accuracy/ts-oracle.js';
+import type { SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
 
 const TS_FILE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
 
 function languageService(root: string, files: string[]): ts.LanguageService {
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json');
-  const options: ts.CompilerOptions = configPath
-    ? ts.parseJsonConfigFileContent(ts.readConfigFile(configPath, ts.sys.readFile).config, ts.sys, root).options
-    : {};
+  const options = rootCompilerOptions(root);
   options.allowJs = true;
   options.noEmit = true;
   const host: ts.LanguageServiceHost = {
@@ -50,13 +47,6 @@ function languageService(root: string, files: string[]): ts.LanguageService {
     getDirectories: ts.sys.getDirectories,
   };
   return ts.createLanguageService(host, ts.createDocumentRegistry());
-}
-
-/** The offset of the declared name inside the node's span, or -1. */
-function namePosition(text: string, n: FunctionNode): number {
-  const re = new RegExp(`(?<![\\w$])${escapeRegExp(n.name)}(?![\\w$])`);
-  const m = re.exec(text.slice(n.startIndex, n.endIndex));
-  return m ? n.startIndex + m.index : -1;
 }
 
 /** The identifier at `pos`, when it is the callee of a call or `new`. */
@@ -79,6 +69,8 @@ export interface RecallReport {
   root: string;
   seed: number;
   sampled: number;
+  /** Functions passed over because the compiler finds no declared name for them. */
+  notLocated: number;
   population: number;
   compilerCallSites: number;
   graphCallSites: number;
@@ -121,16 +113,15 @@ export async function measureCallSiteRecall(root: string, opts: { sample?: numbe
   const pool = seededOrder(population, n => n.id, seed);
 
   const byId = new Map(cg.nodes.map(n => [n.id, n]));
-  let truthTotal = 0, found = 0, graphTotal = 0, confirmed = 0, sampled = 0;
+  let truthTotal = 0, found = 0, graphTotal = 0, confirmed = 0, sampled = 0, notLocated = 0;
   const misses: string[] = [];
   const unconfirmed: string[] = [];
   for (const n of pool) {
     if (sampled >= sampleSize) break;
     const abs = join(root, n.filePath);
-    let text: string;
-    try { text = readFileSync(abs, 'utf8'); } catch { continue; }
-    const at = namePosition(text, n);
-    if (at < 0 || !program?.getSourceFile(abs)) continue;
+    const sf = program?.getSourceFile(abs);
+    const at = sf ? declaredNamePosition(sf, n) : -1;
+    if (at < 0) { notLocated++; continue; }
     sampled++;
     const truth = new Set<string>();
     for (const group of service.findReferences(abs, at) ?? []) {
@@ -158,7 +149,7 @@ export async function measureCallSiteRecall(root: string, opts: { sample?: numbe
   }
   const pct = (a: number, b: number) => (b === 0 ? 100 : Math.round((a / b) * 1000) / 10);
   return {
-    root, seed, sampled, population: population.length,
+    root, seed, sampled, notLocated, population: population.length,
     compilerCallSites: truthTotal, graphCallSites: graphTotal, found, confirmed,
     recall: pct(found, truthTotal), precision: pct(confirmed, graphTotal),
     misses, unconfirmed,

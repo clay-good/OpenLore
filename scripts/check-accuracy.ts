@@ -11,11 +11,12 @@
  *  4. The 24-edit replay through the real `verify_change` and before-stop hook.
  *
  * It fails on a false absence answer, recall below `bench/accuracy/baseline.json`, or an edit case
- * that fails and is not a known failure. With `--base-ref <ref>` it also fails when this checkout's
- * baseline is lower than the one at `<ref>`, unless `ACCURACY_PR_LABELS` (comma-separated) holds
- * the owner's label `accuracy-baseline-lowered`.
+ * that fails and is not a known failure. With `--base-ref <ref>` (CI mode: every part, nothing
+ * written) it also fails when this checkout's baseline is lower than the one at `<ref>`, judged by
+ * `<ref>`'s own rule, unless `ACCURACY_PR_LABELS` (one per line) holds the owner's label
+ * `accuracy-baseline-lowered`; and when the pinned snapshot is not on `<ref>`.
  *
- *   npx tsx scripts/check-accuracy.ts [--only snapshot,ts,py,edits] [--base-ref origin/main] [--json out.json] [--write-baseline]
+ *   npx tsx scripts/check-accuracy.ts [--only snapshot,ts,py,edits] [--base-ref origin/main] [--json out.json] [--write-baseline] [--keep]
  *
  * The pinned commit must be in this clone (CI checks out with full history).
  */
@@ -23,14 +24,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { measureCallSiteRecall } from './check-call-site-recall.js';
 import { checkAbsenceVerdicts } from './check-absence-verdicts.js';
 import { checkPythonCallSites } from './check-python-call-sites.js';
 import { buildFixtureRepo, ISOLATED_GIT_ENV, runEditReplay } from '../src/bench/accuracy/edit-replay.js';
-import { PY_CALL_SHAPES, TS_CALL_SHAPES, type FixtureFiles } from '../src/bench/accuracy/fixtures.js';
+import { PY_CALL_SHAPES, TS_CALL_SHAPES } from '../src/bench/accuracy/fixtures.js';
+import { fixtureDigest } from '../src/bench/accuracy/digest.js';
 import {
   BASELINE_LOWERED_LABEL, judgeRun, loweredBy, parseBaseline,
-  type AccuracyBaseline, type AccuracyRun, type RecallCount,
+  type AccuracyBaseline, type AccuracyRun,
 } from '../src/bench/accuracy/baseline.js';
 
 const REPO = resolve(import.meta.dirname, '..');
@@ -55,35 +58,63 @@ function scratch(prefix: string): string {
 }
 
 /** The pinned paths of `sha` as a fresh repository with one commit, analyzed. */
-async function snapshotRepo(baseline: AccuracyBaseline): Promise<string> {
+async function snapshotRepo(root: string, baseline: AccuracyBaseline): Promise<void> {
   const { sha, paths } = baseline.snapshot;
   try {
     execFileSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: REPO, stdio: 'ignore' });
   } catch {
     throw new Error(`The pinned commit ${sha} is not in this clone. Fetch it (git fetch origin ${sha}) or check out with full history.`);
   }
-  const root = scratch('olacc-snapshot-');
   const tar = execFileSync('git', ['archive', '--format=tar', sha, '--', ...paths], { cwd: REPO, maxBuffer: 1 << 30 });
   execFileSync('tar', ['-x', '-f', '-', '-C', root], { input: tar });
-  const files: FixtureFiles = {};
-  await buildFixtureRepo(root, files);
-  return root;
+  await buildFixtureRepo(root, {});
 }
 
-async function fixtureRepo(prefix: string, files: FixtureFiles): Promise<string> {
+/** A new scratch directory, listed for cleanup before anything is written to it. */
+const newRoot = (roots: string[], prefix: string): string => {
   const root = scratch(prefix);
-  await buildFixtureRepo(root, files);
+  roots.push(root);
   return root;
-}
+};
 
-const count = (r: { found: number; total?: number; compilerCallSites?: number; astCallSites?: number }): RecallCount =>
-  ({ found: r.found, total: r.total ?? r.compilerCallSites ?? r.astCallSites ?? 0 });
+const gitOut = (gitArgs: string[]): string =>
+  execFileSync('git', gitArgs, { cwd: REPO, encoding: 'utf8', env: ISOLATED_GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
+
+/**
+ * How this checkout's baseline lowers the one at `ref`, judged by `ref`'s own copy of the rule, so a
+ * pull request cannot change the rule that judges its own baseline. A ref that cannot be read
+ * fails; only a ref with no baseline yet (the first one) compares nothing.
+ */
+async function loweredAgainst(ref: string, next: AccuracyBaseline): Promise<string[]> {
+  try { gitOut(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]); } catch {
+    throw new Error(`--base-ref ${ref} is not a commit in this clone (check out with full history).`);
+  }
+  const has = (path: string): boolean => { try { gitOut(['cat-file', '-e', `${ref}:${path}`]); return true; } catch { return false; } };
+  if (!has(BASELINE_PATH)) { log(`No baseline at ${ref} yet: nothing to compare.`); return []; }
+  let rule: { parseBaseline: typeof parseBaseline; loweredBy: typeof loweredBy } = { parseBaseline, loweredBy };
+  const RULE_PATH = 'src/bench/accuracy/baseline.ts';
+  if (has(RULE_PATH)) {
+    const dir = scratch('olacc-rule-');
+    try {
+      writeFileSync(join(dir, 'baseline.ts'), gitOut(['show', `${ref}:${RULE_PATH}`]));
+      rule = await import(pathToFileURL(join(dir, 'baseline.ts')).href) as typeof rule;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // The base's file must parse under the base's own rule; a failure here fails the run.
+  const prev = rule.parseBaseline(gitOut(['show', `${ref}:${BASELINE_PATH}`]));
+  return rule.loweredBy(prev, next);
+}
 
 async function main(): Promise<void> {
+  const baseRef = flag('--base-ref');
+  // CI mode judges a pull request: it measures everything and writes nothing.
+  if (baseRef && (flag('--only') !== undefined || args.includes('--write-baseline'))) {
+    throw new Error('--base-ref runs every part and writes no baseline: drop --only and --write-baseline.');
+  }
   const only = (flag('--only')?.split(',') ?? [...PARTS]) as Part[];
   for (const p of only) if (!PARTS.includes(p)) throw new Error(`Unknown part "${p}". Use ${PARTS.join(', ')}.`);
   const baseline = parseBaseline(readFileSync(join(REPO, BASELINE_PATH), 'utf8'));
-  const run: AccuracyRun = { recall: {}, wrongAbsence: [], failedEdits: {} };
+  const run: AccuracyRun = { fixtureDigest: fixtureDigest(), recall: {}, precision: {}, trueAbsence: {}, absenceChecked: {}, population: {}, wrongAbsence: [], failedEdits: {} };
   const report: Record<string, unknown> = {};
   const roots: string[] = [];
   const started = Date.now();
@@ -91,40 +122,57 @@ async function main(): Promise<void> {
   try {
     if (only.includes('snapshot')) {
       log(`OpenLore source at ${baseline.snapshot.sha.slice(0, 12)}`);
-      const root = await timed('analyze', () => snapshotRepo(baseline));
-      roots.push(root);
+      const root = newRoot(roots, 'olacc-snapshot-');
+      await timed('analyze', () => snapshotRepo(root, baseline));
       const { recallSample: sample, absenceSample, seed } = baseline.snapshot;
       const recall = await timed('call-site recall', () => measureCallSiteRecall(root, { sample, seed }));
       const absence = await timed('absence answers', () => checkAbsenceVerdicts(root, { askableOnly: true, sample: absenceSample, seed }));
-      run.recall['openlore-snapshot'] = count({ found: recall.found, total: recall.compilerCallSites });
+      run.recall['openlore-snapshot'] = { found: recall.found, total: recall.compilerCallSites };
+      run.absenceChecked['openlore-snapshot'] = absence.functions;
+      run.population['openlore-snapshot functions'] = recall.population;
+      run.population['openlore-snapshot askable functions'] = absence.askable?.total ?? 0;
+      run.population['openlore-snapshot not located'] = recall.notLocated + absence.notLocated;
+      run.precision['openlore-snapshot'] = { found: recall.confirmed, total: recall.graphCallSites };
       for (const w of absence.confirmedAlthoughUsed) run.wrongAbsence.push(`openlore-snapshot: ${w.id} (dead ${w.dead ?? '-'}, safe ${w.safe ?? '-'}): ${w.uses.join(', ')}`);
       report.snapshot = { recall: { ...recall, root: undefined }, absence: { ...absence, root: undefined } };
     }
     if (only.includes('ts')) {
       log('TypeScript call shapes');
-      const root = await timed('analyze', () => fixtureRepo('olacc-ts-', TS_CALL_SHAPES));
-      roots.push(root);
+      const root = newRoot(roots, 'olacc-ts-');
+      await timed('analyze', () => buildFixtureRepo(root, TS_CALL_SHAPES));
       const recall = await timed('call-site recall', () => measureCallSiteRecall(root, { sample: Number.MAX_SAFE_INTEGER }));
       const absence = await timed('absence answers', () => checkAbsenceVerdicts(root));
-      run.recall['ts-call-shapes'] = count({ found: recall.found, total: recall.compilerCallSites });
+      run.recall['ts-call-shapes'] = { found: recall.found, total: recall.compilerCallSites };
+      run.absenceChecked['ts-call-shapes'] = absence.functions;
+      run.population['ts-call-shapes functions'] = recall.population;
+      run.population['ts-call-shapes not located'] = recall.notLocated + absence.notLocated;
+      run.precision['ts-call-shapes'] = { found: recall.confirmed, total: recall.graphCallSites };
+      if (absence.unusedCounts) run.trueAbsence['ts-call-shapes'] = { found: absence.unusedCounts.confirmed, total: absence.unusedCounts.total };
       for (const w of absence.confirmedAlthoughUsed) run.wrongAbsence.push(`ts-call-shapes: ${w.id} (dead ${w.dead ?? '-'}, safe ${w.safe ?? '-'}): ${w.uses.join(', ')}`);
       report.ts = { recall: { ...recall, root: undefined }, absence: { ...absence, root: undefined } };
     }
     if (only.includes('py')) {
       log('Python call shapes');
-      const root = await timed('analyze', () => fixtureRepo('olacc-py-', PY_CALL_SHAPES));
-      roots.push(root);
+      const root = newRoot(roots, 'olacc-py-');
+      await timed('analyze', () => buildFixtureRepo(root, PY_CALL_SHAPES));
       const py = await timed('call sites and absence answers', () => checkPythonCallSites(root));
-      run.recall['py-call-shapes'] = count({ found: py.found, total: py.astCallSites });
+      run.recall['py-call-shapes'] = { found: py.found, total: py.astCallSites };
+      run.absenceChecked['py-call-shapes'] = py.functions;
+      run.population['py-call-shapes unknown'] = py.unknown;
+      run.precision['py-call-shapes'] = { found: py.confirmed, total: py.graphCallSites };
+      run.trueAbsence['py-call-shapes'] = { found: py.unusedCounts.confirmed, total: py.unusedCounts.total };
       for (const w of py.confirmedAlthoughUsed) run.wrongAbsence.push(`py-call-shapes: ${w.id} (dead ${w.dead ?? '-'}, safe ${w.safe ?? '-'}): ${w.uses.join(', ')}`);
       report.py = { ...py, root: undefined };
     }
     if (only.includes('edits')) {
       log('Edit replay');
-      const root = scratch('olacc-edits-');
-      roots.push(root);
+      const root = newRoot(roots, 'olacc-edits-');
       const results = await timed('24 edits', () => runEditReplay(root));
-      for (const r of results) if (!r.pass) run.failedEdits[r.id] = r.why ?? 'failed';
+      for (const r of results) {
+        if (r.pass) continue;
+        run.failedEdits[r.id] = r.failure ?? 'failed';
+        log(`  ${r.id}: ${r.why}`);
+      }
       report.edits = results;
     }
   } finally {
@@ -136,33 +184,52 @@ async function main(): Promise<void> {
   const measured: AccuracyBaseline = {
     ...baseline,
     recall: Object.fromEntries(Object.entries(baseline.recall).filter(([k]) => only.some(p => CORPUS[p] === k))),
+    absenceChecked: Object.fromEntries(Object.entries(baseline.absenceChecked).filter(([k]) => only.some(p => CORPUS[p] === k))),
+    precision: Object.fromEntries(Object.entries(baseline.precision).filter(([k]) => only.some(p => CORPUS[p] === k))),
+    trueAbsence: Object.fromEntries(Object.entries(baseline.trueAbsence).filter(([k]) => only.some(p => CORPUS[p] === k))),
+    population: Object.fromEntries(Object.entries(baseline.population).filter(([k]) => only.some(p => k.startsWith(`${CORPUS[p]} `)))),
     knownFailingEdits: only.includes('edits') ? baseline.knownFailingEdits : {},
   };
   const verdict = judgeRun(run, measured);
 
   let lowered: string[] = [];
-  const baseRef = flag('--base-ref');
   if (baseRef) {
-    let prev: AccuracyBaseline | undefined;
+    // A higher measure is locked in by the pull request that reaches it, so a later one cannot
+    // fall back to the old number unnoticed (round 2 review).
+    for (const r of verdict.raise) verdict.failures.push(`${r} with --write-baseline in this pull request`);
+    if (verdict.raise.length) verdict.pass = false;
+    lowered = await loweredAgainst(baseRef, baseline);
+    // One label per line: a comma inside a label name cannot forge a match.
+    const labels = (process.env.ACCURACY_PR_LABELS ?? '').split('\n').map(s => s.trim());
+    if (lowered.length && !labels.includes(BASELINE_LOWERED_LABEL)) {
+      for (const l of lowered) verdict.failures.push(`the baseline is lowered without the owner's "${BASELINE_LOWERED_LABEL}" label: ${l}`);
+      verdict.pass = false;
+    }
     try {
-      prev = parseBaseline(execFileSync('git', ['show', `${baseRef}:${BASELINE_PATH}`], { cwd: REPO, encoding: 'utf8', env: ISOLATED_GIT_ENV, stdio: ['ignore', 'pipe', 'ignore'] }));
-    } catch { log(`No baseline at ${baseRef}: nothing to compare.`); }
-    if (prev) {
-      lowered = loweredBy(prev, baseline);
-      const labels = (process.env.ACCURACY_PR_LABELS ?? '').split(',').map(s => s.trim());
-      if (lowered.length && !labels.includes(BASELINE_LOWERED_LABEL)) {
-        for (const l of lowered) verdict.failures.push(`the baseline is lowered without the owner's "${BASELINE_LOWERED_LABEL}" label: ${l}`);
-        verdict.pass = false;
-      }
+      execFileSync('git', ['merge-base', '--is-ancestor', baseline.snapshot.sha, baseRef], { cwd: REPO, stdio: 'ignore', env: ISOLATED_GIT_ENV });
+    } catch {
+      // A commit only on this branch is gone after a squash merge, and every later run would fail.
+      verdict.failures.push(`the pinned snapshot ${baseline.snapshot.sha.slice(0, 12)} is not on ${baseRef}`);
+      verdict.pass = false;
     }
   }
 
   if (args.includes('--write-baseline')) {
     const next: AccuracyBaseline = {
       ...baseline,
+      fixtureDigest: run.fixtureDigest,
       recall: { ...baseline.recall, ...run.recall },
+      absenceChecked: { ...baseline.absenceChecked, ...run.absenceChecked },
+      population: { ...baseline.population, ...run.population },
+      precision: { ...baseline.precision, ...run.precision },
+      trueAbsence: { ...baseline.trueAbsence, ...run.trueAbsence },
       knownFailingEdits: only.includes('edits')
-        ? Object.fromEntries(Object.entries(run.failedEdits).map(([id, why]) => [id, baseline.knownFailingEdits[id] ?? why]))
+        // A person's reason stays; the outcome is the run's own. A new failure gets a placeholder
+        // reason the owner must rewrite, and it lowers the baseline, so it needs the owner's label.
+        ? Object.fromEntries(Object.entries(run.failedEdits).map(([id, failure]) => [id, {
+          reason: Object.hasOwn(baseline.knownFailingEdits, id) ? baseline.knownFailingEdits[id].reason : `TODO: say why (${failure}).`,
+          outcome: failure,
+        }]))
         : baseline.knownFailingEdits,
     };
     writeFileSync(join(REPO, BASELINE_PATH), `${JSON.stringify(next, null, 2)}\n`);
@@ -174,6 +241,8 @@ async function main(): Promise<void> {
 
   log('');
   for (const [corpus, c] of Object.entries(run.recall)) log(`recall ${corpus}: ${c.found}/${c.total}`);
+  for (const [corpus, c] of Object.entries(run.precision)) log(`precision ${corpus}: ${c.found}/${c.total}`);
+  for (const [corpus, c] of Object.entries(run.trueAbsence)) log(`unused functions confirmed ${corpus}: ${c.found}/${c.total}`);
   log(`false absence answers: ${run.wrongAbsence.length}`);
   if (only.includes('edits')) log(`edit cases failed: ${Object.keys(run.failedEdits).length} (known: ${Object.keys(baseline.knownFailingEdits).length})`);
   for (const r of verdict.raise) log(`note: ${r}`);

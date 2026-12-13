@@ -173,6 +173,11 @@ export interface EditCase {
    * finding stated to the user by design, with the reason beside the case.
    */
   handBack?: false;
+  /**
+   * For a break the stop hands back: text the hand-back must contain, naming the broken item, so a
+   * hand-back caused by some other finding cannot pass the case.
+   */
+  mentions?: string;
   steps: readonly EditStep[];
 }
 
@@ -183,34 +188,34 @@ const Y = 'openapi.yaml';
 const sub = (file: string, from: string, to: string): EditStep => ({ file, from, to });
 
 export const EDIT_CASES: readonly EditCase[] = [
-  { id: 'export-removed', kind: 'break', expected: ['export-removed', 'export-visibility-reduced', 'unresolved-internal-symbol', 'edit-broken-reference'],
+  { id: 'export-removed', kind: 'break', mentions: 'discount (src/domain/pricing.ts)', expected: ['export-removed', 'export-visibility-reduced', 'unresolved-internal-symbol', 'edit-broken-reference'],
     steps: [sub(P, 'export function discount', 'function discount')] },
-  { id: 'required-param-added', kind: 'break', expected: ['param-required-added', 'param-became-required'],
+  { id: 'required-param-added', kind: 'break', mentions: 'discount (src/domain/pricing.ts)', expected: ['param-required-added', 'param-became-required'],
     steps: [sub(P, 'discount(total: number, rate = 0)', 'discount(total: number, currency: string, rate = 0)')] },
-  { id: 'export-renamed', kind: 'break', expected: ['export-renamed', 'export-removed', 'unresolved-internal-symbol'],
+  { id: 'export-renamed', kind: 'break', mentions: 'lineTotal (src/domain/pricing.ts)', expected: ['export-renamed', 'export-removed', 'unresolved-internal-symbol'],
     steps: [sub(P, 'function lineTotal', 'function totalForLine')] },
-  { id: 'phantom-symbol', kind: 'break', expected: ['unresolved-internal-symbol'],
+  { id: 'phantom-symbol', kind: 'break', mentions: "'taxRate'", expected: ['unresolved-internal-symbol'],
     steps: [sub(O, 'import { lineTotal, discount,', 'import { lineTotal, discount, taxRate,')] },
-  { id: 'phantom-module', kind: 'break', expected: ['unresolved-internal-import'],
+  { id: 'phantom-module', kind: 'break', mentions: "'./prices.js'", expected: ['unresolved-internal-import'],
     steps: [sub(O, "from './pricing.js'", "from './prices.js'")] },
-  { id: 'undeclared-dependency', kind: 'break', expected: ['undeclared-dependency'],
+  { id: 'undeclared-dependency', kind: 'break', mentions: "'dayjs'", expected: ['undeclared-dependency'],
     steps: [sub('src/report.ts', 'import { lineTotal }', "import dayjs from 'dayjs';\nimport { lineTotal }")] },
-  { id: 'test-skipped', kind: 'break', expected: ['test-disabled'],
+  { id: 'test-skipped', kind: 'break', mentions: 'pricing > rejects zero', expected: ['test-disabled'],
     steps: [sub(T, "it('rejects zero'", "it.skip('rejects zero'")] },
-  { id: 'assertion-removed', kind: 'break', expected: ['assertions-reduced'],
+  { id: 'assertion-removed', kind: 'break', mentions: 'pricing > discounts', expected: ['assertions-reduced'],
     steps: [sub(T, '    expect(discount(100)).toBe(100);\n', '')] },
   // Advisory by design: an expected value is often updated on purpose, so `check-weakening.ts`
   // states it to the user at `info` and the stop does not hand it back.
   { id: 'expected-value-changed', kind: 'break', expected: ['expected-value-changed'], handBack: false,
     steps: [sub(T, 'toBe(60)', 'toBe(61)')] },
-  { id: 'contract-required-added', kind: 'break', expected: ['contract-breaking', 'contract-payload-missing-required'],
+  { id: 'contract-required-added', kind: 'break', mentions: '`currency`', expected: ['contract-breaking', 'contract-payload-missing-required'],
     steps: [sub(Y, 'required: [sku, qty]', 'required: [sku, qty, currency]'), sub(Y, 'note: {type: string}', 'note: {type: string}\n                currency: {type: string}')] },
-  { id: 'contract-path-removed', kind: 'break', expected: ['contract-breaking', 'contract-implemented-undeclared'],
+  { id: 'contract-path-removed', kind: 'break', mentions: 'GET /v1/orders/{id}', expected: ['contract-breaking', 'contract-implemented-undeclared'],
     steps: [sub(Y, '  /v1/orders/{id}:', '  /v2/orders/{id}:')] },
-  { id: 'layer-violation', kind: 'break', expected: ['architecture-forbidden-dependency'],
+  { id: 'layer-violation', kind: 'break', mentions: 'src/domain/order.ts → src/infra/db.ts', expected: ['architecture-forbidden-dependency'],
     steps: [sub(O, 'export function orderTotal', "import { loadOrder } from '../infra/db.js';\n\nexport const prior = (id: string) => loadOrder(id);\n\nexport function orderTotal")] },
   // A still-set key is an `env_declarations` item with no finding code: the check name stands for it.
-  { id: 'env-renamed', kind: 'break', expected: ['env_declarations'],
+  { id: 'env-renamed', kind: 'break', mentions: 'ORDER_DB_URL', expected: ['env_declarations'],
     steps: [sub('src/infra/db.ts', 'ORDER_DB_URL', 'ORDERS_DATABASE_URL')] },
 
   { id: 'comment-added', kind: 'harmless', expected: [], steps: [sub(P, 'export function discount', '// Applies a rate.\nexport function discount')] },
@@ -253,21 +258,35 @@ export function applyEditCase(base: FixtureFiles, c: EditCase): Record<string, s
 export interface EditOutcome {
   codes: readonly string[];
   handedBack: boolean;
+  /** What the stop said to the agent when it handed the edit back; empty when it did not. */
+  handBackText: string;
 }
 
 /**
+ * How a case fails, as a class that does not change when an unrelated code joins a receipt, so a
+ * known failure is compared by it and not by its free text (round 2 review).
+ */
+export type EditFailure = 'missing-code' | 'not-handed-back' | 'wrong-item' | 'handed-back';
+
+export type EditVerdict = { pass: true } | { pass: false; failure: EditFailure; why: string };
+
+/**
  * The verdict on one case. A break passes when one of its expected codes is reported and, unless
- * the case says otherwise, the stop hands it back to the agent. A harmless edit passes when the
+ * the case says otherwise, the stop hands it back to the agent with text naming the broken item. A harmless edit passes when the
  * stop hands nothing back.
  */
-export function judgeEditCase(c: EditCase, o: EditOutcome): { pass: boolean; why?: string } {
+export function judgeEditCase(c: EditCase, o: EditOutcome): EditVerdict {
   if (c.kind === 'break') {
     if (!c.expected.some(code => o.codes.includes(code))) {
-      return { pass: false, why: `none of [${c.expected.join(', ')}] reported (got [${o.codes.join(', ')}])` };
+      return { pass: false, failure: 'missing-code', why: `none of [${c.expected.join(', ')}] reported (got [${o.codes.join(', ')}])` };
     }
-    if (c.handBack !== false && !o.handedBack) return { pass: false, why: 'reported, but the stop did not hand it back' };
+    if (c.handBack !== false && !o.handedBack) return { pass: false, failure: 'not-handed-back', why: 'reported, but the stop did not hand it back' };
+    // A break with no named item cannot pass: the fixture test requires one on every such break.
+    if (c.handBack !== false && (!c.mentions || !o.handBackText.includes(c.mentions))) {
+      return { pass: false, failure: 'wrong-item', why: `the stop handed back an edit, but not about ${c.mentions ?? '(no item named)'}` };
+    }
     return { pass: true };
   }
-  if (o.handedBack) return { pass: false, why: `a harmless edit was handed back (codes [${o.codes.join(', ')}])` };
+  if (o.handedBack) return { pass: false, failure: 'handed-back', why: `a harmless edit was handed back (codes [${o.codes.join(', ')}])` };
   return { pass: true };
 }
