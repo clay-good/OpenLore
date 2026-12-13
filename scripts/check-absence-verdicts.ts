@@ -207,8 +207,10 @@ export async function checkAbsenceVerdicts(root: string, opts: { askableOnly?: b
   for (const r of rows) {
     // Only a used function can get a wrong answer: with `askableOnly`, the unused are not asked.
     if (opts.askableOnly && realUses(r).length === 0) continue;
-    if (deadIds.has(r.id)) r.dead = ((await handleVerifyClaim({ directory: root, kind: 'dead', subject: r.id })) as { verdict: string }).verdict;
-    if (!hasCaller.has(r.id)) r.safe = ((await handleVerifyClaim({ directory: root, kind: 'safe-to-change', subject: r.id })) as { verdict: string }).verdict;
+    // Without `askableOnly` both claims are asked for every function, so a regression that confirms
+    // a claim the graph should refute is seen too (round 3 review).
+    if (!opts.askableOnly || deadIds.has(r.id)) r.dead = ((await handleVerifyClaim({ directory: root, kind: 'dead', subject: r.id })) as { verdict: string }).verdict;
+    if (!opts.askableOnly || !hasCaller.has(r.id)) r.safe = ((await handleVerifyClaim({ directory: root, kind: 'safe-to-change', subject: r.id })) as { verdict: string }).verdict;
   }
 
   const used = rows.filter(r => realUses(r).length > 0);

@@ -24,7 +24,6 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { handleVerifyClaim } from '../src/core/services/mcp-handlers/claim-verification.js';
 import { readCachedContext } from '../src/core/services/mcp-handlers/utils.js';
-import { deadCodeIds } from '../src/core/services/mcp-handlers/reachability.js';
 import { isTestFile } from '../src/core/analyzer/test-file.js';
 import { configureLogger } from '../src/utils/logger.js';
 import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/call-graph-types.js';
@@ -328,9 +327,6 @@ export async function checkPythonCallSites(root: string): Promise<PythonReport> 
     .filter(s => line >= s.from && line <= s.to)
     .sort((a, b) => (a.to - a.from) - (b.to - b.from))[0]?.n;
 
-  const deadIds = await deadCodeIds(root, cg);
-  const hasCaller = new Set(cg.edges.filter(e => e.calleeId && e.callerId !== e.calleeId
-    && (!e.kind || e.kind === 'calls' || e.kind === 'overrides')).map(e => e.calleeId!));
 
   /** Uses outside a def's own body; test files count, as they do for the compiler check. */
   const usesOutside = (d: AstDef) => d.uses.filter(u => !(u.file === d.file && u.line >= d.line && u.line <= d.endLine));
@@ -379,8 +375,10 @@ export async function checkPythonCallSites(root: string): Promise<PythonReport> 
 
     const uses = usesOutside(d);
     const ask = async (kind: 'dead' | 'safe-to-change') => ((await handleVerifyClaim({ directory: root, kind, subject: id })) as { verdict?: string }).verdict;
-    const dead = deadIds.has(id) ? await ask('dead') : undefined;
-    const safe = !hasCaller.has(id) ? await ask('safe-to-change') : undefined;
+    // Both claims for every function, so a regression that confirms a claim the graph should
+    // refute is seen too (round 3 review).
+    const dead = await ask('dead');
+    const safe = await ask('safe-to-change');
     // A name written on a line where the rules resolve no use (a star import, getattr, a string)
     // makes the def unknown: its absence answers are neither judged nor counted, so an oracle gap
     // can never pass as a right answer (round 2 review). The count is pinned in the baseline.

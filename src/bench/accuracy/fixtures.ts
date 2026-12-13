@@ -121,6 +121,7 @@ export const TS_CALL_SHAPES: FixtureFiles = {
     "import { Store } from './service.js';",
     "import { upper, HANDLERS } from './handlers.js';",
     "import { isStarted } from './boot.js';",
+    "import { label as enLabel } from './labels/en.js';",
     '',
     'export async function main(argv: string[]): Promise<string> {',
     "  const { loadPlugin } = await import('./plugins/loader.js');",
@@ -130,12 +131,16 @@ export const TS_CALL_SHAPES: FixtureFiles = {
     "  const rule = firstRule(argv.join(' ')) ?? 'none';",
     "  const cfg = parse<{ width: number }>('{\"width\":4}');",
     '  HANDLERS.close();',
-    "  return `${leftPad(String(n), cfg.width)} ${rule} ${upper(argv).join(',')} ${isStarted()}`;",
+    "  return `${enLabel()} ${leftPad(String(n), cfg.width)} ${rule} ${upper(argv).join(',')} ${isStarted()}`;",
     '}',
     '',
     'main(process.argv.slice(2)).then(out => console.log(out));',
     '',
   ].join('\n'),
+  // The same name in two files, one imported under another name: a direct renamed import (not
+  // through a barrel), and a name a resolver must not bind to the wrong file (round 3 review).
+  'src/labels/en.ts': ['export function label(): string {', "  return 'order';", '}', ''].join('\n'),
+  'src/labels/fr.ts': ['export function label(): string {', "  return 'commande';", '}', ''].join('\n'),
   // Truly unused: an absence answer may be confirmed for it (the control).
   'src/unused.ts': [
     'export function neverCalled(): number {',

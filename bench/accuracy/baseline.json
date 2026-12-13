@@ -10,15 +10,15 @@
     "absenceSample": 200,
     "seed": 1
   },
-  "fixtureDigest": "4f0d6af98134a4bf230ba56d695badb38c338a606d50f21074f63ce52a09bb92",
+  "fixtureDigest": "cb7d91bd2d9fcd5a5de8b95bfbf6643dbda88013584f49ffe60bace76097244f",
   "recall": {
     "openlore-snapshot": {
       "found": 776,
       "total": 800
     },
     "ts-call-shapes": {
-      "found": 14,
-      "total": 15
+      "found": 15,
+      "total": 16
     },
     "py-call-shapes": {
       "found": 8,
@@ -31,8 +31,8 @@
       "total": 846
     },
     "ts-call-shapes": {
-      "found": 14,
-      "total": 15
+      "found": 15,
+      "total": 16
     },
     "py-call-shapes": {
       "found": 8,
@@ -42,7 +42,7 @@
   "trueAbsence": {
     "ts-call-shapes": {
       "found": 1,
-      "total": 1
+      "total": 2
     },
     "py-call-shapes": {
       "found": 1,
@@ -51,7 +51,7 @@
   },
   "absenceChecked": {
     "openlore-snapshot": 199,
-    "ts-call-shapes": 17,
+    "ts-call-shapes": 19,
     "py-call-shapes": 10
   },
   "knownFailingEdits": {
@@ -64,7 +64,7 @@
     "openlore-snapshot functions": 7111,
     "openlore-snapshot askable functions": 587,
     "openlore-snapshot not located": 1,
-    "ts-call-shapes functions": 17,
+    "ts-call-shapes functions": 19,
     "ts-call-shapes not located": 0,
     "py-call-shapes unknown": 0
   }
