@@ -26,6 +26,8 @@ import {
   _resetRepairServiceForTesting,
 } from './cold-start-bootstrap.js';
 import { OPENLORE_ANALYSIS_REL_PATH, OPENLORE_CONFIG_REL_PATH } from '../../constants.js';
+import { DatabaseSync } from 'node:sqlite';
+import { EdgeStore } from './edge-store.js';
 
 const dirs: string[] = [];
 /**
@@ -392,6 +394,47 @@ describe('repairInBackground (make-index-self-healing)', () => {
     expect(repairInBackground(dir, 'stale-region', opts)).toBeNull();
     expect(repairInBackground(dir, 'analysis-age', opts)).toBeNull();
     expect(calls).toBe(1);
+  });
+
+  // #936: a call graph left at an older schema by a version upgrade.
+  function writeOldSchemaStore(dir: string): string {
+    const dbPath = EdgeStore.dbPath(join(dir, OPENLORE_ANALYSIS_REL_PATH));
+    const old = new DatabaseSync(dbPath);
+    old.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
+    old.prepare('INSERT INTO schema_version (version) VALUES (1)').run();
+    old.close();
+    return dbPath;
+  }
+
+  it('a cold-start check over an existing index does not block a later schema-reset repair (#936)', async () => {
+    const dir = freshDir(true);
+    // The stdio server runs this on each tool call; it must not take the repair latch.
+    expect(bootstrapAnalysisInBackground(dir, { analyze: async () => { throw new Error('should not run'); }, log: () => {} })).toBeNull();
+    let calls = 0;
+    const p = repairInBackground(dir, 'schema-reset', { analyze: async () => { calls++; }, log: () => {} });
+    expect(p).not.toBeNull();
+    await p;
+    expect(calls).toBe(1);
+  });
+
+  it('does not claim a schema-reset repair succeeded while the store is still at the old schema (#936)', async () => {
+    const dir = freshDir(true);
+    writeOldSchemaStore(dir);
+    const lines: string[] = [];
+    await repairInBackground(dir, 'schema-reset', { analyze: async () => { /* skipped: wrote nothing */ }, log: m => lines.push(m) });
+    expect(lines.join('\n')).not.toMatch(/Index rebuilt/);
+    expect(lines.join('\n')).toMatch(/completed without producing an index/);
+  });
+
+  it('reports a schema-reset repair as rebuilt once the store opens at the current schema (#936)', async () => {
+    const dir = freshDir(true);
+    const dbPath = writeOldSchemaStore(dir);
+    const lines: string[] = [];
+    await repairInBackground(dir, 'schema-reset', {
+      analyze: async () => { EdgeStore.openForAnalyze(dbPath).close(); },
+      log: m => lines.push(m),
+    });
+    expect(lines.join('\n')).toMatch(/Index rebuilt/);
   });
 
   it('clears its guard on failure so a genuine retry can run', async () => {

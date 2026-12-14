@@ -212,6 +212,19 @@ export function hasAnalysis(directory: string): boolean {
   return existsSync(join(directory, OPENLORE_ANALYSIS_REL_PATH, 'llm-context.json'));
 }
 
+/** True when the call-graph store opens at the current schema. Imported lazily: off the read path. */
+async function graphStoreReady(directory: string): Promise<boolean> {
+  try {
+    const { EdgeStore } = await import('./edge-store.js');
+    const analysisDir = join(directory, OPENLORE_ANALYSIS_REL_PATH);
+    if (!EdgeStore.exists(analysisDir)) return false;
+    const store = EdgeStore.open(EdgeStore.dbPath(analysisDir));
+    try { return store.notReady == null; } finally { store.close(); }
+  } catch {
+    return false;
+  }
+}
+
 /** True when user/project config explicitly sets `autoInit: false`. Fail-open. */
 function autoInitDisabled(directory: string): boolean {
   try {
@@ -687,7 +700,10 @@ export function repairInBackground(
       // "Index rebuilt" over the top of the builder's own error — the exact
       // false-success this substrate is supposed to never produce. Ask the
       // filesystem whether an artifact actually exists now.
-      if (hasAnalysis(directory)) {
+      // A schema reset keeps its old artifacts, so `hasAnalysis` is already true
+      // before the build: only a graph store that now opens ready proves the
+      // migration happened (#936).
+      if (hasAnalysis(directory) && (reason !== 'schema-reset' || await graphStoreReady(directory))) {
         log('[openlore] Index rebuilt — the next tool call serves fresh results.');
       } else {
         // Deliberately does NOT clear the at-most-once latch. A build that completed
@@ -831,10 +847,10 @@ export function bootstrapAnalysisInBackground(
   if (opts.disabled || process.env.OPENLORE_NO_AUTO_ANALYZE) return null;
   if (!directory) return null;
   if (seen.has(directory)) return null;
-  if (hasAnalysis(directory)) {
-    seen.add(directory);
-    return null;
-  }
+  // Not latched: `seen` is the same at-most-once guard every read-path repair uses.
+  // Latching it here, on each tool call over an existing index, kept a later
+  // schema-reset (or any other) repair from ever starting in this process (#936).
+  if (hasAnalysis(directory)) return null;
   const failed = failedAt.get(directory);
   if (failed !== undefined && (opts.now ?? Date.now)() - failed < BOOTSTRAP_RETRY_COOLDOWN_MS) return null;
   return repairInBackground(directory, 'index-absent', opts);
