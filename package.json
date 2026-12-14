@@ -135,7 +135,7 @@
     }
   },
   "dependencies": {
-    "@inquirer/prompts": "^8.7.1",
+    "@inquirer/prompts": "^9.0.0",
     "@repomix/tree-sitter-wasms": "0.1.17",
     "chalk": "^6.0.0",
     "chokidar": "^6.0.0",
