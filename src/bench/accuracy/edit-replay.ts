@@ -3,7 +3,7 @@
  * `verify_change` and the real before-stop hook: no mocked receipt. One analyzed base, then each
  * case in turn: write its edit, ask, put every file back.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileGitSync } from '../../utils/git-exec.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -55,7 +55,7 @@ export async function buildFixtureRepo(root: string, files: FixtureFiles): Promi
   const { openloreAnalyze } = await import('../../api/analyze.js');
   await withLoggerOptions({ quiet: true }, () => openloreInit({ rootPath: root }));
   writeFiles(root, Object.fromEntries(config));
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env: ISOLATED_GIT_ENV, stdio: 'ignore' });
+  const git = (...args: string[]) => execFileGitSync('git', args, { cwd: root, env: ISOLATED_GIT_ENV, stdio: 'ignore' });
   git('init', '-q', '-b', 'main');
   git('add', '-A');
   git('commit', '-qm', 'base');
