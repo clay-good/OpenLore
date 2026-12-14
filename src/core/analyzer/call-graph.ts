@@ -1429,52 +1429,24 @@ const TS_CALL_QUERY = `
          property: (property_identifier) @call.name)])) @call.node
 `;
 
-/** The names a declaration binds: a function or class name, or every identifier a variable pattern binds. */
-function boundNamesOf(decl: Parser.SyntaxNode, out: Set<string>): void {
-  if (decl.type === 'function_declaration' || decl.type === 'generator_function_declaration' || decl.type === 'class_declaration') {
-    const name = decl.childForFieldName('name');
-    if (name) out.add(name.text);
-    return;
-  }
-  if (decl.type !== 'lexical_declaration' && decl.type !== 'variable_declaration') return;
-  for (const d of decl.namedChildren) {
-    const pattern = d.type === 'variable_declarator' ? d.childForFieldName('name') : null;
-    if (pattern) patternNames(pattern, out);
-  }
-}
-
-/** Every identifier a binding pattern binds (`a`, `{ a, b: c }`, `[a, ...b]`, `a = 1`). */
-function patternNames(pattern: Parser.SyntaxNode, out: Set<string>): void {
-  if (pattern.type === 'identifier' || pattern.type === 'shorthand_property_identifier_pattern') { out.add(pattern.text); return; }
-  // A default value and a property key are not bindings: only the pattern side is followed.
-  if (pattern.type === 'assignment_pattern' || pattern.type === 'object_assignment_pattern') {
-    const left = pattern.childForFieldName('left');
-    if (left) patternNames(left, out);
-    return;
-  }
-  if (pattern.type === 'pair_pattern') {
-    const value = pattern.childForFieldName('value');
-    if (value) patternNames(value, out);
-    return;
-  }
-  for (const c of pattern.namedChildren) {
-    if (c.type === 'type_annotation') continue;
-    patternNames(c, out);
-  }
-}
-
 /**
- * The names a TS/JS file binds at module level to the repository's own code: its top-level
- * function, class and variable declarations (exported or not), and the local names of what it
- * imports from a relative path (`import { a as b } from './x.js'` binds `b`, a default import its
- * name; `import * as ns` is not a bare name).
+ * The names a TS/JS file binds at module level to the repository's own functions: its top-level
+ * `function` declarations (exported or not) and the local names of what it imports from a relative
+ * path (`import { a as b } from './x.js'` binds `b`, a default import its name; `import * as ns` is
+ * not a bare name). A top-level variable is not one: `const parse = JSON.parse` is a builtin.
  */
 function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
   const names = new Set<string>();
   for (const top of root.namedChildren) {
     const stmt = top.type === 'export_statement' ? top.childForFieldName('declaration') ?? top : top;
-    boundNamesOf(stmt, names);
+    if (stmt.type === 'function_declaration' || stmt.type === 'generator_function_declaration') {
+      const name = stmt.childForFieldName('name');
+      if (name) names.add(name.text);
+      continue;
+    }
     if (stmt.type !== 'import_statement') continue;
+    // `import type { a }` binds no value.
+    if (stmt.children.some(c => c.type === 'type')) continue;
     const source = stmt.childForFieldName('source')?.text.slice(1, -1) ?? '';
     if (!source.startsWith('.')) continue;
     const clause = stmt.namedChildren.find(c => c.type === 'import_clause');
@@ -1482,7 +1454,7 @@ function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
       if (part.type === 'identifier') names.add(part.text);
       if (part.type !== 'named_imports') continue;
       for (const spec of part.namedChildren) {
-        if (spec.type !== 'import_specifier') continue;
+        if (spec.type !== 'import_specifier' || spec.children.some(c => c.type === 'type')) continue;
         const local = spec.childForFieldName('alias') ?? spec.childForFieldName('name');
         if (local) names.add(local.text);
       }
@@ -1491,32 +1463,42 @@ function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
   return names;
 }
 
-const FUNCTION_SCOPES = new Set(['function_declaration', 'function_expression', 'function', 'arrow_function', 'method_definition', 'generator_function', 'generator_function_declaration']);
-
 /**
- * Whether a scope between `call` and the module binds `name` again: a parameter, a `catch`
- * parameter, a loop variable, or a declaration in an enclosing block. Then the bare call is to that
- * binding (a Promise executor's `reject`), not to the module-level one.
+ * For each module-bound name, the top-level statements (by start offset) where it appears other
+ * than as the callee of a bare call: a parameter, a local, `var`, `using`, a block function, an
+ * assignment, a plain reference. A bare call in such a statement may be to that other binding, so
+ * it is not kept: deliberately conservative, one walk per file (review round 1). A top-level
+ * function's own name and an import's names are not counted.
  */
-function shadowedBelowModule(call: Parser.SyntaxNode, name: string): boolean {
-  const found = new Set<string>();
-  for (let n = call.parent; n && n.type !== 'program'; n = n.parent) {
-    if (FUNCTION_SCOPES.has(n.type)) {
-      const params = n.childForFieldName('parameters') ?? n.childForFieldName('parameter');
-      if (params) patternNames(params, found);
-      if (n.type === 'function_expression' || n.type === 'function') { const own = n.childForFieldName('name'); if (own) found.add(own.text); }
-    } else if (n.type === 'catch_clause') {
-      const p = n.childForFieldName('parameter');
-      if (p) patternNames(p, found);
-    } else if (n.type === 'for_in_statement') {
-      const left = n.childForFieldName('left');
-      if (left) patternNames(left, found);
+function otherUsesByStatement(root: Parser.SyntaxNode, names: ReadonlySet<string>): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  if (!names.size) return out;
+  for (const top of root.namedChildren) {
+    const stmt = top.type === 'export_statement' ? top.childForFieldName('declaration') ?? top : top;
+    if (stmt.type === 'import_statement') continue;
+    const ownName = stmt.type === 'function_declaration' || stmt.type === 'generator_function_declaration' ? stmt.childForFieldName('name') : null;
+    const stack: Parser.SyntaxNode[] = [stmt];
+    while (stack.length) {
+      const n = stack.pop()!;
+      if ((n.type === 'identifier' || n.type === 'shorthand_property_identifier_pattern' || n.type === 'shorthand_property_identifier') && names.has(n.text)) {
+        const isCallee = n.type === 'identifier' && n.parent?.type === 'call_expression' && n.parent.childForFieldName('function')?.startIndex === n.startIndex;
+        if (!isCallee && !(ownName && ownName.startIndex === n.startIndex)) {
+          let set = out.get(n.text);
+          if (!set) out.set(n.text, set = new Set());
+          set.add(top.startIndex);
+        }
+      }
+      for (const c of n.namedChildren) stack.push(c);
     }
-    for (const c of n.namedChildren) boundNamesOf(c, found);
-    if (n.type === 'for_statement') { const init = n.childForFieldName('initializer'); if (init) boundNamesOf(init, found); }
-    if (found.has(name)) return true;
   }
-  return false;
+  return out;
+}
+
+/** The start offset of the top-level statement that holds `node`. */
+function topStatementStart(node: Parser.SyntaxNode): number {
+  let n = node;
+  while (n.parent && n.parent.type !== 'program') n = n.parent;
+  return n.startIndex;
 }
 
 /** `new C(...)` with a plain identifier class — `new ns.C()` and `new (f())()` are not bound. */
@@ -1666,10 +1648,11 @@ async function extractTSGraph(
   const rawEdges: RawEdge[] = [];
   const callers = callerLookup(nodes, filePath, language);
   const callMatches = callQuery.matches(tree.rootNode);
-  // Names this file binds at module level: its own declarations and what it imports from a
-  // relative path. A bare call to one that no inner scope rebinds is the repository's own function,
-  // not the builtin the ignore list means (`parse` imported from `./format.js` is not `JSON.parse`).
+  // Names this file binds at module level to its own functions. A bare call to one passes the
+  // builtin ignore list (`parse` imported from `./format.js` is not `JSON.parse`) when its
+  // statement uses the name no other way, and then binds only through the import or this file.
   const ownNames = repoBoundNames(tree.rootNode);
+  let otherUses: Map<string, Set<number>> | undefined;
 
   for (const match of callMatches) {
     const nameCapture = match.captures.find(c => c.name === 'call.name');
@@ -1688,8 +1671,13 @@ async function extractTSGraph(
     // method names would be dropped before resolution ever sees them. A chained
     // `this.<field>.map()` gets no such exemption: the field's type is the thing under
     // question, so a builtin-shaped callee on it is exactly the noise the filter exists for.
-    const ownBareCall = !objectCapture && !selfCapture && ownNames.has(calleeName) && !shadowedBelowModule(nodeCapture.node, calleeName);
-    if (!ownBareCall && !isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) continue;
+    let ownBareCall = false;
+    if (!isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) {
+      if (objectCapture || selfCapture || !ownNames.has(calleeName)) continue;
+      otherUses ??= otherUsesByStatement(tree.rootNode, ownNames);
+      if (otherUses.get(calleeName)?.has(topStatementStart(nodeCapture.node))) continue;
+      ownBareCall = true;
+    }
 
     const callPos = nodeCapture.node.startIndex;
     const caller = callers.at(callPos);
@@ -1711,6 +1699,7 @@ async function extractTSGraph(
       calleeObject: objectCapture?.node.text ?? selfCapture?.node.text,
       ...(selfCapture && fieldCapture ? { receiverField: fieldCapture.node.text } : {}),
       callType,
+      ...(ownBareCall ? { requireBound: true as const } : {}),
       ...callArgumentFacts(nodeCapture.node, language),
     });
   }
@@ -7143,6 +7132,9 @@ export class CallGraphBuilder {
           const named = trie.findBySimpleName(aliasOf).filter(c => !c.className && inCallerFamily(callerNode, c));
           const there = importedFrom ? named.filter(c => matchesImportedTarget(c.filePath, importedFrom)) : [];
           if (there.length === 1) { calleeNode = there[0]; confidence = 'import'; }
+          // Python: only the imported file proves an alias (a submodule or a missing module must
+          // not bind to a namesake elsewhere); otherwise the call resolves as it did before.
+          else if (callerNode.language === 'Python') { /* fall through */ }
           else if (there.length === 0 && named.length === 1) { calleeNode = named[0]; confidence = 'name_only'; }
           else continue;
         }
@@ -7324,6 +7316,12 @@ export class CallGraphBuilder {
       // "unresolved intra-object call" disclosure (which keys off the ABSENCE of an
       // edge). Drop it instead; the call site is still observable from source.
       if (!calleeNode && (raw.calleeObject === 'this' || raw.calleeObject === 'super')) continue;
+
+      // A builtin-shaped bare call kept because the file binds the name: only the import or a
+      // top-level function of the caller's own file proves the binding; anything else stays dropped,
+      // as the ignore list dropped it before (review round 1).
+      if (raw.requireBound && !(calleeNode && !calleeNode.className && (
+        confidence === 'import' || confidence === 're_export' || calleeNode.filePath === callerNode.filePath))) continue;
 
       if (!calleeNode) {
         // Unresolved receiver-based call (e.g. redis_client.get()) — synthetic external node

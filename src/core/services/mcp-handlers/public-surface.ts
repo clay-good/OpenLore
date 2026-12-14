@@ -18,6 +18,7 @@
  * known-unknowable boundary rather than implied to be absent.
  */
 
+import { escapeRegExp } from '../../../utils/misc.js';
 import { isModuleCaller, callerLabel } from '../../analyzer/call-graph-types.js';
 import { readFile, realpath } from 'node:fs/promises';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
@@ -88,6 +89,11 @@ function isUnclassifiedCode(path: string): boolean {
   const language = detectLanguage(path);
   if (language === 'Terraform' || language === 'Bicep') return false;
   return language !== 'unknown' || EXTRA_CODE_RE.test(path);
+}
+
+/** Word-bounded occurrences of `name` in `text`. */
+function wordCount(text: string, name: string): number {
+  return text.match(new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`, 'g'))?.length ?? 0;
 }
 
 export interface CertifyPublicSurfaceInput {
@@ -2845,7 +2851,13 @@ export async function assembleSurfaceDiff(
         ? `this module path no longer exports "${base.name}"; the definition moved to ${pair.to.filePath} and is not re-exported here (${pair.reason}, basis: ${pair.basis})`
         : `exported symbol renamed to "${pair.to.name}" (${pair.reason}, basis: ${pair.basis})`],
       ruleCodes: ['export-renamed'],
-      rename: { to: pair.to.name, file: pair.to.filePath, reason: pair.reason, basis: pair.basis },
+      rename: {
+        to: pair.to.name, file: pair.to.filePath, reason: pair.reason, basis: pair.basis,
+        // The body matches modulo the name, and the name is not used inside it: nothing but the
+        // declaration changed. (A body that also calls `api.add` → `api.sum` matches modulo the
+        // name too, but its behavior changed.)
+        nameOnlyAtDeclaration: pair.basis === 'exact-body' || wordCount(pair.to.spanText, pair.to.name) === 1,
+      },
     });
   }
 

@@ -66,6 +66,11 @@ export type CallType =
 export interface RawEdge {
   callerId: string;
   calleeName: string;
+  /**
+   * A bare call kept only because the file binds its builtin-shaped name (`parse` imported from
+   * `./format.js`): it binds through that import or to the caller's own file, never by name alone.
+   */
+  requireBound?: true;
   line: number;
   /** Source offset of the call expression, when retained by the extractor. */
   offset?: number;

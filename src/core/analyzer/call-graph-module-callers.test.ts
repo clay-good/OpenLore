@@ -308,11 +308,12 @@ describe('calls the ignore list or an alias used to drop (accuracy gate follow-u
     expect(edges.filter(e => e.endsWith('::parse') || e.includes('JSON'))).toEqual(['src/main.ts::run -> src/format.ts::parse']);
   });
 
-  it('drops a bare call an inner scope rebinds: a Promise executor parameter, a local, a catch parameter', async () => {
+  it('drops a bare call whose statement also binds the name: a Promise executor parameter, a local, a catch parameter', async () => {
     const b = await new CallGraphBuilder().build([
       { path: 'src/guard.ts', language: 'TypeScript', content: [
         'export function reject(t: string) { return t; }',
-        'export function run() {',
+        "export function run() { return reject('module'); }",
+        'export function wait() {',
         "  reject('module');",
         '  return new Promise((_, reject) => { reject(1); });',
         '}',
@@ -323,7 +324,55 @@ describe('calls the ignore list or an alias used to drop (accuracy gate follow-u
       ].join('\n') },
     ]);
     const edges = b.edges.filter(e => e.calleeId === 'src/guard.ts::reject' || e.calleeId === 'src/guard.ts::resolve').map(e => `${e.callerId}:${e.line}`);
-    expect(edges).toEqual(['src/guard.ts::run:3']);
+    // `wait` also binds `reject`, so neither of its calls is kept: the rule is conservative.
+    expect(edges).toEqual(['src/guard.ts::run:2']);
+  });
+
+  it('makes no edge for builtin-shaped calls the file does not bind to its own function (review round 1)', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/b.ts', language: 'TypeScript', content: 'export function parse(s: string) { return s; }\nexport function resolve(x: number) { return x; }\nexport function log(m: string) { return m; }\n' },
+      { path: 'src/logger.ts', language: 'TypeScript', content: 'export const log = console.log.bind(console);\n' },
+      { path: 'src/a.ts', language: 'TypeScript', content: [
+        "import { log } from './logger.js';",
+        'const parse = JSON.parse;',
+        'let resolve!: (x: number) => void;',
+        'export function g(s: string) { return parse(s); }',
+        'export function done() { new Promise<number>(r => { resolve = r; }); resolve(1); log(\'x\'); }',
+        'export function f(x: boolean) { if (x) { var join = String; } return join(1); }',
+        'export function join(n: number) { return n; }',
+        'export class A { log() { return 1; } m() { return log(\'x\'); } }',
+        'export function h() { { function filter() { return 1; } } return filter(); }',
+        'export function filter() { return 2; }',
+        '',
+      ].join('\n') },
+    ]);
+    const wrong = b.edges.filter(e => e.callerId.startsWith('src/a.ts') && !e.calleeId.startsWith('external::')).map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(wrong).toEqual([]);
+  });
+
+  it('a Python alias binds only through its imported file, and only at module level (review round 1)', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'pkg/__init__.py', language: 'Python', content: '' },
+      { path: 'pkg/util.py', language: 'Python', content: 'def helper():\n    return 1\n' },
+      { path: 'other/z.py', language: 'Python', content: 'def util():\n    return 1\n' },
+      { path: 'lib/b.py', language: 'Python', content: 'def f():\n    return 1\n' },
+      { path: 'pkg/c.py', language: 'Python', content: 'def f():\n    return 2\n' },
+      { path: 'pkg/a.py', language: 'Python', content: [
+        'from . import util as u',
+        'from .missing import f as g',
+        'def main():',
+        '    u()',
+        '    return g()',
+        'def one():',
+        '    from .c import f as run',
+        '    return run()',
+        'def two(run):',
+        '    return run()',
+        '',
+      ].join('\n') },
+    ]);
+    const edges = b.edges.filter(e => e.callerId.startsWith('pkg/a.py')).map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges.filter(e => !e.includes('external::'))).toEqual([]);
   });
 
   it('binds a Python call through a renamed import to the function it names, not a namesake', async () => {

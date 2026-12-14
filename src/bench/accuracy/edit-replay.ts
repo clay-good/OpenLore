@@ -101,7 +101,11 @@ export async function replayEditCase(root: string, c: EditCase): Promise<EditOut
     if (c.prior) {
       writeFiles(root, applyEditCase(ORDERS_SERVICE, { ...c, prior: undefined, steps: c.prior }));
       // The first stop must hand its finding back, or the second proves nothing.
-      if ((await stop()).decision !== 'block') throw new Error(`${c.id}: the first stop handed nothing back`);
+      // It must hand back the prior edit's own item, or the second stop proves nothing.
+      const first = await stop();
+      if (first.decision !== 'block' || !c.priorMentions?.length || !c.priorMentions.every(m => (first.reason ?? '').includes(m))) {
+        throw new Error(`${c.id}: the first stop did not hand back ${c.priorMentions?.join(', ') ?? 'its prior edit'}`);
+      }
     }
     writeFiles(root, edit);
     const receipt = await withLoggerOptions({ quiet: true }, () => handleVerifyChange({ directory: root })) as VerifyChangeReceipt;

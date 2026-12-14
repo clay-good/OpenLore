@@ -78,6 +78,11 @@ export interface UseScanOptions {
   maxBytes?: number;
   /** Search only the repository-relative files this accepts (for example, test files). */
   onlyFiles?: (file: string) => boolean;
+  /**
+   * Count a plain import of the name as a use. For "can anything still bind this name?" (a removed
+   * or renamed export), an import that names it fails at load time, so it must count.
+   */
+  countImports?: boolean;
 }
 
 const DEFAULT_MAX_FILES = 200_000;
@@ -397,8 +402,8 @@ export async function findUnexplainedUses(root: string, targets: readonly UseTar
         const line = lineOf(at);
         if (isInComment(text, lineStarts!, line, at, ext, name)) continue;
         if (isPathSegmentInString(text, lineStarts![line], at, len)) continue;
-        imports ??= importSpans(text, ext, name);
-        if (imports.some(([s, e]) => at >= s && at < e) && !isRenamed(text, at, len)) continue;
+        if (!opts.countImports) imports ??= importSpans(text, ext, name);
+        if (imports?.some(([s, e]) => at >= s && at < e) && !isRenamed(text, at, len)) continue;
         const key = `${file}\0${line + 1}`;
         const left = explained.get(t.id)!;
         const n = left.get(key) ?? 0;

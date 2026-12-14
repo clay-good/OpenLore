@@ -98,14 +98,19 @@ describe('projectVerifyReceipt', () => {
       { symbol: 'unitPrice', file: 'src/p.ts', strongestEvidence: 'reaches', allRecognized: true },
       { symbol: 'skuPrice', file: 'src/p.ts', strongestEvidence: 'reaches', allRecognized: true },
       { symbol: 'unitPrice', file: 'src/other.ts', strongestEvidence: 'reaches', allRecognized: true },
+      { symbol: 'sum', file: 'src/q.ts', strongestEvidence: 'reaches', allRecognized: true },
     ];
     const publicSurface = {
       findings: [], boundaries: [],
-      changes: [{ name: 'unitPrice', file: 'src/p.ts', changeKind: 'renamed', class: 'breaking', rename: { to: 'skuPrice', file: 'src/p.ts' } }],
+      changes: [
+        { name: 'unitPrice', file: 'src/p.ts', changeKind: 'renamed', class: 'breaking', rename: { to: 'skuPrice', file: 'src/p.ts', nameOnlyAtDeclaration: true } },
+        // The body also uses the name (`api.add` → `api.sum`): its behavior changed (review round 1).
+        { name: 'add', file: 'src/q.ts', changeKind: 'renamed', class: 'breaking', rename: { to: 'sum', file: 'src/q.ts', nameOnlyAtDeclaration: false } },
+      ],
     };
     const b = briefing({ changed: { files: 2, symbols: 3, symbolNames: ['unitPrice', 'skuPrice'], testEvidence } });
     const r = projectVerifyReceipt(b, {}, undefined, undefined, undefined, undefined, { publicSurface } as never) as unknown as Receipt & { findings: Array<{ code: string; subject: string }> };
-    expect(r.findings.filter(f => f.code === 'changed-symbol-no-asserting-test').map(f => f.subject)).toEqual(['unitPrice (src/other.ts)']);
+    expect(r.findings.filter(f => f.code === 'changed-symbol-no-asserting-test').map(f => f.subject)).toEqual(['sum (src/q.ts)', 'unitPrice (src/other.ts)']);
   });
 
   it('never raises the finding when a related test framework was not recognized, and says so', () => {

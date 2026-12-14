@@ -739,7 +739,8 @@ export function buildResolvedImportMap(
       // Local and source names of the named imports are listed in the same order; a default
       // import (`import d, { a as b }`) comes first among the local names and has no source name.
       // Python's `from m import f as g` lists them the same way, with no default.
-      if ((tsjs || f.language === 'Python') && imp.importedSourceNames) {
+      // A Python import inside a function binds only there, so only a top-level one is mapped.
+      if ((tsjs || (f.language === 'Python' && imp.isTopLevel)) && imp.importedSourceNames) {
         const locals = imp.hasDefault ? imp.importedNames.slice(1) : imp.importedNames;
         if (locals.length === imp.importedSourceNames.length) {
           locals.forEach((local, i) => {

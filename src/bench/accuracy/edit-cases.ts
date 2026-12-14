@@ -218,6 +218,8 @@ export interface EditCase {
    * so a new finding of the same code must still be (round 4 review).
    */
   prior?: readonly EditStep[];
+  /** What the first stop must hand back, so the case tests a second finding (required with `prior`). */
+  priorMentions?: readonly string[];
   steps: readonly EditStep[];
 }
 
@@ -265,7 +267,7 @@ export const EDIT_CASES: readonly EditCase[] = [
   { id: 'compose-env-renamed', kind: 'break', expected: ['env_declarations'], mentions: 'ORDER_CACHE_URL',
     steps: [sub('src/infra/cache.ts', 'ORDER_CACHE_URL', 'ORDERS_CACHE_URL')] },
   { id: 'second-phantom-in-session', kind: 'break', expected: ['unresolved-internal-symbol'], mentions: "'shipping'",
-    prior: [sub(O, 'import { lineTotal, discount,', 'import { lineTotal, discount, taxRate,')],
+    prior: [sub(O, 'import { lineTotal, discount,', 'import { lineTotal, discount, taxRate,')], priorMentions: ["'taxRate'"],
     steps: [sub(O, 'taxRate,', 'taxRate, shipping,')] },
 
   { id: 'comment-added', kind: 'harmless', expected: [], steps: [sub(P, 'export function discount', '// Applies a rate.\nexport function discount')] },

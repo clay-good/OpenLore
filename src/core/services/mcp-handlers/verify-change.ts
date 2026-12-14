@@ -113,7 +113,7 @@ export interface PublicSurfaceFacts {
   /** Where the root sits in the repository: the surface names files by repository path. */
   rootPrefix?: string;
   findings: GovernanceFinding[];
-  changes: Array<{ name: string; file: string; changeKind: string; class: string; reasons?: string[]; consumers?: Array<{ file: string; at?: string }>; consumersTruncated?: number; rename?: { to: string; file: string }; useCompatibility?: UseCompatibility; published?: PublishedVerdict }>;
+  changes: Array<{ name: string; file: string; changeKind: string; class: string; reasons?: string[]; consumers?: Array<{ file: string; at?: string }>; consumersTruncated?: number; rename?: { to: string; file: string; nameOnlyAtDeclaration?: boolean }; useCompatibility?: UseCompatibility; published?: PublishedVerdict }>;
   boundaries: string[];
 }
 
@@ -474,10 +474,10 @@ export function projectVerifyReceipt(
   const disabledFor = new Set((sd.error ? [] : sd.checkWeakening?.findings ?? [])
     .filter(f => f.code === 'test-disabled' || f.code === 'test-removed')
     .flatMap(f => ((f as { reachesChanged?: string[]; reaches?: string[] }).reachesChanged ?? (f as { reaches?: string[] }).reaches ?? [])));
-  // An export renamed or moved with its body unchanged but for the name (every continuity pair is
-  // `exact-body` or `exact-signature`): its behavior is what it was, so a missing assertion is not
-  // news about this diff. Both names are kept: the evidence may name either.
-  const renamedOnly = new Set((surfaceOk?.changes ?? []).filter(c => c.rename)
+  // An export renamed or moved whose span changed only in its declared name (the body does not use
+  // the name; review round 1): its behavior is what it was, so a missing assertion is not news
+  // about this diff. Both names are kept: the evidence may name either.
+  const renamedOnly = new Set((surfaceOk?.changes ?? []).filter(c => c.rename?.nameOnlyAtDeclaration)
     .flatMap(c => [`${c.file}::${c.name}`, `${c.rename!.file}::${c.rename!.to}`]));
   for (const e of b.changed.testEvidence ?? []) {
     if (e.strongestEvidence === null || e.strongestEvidence === 'asserts-on') continue;

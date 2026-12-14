@@ -1670,6 +1670,21 @@ describe('the hand-back rule for a changed export (SignatureBreaksAreHandedBackO
       expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
     });
 
+    it('keeps its action when a file still only imports the old name (review round 1)', async () => {
+      const root = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n', 'src/app.ts': "import { add } from './math.js';\nexport const x = 1;\n" });
+      verify.result = { items: [renamed()], findings: [] };
+      expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
+    });
+
+    it('keeps its action when the root is below the git top level, whose search would miss the rest (review round 1)', async () => {
+      const top = repo({ 'packages/a/src/math.ts': 'export function sum(a: number) { return a; }\n', 'packages/b/use.ts': 'add(1);\n' });
+      const root = join(top, 'packages/a');
+      mkdirSync(join(root, '.openlore'), { recursive: true });
+      writeFileSync(join(root, '.openlore', 'config.json'), '{}');
+      verify.result = { items: [renamed()], findings: [] };
+      expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
+    });
+
     it('keeps its action for a package that may be published, and for any other code', async () => {
       const root = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n' });
       verify.result = { items: [renamed({ published: { published: true } })], findings: [] };

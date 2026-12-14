@@ -10,7 +10,7 @@
     "absenceSample": 200,
     "seed": 1
   },
-  "fixtureDigest": "6223fe92396f4d88e98b15cb022062c7317fcf8757c9e21024b2487c8d7f276c",
+  "fixtureDigest": "2ca38455f0e10e7d3916a2cab39eaced99903a618d58e07339a4cb40f9bb463b",
   "recall": {
     "openlore-snapshot": {
       "found": 776,

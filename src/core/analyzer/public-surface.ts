@@ -102,7 +102,7 @@ export interface SurfaceChange {
   /** The stable rule codes that fired, in reason order, without duplicates. */
   ruleCodes: SurfaceRuleCode[];
   /** For a rename, the new name/location (detected via symbol-identity continuity). */
-  rename?: { to: string; file: string; reason: ContinuityReason; basis: ContinuityBasis };
+  rename?: { to: string; file: string; reason: ContinuityReason; basis: ContinuityBasis; /** Only the declared name changed: the body does not use the name. */ nameOnlyAtDeclaration?: boolean };
 }
 
 // ── Signature parsing ───────────────────────────────────────────────────────
