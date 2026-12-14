@@ -17,7 +17,7 @@
 import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { classifyGeneratedFiles, type GeneratedFileFact } from '../generated-file-guard.js';
 import { toolIsWired } from './active-surface.js';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
@@ -1058,7 +1058,7 @@ export async function handleOrient(
           .slice(0, ORIENT_LANDMARK_LIMIT);
         if (ranked.length > 0) {
           landmarks = ranked.map(({ lm, distance, hops, relevance }) => ({
-            id: lm.id, name: lm.name, file: relative(absDir, lm.filePath), distance, hops,
+            id: lm.id, name: lm.name, file: relative(absDir, resolve(absDir, lm.filePath)).replace(/\\/g, '/'), distance, hops,
             ...(scores ? { relevance: Math.round(relevance * 1e6) / 1e6 } : {}),
             signals: lm.signals,
           }));

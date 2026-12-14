@@ -543,7 +543,7 @@ describe('handleOrient', () => {
     } as never);
 
     const full = await handleOrient('/tmp/proj', 'work on seedFn', 5, undefined, false) as {
-      landmarks?: Array<{ name: string; distance: number; hops: number; signals: Array<{ label: string }> }>;
+      landmarks?: Array<{ name: string; file: string; distance: number; hops: number; signals: Array<{ label: string }> }>;
     };
     const lean = await handleOrient('/tmp/proj', 'work on seedFn', 5, undefined, true) as Record<string, unknown>;
 
@@ -551,6 +551,8 @@ describe('handleOrient', () => {
     const hubLm = full.landmarks!.find(l => l.name === 'hubFn');
     expect(hubLm).toBeDefined();
     expect(hubLm!.signals.map(s => s.label)).toContain('hub');
+    // Repo-relative, not resolved against process.cwd() (which is not /tmp/proj) (#935).
+    expect(hubLm!.file).toBe('src/a.ts');
     expect(typeof hubLm!.distance).toBe('number');
     expect(typeof hubLm!.hops).toBe('number');
     expect(full.landmarks!.find(l => l.name === 'seedFn')).toBeUndefined(); // the matched seed is not its own landmark

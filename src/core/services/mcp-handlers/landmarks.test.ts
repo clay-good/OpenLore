@@ -56,6 +56,7 @@ describe('handleGetLandmarks', () => {
     expect(names).toEqual(expect.arrayContaining(['hubFn', 'orchestrate', 'main']));
     expect(r.total).toBe(3);
     expect(r.landmarks[0].name).toBe('hubFn'); // ordered by fanIn desc
+    expect(r.landmarks[0].file).toBe('a.ts'); // repo-relative, not resolved against process.cwd() (#935)
     expect(r.labelCounts.hub).toBe(1);
     expect(r.labelCounts.chokepoint).toBe(1); // hub ∧ ¬orchestrator
     expect(JSON.stringify(r.landmarks)).not.toMatch(/"score"|"salience"/);
