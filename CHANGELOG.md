@@ -5,6 +5,28 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [3.10.1] - 2026-12-13
+
+A security fix for untrusted repositories, and accuracy fixes found by a new CI accuracy gate. No
+breaking changes.
+
+### Security
+
+- **The federation registry and other `.openlore/` state stay inside the repository.** A committed
+  symlink at `.openlore/federation.json.tmp` or at `.openlore/` no longer lets `openlore federation
+  add`/`remove` or the MCP `federation_status` tool overwrite a file outside the repository, such as
+  a shell startup file (GHSA-5fc9-5fxh-894h, reported by @stilwel, with impact analysis by
+  @Dominic-Pi-Sunyer). The registry read, the panic-state file and lock, and the build-progress
+  record are confined the same way. (#926)
+
+### Accuracy
+
+- CI now checks answers against the TypeScript compiler, Python's `ast`, and a 24-edit replay. (#927)
+- Fixes for the gaps that gate found: a call to the repository's own `parse`, `log` and other
+  builtin-named functions now gets its edge; Python `import … as` aliases resolve; and renaming a
+  private export with every caller updated no longer holds the stop hook or raises a
+  missing-assertion finding. (#928)
+
 ## [3.10.0] - 2026-12-12
 
 Security fixes for untrusted repositories, and more exact answers about what code is used and what
