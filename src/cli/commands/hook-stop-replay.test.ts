@@ -9,10 +9,9 @@
  *  - no harmless edit is handed back,
  *  - no run whose callers are all updated gets `fix`.
  *
- * Disclosed limit: the proposal's 24-edit fixture comes from `gate-releases-on-agent-outcomes`
- * task 1.2, which is not built, so it does not exist to replay. The cases below stand in for it and
- * cover the breaks this change's hand-back rule governs. The count here is 6 breaks and 8 harmless
- * edits, not the proposal's 13 and 11.
+ * The cases here cover the breaks this change's hand-back rule governs (6 breaks, 8 harmless
+ * edits). The 24-edit replay (13 and 11) runs in the CI accuracy job: `src/bench/accuracy/`,
+ * `npm run check:accuracy` (change: gate-releases-on-agent-outcomes, task 1.3).
  */
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
