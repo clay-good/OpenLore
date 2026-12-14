@@ -686,7 +686,7 @@ function exportAction(i: {
   consumers?: string[];
   useCompatibility?: { incompatible: unknown[]; unchecked: unknown[]; fits: number };
   published?: { published: boolean };
-}): { action?: HookAction; handBack?: true } {
+}, oldNameAbsent = false): { action?: HookAction; handBack?: true } {
   const v = i.useCompatibility;
   // The check did not run: the item keeps the action its check gave it.
   if (!v) return {};
@@ -701,10 +701,36 @@ function exportAction(i: {
   // be short are each turned into an unchecked use above and caught by the branch before this one:
   // a capped census, a sibling-repository consumer, and a call the index knows only by name whose
   // argument count the new declaration refuses (round 2 review).
-  if (!v.fits) return {};
+  //
+  // The one exception is a second source that does not use the graph: a complete text search of
+  // the working tree that finds the old name nowhere ({@link oldNameAbsent}). Then nothing in this
+  // repository can still bind it, and the package is private, so nobody outside can either.
+  if (!v.fits && !oldNameAbsent) return {};
   // Nothing to repair and nobody outside to warn. The finding is still stated, to the user: the
   // action and the hand-back the check gave it are CLEARED, so the stop never holds for it.
   return { action: undefined, handBack: undefined };
+}
+
+/**
+ * Whether a private export that was renamed or removed, and that the census found no use of, is
+ * named nowhere in the working tree: a complete word-bounded search (strings, re-exports and
+ * dynamic access count; comments do not). A search that could not finish answers false.
+ */
+async function oldNameAbsent(root: string, i: {
+  finding?: { code: string; subject: string; location?: { path: string } };
+  useCompatibility?: { incompatible: unknown[]; unchecked: unknown[]; fits: number };
+  published?: { published: boolean };
+}): Promise<boolean> {
+  const f = i.finding;
+  const v = i.useCompatibility;
+  if (!f || !['export-renamed', 'export-removed'].includes(f.code) || !f.location?.path) return false;
+  if (!v || v.fits || v.incompatible.length || v.unchecked.length || i.published?.published !== false) return false;
+  const name = f.subject.slice(f.subject.lastIndexOf('::') + 2);
+  if (!name) return false;
+  const { findUnexplainedUses } = await import('../../core/services/unexplained-uses.js');
+  // The old declaration is gone from the working tree, so no span is skipped.
+  const scan = await findUnexplainedUses(root, [{ id: name, name, filePath: f.location.path, startIndex: 0, endIndex: 0, explainedSites: [] }]).catch(() => undefined);
+  return !!scan?.complete && !scan.uses.has(name);
 }
 
 /** A stop's items, the policy block when there is one, and the checks that ran to completion. */
@@ -794,7 +820,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
         ...(RAISE_CODES.has(f.code) ? { action: 'raise' as const } : {}),
         // An export whose known uses were checked against the new declaration (change:
         // make-stop-quiet-and-fast, task 2.1): one action, the first that applies.
-        ...(i.check === 'public_surface' ? exportAction(i) : {}),
+        ...(i.check === 'public_surface' ? exportAction(i, await oldNameAbsent(root, i)) : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
           : i.check === 'generated_file_guard' ? { path: f.subject, discriminator: f.discriminator }

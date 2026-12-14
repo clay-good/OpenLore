@@ -1649,6 +1649,37 @@ describe('the hand-back rule for a changed export (SignatureBreaksAreHandedBackO
     expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
   });
 
+  describe('a private export renamed or removed with no use in the census', () => {
+    const renamed = (over: Record<string, unknown> = {}) => surfaceItem({
+      subject: 'exported add (src/math.ts) renamed to sum (src/math.ts): breaks export-renamed',
+      finding: { code: 'export-renamed', subject: 'src/math.ts::add', discriminator: 'export-renamed', location: { path: 'src/math.ts' } },
+      consumers: [], useCompatibility: { incompatible: [], unchecked: [], fits: 0 }, published: { published: false }, ...over,
+    });
+
+    it('is cleared when a text search of the working tree finds the old name nowhere', async () => {
+      const root = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n', 'src/app.ts': "import { sum } from './math.js';\nsum(1);\n" });
+      verify.result = { items: [renamed()], findings: [] };
+      const out = await stopOut(root);
+      expect(out.block).toBeUndefined();
+      expect(out.user).toContain('exported add');
+    });
+
+    it('keeps its action when the old name is still in the tree, even only in a string', async () => {
+      const root = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n', 'src/app.ts': "const m = await import('./math.js');\n(m as any)['add'](1);\n" });
+      verify.result = { items: [renamed()], findings: [] };
+      expect((await stopOut(root)).block).toMatch(/exported add .*action: decide/);
+    });
+
+    it('keeps its action for a package that may be published, and for any other code', async () => {
+      const root = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n' });
+      verify.result = { items: [renamed({ published: { published: true } })], findings: [] };
+      expect((await stopOut(root)).block).toMatch(/exported add .*action: raise/);
+      const other = repo({ 'src/math.ts': 'export function sum(a: number) { return a; }\n' });
+      verify.result = { items: [surfaceItem({ consumers: [], useCompatibility: { incompatible: [], unchecked: [], fits: 0 }, published: { published: false } })], findings: [] };
+      expect((await stopOut(other)).block).toMatch(/exported add .*action: decide/);
+    });
+  });
+
   it('without the use check the item keeps its own action: silence is not "every use fits"', async () => {
     const root = repo();
     verify.result = { items: [surfaceItem({})], findings: [] };

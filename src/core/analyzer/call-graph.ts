@@ -1429,6 +1429,96 @@ const TS_CALL_QUERY = `
          property: (property_identifier) @call.name)])) @call.node
 `;
 
+/** The names a declaration binds: a function or class name, or every identifier a variable pattern binds. */
+function boundNamesOf(decl: Parser.SyntaxNode, out: Set<string>): void {
+  if (decl.type === 'function_declaration' || decl.type === 'generator_function_declaration' || decl.type === 'class_declaration') {
+    const name = decl.childForFieldName('name');
+    if (name) out.add(name.text);
+    return;
+  }
+  if (decl.type !== 'lexical_declaration' && decl.type !== 'variable_declaration') return;
+  for (const d of decl.namedChildren) {
+    const pattern = d.type === 'variable_declarator' ? d.childForFieldName('name') : null;
+    if (pattern) patternNames(pattern, out);
+  }
+}
+
+/** Every identifier a binding pattern binds (`a`, `{ a, b: c }`, `[a, ...b]`, `a = 1`). */
+function patternNames(pattern: Parser.SyntaxNode, out: Set<string>): void {
+  if (pattern.type === 'identifier' || pattern.type === 'shorthand_property_identifier_pattern') { out.add(pattern.text); return; }
+  // A default value and a property key are not bindings: only the pattern side is followed.
+  if (pattern.type === 'assignment_pattern' || pattern.type === 'object_assignment_pattern') {
+    const left = pattern.childForFieldName('left');
+    if (left) patternNames(left, out);
+    return;
+  }
+  if (pattern.type === 'pair_pattern') {
+    const value = pattern.childForFieldName('value');
+    if (value) patternNames(value, out);
+    return;
+  }
+  for (const c of pattern.namedChildren) {
+    if (c.type === 'type_annotation') continue;
+    patternNames(c, out);
+  }
+}
+
+/**
+ * The names a TS/JS file binds at module level to the repository's own code: its top-level
+ * function, class and variable declarations (exported or not), and the local names of what it
+ * imports from a relative path (`import { a as b } from './x.js'` binds `b`, a default import its
+ * name; `import * as ns` is not a bare name).
+ */
+function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
+  const names = new Set<string>();
+  for (const top of root.namedChildren) {
+    const stmt = top.type === 'export_statement' ? top.childForFieldName('declaration') ?? top : top;
+    boundNamesOf(stmt, names);
+    if (stmt.type !== 'import_statement') continue;
+    const source = stmt.childForFieldName('source')?.text.slice(1, -1) ?? '';
+    if (!source.startsWith('.')) continue;
+    const clause = stmt.namedChildren.find(c => c.type === 'import_clause');
+    for (const part of clause?.namedChildren ?? []) {
+      if (part.type === 'identifier') names.add(part.text);
+      if (part.type !== 'named_imports') continue;
+      for (const spec of part.namedChildren) {
+        if (spec.type !== 'import_specifier') continue;
+        const local = spec.childForFieldName('alias') ?? spec.childForFieldName('name');
+        if (local) names.add(local.text);
+      }
+    }
+  }
+  return names;
+}
+
+const FUNCTION_SCOPES = new Set(['function_declaration', 'function_expression', 'function', 'arrow_function', 'method_definition', 'generator_function', 'generator_function_declaration']);
+
+/**
+ * Whether a scope between `call` and the module binds `name` again: a parameter, a `catch`
+ * parameter, a loop variable, or a declaration in an enclosing block. Then the bare call is to that
+ * binding (a Promise executor's `reject`), not to the module-level one.
+ */
+function shadowedBelowModule(call: Parser.SyntaxNode, name: string): boolean {
+  const found = new Set<string>();
+  for (let n = call.parent; n && n.type !== 'program'; n = n.parent) {
+    if (FUNCTION_SCOPES.has(n.type)) {
+      const params = n.childForFieldName('parameters') ?? n.childForFieldName('parameter');
+      if (params) patternNames(params, found);
+      if (n.type === 'function_expression' || n.type === 'function') { const own = n.childForFieldName('name'); if (own) found.add(own.text); }
+    } else if (n.type === 'catch_clause') {
+      const p = n.childForFieldName('parameter');
+      if (p) patternNames(p, found);
+    } else if (n.type === 'for_in_statement') {
+      const left = n.childForFieldName('left');
+      if (left) patternNames(left, found);
+    }
+    for (const c of n.namedChildren) boundNamesOf(c, found);
+    if (n.type === 'for_statement') { const init = n.childForFieldName('initializer'); if (init) boundNamesOf(init, found); }
+    if (found.has(name)) return true;
+  }
+  return false;
+}
+
 /** `new C(...)` with a plain identifier class — `new ns.C()` and `new (f())()` are not bound. */
 const TS_NEW_QUERY = `
   (new_expression
@@ -1576,6 +1666,10 @@ async function extractTSGraph(
   const rawEdges: RawEdge[] = [];
   const callers = callerLookup(nodes, filePath, language);
   const callMatches = callQuery.matches(tree.rootNode);
+  // Names this file binds at module level: its own declarations and what it imports from a
+  // relative path. A bare call to one that no inner scope rebinds is the repository's own function,
+  // not the builtin the ignore list means (`parse` imported from `./format.js` is not `JSON.parse`).
+  const ownNames = repoBoundNames(tree.rootNode);
 
   for (const match of callMatches) {
     const nameCapture = match.captures.find(c => c.name === 'call.name');
@@ -1594,7 +1688,8 @@ async function extractTSGraph(
     // method names would be dropped before resolution ever sees them. A chained
     // `this.<field>.map()` gets no such exemption: the field's type is the thing under
     // question, so a builtin-shaped callee on it is exactly the noise the filter exists for.
-    if (!isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) continue;
+    const ownBareCall = !objectCapture && !selfCapture && ownNames.has(calleeName) && !shadowedBelowModule(nodeCapture.node, calleeName);
+    if (!ownBareCall && !isSelfReceiver(objectCapture?.node.text) && isIgnoredCallee(calleeName, 'TypeScript')) continue;
 
     const callPos = nodeCapture.node.startIndex;
     const caller = callers.at(callPos);

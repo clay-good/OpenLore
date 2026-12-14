@@ -93,6 +93,21 @@ describe('projectVerifyReceipt', () => {
     expect(r.testsToRun.toRun).toEqual(toRun);
   });
 
+  it('raises nothing for an export renamed with its body unchanged, under either name, and still for the rest', () => {
+    const testEvidence = [
+      { symbol: 'unitPrice', file: 'src/p.ts', strongestEvidence: 'reaches', allRecognized: true },
+      { symbol: 'skuPrice', file: 'src/p.ts', strongestEvidence: 'reaches', allRecognized: true },
+      { symbol: 'unitPrice', file: 'src/other.ts', strongestEvidence: 'reaches', allRecognized: true },
+    ];
+    const publicSurface = {
+      findings: [], boundaries: [],
+      changes: [{ name: 'unitPrice', file: 'src/p.ts', changeKind: 'renamed', class: 'breaking', rename: { to: 'skuPrice', file: 'src/p.ts' } }],
+    };
+    const b = briefing({ changed: { files: 2, symbols: 3, symbolNames: ['unitPrice', 'skuPrice'], testEvidence } });
+    const r = projectVerifyReceipt(b, {}, undefined, undefined, undefined, undefined, { publicSurface } as never) as unknown as Receipt & { findings: Array<{ code: string; subject: string }> };
+    expect(r.findings.filter(f => f.code === 'changed-symbol-no-asserting-test').map(f => f.subject)).toEqual(['unitPrice (src/other.ts)']);
+  });
+
   it('never raises the finding when a related test framework was not recognized, and says so', () => {
     const testEvidence = [{ symbol: 'f', file: 'src/a.ts', strongestEvidence: 'reaches', allRecognized: false }];
     const b = briefing({ changed: { files: 1, symbols: 1, symbolNames: ['f'], testEvidence } });

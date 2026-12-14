@@ -284,3 +284,55 @@ describe('an awaited generic call (review round 4)', () => {
     expect(into('src/j.ts::R.load')).toEqual(['src/j.ts::R.run@4:awaited']);
   });
 });
+
+describe('calls the ignore list or an alias used to drop (accuracy gate follow-up)', () => {
+  it('keeps a bare call to an imported or own function named like a builtin, and still drops JSON.parse', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/format.ts', language: 'TypeScript', content: 'export function parse<T>(s: string): T { return s as T; }\n' },
+      { path: 'src/main.ts', language: 'TypeScript', content: [
+        "import { parse } from './format.js';",
+        'function stringify(x: unknown) { return String(x); }',
+        'export function run() {',
+        "  const a = parse<{ w: number }>('x');",
+        '  const b = JSON.parse(\'{}\');',
+        '  return stringify(a) + b;',
+        '}',
+        '',
+      ].join('\n') },
+      { path: 'src/other.ts', language: 'TypeScript', content: "export function go() { return parse('x'); }\n" },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges).toContain('src/main.ts::run -> src/format.ts::parse');
+    expect(edges).toContain('src/main.ts::run -> src/main.ts::stringify');
+    // Only the bare, file-bound call is kept: `JSON.parse` and an unbound `parse` stay noise.
+    expect(edges.filter(e => e.endsWith('::parse') || e.includes('JSON'))).toEqual(['src/main.ts::run -> src/format.ts::parse']);
+  });
+
+  it('drops a bare call an inner scope rebinds: a Promise executor parameter, a local, a catch parameter', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/guard.ts', language: 'TypeScript', content: [
+        'export function reject(t: string) { return t; }',
+        'export function run() {',
+        "  reject('module');",
+        '  return new Promise((_, reject) => { reject(1); });',
+        '}',
+        "export function local() { const resolve = (x: number) => x; return resolve(1); }",
+        "export function caught() { try { return 1; } catch (reject) { return (reject as () => number)(); } }",
+        'function resolve(x: number) { return x; }',
+        '',
+      ].join('\n') },
+    ]);
+    const edges = b.edges.filter(e => e.calleeId === 'src/guard.ts::reject' || e.calleeId === 'src/guard.ts::resolve').map(e => `${e.callerId}:${e.line}`);
+    expect(edges).toEqual(['src/guard.ts::run:3']);
+  });
+
+  it('binds a Python call through a renamed import to the function it names, not a namesake', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'pkg/__init__.py', language: 'Python', content: '' },
+      { path: 'pkg/core.py', language: 'Python', content: 'def public_target(x):\n    return x\n\ndef bump(x):\n    return x + 1\n' },
+      { path: 'pkg/cli.py', language: 'Python', content: 'from .core import public_target as bump\n\ndef main():\n    return bump(1)\n' },
+    ]);
+    const edges = b.edges.filter(e => e.callerId === 'pkg/cli.py::main').map(e => e.calleeId);
+    expect(edges).toEqual(['pkg/core.py::public_target']);
+  });
+});

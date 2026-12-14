@@ -171,7 +171,7 @@ Reports that sat in `openspec/changes/` but were not changes. Restore with
 
 | Question | Decision | Where |
 |---|---|---|
-| Accuracy in CI (2026-12-13) | A CI check against the compiler, Python's `ast` and a 24-edit replay; its baseline only goes up | ADR-0043; `gate-releases-on-agent-outcomes` group 1 |
+| Accuracy in CI (2026-12-13) | A CI check against the compiler, Python's `ast` and a 28-edit replay; its baseline only goes up | ADR-0043; `gate-releases-on-agent-outcomes` group 1 |
 | Direction (2026-11-27) | Trusted like grep: exact or silent, pushed while the agent works, the agent settles governance, a human only when warranted | ADR-0038 |
 | A fifth moment (2026-11-27) | The first touch of a file is a moment (`after-read`) | ADR-0038; `add-first-touch-file-briefing` |
 | Plugin tool set | `verify_change` stays out of `substrate`; `plugin` is `substrate`'s evidence tools plus `verify_change`, with no spec-generation tool | ADR-0039 (supersedes ADR-0037) |

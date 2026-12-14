@@ -204,7 +204,7 @@ jobs:
 
   # Answer accuracy against sources that do not use OpenLore's graph: the TypeScript compiler on a
   # pinned snapshot of OpenLore's source and on a fixture, Python's ast on a fixture, and the
-  # 24-edit replay through the real verify_change and stop hook. No model, key, or network service.
+  # edit replay (17 breaks, 11 harmless) through the real verify_change and stop hook. No model, key, or network service.
   # Fails on a false "dead" or "safe to change" answer, a missed break, a harmless edit handed
   # back, a measure below or above bench/accuracy/baseline.json (a higher one must be written in
   # the pull request), or a changed fixture, checker or population. A pull request that lowers the

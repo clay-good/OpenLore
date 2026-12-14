@@ -19,7 +19,7 @@ Check answer accuracy in CI against an independent source, refining ADR-0038 ite
 
 A CI job with no model, key or network service compares OpenLore's answers with sources that do not
 use its graph: the TypeScript compiler on a pinned snapshot of OpenLore's source and on a committed
-fixture, Python's `ast` module on a committed fixture, and a replay of 13 breaking and 11 harmless
+fixture, Python's `ast` module on a committed fixture, and a replay of 17 breaking and 11 harmless
 edits through the real `verify_change` and before-stop hook.
 
 ## Consequences
