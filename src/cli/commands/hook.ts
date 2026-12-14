@@ -686,7 +686,7 @@ function exportAction(i: {
   consumers?: string[];
   useCompatibility?: { incompatible: unknown[]; unchecked: unknown[]; fits: number };
   published?: { published: boolean };
-}): { action?: HookAction; handBack?: true } {
+}, oldNameAbsent = false): { action?: HookAction; handBack?: true } {
   const v = i.useCompatibility;
   // The check did not run: the item keeps the action its check gave it.
   if (!v) return {};
@@ -701,10 +701,50 @@ function exportAction(i: {
   // be short are each turned into an unchecked use above and caught by the branch before this one:
   // a capped census, a sibling-repository consumer, and a call the index knows only by name whose
   // argument count the new declaration refuses (round 2 review).
-  if (!v.fits) return {};
+  //
+  // The one exception is a second source that does not use the graph: a complete text search of
+  // the working tree that finds the old name nowhere ({@link absentOldNames}). Then nothing in this
+  // repository can still bind it, and the package is private, so nobody outside can either.
+  if (!v.fits && !oldNameAbsent) return {};
   // Nothing to repair and nobody outside to warn. The finding is still stated, to the user: the
   // action and the hand-back the check gave it are CLEARED, so the stop never holds for it.
   return { action: undefined, handBack: undefined };
+}
+
+type ExportItem = {
+  finding?: { code: string; subject: string; location?: { path: string } };
+  useCompatibility?: { incompatible: unknown[]; unchecked: unknown[]; fits: number };
+  published?: { published: boolean };
+};
+
+/** The old name of a private export renamed or removed with no use in its census, else undefined. */
+function clearableName(i: ExportItem): string | undefined {
+  const f = i.finding;
+  const v = i.useCompatibility;
+  if (!f || !['export-renamed', 'export-removed'].includes(f.code) || !f.location?.path) return undefined;
+  if (!v || v.fits || v.incompatible.length || v.unchecked.length || i.published?.published !== false) return undefined;
+  return f.subject.slice(f.subject.lastIndexOf('::') + 2) || undefined;
+}
+
+/**
+ * The old names, of private exports renamed or removed with no use in their census, that are named
+ * nowhere in the working tree: ONE complete word-bounded search for all of them (strings, re-exports,
+ * dynamic access and plain imports count; comments do not), bounded by the stop's deadline. A
+ * search that could not finish clears nothing, and nor does a root below the git top level, whose
+ * search would not cover the rest of the repository (review round 1).
+ */
+async function absentOldNames(root: string, prefix: string, items: readonly ExportItem[], deadline?: number): Promise<Set<string>> {
+  const targets = new Map<string, string>();
+  for (const i of items) { const name = clearableName(i); if (name) targets.set(name, i.finding!.location!.path); }
+  if (!targets.size || prefix) return new Set();
+  const timeLimitMs = deadline ? deadline - Date.now() - STOP_MARGIN_MS : undefined;
+  if (timeLimitMs !== undefined && timeLimitMs <= 0) return new Set();
+  const { findUnexplainedUses } = await import('../../core/services/unexplained-uses.js');
+  // The old declarations are gone from the working tree, so no span is skipped.
+  const scan = await findUnexplainedUses(root, [...targets].map(([name, filePath]) => ({ id: name, name, filePath, startIndex: 0, endIndex: 0, explainedSites: [] })),
+    { countImports: true, ...(timeLimitMs !== undefined ? { timeLimitMs: Math.min(timeLimitMs, 2_000) } : {}) }).catch(() => undefined);
+  if (!scan?.complete) return new Set();
+  return new Set([...targets.keys()].filter(n => !scan.uses.has(n)));
 }
 
 /** A stop's items, the policy block when there is one, and the checks that ran to completion. */
@@ -747,6 +787,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
   const prefix = itemPrefix ?? await repoPrefix(root).catch(() => '');
   const rel = (p?: string) => (p && prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p);
   const items: HookItem[] = [];
+  const absent = await absentOldNames(root, prefix, (r.items ?? []).filter(i => i.check === 'public_surface'), deadline);
   for (const i of r.items ?? []) {
     // The verify_change receipt is the proof of its own items; a trade-off (who else this reaches)
     // is the agent's to weigh, everything else is repaired in its diff.
@@ -794,7 +835,7 @@ async function beforeStop(root: string, baseline: string | undefined, sessionId?
         ...(RAISE_CODES.has(f.code) ? { action: 'raise' as const } : {}),
         // An export whose known uses were checked against the new declaration (change:
         // make-stop-quiet-and-fast, task 2.1): one action, the first that applies.
-        ...(i.check === 'public_surface' ? exportAction(i) : {}),
+        ...(i.check === 'public_surface' ? exportAction(i, (n => !!n && absent.has(n))(clearableName(i))) : {}),
         // A finding that carries no location or discriminator keeps the receipt as its proof.
         proof: lineText !== undefined ? { path: f.location!.path, lineText }
           : i.check === 'generated_file_guard' ? { path: f.subject, discriminator: f.discriminator }

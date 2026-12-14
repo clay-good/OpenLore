@@ -8,7 +8,7 @@
  *     compiler's references on a seeded sample of the functions those claims can be confirmed for.
  *  2. `ts-call-shapes`: the same two checks on every function of a committed TypeScript fixture.
  *  3. `py-call-shapes`: the same on a committed Python fixture, with Python's `ast` as the source.
- *  4. The 24-edit replay through the real `verify_change` and before-stop hook.
+ *  4. The edit replay (17 breaking and 11 harmless edits) through the real `verify_change` and before-stop hook.
  *
  * It fails as `judgeRun` in `src/bench/accuracy/baseline.ts` says: a false absence answer, a
  * measure below `bench/accuracy/baseline.json`, a changed digest or population, or an edit case
@@ -33,6 +33,7 @@ import { checkPythonCallSites } from './check-python-call-sites.js';
 import { buildFixtureRepo, ISOLATED_GIT_ENV, noConfigDirectory, runEditReplay } from '../src/bench/accuracy/edit-replay.js';
 import { PY_CALL_SHAPES, TS_CALL_SHAPES } from '../src/bench/accuracy/fixtures.js';
 import { fixtureDigest } from '../src/bench/accuracy/digest.js';
+import { EDIT_CASES } from '../src/bench/accuracy/edit-cases.js';
 import {
   ciVerdict, judgeRun, loweredBy, parseBaseline,
   type AccuracyBaseline, type AccuracyRun,
@@ -204,7 +205,7 @@ async function main(): Promise<void> {
     if (only.includes('edits')) {
       log('Edit replay');
       const root = newRoot(roots, 'olacc-edits-');
-      const results = await timed('24 edits', () => runEditReplay(root));
+      const results = await timed(`${EDIT_CASES.length} edits`, () => runEditReplay(root));
       for (const r of results) {
         if (r.pass) continue;
         run.failedEdits[r.id] = r.failure ?? 'failed';

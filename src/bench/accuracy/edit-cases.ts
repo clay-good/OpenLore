@@ -1,7 +1,10 @@
 /**
- * The 24-edit replay (change: gate-releases-on-agent-outcomes, task 1.3): 13 breaking and 11
- * harmless edits to a small order service, ported from the 2026-11-30 evaluation. The cases and
- * their expected codes were fixed before that evaluation's first run.
+ * The edit replay (change: gate-releases-on-agent-outcomes, task 1.3): 17 breaking and 11 harmless
+ * edits to a small order service. 24 were ported from the 2026-11-30 evaluation, with their
+ * expected codes fixed before its first run; 4 breaks were added after a mutation review found
+ * checks no case reached alone (a removed response property, an export with no importer, a
+ * Docker Compose env key, a second finding of one code in a session), and the layer case now
+ * breaks the second of two architecture rules.
  *
  * Answer-key correction, recorded as the task asks: the first key missed two codes that are right.
  * `export-removed` also accepts `export-visibility-reduced` (the edit drops `export` and keeps the
@@ -17,7 +20,11 @@ export const ORDERS_SERVICE: FixtureFiles = {
     devDependencies: { typescript: '^5.7.0', vitest: '^3.0.0' },
   }, null, 2) + '\n',
   'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true }, include: ['src', 'test'] }, null, 2) + '\n',
-  '.openlore/architecture.json': JSON.stringify({ forbidden: [{ from: 'src/domain/', to: 'src/infra/', reason: 'domain stays infra-free' }] }, null, 2) + '\n',
+  // Two rules: the layer case breaks the second, so a check that reads only the first fails it.
+  '.openlore/architecture.json': JSON.stringify({ forbidden: [
+    { from: 'src/domain/', to: 'src/server', reason: 'domain does not reach the server' },
+    { from: 'src/domain/', to: 'src/infra/', reason: 'domain stays infra-free' },
+  ] }, null, 2) + '\n',
   'Dockerfile': 'FROM node:22-slim\nENV ORDER_DB_URL=postgres://db/orders\nCOPY . /app\nCMD ["node", "/app/dist/server.js"]\n',
   'openapi.yaml': [
     'openapi: 3.0.3',
@@ -38,7 +45,14 @@ export const ORDERS_SERVICE: FixtureFiles = {
     '                qty: {type: integer}',
     '                note: {type: string}',
     '      responses:',
-    "        '201': {description: created}",
+    "        '201':",
+    '          description: created',
+    '          content:',
+    '            application/json:',
+    '              schema:',
+    '                type: object',
+    '                properties:',
+    '                  total: {type: number}',
     '  /v1/orders/{id}:',
     '    get:',
     '      operationId: getOrder',
@@ -158,6 +172,26 @@ export const ORDERS_SERVICE: FixtureFiles = {
     '});',
     '',
   ].join('\n'),
+  // An env key set only by Docker Compose, read by its own module.
+  'docker-compose.yml': 'services:\n  api:\n    build: .\n    environment:\n      ORDER_CACHE_URL: redis://cache:6379\n',
+  'src/infra/cache.ts': [
+    'export function cacheUrl(): string {',
+    "  return process.env.ORDER_CACHE_URL ?? '';",
+    '}',
+    '',
+  ].join('\n'),
+  // A published package with no importer in this repository: only its own surface can show a break.
+  'packages/sdk/package.json': JSON.stringify({ name: 'orders-sdk', version: '1.0.0', type: 'module', exports: './src/index.ts' }, null, 2) + '\n',
+  'packages/sdk/src/index.ts': [
+    'export function sdkVersion(): string {',
+    "  return '1.0.0';",
+    '}',
+    '',
+    'export function ping(): boolean {',
+    '  return true;',
+    '}',
+    '',
+  ].join('\n'),
 };
 
 /** Replace the first occurrence of `from` in `file` (the edit fails when it is absent), or write a new file. */
@@ -177,7 +211,15 @@ export interface EditCase {
    * For a break the stop hands back: text the hand-back must contain, naming the broken item, so a
    * hand-back caused by some other finding cannot pass the case.
    */
-  mentions?: string;
+  mentions?: string | readonly string[];
+  /**
+   * Edits made and stopped on first, in the same session; `steps` then apply on top and the case
+   * is judged on the second stop. A finding handed back at the first stop is not handed back again,
+   * so a new finding of the same code must still be (round 4 review).
+   */
+  prior?: readonly EditStep[];
+  /** What the first stop must hand back, so the case tests a second finding (required with `prior`). */
+  priorMentions?: readonly string[];
   steps: readonly EditStep[];
 }
 
@@ -217,6 +259,16 @@ export const EDIT_CASES: readonly EditCase[] = [
   // A still-set key is an `env_declarations` item with no finding code: the check name stands for it.
   { id: 'env-renamed', kind: 'break', mentions: 'ORDER_DB_URL', expected: ['env_declarations'],
     steps: [sub('src/infra/db.ts', 'ORDER_DB_URL', 'ORDERS_DATABASE_URL')] },
+  // Round-4 mutation review: each check below had no case of its own.
+  { id: 'response-property-removed', kind: 'break', expected: ['contract-breaking'], mentions: '`total`',
+    steps: [sub(Y, '                properties:\n                  total: {type: number}', '                properties: {}')] },
+  { id: 'unimported-export-removed', kind: 'break', expected: ['export-removed'], mentions: 'sdkVersion',
+    steps: [sub('packages/sdk/src/index.ts', "export function sdkVersion(): string {\n  return '1.0.0';\n}\n\n", '')] },
+  { id: 'compose-env-renamed', kind: 'break', expected: ['env_declarations'], mentions: 'ORDER_CACHE_URL',
+    steps: [sub('src/infra/cache.ts', 'ORDER_CACHE_URL', 'ORDERS_CACHE_URL')] },
+  { id: 'second-phantom-in-session', kind: 'break', expected: ['unresolved-internal-symbol'], mentions: "'shipping'",
+    prior: [sub(O, 'import { lineTotal, discount,', 'import { lineTotal, discount, taxRate,')], priorMentions: ["'taxRate'"],
+    steps: [sub(O, 'taxRate,', 'taxRate, shipping,')] },
 
   { id: 'comment-added', kind: 'harmless', expected: [], steps: [sub(P, 'export function discount', '// Applies a rate.\nexport function discount')] },
   { id: 'local-renamed', kind: 'harmless', expected: [], steps: [sub(O, '(sum, l) => sum + lineTotal(l)', '(acc, l) => acc + lineTotal(l)')] },
@@ -243,7 +295,7 @@ export const EDIT_CASES: readonly EditCase[] = [
 /** The files an edit case writes, from the base files: throws when a `from` text is absent. */
 export function applyEditCase(base: FixtureFiles, c: EditCase): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const step of c.steps) {
+  for (const step of [...(c.prior ?? []), ...c.steps]) {
     if ('create' in step) { out[step.file] = step.create; continue; }
     const current = out[step.file] ?? base[step.file];
     if (current === undefined) throw new Error(`${c.id}: ${step.file} is not a fixture file`);
@@ -282,8 +334,11 @@ export function judgeEditCase(c: EditCase, o: EditOutcome): EditVerdict {
     }
     if (c.handBack !== false && !o.handedBack) return { pass: false, failure: 'not-handed-back', why: 'reported, but the stop did not hand it back' };
     // A break with no named item cannot pass: the fixture test requires one on every such break.
-    if (c.handBack !== false && (!c.mentions || !o.handBackText.includes(c.mentions))) {
-      return { pass: false, failure: 'wrong-item', why: `the stop handed back an edit, but not about ${c.mentions ?? '(no item named)'}` };
+    // With several items, every one must be named (two findings of one code must not merge).
+    const items = typeof c.mentions === 'string' ? [c.mentions] : c.mentions ?? [];
+    const missing = items.filter(m => !o.handBackText.includes(m));
+    if (c.handBack !== false && (!items.length || missing.length)) {
+      return { pass: false, failure: 'wrong-item', why: `the stop handed back an edit, but not about ${missing.join(', ') || '(no item named)'}` };
     }
     return { pass: true };
   }

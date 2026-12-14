@@ -1,5 +1,5 @@
 /**
- * Runs the 24-edit replay (change: gate-releases-on-agent-outcomes, task 1.3) through the real
+ * Runs the edit replay (change: gate-releases-on-agent-outcomes, task 1.3) through the real
  * `verify_change` and the real before-stop hook: no mocked receipt. One analyzed base, then each
  * case in turn: write its edit, ask, put every file back.
  */
@@ -83,18 +83,34 @@ export async function replayEditCase(root: string, c: EditCase): Promise<EditOut
   const { runHook } = await import('../../cli/commands/hook.js');
   const { readSession, writeSession } = await import('../../core/services/hook-session.js');
   const { withLoggerOptions } = await import('../../utils/logger.js');
-  writeFiles(root, edit);
-  try {
-    const receipt = await withLoggerOptions({ quiet: true }, () => handleVerifyChange({ directory: root })) as VerifyChangeReceipt;
-    if (receipt.error) throw new Error(`${c.id}: verify_change failed: ${receipt.error}`);
-    // The edit is the session's own change: an empty record of what was dirty at its start.
-    const session = `accuracy-${c.id}`;
+  const session = `accuracy-${c.id}`;
+  // The edits are the session's own change: an empty record of what was dirty at its start.
+  const startSession = async () => {
     const rec = readSession(root, session);
     rec.dirtyAtStart = {};
     rec.startedAt = new Date().toISOString();
     await writeSession(root, session, rec);
-    const out = (await runHook('before-stop', JSON.stringify({ session_id: session, cwd: root }))).stdout;
-    const said = out ? JSON.parse(out) as { decision?: string; reason?: string } : {};
+  };
+  const stop = async () => {
+    // As Claude Code sends it for a stop after new work, not the continuation of a held stop.
+    const out = (await runHook('before-stop', JSON.stringify({ session_id: session, cwd: root, stop_hook_active: false }))).stdout;
+    return out ? JSON.parse(out) as { decision?: string; reason?: string } : {};
+  };
+  try {
+    await startSession();
+    if (c.prior) {
+      writeFiles(root, applyEditCase(ORDERS_SERVICE, { ...c, prior: undefined, steps: c.prior }));
+      // The first stop must hand its finding back, or the second proves nothing.
+      // It must hand back the prior edit's own item, or the second stop proves nothing.
+      const first = await stop();
+      if (first.decision !== 'block' || !c.priorMentions?.length || !c.priorMentions.every(m => (first.reason ?? '').includes(m))) {
+        throw new Error(`${c.id}: the first stop did not hand back ${c.priorMentions?.join(', ') ?? 'its prior edit'}`);
+      }
+    }
+    writeFiles(root, edit);
+    const receipt = await withLoggerOptions({ quiet: true }, () => handleVerifyChange({ directory: root })) as VerifyChangeReceipt;
+    if (receipt.error) throw new Error(`${c.id}: verify_change failed: ${receipt.error}`);
+    const said = await stop();
     const handedBack = said.decision === 'block';
     return { codes: receiptCodes(receipt), handedBack, handBackText: handedBack ? said.reason ?? '' : '' };
   } finally {

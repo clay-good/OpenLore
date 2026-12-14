@@ -3,11 +3,11 @@ import { applyEditCase, EDIT_CASES, judgeEditCase, ORDERS_SERVICE, type EditCase
 import { receiptCodes } from './edit-replay.js';
 import { seededOrder, seededRank } from './sample.js';
 
-describe('the 24-edit replay fixture', () => {
-  it('holds 13 breaks and 11 harmless edits, each id once', () => {
-    expect(EDIT_CASES.filter(c => c.kind === 'break')).toHaveLength(13);
+describe('the edit replay fixture', () => {
+  it('holds 17 breaks and 11 harmless edits, each id once', () => {
+    expect(EDIT_CASES.filter(c => c.kind === 'break')).toHaveLength(17);
     expect(EDIT_CASES.filter(c => c.kind === 'harmless')).toHaveLength(11);
-    expect(new Set(EDIT_CASES.map(c => c.id)).size).toBe(24);
+    expect(new Set(EDIT_CASES.map(c => c.id)).size).toBe(28);
   });
 
   it('every break names at least one code, and no harmless edit names any', () => {
@@ -22,7 +22,7 @@ describe('the 24-edit replay fixture', () => {
   it('every break the stop must hand back names the item the hand-back must mention (round 1 review)', () => {
     for (const c of EDIT_CASES.filter(x => x.kind === 'break')) {
       if (c.handBack === false) expect(c.mentions, c.id).toBeUndefined();
-      else expect(c.mentions?.trim().length ?? 0, c.id).toBeGreaterThan(3);
+      else for (const m of typeof c.mentions === 'string' ? [c.mentions] : c.mentions ?? ['']) expect(m.trim().length, c.id).toBeGreaterThan(3);
     }
   });
 
