@@ -93,13 +93,14 @@ describe('handleExplainRetrievalMiss', () => {
     expect(result).toMatchObject({ cause: 'outranked', rank: 2, cutoff: 1 });
   });
 
-  it('reports omission by the ordinary bounded candidate window', async () => {
+  it('keyword-only search has no hidden candidate window: a deep match is outranked, with its rank', async () => {
+    // Keyword search filters and ranks every candidate, so the only cut is the result limit.
+    // A matching row below it is outranked at an exact rank, never budget-truncated.
     const result = await handleExplainRetrievalMiss(root, {
       query: 'shared', surface: 'code', limit: 1,
       target: { kind: 'symbol', value: 'fourthTarget', filePath: 'src/d.ts' },
     }) as Record<string, unknown>;
-    expect(result).toMatchObject({ cause: 'budget-truncated', budget: 'candidate-window' });
-    expect(result).not.toHaveProperty('rank');
+    expect(result).toMatchObject({ cause: 'outranked', rank: 4, cutoff: 1 });
   });
 
   it('returns evidence when the named target surfaced and is deterministic', async () => {

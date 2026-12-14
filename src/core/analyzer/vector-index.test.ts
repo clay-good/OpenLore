@@ -426,6 +426,80 @@ describe('VectorIndex', () => {
   // BM25-only build + search (no embedding service) — spec-06
   // ==========================================================================
 
+  // ==========================================================================
+  // Keyword filters apply before the rank cut
+  // ==========================================================================
+
+  describe('keyword search filters every candidate, not a top-k window', () => {
+    // 20 short TypeScript `parse*` rows outrank one long Python row for "parse". Its id sorts
+    // last, so it also loses every tie. Any cut taken before the filter drops it.
+    const crowd: FunctionNode[] = Array.from({ length: 20 }, (_, i) => makeNode({
+      id: `src/p${String(i).padStart(2, '0')}.ts::parse`,
+      name: 'parse',
+      filePath: `src/p${String(i).padStart(2, '0')}.ts`,
+      language: 'TypeScript',
+      fanIn: 1,
+    }));
+    const tail = makeNode({
+      id: 'zz/tail.py::parse_configuration_file_from_disk_and_validate_every_entry',
+      name: 'parse_configuration_file_from_disk_and_validate_every_entry',
+      filePath: 'zz/tail.py',
+      language: 'Python',
+      fanIn: 50,
+    });
+    const nodes = [...crowd, tail];
+
+    async function rankOfTail(embedSvc: EmbeddingService | null): Promise<number> {
+      const all = await VectorIndex.search(tmpDir, 'parse', embedSvc, { limit: 100 });
+      return all.findIndex(r => r.record.name === tail.name);
+    }
+
+    it('BM25-only: a language-matching row below limit*3 is still returned', async () => {
+      await VectorIndex.build(tmpDir, nodes, [], new Set(), new Set(), null);
+      _resetVectorIndexCachesForTesting();
+      // Non-vacuity: unfiltered, the tail ranks past the old limit*3 window (limit 2 → 6).
+      expect(await rankOfTail(null)).toBeGreaterThanOrEqual(6);
+
+      const results = await VectorIndex.search(tmpDir, 'parse', null, { limit: 2, language: 'Python' });
+      expect(results.map(r => r.record.name)).toEqual([tail.name]);
+    });
+
+    it('BM25-only: a minFanIn-matching row below limit*3 is still returned', async () => {
+      await VectorIndex.build(tmpDir, nodes, [], new Set(), new Set(), null);
+      _resetVectorIndexCachesForTesting();
+      expect(await rankOfTail(null)).toBeGreaterThanOrEqual(6);
+
+      const results = await VectorIndex.search(tmpDir, 'parse', null, { limit: 2, minFanIn: 10 });
+      expect(results.map(r => r.record.name)).toEqual([tail.name]);
+    });
+
+    it('BM25-only: default-excluded projected rows cannot crowd out code', async () => {
+      const projected = crowd.map(n => ({ ...n, language: 'Terraform', filePath: n.filePath.replace('.ts', '.tf'), id: n.id.replace('.ts', '.tf') }));
+      const code = { ...tail, language: 'TypeScript' };
+      await VectorIndex.build(tmpDir, [...projected, code], [], new Set(), new Set(), null);
+      _resetVectorIndexCachesForTesting();
+      // Non-vacuity: naming the projected language shows the crowd outranks the code row.
+      const terraform = await VectorIndex.search(tmpDir, 'parse', null, { limit: 100, language: 'Terraform' });
+      expect(terraform).toHaveLength(20);
+
+      const results = await VectorIndex.search(tmpDir, 'parse', null, { limit: 2 });
+      expect(results.map(r => r.record.name)).toEqual([code.name]);
+    });
+
+    it('hybrid: the keyword leg ranks only filtered rows, so a deep match keeps its keyword evidence', async () => {
+      const embedSvc = makeMockEmbedSvc();
+      await VectorIndex.build(tmpDir, nodes, [], new Set(), new Set(), embedSvc);
+      _resetVectorIndexCachesForTesting();
+
+      const results = await VectorIndex.search(tmpDir, 'parse', embedSvc, { limit: 1, language: 'Python' });
+      expect(results).toHaveLength(1);
+      expect(results[0].record.name).toBe(tail.name);
+      // Before the fix the keyword leg kept only the top limit*5 unfiltered rows, all TypeScript,
+      // so the Python row arrived through the dense leg alone with vector evidence.
+      expect(results[0].matchEvidence?.field).not.toBe('vector');
+    });
+  });
+
   describe('BM25-only (no embeddings)', () => {
     const META = 'vector-index-meta.json';
 

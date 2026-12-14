@@ -376,6 +376,28 @@ function rowPassesSearchFilters(
   return true;
 }
 
+/**
+ * The BM25 candidate docs a query can reach, narrowed to the rows that pass the search filter
+ * and exist in `rowById`. Every keyword path ranks this set, never the unfiltered one: a rank
+ * cut taken before the filter lets rows the caller excluded (another language, a low fan-in, a
+ * projected declaration) fill the window, and a matching row below the cut is lost even when
+ * fewer than `limit` results come back. The filter is a field check per row, cheaper than the
+ * BM25 score it saves.
+ */
+function filteredBm25CandidateDocs(
+  corpus: Bm25Corpus,
+  rowById: ReadonlyMap<string, Record<string, unknown>>,
+  queryTokens: readonly string[],
+  expansionTokens: readonly string[],
+  language?: string,
+  minFanIn?: number,
+): number[] {
+  return bm25CandidateDocs(corpus, queryTokens, expansionTokens).filter((i) => {
+    const row = rowById.get(corpus.docs[i].id);
+    return row !== undefined && rowPassesSearchFilters(row, language, minFanIn);
+  });
+}
+
 // ============================================================================
 // BM25 SPARSE RETRIEVAL (#7)
 // ============================================================================
@@ -2276,10 +2298,16 @@ export class VectorIndex {
     const queryTokens = tokenize(query);
     const expandedQuery = expandVocabularyQuery(outputDir, queryTokens, vocabularyExpansion);
 
+    // Build id→row map from allRows for sparse candidates
+    const rowById = new Map(allRows.map(r => [r.id as string, r]));
+
     // Score only the docs a query term can reach (see bm25CandidateDocs) — not the
     // whole corpus. The zero-score filter is kept: it is now a no-op the candidate set
     // already guarantees, and it pins that equivalence if scoring ever changes.
-    const sparseScored = bm25CandidateDocs(corpus, queryTokens, expandedQuery.expansionTokens)
+    // The search filter runs BEFORE the rank cut, as the dense leg's where() does: a
+    // post-cut filter lets non-matching rows fill the window and drops a matching row
+    // that ranks below it (see filteredBm25CandidateDocs).
+    const sparseScored = filteredBm25CandidateDocs(corpus, rowById, queryTokens, expandedQuery.expansionTokens, language, minFanIn)
       .map((i) => ({
         idx: i,
         score: bm25Score(corpus, queryTokens, i),
@@ -2289,9 +2317,6 @@ export class VectorIndex {
       .filter(({ score, expansionScore }) => score > 0 || expansionScore > 0)
       .sort(compareVocabularyRank)
       .slice(0, limit * 5);
-
-    // Build id→row map from allRows for sparse candidates
-    const rowById = new Map(allRows.map(r => [r.id as string, r]));
 
     // ── RRF merge ────────────────────────────────────────────────────────────
     // Candidate union: every dense hit plus every sparse hit with a non-zero BM25
@@ -2399,9 +2424,11 @@ export class VectorIndex {
     onRetrievalMode?.(expandedQuery.vocabularyAvailable ? 'keyword+vocabulary' : 'keyword');
     const rowById = new Map(allRows.map(r => [r.id as string, r]));
 
-    // Candidate-scoped scoring — see the hybrid path above.
-    return bm25CandidateDocs(corpus, queryTokens, expandedQuery.expansionTokens)
+    // Candidate-scoped scoring — see the hybrid path above. The search filter runs before
+    // scoring, so every row that passes it is ranked; the cut below is the result limit.
+    return filteredBm25CandidateDocs(corpus, rowById, queryTokens, expandedQuery.expansionTokens, language, minFanIn)
       .map((i) => ({
+        row: rowById.get(corpus.docs[i].id)!,
         idx: i,
         score: bm25Score(corpus, queryTokens, i),
         expansionScore: bm25Score(corpus, expandedQuery.expansionTokens, i),
@@ -2411,13 +2438,6 @@ export class VectorIndex {
       // Sort by score desc; break ties by id asc so ranking is deterministic
       // across runs for a fixed query + corpus.
       .sort(compareVocabularyRank)
-      .slice(0, limit * 3) // oversample before filtering
-      .map(({ idx, score, expansionScore }) => {
-        const row = rowById.get(corpus.docs[idx].id);
-        return row ? { row, idx, score, expansionScore } : null;
-      })
-      .filter((x): x is { row: Record<string, unknown>; idx: number; score: number; expansionScore: number } => x !== null)
-      .filter(({ row }) => rowPassesSearchFilters(row, language, minFanIn))
       .slice(0, traceCandidates ? undefined : limit)
       .map(({ row, idx, score, expansionScore }) => ({
         record: rowToRecord(row),
