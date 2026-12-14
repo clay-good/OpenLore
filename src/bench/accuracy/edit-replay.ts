@@ -4,20 +4,31 @@
  * case in turn: write its edit, ask, put every file back.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { applyEditCase, EDIT_CASES, judgeEditCase, ORDERS_SERVICE, type EditCase, type EditFailure, type EditOutcome } from './edit-cases.js';
 import type { FixtureFiles } from './fixtures.js';
 
+let noConfigDir: string | undefined;
+/**
+ * An empty directory of this process's own, for the config locations a run must not read: git's
+ * `$XDG_CONFIG_HOME/git/{ignore,attributes}` and OpenLore's global config. A fixed shared path
+ * could be filled by another user of the machine (round 4 review). Made on first use, so importing
+ * this module creates nothing; `check-accuracy.ts` removes it.
+ */
+export function noConfigDirectory(): string {
+  noConfigDir ??= mkdtempSync(join(tmpdir(), 'openlore-accuracy-no-config-'));
+  return noConfigDir;
+}
+
 /**
  * Git with no user or system config and no inherited `GIT_*` variable (a hook's `GIT_DIR` would
- * point `git init` at the real repository), so a developer's settings cannot change a run. The
- * default global ignore file (`$XDG_CONFIG_HOME/git/ignore`) is moved out of reach too.
+ * point `git init` at the real repository), so a developer's settings cannot change a run.
  */
 export const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))),
-  XDG_CONFIG_HOME: join(tmpdir(), 'openlore-accuracy-no-config'),
+  get XDG_CONFIG_HOME() { return noConfigDirectory(); },
   GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
   GIT_AUTHOR_NAME: 'accuracy', GIT_AUTHOR_EMAIL: 'accuracy@example.invalid',

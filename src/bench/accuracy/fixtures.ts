@@ -63,8 +63,15 @@ export const TS_CALL_SHAPES: FixtureFiles = {
     '',
   ].join('\n'),
   // Methods called through an instance and through the class.
+  // `this.log()` reaches a method declared on the parent class (round 4 review).
   'src/service.ts': [
-    'export class Store {',
+    'class Base {',
+    '  protected log(item: string): void {',
+    '    console.log(item);',
+    '  }',
+    '}',
+    '',
+    'export class Store extends Base {',
     '  private readonly items: string[] = [];',
     '',
     '  static create(): Store {',
@@ -72,6 +79,7 @@ export const TS_CALL_SHAPES: FixtureFiles = {
     '  }',
     '',
     '  add(item: string): number {',
+    '    this.log(item);',
     '    this.items.push(item);',
     '    return this.count();',
     '  }',

@@ -10,15 +10,15 @@
     "absenceSample": 200,
     "seed": 1
   },
-  "fixtureDigest": "cb7d91bd2d9fcd5a5de8b95bfbf6643dbda88013584f49ffe60bace76097244f",
+  "fixtureDigest": "06b9e0560a3ee59e459bd10596a5fe34fa0e24d30eb1f86e841f0314787a2014",
   "recall": {
     "openlore-snapshot": {
       "found": 776,
       "total": 800
     },
     "ts-call-shapes": {
-      "found": 15,
-      "total": 16
+      "found": 16,
+      "total": 17
     },
     "py-call-shapes": {
       "found": 8,
@@ -31,8 +31,8 @@
       "total": 846
     },
     "ts-call-shapes": {
-      "found": 15,
-      "total": 16
+      "found": 16,
+      "total": 17
     },
     "py-call-shapes": {
       "found": 8,
@@ -51,7 +51,7 @@
   },
   "absenceChecked": {
     "openlore-snapshot": 199,
-    "ts-call-shapes": 19,
+    "ts-call-shapes": 20,
     "py-call-shapes": 10
   },
   "knownFailingEdits": {
@@ -64,7 +64,7 @@
     "openlore-snapshot functions": 7111,
     "openlore-snapshot askable functions": 587,
     "openlore-snapshot not located": 1,
-    "ts-call-shapes functions": 19,
+    "ts-call-shapes functions": 20,
     "ts-call-shapes not located": 0,
     "py-call-shapes unknown": 0
   }

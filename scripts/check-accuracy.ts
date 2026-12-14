@@ -23,14 +23,14 @@
  * The pinned commit must be in this clone (CI checks out with full history).
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { measureCallSiteRecall } from './check-call-site-recall.js';
 import { checkAbsenceVerdicts } from './check-absence-verdicts.js';
 import { checkPythonCallSites } from './check-python-call-sites.js';
-import { buildFixtureRepo, ISOLATED_GIT_ENV, runEditReplay } from '../src/bench/accuracy/edit-replay.js';
+import { buildFixtureRepo, ISOLATED_GIT_ENV, noConfigDirectory, runEditReplay } from '../src/bench/accuracy/edit-replay.js';
 import { PY_CALL_SHAPES, TS_CALL_SHAPES } from '../src/bench/accuracy/fixtures.js';
 import { fixtureDigest } from '../src/bench/accuracy/digest.js';
 import {
@@ -110,11 +110,36 @@ async function loweredAgainst(ref: string, next: AccuracyBaseline): Promise<stri
   }
 }
 
+/**
+ * With one file the second-source search cannot read, no absence claim may be confirmed: a search
+ * that did not finish rules nothing out (round 4 review). Returns the claims that were confirmed.
+ */
+async function confirmedWithAnUnreadableFile(root: string): Promise<string[]> {
+  const { handleVerifyClaim } = await import('../src/core/services/mcp-handlers/claim-verification.js');
+  const blocked = join(root, 'src/handlers.ts');
+  const subject = 'src/unused.ts::neverCalled';
+  chmodSync(blocked, 0o000);
+  try {
+    // As root, or on a file system without modes, the file stays readable and nothing is shown.
+    try { readFileSync(blocked); throw new Error('could not make a fixture file unreadable (running as root?)'); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EACCES' && (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    }
+    const wrong: string[] = [];
+    for (const kind of ['dead', 'safe-to-change'] as const) {
+      const { verdict } = await handleVerifyClaim({ directory: root, kind, subject }) as { verdict: string };
+      if (verdict === 'confirmed') wrong.push(`ts-call-shapes: ${subject} (${kind} confirmed although src/handlers.ts could not be searched)`);
+    }
+    return wrong;
+  } finally { chmodSync(blocked, 0o644); }
+}
+
 async function main(): Promise<void> {
-  // A developer's own OpenLore settings must not change what a run measures: no global config
-  // file, and no OPENLORE_* override (round 3 review).
-  for (const k of Object.keys(process.env)) if (k.startsWith('OPENLORE_')) delete process.env[k];
-  process.env.OPENLORE_GLOBAL_CONFIG = join(tmpdir(), 'openlore-accuracy-no-config', 'config.json');
+  // A developer's own settings must not change what a run measures: no OpenLore global config or
+  // OPENLORE_* override (round 3 review), and OpenLore's own git calls get the isolated git
+  // environment too, not only this script's (round 4 review).
+  for (const k of Object.keys(process.env)) if (k.startsWith('OPENLORE_') || k.startsWith('GIT_')) delete process.env[k];
+  Object.assign(process.env, ISOLATED_GIT_ENV);
+  process.env.OPENLORE_GLOBAL_CONFIG = join(noConfigDirectory(), 'config.json');
   const baseRef = flag('--base-ref');
   // CI mode judges a pull request: it measures everything and writes nothing.
   if (baseRef && (flag('--only') !== undefined || args.includes('--write-baseline'))) {
@@ -159,6 +184,7 @@ async function main(): Promise<void> {
       run.population['ts-call-shapes not located'] = recall.notLocated + absence.notLocated;
       run.precision['ts-call-shapes'] = { found: recall.confirmed, total: recall.graphCallSites };
       if (absence.unusedCounts) run.trueAbsence['ts-call-shapes'] = { found: absence.unusedCounts.confirmed, total: absence.unusedCounts.total };
+      run.wrongAbsence.push(...await timed('absence answers with an unreadable file', () => confirmedWithAnUnreadableFile(root)));
       for (const w of absence.confirmedAlthoughUsed) run.wrongAbsence.push(`ts-call-shapes: ${w.id} (dead ${w.dead ?? '-'}, safe ${w.safe ?? '-'}): ${w.uses.join(', ')}`);
       report.ts = { recall: { ...recall, root: undefined }, absence: { ...absence, root: undefined } };
     }
@@ -188,7 +214,7 @@ async function main(): Promise<void> {
     }
   } finally {
     // A temp tree a child process may still hold open: a failed cleanup must not fail the run.
-    if (!args.includes('--keep')) for (const r of roots) try { rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left for the OS */ }
+    if (!args.includes('--keep')) for (const r of [...roots, noConfigDirectory()]) try { rmSync(r, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* left for the OS */ }
   }
 
   // A partial run is judged only on what it measured.

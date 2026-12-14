@@ -38,6 +38,10 @@ import type { FunctionNode, SerializedCallGraph } from '../src/core/analyzer/cal
 const AST_TRUTH = String.raw`
 import ast, json, re, sys
 
+# Match statements (3.10) are part of the scope rules, and an older parser would also drop files.
+if sys.version_info < (3, 10):
+    sys.exit('check-python-call-sites needs Python 3.10 or later (found %d.%d)' % sys.version_info[:2])
+
 files = [f for f in sys.stdin.read().split('\n') if f]
 modules = {}
 for f in files:
