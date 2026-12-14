@@ -3038,3 +3038,24 @@ describe('an overload set is classified head by head (issue #913)', () => {
     expect(change(r, 'pick')?.ruleCodes).toEqual(['signature-unprovable']);
   });
 });
+
+describe('rename.nameOnlyAtDeclaration (accuracy follow-up, review rounds 1 and 3)', () => {
+  const rate = [ts('fast.ts', 'export function rate(x: number) { return x; }\n'), ts('slow.ts', 'export function rate(x: number) { return x * 100; }\n')];
+
+  it('is false for a move to another file: the body may bind its free names to other imports', async () => {
+    const fn = 'export function total(x: number): number {\n  return rate(x) * 2;\n}\n';
+    const r = await assembleSurfaceDiff([ts('a.ts', "import { rate } from './fast.js';\n" + fn), ...rate], [ts('a.ts', 'export const keep = 1;\n'), ts('b.ts', "import { rate } from './slow.js';\n" + fn), ...rate], new Map());
+    const moved = r.changes.find(c => c.name === 'total' && c.rename);
+    expect(moved?.rename?.nameOnlyAtDeclaration).toBe(false);
+  });
+
+  it('is true only when the new name appears once in a same-file rename', async () => {
+    const plain = await assembleSurfaceDiff([ts('a.ts', 'export function add(x: number) { return x + 1; }\n')], [ts('a.ts', 'export function sum(x: number) { return x + 1; }\n')], new Map());
+    expect(plain.changes.find(c => c.name === 'add')?.rename?.nameOnlyAtDeclaration).toBe(true);
+    const api = 'declare const api: Record<string, (x: number) => number>;\n';
+    const used = await assembleSurfaceDiff([ts('a.ts', api + 'export function add(x: number) { return api.add(x); }\n')], [ts('a.ts', api + 'export function sum(x: number) { return api.sum(x); }\n')], new Map());
+    const c = used.changes.find(x => x.name === 'add');
+    if (c?.rename) expect(c.rename.nameOnlyAtDeclaration).toBe(false);
+    else expect(c?.changeKind).toBe('removed');
+  });
+});

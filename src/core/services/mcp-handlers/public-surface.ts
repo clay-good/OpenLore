@@ -2856,7 +2856,9 @@ export async function assembleSurfaceDiff(
         // The body matches modulo the name, and the name is not used inside it: nothing but the
         // declaration changed. (A body that also calls `api.add` → `api.sum` matches modulo the
         // name too, but its behavior changed.)
-        nameOnlyAtDeclaration: pair.basis === 'exact-body' || wordCount(pair.to.spanText, pair.to.name) === 1,
+        // A move to another file can bind the body's free names to other imports (review round 3).
+        nameOnlyAtDeclaration: pair.from.filePath === pair.to.filePath
+          && (pair.basis === 'exact-body' || wordCount(pair.to.spanText, pair.to.name) === 1),
       },
     });
   }

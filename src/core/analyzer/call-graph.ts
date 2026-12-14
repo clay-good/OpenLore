@@ -1432,8 +1432,8 @@ const TS_CALL_QUERY = `
 /**
  * The names a TS/JS file binds at module level to the repository's own functions: its top-level
  * `function` declarations (exported or not) and the local names of what it imports from a relative
- * path (`import { a as b } from './x.js'` binds `b`, a default import its name; `import * as ns` is
- * not a bare name). A top-level variable is not one: `const parse = JSON.parse` is a builtin.
+ * path (`import { a as b } from './x.js'` binds `b`; a default import and `import * as ns` are not
+ * counted). A top-level variable is not one: `const parse = JSON.parse` is a builtin.
  */
 function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
   const names = new Set<string>();
@@ -1450,8 +1450,9 @@ function repoBoundNames(root: Parser.SyntaxNode): Set<string> {
     const source = stmt.childForFieldName('source')?.text.slice(1, -1) ?? '';
     if (!source.startsWith('.')) continue;
     const clause = stmt.namedChildren.find(c => c.type === 'import_clause');
+    // A default import is not counted: the resolver binds it by its local name, which need not be
+    // the default export's (review round 3).
     for (const part of clause?.namedChildren ?? []) {
-      if (part.type === 'identifier') names.add(part.text);
       if (part.type !== 'named_imports') continue;
       for (const spec of part.namedChildren) {
         if (spec.type !== 'import_specifier' || spec.children.some(c => c.type === 'type')) continue;
@@ -7321,7 +7322,7 @@ export class CallGraphBuilder {
       // top-level function of the caller's own file proves the binding; anything else stays dropped,
       // as the ignore list dropped it before (review round 1).
       if (raw.requireBound && !(calleeNode && !calleeNode.className && (
-        confidence === 'import' || confidence === 're_export' || calleeNode.filePath === callerNode.filePath))) continue;
+        confidence === 'import' || confidence === 're_export' || (calleeNode.filePath === callerNode.filePath && !isClosure(calleeNode))))) continue;
 
       if (!calleeNode) {
         // Unresolved receiver-based call (e.g. redis_client.get()) — synthetic external node

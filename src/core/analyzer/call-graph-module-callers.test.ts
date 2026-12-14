@@ -350,6 +350,23 @@ describe('calls the ignore list or an alias used to drop (accuracy gate follow-u
     expect(wrong).toEqual([]);
   });
 
+  it('never binds to a function nested in another, nor a default import by its local name (review round 3)', async () => {
+    const b = await new CallGraphBuilder().build([
+      { path: 'src/p.ts', language: 'TypeScript', content: 'export function parse(s: string) { return s; }\nexport default function parseAll(s: string) { return s; }\n' },
+      { path: 'src/a.ts', language: 'TypeScript', content: "import parse from './p.js';\nexport function run() { return parse('y'); }\n" },
+      { path: 'src/n.ts', language: 'TypeScript', content: [
+        'export function parse(s: string) { return s; }',
+        'export function helper() { function parse(s: string) { return s + 1; } return parse("x"); }',
+        'export function run2() { return parse("y"); }',
+        '',
+      ].join('\n') },
+    ]);
+    const edges = b.edges.map(e => `${e.callerId} -> ${e.calleeId}`);
+    expect(edges.filter(e => e.startsWith('src/a.ts::run ->') && !e.includes('external::'))).toEqual([]);
+    // The resolver prefers the nested namesake here, so the kept call is dropped: a missed edge, not a wrong one.
+    expect(edges.filter(e => e.startsWith('src/n.ts::run2 ->') && e.includes('helper'))).toEqual([]);
+  });
+
   it('a Python alias binds only through its imported file, and only at module level (review round 1)', async () => {
     const b = await new CallGraphBuilder().build([
       { path: 'pkg/__init__.py', language: 'Python', content: '' },
