@@ -81,8 +81,9 @@ export async function handleGetLandmarks(
     landmarks: landmarks.slice(0, limit).map(l => ({
       id: l.id, // pass to find_path as landmark:<id> to route to/from this anchor
       name: l.name,
-      // Graph paths are repo-relative: resolve against the repo, not process.cwd() (#935).
-      file: relative(absDir, resolve(absDir, l.filePath)),
+      // Graph paths are repo-relative: resolve against the repo, not process.cwd(), and
+      // keep forward slashes on Windows like every other cited path (#935).
+      file: relative(absDir, resolve(absDir, l.filePath)).replace(/\\/g, '/'),
       signals: l.signals,
     })),
   };

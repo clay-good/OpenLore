@@ -1058,7 +1058,7 @@ export async function handleOrient(
           .slice(0, ORIENT_LANDMARK_LIMIT);
         if (ranked.length > 0) {
           landmarks = ranked.map(({ lm, distance, hops, relevance }) => ({
-            id: lm.id, name: lm.name, file: relative(absDir, resolve(absDir, lm.filePath)), distance, hops,
+            id: lm.id, name: lm.name, file: relative(absDir, resolve(absDir, lm.filePath)).replace(/\\/g, '/'), distance, hops,
             ...(scores ? { relevance: Math.round(relevance * 1e6) / 1e6 } : {}),
             signals: lm.signals,
           }));
