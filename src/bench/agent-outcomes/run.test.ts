@@ -457,12 +457,30 @@ posix('spawnAgent, on a script that stands in for the client', () => {
     expect(() => process.kill(pid, 0), 'the process the session started must be gone').toThrow();
   });
 
-  it('stops a session that writes past the output limit, and keeps what fits', async () => {
-    const loud = script('loud.mjs', "const line = 'x'.repeat(1023) + '\\n';\nfor (;;) process.stdout.write(line);");
-    const out = await invoke(loud, [], { maxOutputBytes: 64 * 1024 });
+  // The stand-in writes until it is killed, and waits for `drain` when the pipe is full. A loop that
+  // never returns to the event loop would not flush its output on every platform.
+  const LOUD = `
+    const piece = 'x'.repeat(Number(process.argv[2]));
+    const pump = () => { while (process.stdout.write(piece)); process.stdout.once('drain', pump); };
+    pump();`;
+
+  it.each([1, 1023, 65_536, 1_000_000])('stops a session that writes past the output limit in pieces of %d bytes, and keeps exactly the limit', async piece => {
+    const limit = 64 * 1024;
+    const out = await invoke(script('loud.mjs', LOUD), [String(piece)], { maxOutputBytes: limit });
     expect(out.outputTruncated).toBe(true);
     expect(out.timedOut).toBe(false);
-    expect(Buffer.byteLength(out.stdout)).toBeLessThanOrEqual(64 * 1024);
+    expect(out.stdout).toBe('x'.repeat(limit));
+  });
+
+  it('keeps a session whose output is exactly the limit, and stops one that is 1 byte over', async () => {
+    const limit = 64 * 1024;
+    const fixed = script('fixed.mjs', "process.stdout.write('y'.repeat(Number(process.argv[2])));");
+    const exact = await invoke(fixed, [String(limit)], { maxOutputBytes: limit });
+    expect(exact).toMatchObject({ outputTruncated: false, timedOut: false, exitCode: 0 });
+    expect(exact.stdout).toBe('y'.repeat(limit));
+    const over = await invoke(fixed, [String(limit + 1)], { maxOutputBytes: limit });
+    expect(over).toMatchObject({ outputTruncated: true, timedOut: false });
+    expect(over.stdout).toBe('y'.repeat(limit));
   });
 
   it('rejects when the program cannot start', async () => {

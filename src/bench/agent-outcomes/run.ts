@@ -80,12 +80,17 @@ export const spawnAgent: AgentRunner = ({ command, args, cwd, env, timeoutMs, ma
   const timer = setTimeout(() => { timedOut = true; killGroup(child, 'SIGKILL'); }, timeoutMs);
   child.stdout.on('data', (chunk: Buffer) => {
     if (outputTruncated) return;
-    bytes += chunk.length;
-    if (bytes > maxOutputBytes) {
+    // Over the limit is decided here, from the bytes received, and the kept output is exactly the
+    // limit: neither depends on how the output was split into chunks or on when the kill lands.
+    const room = maxOutputBytes - bytes;
+    if (chunk.length > room) {
+      chunks.push(chunk.subarray(0, room));
+      bytes = maxOutputBytes;
       outputTruncated = true;
       killGroup(child, 'SIGKILL');
       return;
     }
+    bytes += chunk.length;
     chunks.push(chunk);
   });
   const settle = (): void => { clearTimeout(timer); liveChildren.delete(child); };
