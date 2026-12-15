@@ -39,7 +39,7 @@ import { CFG_SPILL_PREFIX } from './cfg-spill.js';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { readFile, writeFile, readdir, mkdir, mkdtemp, copyFile, rm, stat, rename, open } from 'node:fs/promises';
+import { readFile, writeFile, readdir, mkdir, mkdtemp, copyFile, rm, rename, open } from 'node:fs/promises';
 import {
   ANALYSIS_ARTIFACT_MAX_BYTES,
   readArtifactBounded,
@@ -969,14 +969,4 @@ export async function promoteStagedIndex(
 /** Best-effort directory removal (staging cleanup). */
 export async function removeDir(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true });
-}
-
-/** True if `path` exists (file or dir). */
-export async function pathExists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
 }

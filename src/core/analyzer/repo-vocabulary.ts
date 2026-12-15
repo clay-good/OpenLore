@@ -559,10 +559,6 @@ export function loadRepositoryVocabulary(outputDir: string): RepositoryVocabular
   }
 }
 
-export function _resetRepositoryVocabularyCacheForTesting(): void {
-  vocabularyCache.clear();
-}
-
 export function expandVocabularyQuery(
   outputDir: string,
   originalTokens: string[],

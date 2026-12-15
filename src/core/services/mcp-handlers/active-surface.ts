@@ -32,8 +32,3 @@ export function clearActiveToolSurface(): void {
 export function toolIsWired(name: string): boolean {
   return activeTools === null || activeTools.has(name);
 }
-
-/** The registered surface, or null when this process serves none. */
-export function activeToolSurface(): ReadonlySet<string> | null {
-  return activeTools;
-}

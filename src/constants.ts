@@ -29,9 +29,6 @@ export const OPENLORE_BACKUPS_SUBDIR = 'backups';
 /** Generation intermediate files sub-directory */
 export const OPENLORE_GENERATION_SUBDIR = 'generation';
 
-/** Run metadata sub-directory */
-export const OPENLORE_RUNS_SUBDIR = 'runs';
-
 /** Persisted `openlore prove` scorecards sub-directory */
 export const OPENLORE_PROVE_SUBDIR = 'prove';
 
@@ -232,9 +229,6 @@ export const DEFAULT_DRIFT_MAX_FILES = 100;
 
 /** How old (ms) an analysis can be before being considered stale (1 hour) */
 export const ANALYSIS_STALE_THRESHOLD_MS = 60 * 60 * 1000;
-
-/** How old (ms) an analysis can be before being re-used in 'run' (1 hour) */
-export const ANALYSIS_REUSE_THRESHOLD_MS = 60 * 60 * 1000;
 
 /**
  * Explicit-stale-region size that trips a read-path background repair

@@ -11,9 +11,6 @@
  * languages), which eliminates most false positives from primitive types.
  */
 
-import type { FunctionRegistryTrie } from './function-registry-trie.js';
-import type { FunctionNode } from './call-graph.js';
-
 /** variableName → className */
 export type InferredTypes = Map<string, string>;
 
@@ -354,29 +351,6 @@ function maskCommentsAndStrings(source: string, nestedBlockComments: boolean): s
     i++;
   }
   return out.join('');
-}
-
-// ---------------------------------------------------------------------------
-// Common resolution helper
-// ---------------------------------------------------------------------------
-
-/**
- * Given a receiver variable name and a method name, look up the inferred type
- * of the receiver and resolve the method to a FunctionNode via the trie.
- */
-export function resolveViaTypeInference(
-  calleeObject: string,
-  calleeName: string,
-  inferredTypes: InferredTypes,
-  trie: FunctionRegistryTrie,
-): FunctionNode | undefined {
-  const className = inferredTypes.get(calleeObject);
-  if (!className) return undefined;
-  const candidates = trie.findByQualifiedName(className, calleeName);
-  // This low-level helper has no caller-file/import context with which to choose
-  // between duplicate qualified types. Refuse ambiguity rather than binding by
-  // insertion order; the call-graph builder applies its richer affinity ladder.
-  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 /**

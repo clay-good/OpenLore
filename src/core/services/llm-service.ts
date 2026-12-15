@@ -1172,12 +1172,6 @@ export class OpenAIProvider implements LLMProvider {
  *   OPENAI_COMPAT_API_KEY   — API key (use "ollama" for local setups without auth)
  *   OPENAI_COMPAT_BASE_URL  — Base URL, e.g. https://api.mistral.ai/v1
  */
-interface ModelInfo {
-  id: string;
-  object: string;
-  created?: number;
-  owned_by?: string;
-}
 export class OpenAICompatibleProvider implements LLMProvider {
   name = 'openai-compat';
   maxContextTokens = 128000;
@@ -1200,40 +1194,6 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
   countTokens(text: string): number {
     return estimateTokens(text);
-  }
-
-  /**
-   * Fetch available models from the API endpoint
-   */
-  private async fetchAvailableModels(): Promise<string[]> {
-    try {
-      const response = await withRelaxedTls(() => fetch(`${this.baseUrl}/models`, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${this.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        // Never follow a redirect: a cross-origin hop would re-send this request, and the
-        // bearer token with it on a same-site redirect. Same reason as generateCompletion.
-        redirect: 'error',
-      }), this.relaxTls);
-
-      if (!response.ok) {
-        return [];
-      }
-
-      const data = await response.json() as { data: ModelInfo[] };
-      return data.data?.map(model => model.id).sort() ?? [];
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Get known models for common API endpoints when /models is not available
-   */
-  private getKnownModelsForEndpoint(): string[] {
-    return knownModelsForEndpoint(this.baseUrl);
   }
 
   async generateCompletion(request: CompletionRequest, signal?: AbortSignal): Promise<CompletionResponse> {

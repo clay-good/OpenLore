@@ -254,18 +254,9 @@ export function getDecisionsByStatus(
   return store.decisions.filter((d) => d.status === status);
 }
 
-export function getDecisionCount(store: DecisionStore): number {
-  return store.decisions.length;
-}
-
 /** Status blocks the commit gate until resolved. */
 export function isBlockingStatus(status: DecisionStatus): boolean {
   return status === 'verified' || status === 'approved';
-}
-
-/** Status requires a --sync run before committing. */
-export function requiresSync(status: DecisionStatus): boolean {
-  return status === 'approved';
 }
 
 /** Statuses excluded from the "activeDecisions" gate guard. */

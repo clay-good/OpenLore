@@ -125,7 +125,6 @@ export type SemanticSearchFn = (query: string, limit: number) => Promise<SearchR
 const SEMANTIC_MAX_DISTANCE = 0.35;
 
 export class MappingGenerator {
-  private rootPath: string;
   private openspecPath: string;
   private semanticSearch?: SemanticSearchFn;
   private artifactRootPath: string;
@@ -136,7 +135,6 @@ export class MappingGenerator {
     semanticSearch?: SemanticSearchFn,
     artifactRootPath = rootPath,
   ) {
-    this.rootPath = rootPath;
     this.openspecPath = openspecPath;
     this.semanticSearch = semanticSearch;
     this.artifactRootPath = artifactRootPath;

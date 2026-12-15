@@ -626,14 +626,3 @@ export function selectReachingTestsFromFullGraph(
 ): { tests: EditReachingTest[]; truncated: boolean } {
   return createFullGraphReachingTestSelector(graph)(seedIds, maxDepth);
 }
-
-export function mergeReachingTests(
-  ...groups: readonly EditReachingTest[][]
-): EditReachingTest[] {
-  const out = new Map<string, EditReachingTest>();
-  for (const group of groups) for (const test of group) {
-    const key = `${test.file}\0${test.test}`;
-    if (!out.has(key)) out.set(key, test);
-  }
-  return [...out.values()].sort((a, b) => a.file.localeCompare(b.file) || a.test.localeCompare(b.test));
-}
