@@ -613,3 +613,64 @@ describe('a breaking export carries the hand-back rule evidence', () => {
     expect(item.published).toEqual({ published: false, reason: 'package.json marks the package private' });
   });
 });
+
+describe('projectVerifyReceipt — owners to raise to (add-codeowners-ownership-evidence)', () => {
+  type R = Receipt & { raiseTo?: string; findings?: Array<{ code: string; enforcementClass: string }>; gated?: boolean; codesOff?: string[] };
+  const owned = (over: Record<string, unknown> = {}) => ({
+    status: 'assessed', summary: 'declared in CODEOWNERS', file: 'CODEOWNERS', uncovered: { count: 0, files: [] },
+    owners: [{ owner: '@org/api-team', changedFiles: 2, affectedCallerFiles: 0 }, { owner: '@org/infra', changedFiles: 0, affectedCallerFiles: 1 }],
+    ...over,
+  });
+  const finding = (enforcementClass: string) => ({
+    code: 'unowned-critical-path', severity: 'warning', source: 'blast-radius', enforcementClass,
+    subject: 'route (src/api/routes.ts)', location: { path: 'src/api/routes.ts' },
+    message: 'route (src/api/routes.ts) is a hub with 9 callers, this diff changes it, and no rule in CODEOWNERS covers its file',
+  });
+
+  it('shows one "raise to" line when owners resolved', () => {
+    const r = projectVerifyReceipt(briefing({ ownership: owned() }), {}) as unknown as R;
+    expect(r.raiseTo).toBe('raise to: `@org/api-team` (2 changed files), `@org/infra` (callers affected)');
+  });
+
+  it('shows no line when ownership was not assessed, when no owner resolved, or on an older briefing', () => {
+    for (const ownership of [
+      { status: 'no-codeowners', summary: 'not assessed (no CODEOWNERS)' },
+      { status: 'unsupported-format', summary: 'not assessed (…)', file: 'CODEOWNERS' },
+      owned({ owners: [] }),
+      undefined,
+    ]) {
+      const r = projectVerifyReceipt(briefing(ownership ? { ownership } : {}), {}) as unknown as R;
+      expect(r).not.toHaveProperty('raiseTo');
+      expect(r.items).toEqual([]);
+    }
+  });
+
+  it('an unowned changed hub is an item and a finding, and no nextAction is an order', () => {
+    const r = projectVerifyReceipt(briefing({ ownership: owned({ findings: [finding('advisory')] }) }), {}) as unknown as R & { items: Array<{ finding?: { code: string; location?: { path: string } } }> };
+    expect(r.items).toEqual([{
+      subject: finding('advisory').message, check: 'blast_radius', severity: 'warning',
+      nextAction: 'No rule in CODEOWNERS matches the file, so the repository declares no owner for this hub.',
+      finding: { code: 'unowned-critical-path', subject: 'route (src/api/routes.ts)', location: { path: 'src/api/routes.ts' } },
+    }]);
+    expect(r.findings?.map(f => [f.code, f.enforcementClass])).toEqual([['unowned-critical-path', 'advisory']]);
+    expect(r.gated).toBe(false);
+  });
+
+  it('a blocking policy gates the receipt; a code turned off is named in codesOff, not shown', () => {
+    const blocking = projectVerifyReceipt(briefing({ ownership: owned({ findings: [finding('blocking')] }) }), {}) as unknown as R;
+    expect(blocking.gated).toBe(true);
+    const off = projectVerifyReceipt(briefing({ ownership: owned({ codesOff: ['unowned-critical-path'] }) }), {}) as unknown as R;
+    expect(off.items).toEqual([]);
+    expect(off.findings).toBeUndefined();
+    expect(off.codesOff).toEqual(['unowned-critical-path']);
+  });
+
+  it('an ownership gap reaches the receipt as a boundary, through the briefing\'s caveats', () => {
+    const r = projectVerifyReceipt(briefing({
+      ownership: { status: 'unreadable', summary: 'not assessed (CODEOWNERS is a symbolic link)', file: 'CODEOWNERS' },
+      caveats: ['Ownership was not assessed: CODEOWNERS is a symbolic link.'],
+    }), {}) as unknown as R;
+    expect(r.boundaries).toContain('Ownership was not assessed: CODEOWNERS is a symbolic link.');
+    expect(r).not.toHaveProperty('raiseTo');
+  });
+});

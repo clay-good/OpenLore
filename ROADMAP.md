@@ -95,7 +95,7 @@ and put on hold (cost +22%, limit +10%). OpenCode has no work planned; it can us
 | [`add-call-site-usage-profile`](openspec/changes/add-call-site-usage-profile) | It copies the call shape the repository already uses, and sees which callers a signature change breaks |
 | [`add-datastore-access-graph`](openspec/changes/add-datastore-access-graph) | Before it drops or narrows a column, it sees the code and tests that still use it |
 | [`add-behavior-neutral-change-verdict`](openspec/changes/add-behavior-neutral-change-verdict) | It can say which changed symbols changed only in comments and layout, with proof |
-| [`add-codeowners-ownership-evidence`](openspec/changes/add-codeowners-ownership-evidence) | When it must raise to a human, it names the right one |
+| `add-codeowners-ownership-evidence` (shipped; [archived](openspec/changes/archive/2026-12-14-add-codeowners-ownership-evidence)) | When it must raise to a human, it names the right one |
 
 Ideas without a folder, each carried by a shipped surface:
 

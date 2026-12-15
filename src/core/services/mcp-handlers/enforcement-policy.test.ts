@@ -96,6 +96,17 @@ describe('FINDING_CODE_REGISTRY', () => {
       expect(FINDING_CODE_REGISTRY[code].remediation, code).toContain('{subject}');
     }
   });
+  it('registers unowned-critical-path, advisory, and a policy can block it or turn it off (add-codeowners-ownership-evidence)', () => {
+    const code = 'unowned-critical-path';
+    expect(FINDING_CODE_REGISTRY[code]).toMatchObject({ defaultClass: 'advisory', source: 'blast-radius' });
+    expect(FINDING_CODE_REGISTRY[code].remediation).toContain('{subject}');
+    expect(FINDING_CODE_REGISTRY[code].description).toMatch(/no CODEOWNERS file/);
+    expect(isKnownFindingCode(code)).toBe(true);
+    const finding: GovernanceFinding = { code, severity: 'warning', source: 'blast-radius', subject: 'route (src/api/routes.ts)', message: 'm' };
+    expect(classifyFindings([finding], undefined)).toMatchObject({ gated: false, advisory: [{ code, remediation: expect.stringContaining('route (src/api/routes.ts) has no declared owner') }] });
+    expect(classifyFindings([finding], { [code]: 'blocking' }).gated).toBe(true);
+    expect(classifyFindings([finding], { [code]: 'off' })).toMatchObject({ gated: false, advisory: [], off: [{ code }] });
+  });
   it('registers the stale-decision-reference code and the lowered surface codes', () => {
     for (const code of ['stale-decision-reference', 'surface-info', 'surface-warn', 'surface-critical',
       'orphans-anchored-memory', 'orphans-anchored-decision']) {

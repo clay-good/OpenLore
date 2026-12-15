@@ -1,6 +1,6 @@
 # Name the owners a change touches, from the repository's CODEOWNERS file
 
-> Priority: Later · Not built
+> Priority: Later · Built
 > Reaches the agent through: `blast_radius`, `verify_change` (and so the before-stop hook)
 > Why it helps the agent: it can name the right human in its final message or PR body.
 
@@ -37,7 +37,13 @@ file is already declared in a local `CODEOWNERS` file, and nothing in `src/` rea
 - No `CODEOWNERS` file: `ownership` says "not assessed (no CODEOWNERS)". It is never an empty list
   that reads as "unowned", and no `unowned-critical-path` finding is emitted.
 - GitHub format only. A GitLab file with sections, or a Bitbucket file, is reported as an
-  unsupported format with no owner map. A single rule that cannot be parsed is skipped and counted.
+  unsupported format with no owner map. A single rule that cannot be read with certainty (`!`
+  negation, a `[ ]` range, an owner that is not a handle or an email address) is skipped and
+  counted, and a file whose owner depends on it is "not assessed", never unowned.
+- The finding is raised only for a hub the diff is proven to change. A changed file that was
+  compared whole and not per symbol gets a caveat instead.
+- The working tree's file is read. GitHub assigns a pull request from the base branch's file; a
+  diff that changes `CODEOWNERS` says so.
 - Declared owners can be out of date. OpenLore reports what the file says.
 - Owner handles come from a repository file, so they are screened like other repository text.
 
