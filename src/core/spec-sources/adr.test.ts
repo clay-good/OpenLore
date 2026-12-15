@@ -327,7 +327,8 @@ describe('ADR source: untrusted content', () => {
     expect(Date.now() - started).toBeLessThan(20_000);
   }, 60_000);
 
-  it('a folder with more entries than the scan limit is refused whole, with the reason', async () => {
+  // Creating 20,001 files takes minutes on a Windows runner; the limit itself has no platform branch.
+  it.skipIf(process.platform === 'win32')('a folder with more entries than the scan limit is refused whole, with the reason', async () => {
     const root = repo();
     mkdirSync(join(root, 'docs/adr'), { recursive: true });
     for (let i = 0; i <= ADR_LIMITS.folderEntries; i++) writeFileSync(join(root, 'docs/adr', `n${i}.txt`), '');
