@@ -139,7 +139,7 @@ followed by that same edit, only by a later one.
 
 | Moment | Kinds |
 |--------|-------|
-| `prompt-submitted` | `briefing-function`, `briefing-files`, `log-origin` |
+| `prompt-submitted` | `briefing-function`, `briefing-files`, `call-profile`, `log-origin` |
 | `before-edit`, `after-tools` | `generated-file` (names the source it prints, when that is a file; a lockfile line names none), `pending-reference`, `phantom-reference`, `check-weakening`, `background-change`, `edit-loop`, `peer-change`, `log-origin` (`after-tools` only, a failing command; names the emitting file) |
 | `before-stop` | `phantom-reference`, `check-weakening`, `test-evidence`, `public-surface`, `service-contract`, `test-runs` (the test files it names) |
 | `after-compact` | `handoff-touched`, `handoff-tests` (only a test named by its file path) |

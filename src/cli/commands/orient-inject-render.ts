@@ -323,6 +323,8 @@ interface OrientFn {
   provenance?: ServedContentProvenance;
   /** The spec requirements whose `Implementation` anchor links this function's file. */
   linkedSpecs?: Array<{ domain?: string }>;
+  /** How the repository calls this function (change: add-call-site-usage-profile). */
+  callProfile?: { summary?: string; sites?: number; argCounts?: unknown };
 }
 
 interface CallNeighbour {
@@ -488,6 +490,10 @@ export function evaluateRelevanceGate(
 export function passesRelevanceGate(result: LeanOrientResult, cfg: ResolvedInjectionConfig): boolean {
   return evaluateRelevanceGate(result, cfg).passes;
 }
+
+/** Call-profile lines in one block, and the longest one printed. */
+const CALL_PROFILE_LINES = 2;
+const CALL_PROFILE_LINE_LENGTH = 240;
 
 /** Take the first `n` graph-clean entries; tolerate undefined. */
 function take<T>(arr: T[] | undefined, n: number): T[] {
@@ -709,5 +715,23 @@ export function renderInjectionBlock(result: LeanOrientResult, cfg: ResolvedInje
   const finalProvenances = lines.some(l => l.startsWith('Spec domains ['))
     ? [...baseProvenances, specProvenance]
     : baseProvenances;
-  return frameServedContent(lines.join('\n'), finalProvenances, 'task-scoped orientation');
+  // How each function is called (change: add-call-site-usage-profile): observed counts, one line a
+  // function. Added last and only into room the block still has, so it never displaces another line.
+  // Only a profile with counts, and only for a function the block names.
+  const profiled = fns
+    .filter(f => typeof f.callProfile?.summary === 'string' && f.callProfile.argCounts !== undefined && lines.includes(`  • ${f.name} — ${f.filePath}`))
+    .slice(0, CALL_PROFILE_LINES);
+  const profileLines = profiled
+    .map(f => `  ${sanitizeForTerminal(f.callProfile!.summary!.replace(/\s+/g, ' ')).trim().slice(0, CALL_PROFILE_LINE_LENGTH)}`);
+  const at = lines.includes(BLOCK_FOOTER) ? lines.length - 1 : lines.length;
+  let withProfiles = lines;
+  for (let n = profileLines.length; n > 0; n--) {
+    const candidate = [...lines.slice(0, at), `How it is called [${sourceProvenance}] (observed counts, not a rule):`, ...profileLines.slice(0, n), ...lines.slice(at)];
+    if (estimateTokens(frameServedContent(candidate.join('\n'), finalProvenances, 'task-scoped orientation')) <= cfg.tokenBudget) {
+      withProfiles = candidate;
+      for (const f of profiled.slice(0, n)) pushed?.push({ kind: 'call-profile', files: [f.filePath!], symbols: [{ name: f.name!, file: f.filePath! }] });
+      break;
+    }
+  }
+  return frameServedContent(withProfiles.join('\n'), finalProvenances, 'task-scoped orientation');
 }

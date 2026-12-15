@@ -945,3 +945,70 @@ describe('blast_radius names the declared owners (change: add-codeowners-ownersh
     expect(JSON.stringify(b.ownership).length).toBeLessThan(2500);
   });
 });
+
+// change: add-call-site-usage-profile — a real repository and a real graph; only the composed
+// analyses this file already stubs stay stubbed.
+describe('computeBlastRadius: changed parameter lists', () => {
+  const made: string[] = [];
+  afterEach(async () => {
+    const { rm } = await import('node:fs/promises');
+    for (const dir of made.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const BEFORE = 'export function validateDirectory(dir: string) {\n  return dir;\n}\n';
+  const callers = "import { validateDirectory } from './utils.js';\n"
+    + Array.from({ length: 14 }, (_, i) => `export function c${i}(dir: string) {\n  return validateDirectory(dir);\n}\n`).join('');
+
+  /** Commit and index `src/utils.ts` with 14 callers, then write `edited` over it. */
+  async function briefingFor(edited: string): Promise<BlastRadiusBriefing> {
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync, realpathSync, writeFileSync } = await import('node:fs');
+    const { callProfileFixture } = await import('../../analyzer/fixtures/call-profile-fixture.js');
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'blast-signature-')));
+    made.push(dir);
+    const git = (...args: string[]) => execFileSync('git', args, {
+      cwd: dir, stdio: 'ignore',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
+    });
+    git('init', '-q');
+    const fx = await callProfileFixture({ 'src/utils.ts': BEFORE, 'src/callers.ts': callers }, dir);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    writeFileSync(join(dir, 'src/utils.ts'), edited);
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: fx.graph, edgeStore: fx.source } as never);
+    vi.mocked(handleAnalyzeImpact).mockResolvedValue({
+      symbol: 'validateDirectory', file: 'src/utils.ts',
+      metrics: { fanIn: 14, fanOut: 0, isHub: false },
+      blastRadius: { total: 14, upstream: 14, downstream: 0 },
+      riskLevel: 'medium',
+    } as never);
+    vi.mocked(handleCheckSpecDrift).mockResolvedValue(driftResult([]));
+    vi.mocked(computeStaleness).mockResolvedValue(undefined);
+    return await computeBlastRadius({ directory: dir }) as BlastRadiusBriefing;
+  }
+
+  it('an added required parameter yields the profile and the call sites it breaks', async () => {
+    const b = await briefingFor('export function validateDirectory(dir: string, root: string) {\n  return dir + root;\n}\n');
+    expect(b.signatureChanges).toHaveLength(1);
+    const [change] = b.signatureChanges!;
+    expect(change).toMatchObject({
+      symbol: 'validateDirectory',
+      file: 'src/utils.ts',
+      before: { names: ['dir'], required: 1, total: 1 },
+      after: { names: ['dir', 'root'], required: 2, total: 2 },
+      callProfile: { sites: 14, argCounts: { 1: 14 }, resultUse: { returned: 14 }, inTry: 0 },
+      callers: { fits: 0, unchecked: 0, breaksTotal: 14 },
+    });
+    expect(change.callers.breaks[0]).toEqual({ file: 'src/callers.ts', line: 3, detail: 'passes 1 argument(s); the new parameter list takes 2' });
+    // Nothing about the check was left unassessed, so it adds no caveat.
+    expect(b.caveats.some(c => c.includes('Parameter-list'))).toBe(false);
+    assertConclusionShape('blast_radius', b);
+  });
+
+  it('a body-only edit yields no signature change', async () => {
+    const b = await briefingFor('export function validateDirectory(dir: string) {\n  return dir.trim();\n}\n');
+    expect(b.changed.symbols).toBe(1);
+    expect(b.signatureChanges).toBeUndefined();
+  });
+});
+

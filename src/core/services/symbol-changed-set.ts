@@ -208,7 +208,7 @@ interface Side {
 }
 
 /** The commit old content is read from: the merge base (as `base...HEAD` diffs), else the base. */
-async function diffBaseCommit(absDir: string, resolvedBase: string): Promise<string> {
+export async function diffBaseCommit(absDir: string, resolvedBase: string): Promise<string> {
   try {
     const { stdout } = await execFileGit('git', ['merge-base', resolvedBase, 'HEAD'], { cwd: absDir, timeout: GIT_READ_TIMEOUT_MS });
     const sha = String(stdout).trim();
@@ -217,7 +217,7 @@ async function diffBaseCommit(absDir: string, resolvedBase: string): Promise<str
   return resolvedBase;
 }
 
-async function readBase(absDir: string, key: string): Promise<string | undefined> {
+export async function readBase(absDir: string, key: string): Promise<string | undefined> {
   try {
     const { stdout } = await execFileGit('git', ['cat-file', 'blob', key], {
       cwd: absDir,

@@ -228,6 +228,64 @@ describe('renderInjectionBlock', () => {
     expect(renderInjectionBlock(richResult, cfg({ tokenBudget: budget - 1 }))).toBe(text);
   });
 
+  // change: add-call-site-usage-profile
+  describe('the call-profile line', () => {
+    const summary = '`openloreRun`: 14 call sites read; awaited 14/14; 2 arguments 12/14; `timeout` named 12/14; inside `try` 3/14.';
+    const profiled = {
+      ...richResult,
+      relevantFunctions: [
+        { ...richResult.relevantFunctions[0], callProfile: { summary, sites: 14, argCounts: { 1: 2, 2: 12 } } },
+        richResult.relevantFunctions[1],
+      ],
+    };
+
+    it('prints one line for a profiled function when the block has room, before the footer', () => {
+      const pushed: NonNullable<Parameters<typeof renderInjectionBlock>[2]> = [];
+      const block = renderInjectionBlock(profiled, cfg({ tokenBudget: 4000 }), pushed);
+      const lines = block.split('\n');
+      const at = lines.indexOf(`  ${summary}`);
+      expect(at).toBeGreaterThan(0);
+      expect(lines[at - 1]).toBe('How it is called [source-derived] (observed counts, not a rule):');
+      expect(lines[at + 1]).toContain('From OpenLore.');
+      expect(pushed).toContainEqual({ kind: 'call-profile', files: ['src/api/run.ts'], symbols: [{ name: 'openloreRun', file: 'src/api/run.ts' }] });
+    });
+
+    it('is the first thing left out: every budget gives the block without it, or that block plus the line', () => {
+      const withLine = (budget: number) => renderInjectionBlock(profiled, cfg({ tokenBudget: budget }));
+      const without = (budget: number) => renderInjectionBlock(richResult, cfg({ tokenBudget: budget }));
+      let printed = 0;
+      for (let budget = MIN_INJECTION_TOKEN_BUDGET; budget <= 400; budget += 3) {
+        const block = withLine(budget);
+        expect(estimateTokens(block), `budget ${budget}`).toBeLessThanOrEqual(budget);
+        if (block.includes(summary)) {
+          printed++;
+          // Every other line is the one the block has without a profile.
+          // (The frame lines carry a digest and a byte count of the content, so they differ.)
+          const body = (text: string) => text.split('\n').filter(l => !l.startsWith('<<<OPENLORE_DATA_'));
+          expect(body(block).filter(l => !l.includes(summary) && !l.startsWith('How it is called'))).toEqual(body(without(budget)));
+        } else {
+          expect(block).toBe(without(budget));
+        }
+      }
+      expect(printed).toBeGreaterThan(0);
+      // Under the tightest budgets the line is absent while the block is not.
+      expect(withLine(MIN_INJECTION_TOKEN_BUDGET)).not.toContain(summary);
+    });
+
+    it('prints nothing for a profile without counts, or for a function the block does not name', () => {
+      const stub = { ...richResult, relevantFunctions: [{ ...richResult.relevantFunctions[0], callProfile: { summary: 'call sites not profiled', sites: 0 } }] };
+      expect(renderInjectionBlock(stub, cfg({ tokenBudget: 4000 }))).not.toContain('How it is called');
+    });
+
+    it('prints the summary as one sanitized, bounded line', () => {
+      const hostile = { ...richResult, relevantFunctions: [{ ...richResult.relevantFunctions[0], callProfile: { summary: `a\nb \u001b[31mc ${'x'.repeat(600)}`, sites: 14, argCounts: {} } }] };
+      const block = renderInjectionBlock(hostile, cfg({ tokenBudget: 4000 }));
+      expect(block).not.toContain('\u001b');
+      const line = block.split('\n').find(l => l.startsWith('  a b c '))!;
+      expect(line.length).toBeLessThanOrEqual(242);
+    });
+  });
+
   it('is OpenLore-attributed, opens with an ignorable framing, and echoes the task', () => {
     const block = renderInjectionBlock(richResult, cfg());
     expect(block.startsWith('[OpenLore]')).toBe(true);

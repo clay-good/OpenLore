@@ -10,6 +10,19 @@ command, tool, preset, skill folder, or config key is removed or renamed.
 
 ### Added
 
+- **`orient` says how the repository calls a function.** A function with 12 or more precisely
+  resolved call sites has `callProfile`: the number of arguments, the option names written at the
+  call, what is done with the result (awaited, returned, assigned, discarded), and how many calls
+  are inside a `try`. Each is a count over the call sites that were read, with the sites that were
+  not counted beside it, by reason. These are observed counts, not a rule. TypeScript, JavaScript
+  and Python. The prompt-submitted hook prints one line of it when the block has room, and the
+  profile is the first thing a `tokenBudget` cuts.
+- **`blast_radius` names the call sites a changed parameter list breaks.** `signatureChanges` lists
+  each changed function whose parameter list differs from the merge-base, with the list before and
+  after, its `callProfile`, and the call sites whose argument count fit the old list and does not
+  fit the new one. A site is a break only when both declarations state an exact count; an overload,
+  a variadic, an optional or defaulted parameter, a Python decorator, a spread argument and
+  JavaScript are `unchecked`, with the reason. See [MCP tools](docs/mcp-tools.md).
 - **A Codex `apply_patch` is checked before it is written.** The before-edit hook reads the patch
   into the exact content it would write (add, update, delete, move, several files) and names an
   import that does not resolve. A patch that cannot be applied exactly gets no pending-edit finding

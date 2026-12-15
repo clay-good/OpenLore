@@ -510,6 +510,54 @@ identifier-shaped task tokens and bounded `nearTokens` receipts. In that case `s
 and `nextSteps` point to `search_code` and `get_map`; they do not prescribe implementation or
 decision-recording work without a concrete result.
 
+**Call profile (`callProfile`).** Each function in `relevantFunctions` that has at least 12
+precisely resolved call sites carries `callProfile`: how the repository calls it. These are
+observed counts, not a rule. Nothing is judged correct or wrong, and nothing is raised.
+
+```json
+"callProfile": {
+  "summary": "`fetchUser`: 14 call sites read; awaited 14/14; 2 arguments 12/14; `timeout` named 12/14; inside `try` 3/14; 2 more call sites not assessed.",
+  "sites": 14,
+  "excluded": { "name-only": 2 },
+  "argCounts": { "1": 2, "2": 12 },
+  "options": { "timeout": 12 },
+  "resultUse": { "awaited": 14 },
+  "inTry": 3,
+  "examples": ["src/api/users.ts:41", "src/jobs/sync.ts:18", "src/api/admin.ts:77"]
+}
+```
+
+- `sites` is the number of call sites read from the working tree. Every count is out of it.
+- `options` counts the names written at the call: object-literal keys (TypeScript, JavaScript) and
+  keyword arguments (Python). A name passed inside a variable is not seen.
+  `optionsUncountable` counts the sites with an object spread, a computed key, or `**kwargs`.
+- `uncountable` counts the sites with a spread argument: their argument count is a lower bound.
+- `resultUse` is one of `awaited`, `returned`, `assigned`, `discarded`, `other` for each site.
+- `inTry` counts the sites inside a `try` block of the calling function. A callback written inside
+  a `try` is not counted.
+- `excluded` counts the call sites that are not in the counts, by reason: `synthesized`,
+  `name-only`, `inferred`, `ambiguous` (the index did not bind them exactly), `no-line`,
+  `other-language`, `file-changed` (the file changed after the index was built, or the index has no
+  content hash for it), `file-unread`, `parse-failed`, `site-not-found`, `past-cap`.
+
+Limits: TypeScript, JavaScript and Python only; a function in another language has no
+`callProfile`. A Python call is counted only when the index binds it exactly, which a relative
+import gives and an absolute import does not. One `orient` answer reads at most 200 call sites
+for a function, and 16 files or 384 KiB in all (8 files or 192 KiB with `lean`); `blast_radius`
+reads at most 40 files or 1 MiB. The rest are counted in `excluded`. Callers outside the
+repository are not seen. With a `tokenBudget`, `callProfile` is the first thing cut
+(`budget.omitted.callProfile`). When too few sites could be read, `callProfile` has `summary`,
+`sites` and `excluded` only.
+
+`blast_radius` gives the same profile in `signatureChanges`, for a changed function whose parameter
+list differs from the merge-base. Each entry has the list `before` and `after`, the `callProfile`
+(at 12 or more call sites), and `callers`: `breaks` lists the call sites whose argument count fit
+the old list and does not fit the new one, `fits` counts those that fit, and `unchecked` counts the
+rest. A site is in `breaks` only when both declarations state an exact argument count. With an
+overload, a variadic, an optional or defaulted parameter, a Python decorator, or JavaScript, no site
+is checked and `callers.reason` says why. A JavaScript caller of a TypeScript function is
+`unchecked`. Types are not checked.
+
 **Lean mode (Spec 27).** `lean: true` (CLI: `orient --lean`) returns only the navigation core for shallow "who calls X / where is Y" lookups — ~40% smaller than the rich default on this repo. Everything dropped (insertion points, provenance, change-coupling, inline specs, matching specs, decisions, architecture violations) is one `expand` handle or one dedicated tool call away, so it trims bytes per turn without forcing a follow-up round-trip. Lean is also **compute-lean** (Spec 27 P5): it skips the work behind those blocks — the extra spec-embedding search, manifest/spec-file reads, the decision-store load, and the git-derived joins — so the shallow path is faster, not only smaller. The rich default is unchanged; omit `lean` when you need specs, decisions, or insertion points.
 
 **`working_set_context`**

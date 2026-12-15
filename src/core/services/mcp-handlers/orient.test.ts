@@ -9,7 +9,7 @@
  *  - Mock semantic helpers (classifyRole, deriveStrategy, …) with simple return values.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 
 // ── Static mocks (hoisted) ────────────────────────────────────────────────────
 
@@ -88,6 +88,7 @@ import { buildStyleFingerprint } from '../../analyzer/style-fingerprint.js';
 import { ARTIFACT_STYLE_FINGERPRINT } from '../../../constants.js';
 import { registerRepairHost } from '../cold-start-bootstrap.js';
 import { measurePerfWorkForTests } from '../../analyzer/perf-counters.js';
+import { API_TS, callProfileFixture, removeCallProfileFixtures, tsCaller } from '../../analyzer/fixtures/call-profile-fixture.js';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -1300,6 +1301,106 @@ describe('handleOrient', () => {
       const a = await handleOrient('/tmp/proj', 'handler', 5, 400);
       const b = await handleOrient('/tmp/proj', 'handler', 5, 400);
       expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    });
+  });
+
+  // change: add-call-site-usage-profile
+  describe('call profile on target functions', () => {
+    afterAll(removeCallProfileFixtures);
+    const served = (value: unknown) => {
+      const text = JSON.stringify(value, null, 2);
+      const code = (text.match(/[{}()[\];:,.<>/\\|`~!@#$%^&*=+]/g) || []).length;
+      return Math.ceil((text.length - code) / 4 + code / 2);
+    };
+    type Fn = { name: string; callProfile?: { sites: number; summary: string; options?: Record<string, number>; examples?: string[] } };
+    type Payload = Record<string, unknown> & { relevantFunctions: Fn[]; budget?: { fits: boolean; estimatedTokens: number; omitted?: Record<string, number> } };
+
+    /** An index over `sites` awaited calls of `fetchUser`, 12 of every 14 naming `timeout`. */
+    async function indexed(sites: number) {
+      const bodies = Array.from({ length: sites }, (_, i) => (i % 7 === 6 ? '  await fetchUser(id);' : '  await fetchUser(id, { timeout: 5 });'));
+      const fx = await callProfileFixture({ 'src/api.ts': API_TS, 'src/use/a.ts': tsCaller(bodies) });
+      vi.mocked(VectorIndex.exists).mockReturnValue(true);
+      vi.mocked(VectorIndex.search).mockResolvedValue([
+        makeSearchResult({ id: fx.id('src/api.ts', 'fetchUser'), name: 'fetchUser', filePath: 'src/api.ts' }),
+        makeSearchResult({ id: fx.id('src/use/a.ts', 'c0'), name: 'c0', filePath: 'src/use/a.ts' }),
+      ]);
+      vi.mocked(readCachedContext).mockResolvedValue({ callGraph: fx.graph, edgeStore: fx.source } as never);
+      return fx;
+    }
+
+    it('shows how the repository calls a function with enough call sites', async () => {
+      const fx = await indexed(14);
+      const result = await handleOrient(fx.root, 'fetchUser') as Payload;
+      const [target, caller] = result.relevantFunctions;
+      expect(target.callProfile).toMatchObject({
+        sites: 14,
+        resultUse: { awaited: 14 },
+        argCounts: { 1: 2, 2: 12 },
+        options: { timeout: 12 },
+        inTry: 0,
+        examples: ['src/use/a.ts:3', 'src/use/a.ts:6', 'src/use/a.ts:9'],
+      });
+      expect(target.callProfile!.summary).toBe('`fetchUser`: 14 call sites read; awaited 14/14; 2 arguments 12/14; `timeout` named 12/14; inside `try` 0/14.');
+      // A function nothing calls often enough carries no profile.
+      expect(caller.callProfile).toBeUndefined();
+    });
+
+    it('carries no profile below the evidence floor', async () => {
+      const fx = await indexed(2);
+      const result = await handleOrient(fx.root, 'fetchUser') as Payload;
+      expect(result.relevantFunctions.map(f => f.callProfile)).toEqual([undefined, undefined]);
+    });
+
+    it('carries no profile when the index has no edge store or no content hashes', async () => {
+      const fx = await indexed(14);
+      fx.hashes.clear();
+      const noHashes = await handleOrient(fx.root, 'fetchUser') as Payload;
+      expect(noHashes.relevantFunctions[0].callProfile).toEqual({
+        summary: '`fetchUser`: call sites not profiled: 0 of 14 could be read, below the floor of 12.',
+        sites: 0,
+        excluded: { 'file-changed': 14 },
+      });
+      vi.mocked(readCachedContext).mockResolvedValue({ callGraph: fx.graph } as never);
+      const noStore = await handleOrient(fx.root, 'fetchUser') as Payload;
+      expect(noStore.relevantFunctions[0].callProfile).toBeUndefined();
+    });
+
+    it('serves the profile in lean mode, which the prompt hook reads', async () => {
+      const fx = await indexed(14);
+      const result = await handleOrient(fx.root, 'fetchUser', 8, undefined, true) as Payload;
+      expect(result.relevantFunctions[0].callProfile?.sites).toBe(14);
+    });
+
+    it('cuts the profile first under a token budget, and says so in the receipt', async () => {
+      const fx = await indexed(14);
+      const plain = await handleOrient(fx.root, 'fetchUser') as Payload;
+      const profileCost = served(plain) - served({ ...plain, relevantFunctions: plain.relevantFunctions.map(({ callProfile: _p, ...f }) => f) });
+      expect(profileCost).toBeGreaterThan(0);
+      // The profile is small: one function's is well under 200 tokens as served.
+      expect(profileCost).toBeLessThan(200);
+
+      const tight = await handleOrient(fx.root, 'fetchUser', 5, served(plain) - 10) as Payload;
+      expect(tight.budget).toMatchObject({ fits: true, omitted: { callProfile: 1 } });
+      expect(tight.relevantFunctions.map(f => f.callProfile)).toEqual([undefined, undefined]);
+      // Nothing else was cut to make room.
+      expect(tight.insertionPoints).toEqual(plain.insertionPoints);
+      expect(tight.callPaths).toEqual(plain.callPaths);
+      expect(tight.relevantFunctions.map(f => f.name)).toEqual(plain.relevantFunctions.map(f => f.name));
+      expect(served(tight)).toBe(tight.budget!.estimatedTokens);
+
+      const roomy = await handleOrient(fx.root, 'fetchUser', 5, served(plain) + 200) as Payload;
+      expect(roomy.budget).toMatchObject({ fits: true });
+      expect(roomy.budget!.omitted).toBeUndefined();
+      expect(roomy.relevantFunctions[0].callProfile).toEqual(plain.relevantFunctions[0].callProfile);
+    });
+
+    it('still drops other sections after the profile when the budget is tighter still', async () => {
+      const fx = await indexed(14);
+      const tiny = await handleOrient(fx.root, 'fetchUser', 5, 10) as Payload;
+      expect(tiny.budget!.fits).toBe(false);
+      expect(tiny.budget!.omitted).toMatchObject({ callProfile: 1 });
+      expect(tiny.relevantFunctions).toHaveLength(1);
+      expect(tiny.relevantFunctions[0].callProfile).toBeUndefined();
     });
   });
 });
