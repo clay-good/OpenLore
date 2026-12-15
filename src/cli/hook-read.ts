@@ -15,9 +15,11 @@ import { ARTIFACT_CALL_GRAPH_DB, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '
 import { readTarget } from './hook-target.js';
 import { openloreProjectRoot } from '../utils/project-root.js';
 import { markUsed, momentDisabled, readSession, wasBriefed, writeSession } from '../core/services/hook-session.js';
-import { recordHookRun } from '../core/services/hook-health.js';
+import { hookHarness, recordHookRun } from '../core/services/hook-health.js';
 
 const STDIN_MAX_BYTES = 8 * 1024 * 1024;
+/** The client that runs this entry: its wired command carries no `--harness` flag. */
+const harness = hookHarness(undefined);
 
 const args = process.argv.slice(2);
 // When this read's event began: a read follows only lines pushed before it (a parallel read's not).
@@ -36,11 +38,11 @@ async function settledHere(): Promise<boolean> {
     // Nothing to brief (another tool, no session id, outside the project): recorded where the CLI
     // would record it, in the project the payload names.
     const root = payloadRoot(raw);
-    if (root) await recordHookRun(root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0 });
+    if (root) await recordHookRun(root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness });
     return true;
   }
   if (momentDisabled(t.root, 'after-read')) {
-    await recordHookRun(t.root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0 });
+    await recordHookRun(t.root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness });
     return true;
   }
   const session = readSession(t.root, t.sessionId);
@@ -48,7 +50,7 @@ async function settledHere(): Promise<boolean> {
   if (!wasBriefed(session, t.file) && existsSync(join(t.root, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB))) return false;
   // A repeat read still follows the lines pushed since the first one.
   if (session.pushed && markUsed(session, { kind: 'read', files: [t.file], before: startedAt })) await writeSession(t.root, t.sessionId, session);
-  await recordHookRun(t.root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0 });
+  await recordHookRun(t.root, { moment: 'after-read', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness });
   return true;
 }
 

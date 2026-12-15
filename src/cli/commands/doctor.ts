@@ -990,6 +990,38 @@ export async function checkPluginDoubleWiring(rootPath: string, home: string): P
   };
 }
 
+/**
+ * Hook state (change: serve-every-client-from-one-core, task 4.2): each client's installed hook
+ * moments as seen to run, not seen, or (Codex) to be reviewed again because the command changed.
+ * Installed is not running, so a client with no run seen is never reported as working. Null when
+ * no hook is installed here, or this is not an OpenLore project, where a hook records nothing.
+ */
+export async function checkHookState(rootPath: string, home: string): Promise<CheckResult | null> {
+  const { claudeSettingsFiles, wiredOpenloreSteps } = await import('../install/hook-wiring-health.js');
+  const { readCodexLoopHooks } = await import('../install/adapters/codex.js');
+  const { readHookRuns } = await import('../../core/services/hook-health.js');
+  const { isOpenloreProject } = await import('../../utils/project-root.js');
+  const { clientHookState, codexCommandChangedAt, describeHookState, momentOfStep, readCodexHookCommands } = await import('../../core/services/hook-state.js');
+  // No OpenLore project here: a hook finds no project to record its run in.
+  if (!isOpenloreProject(rootPath)) return null;
+  const claude = [...wiredOpenloreSteps(claudeSettingsFiles(rootPath, home))].flatMap(step => momentOfStep(step) ?? []);
+  const codex = await readCodexLoopHooks(rootPath);
+  if (!claude.length && !codex?.hooks.length) return null;
+  const runs = readHookRuns(rootPath);
+  const recorded = readCodexHookCommands(rootPath);
+  const changedAt = new Map((codex?.hooks ?? []).flatMap(h => {
+    const at = codexCommandChangedAt(h.command, recorded[h.moment], codex!.mtimeMs);
+    return at === undefined ? [] : [[h.moment, at] as const];
+  }));
+  return {
+    name: 'Hook state',
+    ...describeHookState(
+      [clientHookState('claude-code', claude, runs), clientHookState('codex', (codex?.hooks ?? []).map(h => h.moment), runs, changedAt)],
+      new Set(runs.filter(r => !r.harness).map(r => r.moment)),
+    ),
+  };
+}
+
 const CLI_PROVIDERS: Record<string, () => string> = {
   'claude-code': () => 'claude',
   'codex-cli': () => process.env.CODEX_CLI ?? 'codex',
@@ -1361,6 +1393,7 @@ Checks performed:
   • MCP wiring (Claude Code reads .mcp.json, not .claude/settings.json)
   • User-scope wiring (a repository wired, but not every repository and worktree)
   • Plugin wiring (the Claude Code plugin and 'openlore install' wiring both present)
+  • Hook state (each client's installed hooks: seen to run, not seen, or to review again)
   • LLM connection (live request with 10s timeout)
   • Embedding connection (if configured)
   • Available disk space
@@ -1380,7 +1413,7 @@ Checks performed:
     }
 
     const home = process.env.OPENLORE_HOME || homedir();
-    const [staticChecks, mcpCheck, installCheck, userScopeCheck, llmCheck, embeddingCheck, retrievalModeCheck, agentHooksCheck, pluginCheck] = await Promise.all([
+    const [staticChecks, mcpCheck, installCheck, userScopeCheck, llmCheck, embeddingCheck, retrievalModeCheck, agentHooksCheck, pluginCheck, hookStateCheck] = await Promise.all([
       Promise.all([
         checkNodeVersion(),
         checkGit(rootPath),
@@ -1404,6 +1437,7 @@ Checks performed:
       checkRetrievalMode(rootPath),
       checkAgentHooks(rootPath, home),
       checkPluginDoubleWiring(rootPath, home),
+      checkHookState(rootPath, home),
     ]);
 
     const unredactedChecks = [
@@ -1413,6 +1447,7 @@ Checks performed:
       ...(userScopeCheck ? [userScopeCheck] : []),
       ...(agentHooksCheck ? [agentHooksCheck] : []),
       ...(pluginCheck ? [pluginCheck] : []),
+      ...(hookStateCheck ? [hookStateCheck] : []),
       llmCheck,
       ...(embeddingCheck ? [embeddingCheck] : []),
       retrievalModeCheck,

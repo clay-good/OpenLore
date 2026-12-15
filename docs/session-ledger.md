@@ -76,7 +76,8 @@ Two more records, written by the agent-loop hooks (change: `hook-reliability`). 
 
 | File | One entry per | Holds |
 |------|---------------|-------|
-| `hook-runs.jsonl` | hook run that reached the hook | time, moment, whole-process time, outcome (`ok`, `error`, `overrun`), findings shown, and for an `error` its reason (one line, 160 characters at most). Cut to its newest half past 1 MB |
+| `hook-runs.jsonl` | hook run that reached the hook | time, moment, whole-process time, outcome (`ok`, `error`, `overrun`), findings shown, the client that ran it when known (`claude-code`, `codex`, `pi`), and for an `error` its reason (one line, 160 characters at most). Cut to its newest half past 1 MB; a reader takes at most its last 2 MB and drops any line with a field it does not know |
+| `codex-hook-commands.json` | repository (written by `openlore install`) | per Codex hook moment: a SHA-256 of the installed command (never the command), when it was first written, and whether it replaced another one. `openlore doctor` reads it to say when Codex must review a hook again |
 | `hook-delivered/<session>.json` | harness session | each finding shown, by identity (code, subject, proof): who saw it, and its state |
 | `hook-delivered/last-session.json` | repository (never pruned) | the newest session's HEAD and decision-ledger size at its last record write, and the session before it: the base of the next session's catch-up |
 | `hook-delivered/.<session>.catch-up.{start,json}` | harness session | the catch-up worker's claim and its result lines (change: `add-session-catch-up-briefing`); pruned with the records after 7 days |

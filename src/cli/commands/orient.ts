@@ -40,7 +40,7 @@ import {
 } from '../../core/services/one-shot-index-build.js';
 import { readStdin } from '../../utils/stdin.js';
 import { findingIdentity, markFixed, markPushed, markShown, readSession, wasShown, writeSession } from '../../core/services/hook-session.js';
-import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
+import { errorReason, hookHarness, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
 import { autoInitSuppression, isInsideGitWorkTree, recordDetachedRepair } from '../../core/services/cold-start-bootstrap.js';
 import { seedFromSiblingCheckout, servingSeededIndex } from '../../core/runtime/seed-from-sibling.js';
 import { EdgeStore } from '../../core/services/edge-store.js';
@@ -577,7 +577,11 @@ prints a short session-start primer (used by the install SessionStart hook).
     // The prompt-submitted moment: off switch first (nothing runs, no build), then the whole
     // moment — index bootstrap and lookup — under its runtime limit (change: hook-reliability).
     if (opts.inject) {
-      if (promptSubmittedOff(root)) return;
+      // A moment turned off still ran: its hook is recorded, as `openlore hook` records its own.
+      if (promptSubmittedOff(root)) {
+        await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness: hookHarness(undefined) });
+        return;
+      }
       const run: { outcome: HookOutcome; reason?: string } = { outcome: 'ok' };
       const delivery: PromptDelivery = { pushed: [] };
       const out = await withinLimit(async () => {
@@ -594,7 +598,7 @@ prints a short session-start primer (used by the install SessionStart hook).
       if (out === TIMED_OUT) run.outcome = 'overrun';
       await printPromptOutput(directory, out, delivery);
       // Hook health (change: hook-reliability, task 6.1): whole-process time, after the output.
-      await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, ...(run.reason ? { reason: run.reason } : {}) });
+      await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, harness: hookHarness(undefined), ...(run.reason ? { reason: run.reason } : {}) });
       // Past the limit: stop the work still running.
       if (out === TIMED_OUT) process.exit(0);
       return;

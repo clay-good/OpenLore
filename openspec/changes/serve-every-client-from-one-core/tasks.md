@@ -21,10 +21,14 @@
 
 - [x] 4.1 Parse `apply_patch` into exact pending content for add, update, delete, move and several files. Test: `hook.test.ts`. Done when a bad import is named before the edit, and a patch with one stale hunk gives no pending-edit finding for any of its files.
   - Built as a strict subset (`pending-edits.ts`), because task 1.2 has not recorded Codex's matching rules. Not assessed, so no finding: a hunk placed by an `@@` anchor line, a block that matches more than once or only by a looser rule, an insertion with no old line, CRLF, and a file with no final newline. Task 1.2 can widen the subset, one fixture per rule.
-- [ ] 4.2 Add the harness to the run record, record every exit path, and report hook state in `doctor`. Done when a hook that never ran is "not seen", and a hook whose command changed on upgrade says Codex must review it again.
+- [x] 4.2 Add the harness to the run record, record every exit path, and report hook state in `doctor`. Done when a hook that never ran is "not seen", and a hook whose command changed on upgrade says Codex must review it again.
+  - Built in `hook-health.ts` (the harness, a checked and bounded reader), `hook-state.ts` and `doctor.ts` (`Hook state`). Codex and Pi name themselves with `--harness`; Claude Code is named by `CLAUDE_PROJECT_DIR`. `openlore install` records a hash of each Codex hook command, so a command that replaced another one, with no Codex run seen since, is "review again".
+  - Not recorded, each with a test: a hook outside an OpenLore project, a moment this version does not know, and a user-scope hook that stands down for the repository's own. A hook the client stops at its own timeout cannot record. The `doctor` report covers the loop moments; the Codex proposal hook and the session-start primer are not in the run record.
 - [ ] 4.3 Run one live Codex session per moment in a temporary repository. Done when the saved output shows the model received the text, the stop hook blocked at most once, and an untrusted hook did not run. Otherwise the moment stays `replayed`.
 
 ## 5. Support table and proof
 
-- [ ] 5.1 Generate the support table from saved runs and replay tests, and change the README claim to match. Done when a moment with no saved live run cannot be listed as supported.
+- [x] 5.1 Generate the support table from saved runs and replay tests, and change the README claim to match. Done when a moment with no saved live run cannot be listed as supported.
+  - Built in `client-support.ts`; the table is in `docs/install.md` (`npm run docs:client-support`) and `client-support.test.ts` fails when the table or the README claim differs from the generated one.
+  - No saved live run is in the repository, for any client. So every wired moment is `replayed` (Claude Code 7, Codex 4, Pi 2) and none is listed as supported. Task 4.3 (Codex) and a saved Claude Code run move a moment to `live`: `bench/client-runs/<client>/<moment>.json` beside its transcript.
 - [ ] 5.2 Write a rule before testing any routing text: use in at least half of the runs, correct answers not below plain Claude, and median cost at most 10% higher, on two models. Run it with the harness from `gate-releases-on-agent-outcomes`. Done when the result is saved, and routing text ships only if it passes.

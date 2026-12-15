@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { errorReason, hookRunsPath, readFindingOutcomes, readHookHealth, recordHookRun } from './hook-health.js';
+import { errorReason, hookHarness, hookRunsPath, readFindingOutcomes, readHookHealth, readHookRuns, recordHookRun } from './hook-health.js';
 
 const dirs: string[] = [];
 const readOnly: string[] = [];
@@ -100,6 +100,108 @@ describe('hook run error reasons', () => {
     const health = readHookHealth(root, NOW);
     expect(health.find(h => h.moment === 'prompt-submitted')!.lastError).toEqual({ t: at(10_000), reason: lines[1].reason });
     expect(health.find(h => h.moment === 'after-tools')!.lastError).toBeUndefined();
+  });
+});
+
+describe('the harness in the run record (change: serve-every-client-from-one-core, task 4.2)', () => {
+  it('names the client from its flag, or from the variable Claude Code sets; never guesses', () => {
+    expect(hookHarness('codex', {})).toBe('codex');
+    expect(hookHarness('pi', { CLAUDE_PROJECT_DIR: '/r' })).toBe('pi');
+    expect(hookHarness(undefined, { CLAUDE_PROJECT_DIR: '/r' })).toBe('claude-code');
+    expect(hookHarness(undefined, {})).toBeUndefined();
+    // A flag that names no known client is not replaced by a guess from the environment.
+    expect(hookHarness('made-up', { CLAUDE_PROJECT_DIR: '/r' })).toBeUndefined();
+  });
+
+  it('writes the harness, reads it back, and writes none when it is not known', async () => {
+    const root = fresh();
+    await recordHookRun(root, { moment: 'before-edit', ms: 3, outcome: 'ok', shown: 0, harness: 'codex', t: at(3_000) });
+    await recordHookRun(root, { moment: 'before-edit', ms: 3, outcome: 'ok', shown: 0, t: at(2_000) });
+    await recordHookRun(root, { moment: 'before-edit', ms: 3, outcome: 'ok', shown: 0, harness: 'made-up' as never, t: at(1_000) });
+    const lines = readFileSync(hookRunsPath(root), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.map(l => l.harness)).toEqual(['codex', undefined, undefined]);
+    expect(readHookRuns(root).map(r => r.harness)).toEqual(['codex', undefined, undefined]);
+  });
+});
+
+describe('a record other sessions and peers can write (task 4.2)', () => {
+  const write = (root: string, text: string) => {
+    mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+    writeFileSync(hookRunsPath(root), text);
+  };
+  const good = { t: at(1_000), moment: 'before-edit', ms: 4, outcome: 'ok', shown: 1, harness: 'codex' };
+
+  it('keeps a well-formed line and drops each malformed one, field by field', () => {
+    const root = fresh();
+    const bad: object[] = [
+      { ...good, moment: 'made-up\u001b[31m' },        // not a moment this version knows
+      { ...good, moment: 'x'.repeat(5000) },
+      { ...good, t: 'yesterday' },                     // not a date
+      { ...good, t: `2026-11-14T12:00:00Z${' '.repeat(60)}` },
+      { ...good, ms: -1 },
+      { ...good, ms: '4' },
+      { ...good, ms: 1e12 },
+      { ...good, outcome: 'fine' },
+      { ...good, pad: 'x'.repeat(4000) },              // a line longer than any this code writes
+    ];
+    write(root, [...bad.map(b => JSON.stringify(b)), 'null', '[]', '"text"', '{', JSON.stringify(good)].join('\n') + '\n');
+    expect(readHookRuns(root)).toEqual([good]);
+  });
+
+  it('an unknown harness, a wrong count and a hostile reason are made safe, not trusted', () => {
+    const root = fresh();
+    write(root, [
+      JSON.stringify({ ...good, harness: '\u001b]0;owned\u0007', shown: 1e9 }),
+      JSON.stringify({ ...good, outcome: 'error', shown: -3, reason: `\u001b[2J${'r'.repeat(900)}\u001b[0m` }),
+    ].join('\n') + '\n');
+    const runs = readHookRuns(root);
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toEqual({ t: good.t, moment: 'before-edit', ms: 4, outcome: 'ok', shown: 0 });
+    expect(runs[1].shown).toBe(0);
+    expect(runs[1].reason).not.toContain('\u001b');
+    expect(runs[1].reason!.length).toBeLessThanOrEqual(160);
+    // Nothing read from the record reaches a caller with a terminal escape in it.
+    expect(JSON.stringify(runs)).not.toMatch(/\\u001b|\\u0007/);
+    expect(JSON.stringify(readHookHealth(root, NOW))).not.toMatch(/\\u001b|\\u0007/);
+  });
+
+  it('reads only the end of an oversized record, as whole lines', () => {
+    const root = fresh();
+    const line = `${JSON.stringify({ ...good, harness: 'pi' })}\n`;
+    const count = Math.ceil((5 * 1024 * 1024) / line.length);
+    write(root, line.repeat(count) + `${JSON.stringify(good)}\n`);
+    const runs = readHookRuns(root);
+    expect(runs.length).toBeGreaterThan(1000);
+    expect(runs.length).toBeLessThanOrEqual(Math.ceil((2 * 1024 * 1024) / line.length));
+    expect(runs.at(-1)).toEqual(good);
+  });
+
+  it.skipIf(process.platform === 'win32')('a sparse record of many gigabytes is neither read whole nor rewritten whole', async () => {
+    const root = fresh();
+    write(root, '');
+    truncateSync(hookRunsPath(root), 8 * 1024 * 1024 * 1024);
+    expect(readHookRuns(root)).toEqual([]);
+    const before = process.memoryUsage().rss;
+    await recordHookRun(root, { moment: 'before-edit', ms: 1, outcome: 'ok', shown: 0, harness: 'codex' });
+    expect(process.memoryUsage().rss - before).toBeLessThan(512 * 1024 * 1024);
+    expect(statSync(hookRunsPath(root)).size).toBeLessThan(1024 * 1024);
+    expect(readHookRuns(root).map(r => r.harness)).toEqual(['codex']);
+  });
+
+  it.skipIf(process.platform === 'win32')('a record that is a link is not followed', () => {
+    const root = fresh();
+    const outside = fresh(false);
+    writeFileSync(join(outside, 'runs.jsonl'), `${JSON.stringify(good)}\n`);
+    mkdirSync(join(root, '.openlore', 'session-ledger'), { recursive: true });
+    symlinkSync(join(outside, 'runs.jsonl'), hookRunsPath(root));
+    expect(readHookRuns(root)).toEqual([]);
+  });
+
+  it('a record that is a folder reads as no record', () => {
+    const root = fresh();
+    mkdirSync(hookRunsPath(root), { recursive: true });
+    expect(readHookRuns(root)).toEqual([]);
+    expect(readHookHealth(root, NOW)).toEqual([]);
   });
 });
 
