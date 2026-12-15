@@ -284,6 +284,14 @@ export interface BlastRadiusBriefing {
     filesChecked: number;
     referencesChecked: number;
   };
+  /**
+   * Tables and columns the changed functions read or write, and what the diff drops or narrows with
+   * the sites that still use it (change: add-datastore-access-graph). Absent when the diff touches
+   * no datastore code. A lower bound: read `datastoreNotAssessed` beside it.
+   */
+  datastoreAccess?: import('../migration-targets.js').DatastoreAccessFact;
+  /** Datastore access this answer could not resolve: counted and located, never read as "none". */
+  datastoreNotAssessed?: import('../migration-targets.js').DatastoreNotAssessed;
   /** OpenAPI operations served by routes in the changed files (change: add-contract-graph-projection). */
   contracts?: import('../contract/contract-briefing.js').ContractBriefing;
   /**
@@ -590,6 +598,15 @@ export async function computeBlastRadius(
     envNote = `Env-var reads the diff removed could not be checked: ${envError}`;
   }
 
+  // ── 4e′. Tables the diff's functions touch, and what it drops that code still uses (change: add-datastore-access-graph) ──
+  let datastore: import('../migration-targets.js').DatastoreCheck;
+  try {
+    const { checkDatastoreChange } = await import('../migration-targets.js');
+    datastore = await checkDatastoreChange(absDir, resolvedBaseRef, diffEntries, cg, seeds.filter(s => !narrowed.unchangedSeedIds?.has(s.id)));
+  } catch (err) {
+    datastore = { datastoreNotAssessed: { reason: `The datastore check failed: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}` } };
+  }
+
   // ── 4f. OpenAPI operations served by routes in the changed files (change: add-contract-graph-projection) ──
   let contracts: import('../contract/contract-briefing.js').ContractBriefing | undefined;
   let changedContracts: import('../contract/contract-briefing.js').ChangedContractBriefing | undefined;
@@ -825,6 +842,7 @@ export async function computeBlastRadius(
       ...(driftNotApplicable ? { notApplicable: driftNotApplicable } : {}),
     },
     federation,
+    ...datastore,
     ...memoryInjection,
     ...(generated.length ? { generated } : {}),
     // Facts, not findings: an operator's enforcement policy is applied by verify_change, which owns

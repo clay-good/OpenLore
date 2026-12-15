@@ -51,6 +51,7 @@ import { describeExclusions } from './parse-health.js';
 import { describeScriptContainerBoundaries } from './sfc-script-extractor.js';
 import { RepositoryMapper, type RepositoryMap } from './repository-mapper.js';
 import { extractSchemas } from './schema-extractor.js';
+import { extractDatastoreAccess } from './datastore-access.js';
 import { captureSourceState, reconcileSourceStates } from './source-state.js';
 import { extractUIComponents } from './ui-component-extractor.js';
 import { writeJsonAtomicStreaming } from './json-stream.js';
@@ -425,6 +426,8 @@ export async function runAnalysisCore(
   // Serialized by design: bounded scans in parallel still multiply peak memory.
   const uiComponents = await extractUIComponents(allFilePaths, rootPath, observeOversized);
   const schemas = await extractSchemas(allFilePaths, rootPath, observeOversized);
+  // Which code reads and writes each table. It needs the inventory's entities, so it runs after it.
+  const datastoreAccess = await extractDatastoreAccess(allFilePaths, rootPath, schemas, observeOversized);
   const routeInventory = await buildRouteInventory(allFilePaths, rootPath, observeOversized);
   const middleware = await extractMiddleware(allFilePaths, rootPath, observeOversized);
   const envVars = await extractEnvVars(allFilePaths, rootPath, observeOversized);
@@ -449,7 +452,7 @@ export async function runAnalysisCore(
   }
   emit({ stage: 'extractors', status: 'complete' });
 
-  const inventories = { uiComponents, schemas, routeInventory, middleware, envVars };
+  const inventories = { uiComponents, schemas, routeInventory, middleware, envVars, datastoreAccess };
   // The one flush. Taken here because everything before it is fast and everything after it is
   // the call-graph pass, which produces nothing servable until it finishes and then publishes.
   // Flushing earlier as well bought half a second of timeliness for a second full domain

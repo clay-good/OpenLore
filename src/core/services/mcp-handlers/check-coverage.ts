@@ -102,6 +102,8 @@ const COVERS: Record<string, (path: string) => boolean> = {
   service_contract: (p) => isCode(p) || isContractSource(p),
   // `env-declaration-scan.ts` reads code, infrastructure, Dockerfiles and any JSON.
   env_declarations: (p) => isCode(p) || isInfra(p),
+  // The datastore check reads code, model files and raw SQL migrations.
+  datastore_access: (p) => isKnownLanguage(p) || /\.(?:sql|prisma)$/i.test(p),
   // A weakened check lives in a test, in a suppression in code, or in a check config — and which
   // files are check configs is `checkConfigKind`'s own answer, not a second list.
   check_weakening: (p) => isCode(p) || isInfra(p) || isCheckConfig(p),

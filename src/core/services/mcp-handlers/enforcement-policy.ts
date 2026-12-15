@@ -413,6 +413,14 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'A diff adds an import of a package its manifest declares, but the lockfile beside that changed manifest does not pin it, so a clean install will not have it. An absent or unparseable lockfile yields no finding.',
     remediation: 'The lockfile does not pin {subject}; run the package manager\'s install so the lockfile is updated with the manifest.',
   },
+  // ── datastore access (add-datastore-access-graph) ──
+  // Returned by verify_change (so on the before-stop receipt); `openlore enforce` does not collect it.
+  'migration-target-still-used': {
+    defaultClass: 'advisory',
+    source: 'datastore-access',
+    description: 'The diff drops, renames or narrows a table or column (a raw SQL migration statement, or a field removed or narrowed in a Prisma, TypeORM, Drizzle, SQLAlchemy or JPA model) and an indexed access site still names it. The join is by declared name and is a lower bound: SQL text in strings and dynamic names are not followed, so a target with no finding is "no reference found in the index", never "unused".',
+    remediation: '{subject} is dropped or narrowed and code still uses it; update the readers and writers the finding names, or record why the change is safe.',
+  },
   // ── generated-file guard (add-generated-file-guard) ──
   // Returned and classified by verify_change; `openlore enforce` does not collect it.
   'generated-file-edited': {

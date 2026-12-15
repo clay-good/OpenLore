@@ -93,7 +93,7 @@ and put on hold (cost +22%, limit +10%). OpenCode has no work planned; it can us
 |--------|----------------------------|
 | `add-ffi-boundary-edges` (shipped; [archived](openspec/changes/archive/2026-11-29-add-ffi-boundary-edges)) | A function called from another language is no longer reported dead or safe to change |
 | [`add-call-site-usage-profile`](openspec/changes/add-call-site-usage-profile) | It copies the call shape the repository already uses, and sees which callers a signature change breaks |
-| [`add-datastore-access-graph`](openspec/changes/add-datastore-access-graph) | Before it drops or narrows a column, it sees the code and tests that still use it |
+| `add-datastore-access-graph` (shipped; [archived](openspec/changes/archive/2026-12-14-add-datastore-access-graph)) | Before it drops or narrows a column, it sees the code and tests that still use it |
 | `add-behavior-neutral-change-verdict` (shipped; [archived](openspec/changes/archive/2026-12-14-add-behavior-neutral-change-verdict)) | It can say which changed symbols changed only in comments and layout, with proof |
 | `add-codeowners-ownership-evidence` (shipped; [archived](openspec/changes/archive/2026-12-14-add-codeowners-ownership-evidence)) | When it must raise to a human, it names the right one |
 

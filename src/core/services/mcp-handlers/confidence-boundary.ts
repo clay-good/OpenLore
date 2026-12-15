@@ -590,6 +590,10 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
   {path:'checksIncomplete',fires:nonEmptyArray,detail:(v) => `These checks did not fully assess the diff, so a missing item from them is not a clean result: ${(v as string[]).join(', ')}.`},
   // blast_radius names the parts it did not fully assess (the env-var check, test evidence past its cap).
   {path:'incomplete',fires:v => !!v && typeof v === 'object' && Object.keys(v as object).length > 0,detail:() => 'Part of the briefing was not fully assessed; read `incomplete`.'},
+  // change: add-datastore-access-graph — blast_radius and verify_change count the datastore access
+  // they could not resolve (SQL text, a dynamic name, a library outside the pattern table, a
+  // migration statement the reader does not know). The field is absent when there is none.
+  {path:'datastoreNotAssessed',fires:nonEmptyRecord,detail:() => 'Some datastore access was not resolved, so the tables and columns named are a lower bound — read `datastoreNotAssessed`; a target with no site is "no reference found in the index", NOT "unused".'},
   // verify_change: changed files a check could not read, listed per file.
   {path:'notAssessedFiles',fires:nonEmptyArray,detail:(v) => `${(v as string[]).length} changed file(s) were not assessed by a check: ${(v as string[]).slice(0, 5).join(', ')}.`},
   // structural_diff's check weakening names what it did not fully assess (a cap, a git failure).

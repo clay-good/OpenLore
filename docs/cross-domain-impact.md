@@ -103,6 +103,59 @@ references it) shows up as a typed upstream `crossDomain` neighbor:
 }
 ```
 
+## Code and the datastore
+
+The same question crosses a second boundary: **which code reads or writes a table, and what breaks
+if a migration drops a column?** `openlore analyze` records every table access that the syntax
+proves, and `blast_radius` and `verify_change` join a diff to those sites. There is no new tool.
+
+| Question | Field | Where |
+|---|---|---|
+| Which tables do the functions I changed read or write? | `datastoreAccess.functions` | `blast_radius`, `verify_change` |
+| I edited a model. Which code uses it? | `datastoreAccess.models` | `blast_radius`, `verify_change` |
+| The diff drops, renames or narrows a table or column. Who still uses it? | `datastoreAccess.targets` | `blast_radius`, `verify_change` |
+| What could not be resolved? | `datastoreNotAssessed` | `blast_radius`, `verify_change` |
+
+**What counts as proof.** A site is reported only for a closed list of call shapes on a model the
+schema inventory knows: Prisma (`prisma.invoice.findMany`), TypeORM (typed repositories,
+`getRepository(Entity)`, static entity methods), Drizzle (`.from(table)`, `.insert(table)`,
+`table.column`), SQLAlchemy (`session.query(Model)`, `select(Model)`, `Model.column`) and JPA /
+Spring Data (repository interfaces, derived query names, `em.find(Entity.class)`). Each site has
+a class `read`, `write` or `ddl`, and a confidence:
+
+| Confidence | Meaning |
+|---|---|
+| `resolved` | The table is known and `columns` is the complete list the call names. |
+| `partial` | The table is known; the columns are not (`findMany()` with no `select`, a wildcard). |
+| `unresolvable` | A datastore call whose table is not proven. It names no table. It is counted in `datastoreNotAssessed.sites` with its file, line and reason. |
+
+SQL text in a string is **not parsed**: a static statement and one built at run time are both
+`unresolvable`. A dynamic table name, a query builder with string names, and an object saved
+through a generic entity manager are also `unresolvable`. A file that imports another data-access
+library (Knex, Sequelize, Mongoose, Django ORM, …) is listed in `datastoreNotAssessed.notScannedFiles`.
+
+**Migration targets.** A target comes from two places: a statement in a changed raw `.sql` file
+(`DROP TABLE`, `DROP COLUMN`, `RENAME`, `ALTER COLUMN … TYPE`, `SET NOT NULL`, MySQL `MODIFY` /
+`CHANGE`), and a field or model removed or narrowed in a changed model file, compared with the
+merge-base. A new file that git does not track yet is read too. Each target has one status:
+
+| Status | Meaning |
+|---|---|
+| `still used` | At least one resolved site names it. `usedBy` lists function, file and line; `tests` lists the test files that reach those functions. `verify_change` raises `migration-target-still-used`. |
+| `no reference found in the index` | No site names it, and the index holds no partial or unresolved site that could. This is not "unused": files outside the pattern table are listed in `datastoreNotAssessed.notScannedFiles`. |
+| `not assessed` | No resolved site names it, but a site exists that could: a table-level site, a site whose table is not proven, or SQL text that contains the name. The counts are on the target. |
+
+`migration-target-still-used` is advisory by default. An `enforcement.policy` entry can make it
+blocking or turn it off.
+
+**Limits.** The join is by declared name, not by type analysis, so it is a lower bound. Statements
+the SQL reader does not know (`DO` blocks, procedures, dialect-specific forms) are counted in
+`datastoreNotAssessed.migrationStatements`. Migrations written as code (Alembic `op.drop_column`,
+TypeORM `queryRunner.dropColumn`) are counted in `datastoreNotAssessed.migrationCalls` and are not
+read as targets. Rollback files and sections (`.down.sql`, `-- +goose Down`, `-- migrate:down`) are
+counted and are not targets. Sites of files edited after the last analyze are read again at query
+time, up to a disclosed limit. No SQL runs, and no database is contacted.
+
 ## Guarantees
 
 - **Additive & typed** — existing code-only `analyze_impact` output is unchanged; the
