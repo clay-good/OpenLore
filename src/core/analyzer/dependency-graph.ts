@@ -10,6 +10,10 @@ import {
   ImportExportParser, buildJvmPackageIndex, resolveImport, resolveJvmImport,
   type ExportInfo, type FileAnalysis, type JvmFileFacts, type JvmImportReceipt, type JvmPackageIndex,
 } from './import-parser.js';
+import {
+  buildGoPackageIndex, loadGoModules, resolveGoImports,
+  type GoFileFacts, type GoModule, type GoPackageIndex,
+} from './go-source.js';
 import { extractAllHttpEdges, type HttpEdge } from './http-route-parser.js';
 import { isDeclarationEdgeKind } from './projected-language.js';
 import { deriveDomainFromPath } from './domain-naming.js';
@@ -54,6 +58,8 @@ export interface DependencyNode {
   exports: ExportInfo[];
   /** Kotlin and Java: declared package and package-level names (the JVM package index input). */
   jvm?: JvmFileFacts;
+  /** Go: declared package and exported names (the Go package index input). */
+  go?: GoFileFacts;
   metrics: {
     inDegree: number;
     outDegree: number;
@@ -128,6 +134,8 @@ export interface DependencyGraphResult {
     orphanNodes: string[];
   };
   cycles: string[][];
+  /** The `go.mod` files that decide which import paths are in this repository. Present with Go files. */
+  goModules?: GoModule[];
   statistics: {
     nodeCount: number;
     edgeCount: number;
@@ -201,7 +209,17 @@ export async function computeFileImportEdges(
   receipts?: Record<JvmImportReceipt, number>,
   /** Whether a candidate path is a file (default: the file system); see `ResolveOptions.isFile`. */
   isFile?: (absPath: string) => Promise<boolean> | boolean,
+  /** The Go package index. Without it a Go file has no import edge. */
+  goIndex?: GoPackageIndex,
 ): Promise<DependencyEdge[]> {
+  if (analysis.go) {
+    if (!goIndex) return [];
+    return [...resolveGoImports(goIndex, fromAbs, analysis.go)]
+      .filter(([target]) => fileSet.has(target))
+      .map(([target, names]) => ({
+        source: fromAbs, target, importedNames: names, importedSourceNames: names, isTypeOnly: false, weight: 1,
+      }));
+  }
   const isPythonFile = fromAbs.endsWith('.py') || fromAbs.endsWith('.pyw');
   const isJavaFile = fromAbs.endsWith('.java');
   const isKotlinFile = /\.kts?$/i.test(fromAbs);
@@ -345,6 +363,7 @@ export function detectDependencyCycles(
  * Builds and analyzes a dependency graph from scored files
  */
 export class DependencyGraphBuilder {
+  private goModules: GoModule[] | undefined;
   /** JVM imports that reached nothing, by reason (change: add-kotlin-file-dependency-and-exports). */
   private jvmImportReceipts: Record<JvmImportReceipt, number> = { 'wildcard-unresolved': 0, ambiguous: 0 };
   private nodes: Map<string, DependencyNode> = new Map();
@@ -389,6 +408,7 @@ export class DependencyGraphBuilder {
         file,
         exports: analysis?.exports ?? [],
         ...(analysis?.jvm ? { jvm: analysis.jvm } : {}),
+        ...(analysis?.go ? { go: { package: analysis.go.package, declares: analysis.go.declares } } : {}),
         metrics: {
           inDegree: 0,
           outDegree: 0,
@@ -443,6 +463,7 @@ export class DependencyGraphBuilder {
       structuralClusters,
       rankings,
       cycles,
+      ...(this.goModules ? { goModules: this.goModules } : {}),
       statistics,
     };
   }
@@ -528,6 +549,11 @@ export class DependencyGraphBuilder {
     const fileSet = new Set(files.map(f => f.absolutePath));
     // One index for the whole analysis: Kotlin and Java declarations by declared package.
     const jvmIndex = buildJvmPackageIndex([...analyses].map(([file, analysis]) => ({ file, jvm: analysis.jvm })));
+    const goFiles = files.filter(f => /\.go$/i.test(f.absolutePath)).map(f => f.absolutePath);
+    this.goModules = goFiles.length > 0 ? await loadGoModules(this.options.rootDir, goFiles) : undefined;
+    const goIndex = this.goModules && buildGoPackageIndex(
+      this.options.rootDir, this.goModules, goFiles.map(file => ({ file, go: analyses.get(file)?.go })),
+    );
 
     for (const file of files) {
       const analysis = analyses.get(file.absolutePath);
@@ -541,6 +567,8 @@ export class DependencyGraphBuilder {
         this.options.extensions.length > 0 ? this.options.extensions : undefined,
         jvmIndex,
         this.jvmImportReceipts,
+        undefined,
+        goIndex,
       );
       for (const edge of edges) {
         this.edges.push(edge);

@@ -162,6 +162,7 @@ import {
 import { EdgeStore } from './edge-store.js';
 import { computeExtractorStamp } from '../analyzer/pass1-fact-cache.js';
 import { computeFactDigest } from '../analyzer/fact-digest.js';
+import type { GoFileFacts, GoModule } from '../analyzer/go-source.js';
 import { refreshAttestationCounts } from '../analyzer/index-attestation.js';
 import { primeContextCache, type CachedContext } from './mcp-handlers/utils.js';
 import {
@@ -2672,14 +2673,16 @@ export class McpWatcher {
       // and re-serialize it, so untyped node fields not modeled here (file,
       // exports, cluster, metrics.pageRank/betweenness) survive the round-trip.
       const graph = JSON.parse(raw) as {
-        nodes: Array<{ id: string; file?: { path: string; absolutePath: string }; exports?: unknown[]; jvm?: { package: string; declares: string[] }; metrics?: Record<string, number> }>;
+        nodes: Array<{ id: string; file?: { path: string; absolutePath: string }; exports?: unknown[]; jvm?: { package: string; declares: string[] }; go?: GoFileFacts; metrics?: Record<string, number> }>;
         edges: Array<{ source: string; target: string; httpEdge?: unknown; isCallEdge?: boolean }>;
+        goModules?: GoModule[];
       };
       if (!Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return breakages;
 
       const { ImportExportParser } = await import('../analyzer/import-parser.js');
       const { computeFileImportEdges } = await import('../analyzer/dependency-graph.js');
       const { buildJvmPackageIndex } = await import('../analyzer/import-parser.js');
+      const { buildGoPackageIndex, loadGoModules } = await import('../analyzer/go-source.js');
       type ExportFact = { name?: unknown; isDefault?: unknown; isReExport?: unknown };
       type ImportEdge = { source: string; target: string; importedSourceNames?: unknown; httpEdge?: unknown; isCallEdge?: boolean };
       const fileSet = new Set(graph.nodes.map((n) => n.id)); // absolute paths
@@ -2759,7 +2762,23 @@ export class McpWatcher {
         const jvmIndex = analysis.jvm
           ? buildJvmPackageIndex(graph.nodes.map(n => ({ file: n.id, jvm: n.jvm })))
           : undefined;
-        const newEdges = await computeFileImportEdges(abs, analysis, fileSet, artifactRoot, undefined, jvmIndex);
+        // Go resolves the same way, through the `go.mod` files the analysis recorded.
+        if (node && analysis.go) node.go = { package: analysis.go.package, declares: analysis.go.declares };
+        else if (node) delete node.go;
+        // A graph with Go files and no recorded module predates Go imports: it stays that way until
+        // the next full analyze, so no answer mixes the two.
+        if (analysis.go && !existingNode &&
+            (graph.goModules || !graph.nodes.some(n => n.id !== abs && /\.go$/i.test(n.id)))) {
+          const known = graph.goModules ?? [];
+          const found = await loadGoModules(artifactRoot, [abs]);
+          graph.goModules = [...known, ...found.filter(m => !known.some(k => k.dir === m.dir))];
+        }
+        const goIndex = analysis.go && graph.goModules
+          ? buildGoPackageIndex(artifactRoot, graph.goModules, graph.nodes.map(n => ({ file: n.id, go: n.go })))
+          : undefined;
+        const newEdges = await computeFileImportEdges(
+          abs, analysis, fileSet, artifactRoot, undefined, jvmIndex, undefined, undefined, goIndex,
+        );
         // Drop this file's previous IMPORT edges (keep HTTP / call-synthesized
         // edges, which the watcher does not rebuild), then splice in the fresh set.
         graph.edges = graph.edges.filter(

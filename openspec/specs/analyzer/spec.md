@@ -1959,7 +1959,7 @@ The system SHALL validate ResolveOptions according to these rules:
 ### Requirement: ImportExportParserValidation
 
 The system SHALL parse imports and exports for JavaScript/TypeScript, Python, Java, and Kotlin
-files and asset imports for HTML files, and SHALL record an `Unsupported file type` parse error for
+files, imports for Go files, and asset imports for HTML files, and SHALL record an `Unsupported file type` parse error for
 any other file instead of failing. The parse cache SHALL be cleared when clearCache() is called.
 
 #### Scenario: ParseASingleFile
@@ -6702,6 +6702,51 @@ imports of Java types, through the same index.
 - **GIVEN** `import com.acme.repo.*` in a file that uses no name declared in that package
 - **WHEN** imports are resolved
 - **THEN** no edge is created for that import and the unresolved-wildcard count is one
+
+### Requirement: GoImportsResolveThroughDeclaredModules
+
+The analyzer SHALL read the imports of a Go file and SHALL resolve each one to a directory of the
+repository through the `go.mod` files at or above the repository's Go files, longest module path
+first. It SHALL NOT match an import path by suffix. Two modules that declare the same path SHALL be
+decided by the importing file's own module, and otherwise SHALL create no edge. An import SHALL
+create an edge to each file of the package that declares an exported package-level name the importing
+file selects from it, with those names as its imported names; a blank import SHALL create an edge to
+each file of the package with no name. A `_test.go` file SHALL be a target only for a test file of
+its own directory. The watcher SHALL apply the same resolution to an edited or added file.
+
+#### Scenario: A Go import becomes a dependency edge
+
+- **GIVEN** `module example.com/shop`, a file that calls `store.Open()` after
+  `import "example.com/shop/internal/store"`, and `internal/store/store.go` that declares `Open`
+- **WHEN** the dependency graph is built
+- **THEN** an import edge joins the two files with `Open` in its imported names
+
+#### Scenario: A package outside the repository creates no edge
+
+- **GIVEN** a local directory `pkg/store` and an import of `github.com/other/pkg/store`
+- **WHEN** imports are resolved
+- **THEN** no edge is created for that import
+
+### Requirement: AnEmptyDependencyListSaysWhy
+
+`get_file_dependencies` SHALL distinguish a file with no import from a file whose imports name no
+indexed file and from a file whose imports were not read. When the list of imports is empty and the
+file declares imports, the answer SHALL list them in `declaredImports`. When the lists can miss a
+file, the answer SHALL state the reason in `importsNotAssessed`, and that field SHALL count as a
+completeness disclosure. When no file uses a name a Go file declares and other files import its
+package, the answer SHALL list those files in `packageImportedBy`.
+
+#### Scenario: The language is not read
+
+- **GIVEN** a Rust file in the index
+- **WHEN** `get_file_dependencies` is called for it
+- **THEN** the lists are empty and `importsNotAssessed` says that Rust import statements are not read
+
+#### Scenario: Only packages are imported
+
+- **GIVEN** a Go file whose only import is `strings`
+- **WHEN** `get_file_dependencies` is called for it
+- **THEN** `importsCount` is 0, `declaredImports` is `["strings"]`, and `importsNotAssessed` is absent
 
 ### Requirement: KotlinExportsFollowDeclaredVisibility
 

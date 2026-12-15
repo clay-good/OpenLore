@@ -153,6 +153,14 @@ Each line names the replacement.
 
 ### Fixed
 
+- `get_file_dependencies` returned no import and no importer for every Go file. Go imports are now in
+  the file dependency graph: an import resolves through the repository's `go.mod` files to the files
+  that declare the names the importer uses. `find_dead_code` uses the same evidence, so a Go function
+  that another package names is no longer a candidate. Run `openlore analyze --reanalyze` once; until
+  then the answer says that the index predates Go imports. (#961)
+- An empty list from `get_file_dependencies` now says why it is empty: `declaredImports` (only
+  packages), `packageImportedBy` (Go: the package is imported, but no name of this file is used), or
+  `importsNotAssessed` (for example, a language whose imports are not read). (#961)
 - `get_test_coverage` and `generate_tests` now count a scenario that has a `WHEN` and a `THEN` and
   no `GIVEN`. Before, such a scenario was skipped, so a spec whose scenarios had no `GIVEN` line
   gave `totalScenarios: 0`. `GIVEN` is optional in OpenSpec. The coverage percent of a corpus with

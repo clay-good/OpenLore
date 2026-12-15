@@ -97,7 +97,7 @@ export const CAPABILITY_DESCRIPTIONS: Record<Capability, string> = {
   callGraph: 'Function/method node + call-edge extraction (the substrate every reachability conclusion rests on).',
   testDetection: 'Path-based conventional test-file detection used for isTest nodes, tested_by edges, test selection, and coverage conclusions.',
   complexity: 'Grammar-shaped lexical estimation of per-function cyclomatic complexity for triage and ranking.',
-  imports: 'Relative-import resolution into the `import`-confidence cross-file edge path (raises call-resolution recall).',
+  imports: 'Relative-import resolution into the `import`-confidence cross-file edge path (raises call-resolution recall). The file graph behind `get_file_dependencies` reads import statements for TypeScript, JavaScript, Python, Java, Kotlin and Go; for another language that tool says so in `importsNotAssessed`.',
   cfgOverlay: 'A control-flow-graph overlay (branches/loops) via the data-driven CFG SPECS table.',
   typeInference: 'Lightweight receiver-type inference, used to resolve method calls to their class.',
   receiverResolution: 'Chained intra-object receiver resolution (`this.<field>.m()` / `self.<field>.m()`) through a per-file registry of declared field and return types, with the residue disclosed as a boundary by `analyze_error_propagation` rather than left silent (that tool is the only surface that discloses it). A language WITHOUT this does NOT bind that call shape; what it does instead varies by that language\'s own call query — Java, C# and Ruby capture the chained receiver and fall through to their ordinary member-call handling, while Go captures no chained receiver at all and so records nothing for it.',
