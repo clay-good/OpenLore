@@ -15,6 +15,15 @@ command, tool, preset, skill folder, or config key is removed or renamed.
   import that does not resolve. A patch that cannot be applied exactly gets no pending-edit finding
   for any of its files. Only exact, unique matches are read; an `@@` anchor line, a repeated block,
   CRLF and a file with no final newline are not assessed until Codex's own rules are recorded.
+- **A mixed diff states how much of it is proven behavior-neutral.** `blast_radius`, `verify_change`,
+  `select_tests` and `briefing_since` report `changeGranularity.provenNeutral`: the count of changed
+  symbols whose text differs from the base while their normalized content hash is equal (comments or
+  layout only), the count of files in which every difference is of that kind, and a sample of at
+  most 20 symbols with the proof. `blast_radius` states the count in a caveat and the headline.
+  `verify_change` carries one `info` item (check `proven_neutral`), which says "the diff is proven
+  behavior-neutral" only when every file the diff names is such a file. The before-stop hook prints
+  the item once per session. The count changes no seed and no selected test. A file kept whole adds
+  nothing to the count and stays "not assessed". See `docs/structural-diff.md`.
 - `openlore doctor` has a `Plugin wiring` check: it warns when the Claude Code plugin and the wiring
   from `openlore install` are both present, names the files, and gives the command that removes the
   CLI wiring (`openlore install --uninstall`).
@@ -108,6 +117,19 @@ Hardening for untrusted repositories, from a second review pass.
 - `certify_merge` refuses a ref that git would read as an option.
 - Hook input on `orient`, `panic-check` and the status line has the 8 MiB limit the other hooks have.
 - A build-progress record with an inherited object key as its phase is refused.
+
+### Accuracy
+
+- **More comments that tools or the run time read count as code**, so an edit to one is a change and
+  is never dropped as "comments only" by `blast_radius`, `select_tests`, `briefing_since` or
+  `verify_change`: Rust doc comments (a `#[doc]` attribute and a doctest), PHP docblocks (read by
+  reflection), JSDoc type tags in JavaScript files, every comment of a Go file that imports `"C"`
+  (the cgo preamble), license and copyright headers, generated-file markers, `/*#__PURE__*/`,
+  `# noqa` and `# type: ignore` after other comment text, and more lint, format and coverage
+  directives. The list is closed; a directive that is not on it is still read as a comment.
+- Kotlin, Scala and Swift: a line break inside an expression is hashed, because it can end the
+  statement (`return a` then `+ b` on the next line returns `a` in Kotlin). Re-wrapping an
+  expression in these languages is now a change; re-indenting is not.
 
 ## [3.10.1] - 2026-12-13
 

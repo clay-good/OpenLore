@@ -674,3 +674,91 @@ describe('projectVerifyReceipt — owners to raise to (add-codeowners-ownership-
     expect(r).not.toHaveProperty('raiseTo');
   });
 });
+
+// change: add-behavior-neutral-change-verdict
+describe('the proven-neutral item', () => {
+  const sample = [{ symbol: 'src/a.ts::f', file: 'src/a.ts', normalizedHash: 'aaaaaaaaaaaaaaaa', baseTextHash: 'bbbbbbbbbbbbbbbb', headTextHash: 'cccccccccccccccc' }];
+  const granularity = (over: Record<string, unknown>) => ({
+    symbolExactFiles: 1, fileGranularFiles: 0, importsAddedFiles: 0, changedSymbolsFound: 0, changedSymbolsNotIndexed: 0,
+    reasons: {}, fallbacks: [], provenNeutral: { symbols: 0, files: 0, sample: [] }, ...over,
+  });
+  const neutral = (r: Receipt) => r.items.filter(i => i.check === 'proven_neutral');
+  const project = (over: Record<string, unknown>, paths: string[] = ['src/a.ts']) =>
+    projectVerifyReceipt(briefing(over), {}, undefined, undefined, undefined, undefined, {}, new Set(paths)) as unknown as Receipt;
+
+  it('is absent at count zero, and when the changed-set did not run', () => {
+    expect(neutral(project({ changeGranularity: granularity({}) }))).toEqual([]);
+    expect(neutral(project({}))).toEqual([]);
+    // A neutral FILE with no neutral symbol (a module-level comment edit) is not a count above zero.
+    expect(neutral(project({ changeGranularity: granularity({ provenNeutral: { symbols: 0, files: 1, sample: [] } }) }))).toEqual([]);
+  });
+
+  it('is present once in a mixed diff, as info, with the counts and what else changed', () => {
+    const r = project({ changeGranularity: granularity({ changedSymbolsFound: 16, provenNeutral: { symbols: 14, files: 0, sample } }) });
+    expect(neutral(r)).toEqual([{
+      subject: '14 touched symbol(s) are proven behavior-neutral (comments or layout only)',
+      check: 'proven_neutral',
+      severity: 'info',
+      nextAction: expect.stringContaining('16 other symbol(s) changed in code, were added, or were removed.'),
+    }]);
+    // A statement, not an action item.
+    expect(r.summary.actionItems).toBe(r.items.length - 1);
+  });
+
+  it('says the whole diff is neutral beside declared owners and an unowned-hub finding (add-codeowners-ownership-evidence)', () => {
+    const ownership = {
+      status: 'assessed', summary: 'declared in CODEOWNERS', file: 'CODEOWNERS', uncovered: { count: 1, files: ['src/a.ts'] },
+      owners: [{ owner: '@org/api-team', changedFiles: 1, affectedCallerFiles: 0 }],
+      findings: [{
+        code: 'unowned-critical-path', severity: 'warning', source: 'blast-radius', enforcementClass: 'advisory',
+        subject: 'f (src/a.ts)', location: { path: 'src/a.ts' }, message: 'f (src/a.ts) is a hub and no rule in CODEOWNERS covers its file',
+      }],
+    };
+    const r = project({ ownership, changed: { files: 1, symbols: 0, symbolNames: [] }, changeGranularity: granularity({ provenNeutral: { symbols: 3, files: 1, sample } }) }) as Receipt & { raiseTo?: string };
+    expect(neutral(r)).toHaveLength(1);
+    expect(neutral(r)[0].subject).toBe('the diff is proven behavior-neutral: 3 symbol(s) in 1 file(s) differ only in comments or layout');
+    expect(r.raiseTo).toContain('@org/api-team');
+    expect(r.items.some(i => i.subject === 'f (src/a.ts) is a hub and no rule in CODEOWNERS covers its file')).toBe(true);
+  });
+
+  it('uses the whole-diff wording only when every changed path is a proven-neutral file', () => {
+    const whole = { changed: { files: 1, symbols: 0, symbolNames: [] }, changeGranularity: granularity({ provenNeutral: { symbols: 3, files: 1, sample } }) };
+    const r = project(whole);
+    expect(neutral(r)).toHaveLength(1);
+    expect(neutral(r)[0].subject).toBe('the diff is proven behavior-neutral: 3 symbol(s) in 1 file(s) differ only in comments or layout');
+    expect(neutral(r)[0].nextAction).toContain('No test is selected for it.');
+    // A second changed path (a doc, a lockfile, an untracked file, a rename's old path): the part only.
+    const two = neutral(project(whole, ['src/a.ts', 'README.md']))[0];
+    expect(two.subject).toBe('3 touched symbol(s) are proven behavior-neutral (comments or layout only)');
+    expect(two.nextAction).not.toContain('No test is selected');
+    // The changed paths are not known (the diff could not be listed): the part only.
+    expect(neutral(project(whole, []))[0].subject).toBe('3 touched symbol(s) are proven behavior-neutral (comments or layout only)');
+    // A file kept whole, or a symbol that changed in code: the part only.
+    expect(neutral(project({ ...whole, changeGranularity: granularity({ fileGranularFiles: 1, provenNeutral: { symbols: 3, files: 1, sample } }) }))[0].subject).toContain('3 touched symbol(s)');
+    expect(neutral(project({ ...whole, changeGranularity: granularity({ changedSymbolsFound: 1, provenNeutral: { symbols: 3, files: 1, sample } }) }))[0].subject).toContain('3 touched symbol(s)');
+  });
+
+  it('does not say "no test is selected" when a test is, or when selection failed', () => {
+    const whole = { changed: { files: 1, symbols: 0, symbolNames: [] }, changeGranularity: granularity({ provenNeutral: { symbols: 3, files: 1, sample } }) };
+    const selected = neutral(project({ ...whole, tests: { count: 1, toRun: [{ test: 't', file: 'a.test.ts', confidence: 'high' }], soundness: null } }))[0];
+    expect(selected.subject).toContain('the diff is proven behavior-neutral');
+    expect(selected.nextAction).not.toContain('No test is selected');
+    const failed = neutral(project({ ...whole, tests: { count: 0, toRun: [], soundness: null, unavailable: 'select_tests threw' } }))[0];
+    expect(failed.nextAction).not.toContain('No test is selected');
+  });
+
+  it('survives the item cap', () => {
+    const hubs = Array.from({ length: 5 }, (_, i) => ({ symbol: `h${i}`, fanIn: 9 }));
+    const removed = Array.from({ length: 200 }, (_, i) => ({ name: `gone${i}`, file: 'a.ts' }));
+    const r = projectVerifyReceipt(
+      briefing({
+        impact: { highestRiskLevel: 'none', maxAffectedCallers: 0, hubsTouched: hubs, layersCrossed: [], governingDecisions: [], governingDecisionProvenance: [], topSymbols: [], analyzedSymbolCount: 0 },
+        changeGranularity: granularity({ changedSymbolsFound: 2, provenNeutral: { symbols: 1, files: 0, sample } }),
+      }),
+      { summary: { removedFunctions: 200, signatureChanges: 0, deprecatedCallsAdded: 0 }, removed },
+    ) as unknown as Receipt;
+    expect(r.truncated?.omitted).toBeGreaterThan(0);
+    expect(neutral(r)).toHaveLength(1);
+  });
+});
+

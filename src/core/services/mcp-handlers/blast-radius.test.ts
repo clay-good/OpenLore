@@ -56,8 +56,17 @@ vi.mock('./confidence-boundary.js', async (importActual) => {
   return { ...actual, computeStaleness: vi.fn(async () => undefined) };
 });
 
+// The changed-set is real by default; one test below drives it (change:
+// add-behavior-neutral-change-verdict). It is tested on real repositories in
+// `services/symbol-changed-set.test.ts` and end to end in `proven-neutral.e2e.test.ts`.
+vi.mock('../symbol-changed-set.js', async (importActual) => {
+  const actual = await importActual<typeof import('../symbol-changed-set.js')>();
+  return { ...actual, computeSymbolChangedSet: vi.fn(actual.computeSymbolChangedSet) };
+});
+
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { computeSymbolChangedSet } from '../symbol-changed-set.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DYNAMIC_BOUNDARY } from '../../../constants.js';
 import { __resetDynamicBoundaryMemo } from './dynamic-boundary-disclosure.js';
 import { computeBlastRadius, type BlastRadiusBriefing } from './blast-radius.js';
@@ -511,6 +520,64 @@ describe('computeBlastRadius', () => {
       vi.mocked(getRepoPrefix).mockResolvedValue('');
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
+  });
+});
+
+describe('blast_radius states the proven-neutral part of a mixed diff (change: add-behavior-neutral-change-verdict)', () => {
+  const proof = { normalizedHash: 'aaaaaaaaaaaaaaaa', baseTextHash: 'bbbbbbbbbbbbbbbb', headTextHash: 'cccccccccccccccc' };
+  const ids = Array.from({ length: 30 }, (_, i) => `src/utils.ts::g${String(i).padStart(2, '0')}`);
+
+  beforeEach(() => {
+    vi.mocked(readCachedContext).mockResolvedValue({ callGraph: graph(ids.map(id => node({ id })), []) } as never);
+    vi.mocked(handleAnalyzeImpact).mockResolvedValue({ error: 'not needed' } as never);
+    vi.mocked(handleCheckSpecDrift).mockResolvedValue(driftResult([]));
+    vi.mocked(computeStaleness).mockResolvedValue(undefined);
+  });
+
+  it('a 30-symbol reformat with one real edit reports 29 neutral symbols and seeds only the real edit', async () => {
+    vi.mocked(computeSymbolChangedSet).mockResolvedValueOnce({
+      byFile: new Map([['src/utils.ts', {
+        granularity: 'symbol', changed: [ids[7]], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [],
+        provenNeutral: ids.filter((_, i) => i !== 7).map(id => ({ id, ...proof })),
+      }]]),
+      carried: [],
+    });
+    const b = await computeBlastRadius({ directory: '/repo' }) as BlastRadiusBriefing;
+    expect(b.changed).toMatchObject({ symbols: 1, symbolNames: ['g07'] });
+    expect(b.changeGranularity?.provenNeutral).toMatchObject({ symbols: 29, files: 0, sampleOmitted: 9 });
+    expect(b.changeGranularity?.provenNeutral.sample).toHaveLength(20);
+    const caveats = b.caveats.filter(c => c.includes('proven behavior-neutral'));
+    expect(caveats).toHaveLength(1);
+    expect(caveats[0]).toContain('29 touched symbol(s) are proven behavior-neutral (comments or layout only) and were not seeded (src/utils.ts::g00, src/utils.ts::g01, src/utils.ts::g02 and 26 more)');
+    expect(caveats[0]).toContain('1 other symbol(s) changed in code, were added, or were removed.');
+    expect(b.headline).toContain('29 more proven behavior-neutral (comments or layout only)');
+    // Never the whole-diff wording: this tool does not list untracked files.
+    expect(caveats[0]).not.toContain('The diff is proven behavior-neutral');
+  });
+
+  it('says nothing when no symbol is proven neutral', async () => {
+    vi.mocked(computeSymbolChangedSet).mockResolvedValueOnce({
+      byFile: new Map([['src/utils.ts', { granularity: 'symbol', changed: [ids[7]], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [] }]]),
+      carried: [],
+    });
+    const b = await computeBlastRadius({ directory: '/repo' }) as BlastRadiusBriefing;
+    expect(b.changeGranularity?.provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+    expect(b.caveats.some(c => c.includes('proven behavior-neutral'))).toBe(false);
+    expect(b.headline).not.toContain('proven behavior-neutral');
+  });
+
+  it('a file kept whole is named as not assessed beside the count', async () => {
+    vi.mocked(computeSymbolChangedSet).mockResolvedValueOnce({
+      byFile: new Map<string, never>([
+        ['src/utils.ts', { granularity: 'symbol', changed: [], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [], provenNeutral: [{ id: ids[0], ...proof }], neutralFile: true } as never],
+        ['src/other.ts', { granularity: 'file', reason: 'parse-errors' } as never],
+      ]),
+      carried: [],
+    });
+    const b = await computeBlastRadius({ directory: '/repo' }) as BlastRadiusBriefing;
+    expect(b.changeGranularity?.provenNeutral).toMatchObject({ symbols: 1, files: 1 });
+    expect(b.changeGranularity?.fallbacks).toEqual([{ file: 'src/other.ts', reason: 'parse-errors' }]);
+    expect(b.caveats.find(c => c.includes('proven behavior-neutral'))).toContain('1 changed file(s) were kept whole and are not assessed, not neutral.');
   });
 });
 

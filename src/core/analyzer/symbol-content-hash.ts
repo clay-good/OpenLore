@@ -193,10 +193,79 @@ const DIRECTIVE_COMMENT: readonly RegExp[] = [
   /^#\s*(warn_indent|encoding)\s*:/,
 ];
 
+/**
+ * More comments that a tool or the run time reads (change: add-behavior-neutral-change-verdict).
+ * The symbol content hash keeps these too, because it is the proof behind "this symbol changed only
+ * in comments or layout": a comment a linter, type checker, bundler, coverage tool, test runner or
+ * license scanner reads is not one. The fact skeleton does not use this list. It answers a
+ * different question (what OpenLore's own readers see), and {@link DIRECTIVE_COMMENT} is enough
+ * for it. Each rule is one flat alternation with no nested quantifier, so a hostile comment costs
+ * linear time.
+ */
+const TOOL_READ_COMMENT: readonly RegExp[] = [
+  /^\/\*line\s/,                                       // Go line directive, block form
+  /@(jsxFrag|noflow|deno-types|preserve)\b|\$Flow[A-Z]|^\/\*!/,
+  /^\/\*\s*(globals?|exported|jshint|jslint)\s/,
+  /\bformat:\s?(on|off)\b|spotless:(on|off)/,
+  /[@#]__[A-Z_]+__|webpack[A-Z]|[#@]\s?source(Mapping)?URL=/,
+  /codecov ignore|_EXCL_|:nocov:|COVERAGE-O(N|FF)/,
+  /NOLINT|nolint|NOSONAR|NOPMD|CHECKSTYLE|ReSharper|nosemgrep|[Ss]uppress|scala(style|fix|fmt)/,
+  // The common `<tool>:disable`, `<tool>-ignore`, `<tool>: skip` shape of a lint or format directive.
+  /[:-]\s?(disable|enable|ignore|skip)\b|\b(disable|ignore)(_for_file)?[:-]/,
+  /[Ff]all[- ]?through|FALL[- ]?THROUGH|falls? ?thr(ough|u)\b/,  // read by -Wimplicit-fallthrough and javac lint
+  // Ruby magic comments (also in the `-*- name: value -*-` form) and the Sorbet sigil.
+  /frozen_string_literal|shareable_constant_value|warn_indent|^#\s*typed\s*:/,
+  /swift-tools-version|sourcery:|^--!/,                // SwiftPM manifest version, Sourcery annotations, Luau directives
+  // Python and shell tool directives. Not anchored: `# why  # noqa` is one comment node, and the
+  // tools find their directive anywhere in it.
+  /#\s*(type:|noqa|pragma|pylint:|mypy:|pyright:|pytype:|ruff:|flake8:|isort:|yapf:|fmt:|nosec|rubocop:|shellcheck\b|cython:|distutils:)/,
+  /@(jest|vitest)-environment\b|@(deprecated|internal|generated)\b/,  // read by test runners, declaration emit, and diff checks
+  /DO NOT EDIT|Code generated|[Aa]uto-?generated/,     // generated-file markers tools test for
+  /SPDX-|[Cc]opyright|COPYRIGHT|[Ll]icen[sc]e|LICEN[SC]E/,  // license headers that compliance tools read
+];
+
+/**
+ * Comments one language's own tools or run time read, beyond {@link TOOL_READ_COMMENT}. Each is
+ * hashed as code. Rust doc comments are `#[doc]` attributes: a derive macro reads them (a CLI's
+ * help text) and `cargo test` runs the examples in them. A PHP docblock is returned by reflection
+ * (`getDocComment()`), which is how annotation-driven frameworks route and map. A JSDoc type tag in
+ * a JavaScript file is that file's type declaration under `checkJs`.
+ */
+const LANGUAGE_KEPT_COMMENT: Readonly<Record<string, RegExp>> = {
+  Rust: /^(\/\/[/!]|\/\*[*!])/,
+  // `#[` is an attribute; a grammar that predates attributes reads it as a comment.
+  PHP: /^(\/\*\*|#\[)/,
+  JavaScript: /@(type|typedef|param|arg|argument|returns?|template|satisfies|callback|overload|enum|import|this|extends|augments|implements)\b/,
+};
+
+/**
+ * True when every comment of the file is hashed as code: a Go file that imports "C", whose
+ * preamble comment is C source that cgo compiles.
+ */
+function keepsEveryComment(language: string, content: string): boolean {
+  return language === 'Go' && content.includes('"C"');
+}
+
+function isComment(type: string): boolean {
+  return type.toLowerCase().includes('comment');
+}
+
+/** A comment the fact skeleton leaves out: any comment that is not a {@link DIRECTIVE_COMMENT}. */
 function isDroppedComment(type: string, text: () => string): boolean {
-  if (!type.toLowerCase().includes('comment')) return false;
+  if (!isComment(type)) return false;
   const body = text().trimStart();
   return !DIRECTIVE_COMMENT.some(rule => rule.test(body));
+}
+
+/**
+ * A comment the symbol content hash leaves out. Stricter than {@link isDroppedComment}: it also
+ * keeps {@link TOOL_READ_COMMENT}, the language's own {@link LANGUAGE_KEPT_COMMENT}, and every
+ * comment of a file for which `keepAll` is set.
+ */
+function isNeutralComment(type: string, text: () => string, language: string, keepAll: boolean): boolean {
+  if (keepAll || !isDroppedComment(type, text)) return false;
+  const body = text().trimStart();
+  return !LANGUAGE_KEPT_COMMENT[language]?.test(body) && !TOOL_READ_COMMENT.some(rule => rule.test(body));
 }
 
 /**
@@ -232,7 +301,20 @@ interface Frame {
   stringLike: boolean;
   /** Indexes into `spans` that fully contain this node. */
   within: number[];
+  /** End of the last child that was hashed, or -1 before the first. Read only for {@link LINE_BREAK_IS_SYNTAX}. */
+  keptEnd: number;
 }
+
+/**
+ * Languages where a line break inside an expression can end the statement, and where the grammar
+ * does not reliably say so: Kotlin reads `return a` + newline + `+ b` as two statements, and its
+ * grammar parses them as one sum; Scala 2 and Scala 3 disagree on the same text; Swift decides
+ * prefix or infix by the whitespace around an operator. For these, whether a line break lies
+ * between two tokens of one expression is hashed, so re-wrapping an expression is a change and only
+ * re-indenting, blank lines, and comments between statements hash away. Keeping more never hides a
+ * change. For every other language the hash follows the grammar's own reading of line breaks.
+ */
+const LINE_BREAK_IS_SYNTAX = new Set(['Kotlin', 'Scala', 'Swift']);
 
 /**
  * Hash every span over `root`, and the residual. Iterative (never recursive): a deeply nested
@@ -242,11 +324,13 @@ export function computeFileContentHashes(
   root: HashTreeNode,
   spans: readonly HashSpan[],
   content: string,
-  /** Only {@link PATH_BOUND_IMPORT_LANGUAGES} is read: those bind an import by its module path. */
+  /** Selects the import binding rule and the comments this language's tools read. */
   language = '',
 ): FileContentHashes {
   const hashers = spans.map(() => createHash('sha256'));
   const residual = createHash('sha256');
+  const keepAll = keepsEveryComment(language, content);
+  const breakIsSyntax = LINE_BREAK_IS_SYNTAX.has(language);
   let residualUnavailable: ResidualUnavailableReason | undefined;
   if (spans.some(s => !(s.startIndex >= 0 && s.endIndex >= s.startIndex && s.endIndex <= content.length))) {
     residualUnavailable = 'invalid-span';
@@ -330,10 +414,12 @@ export function computeFileContentHashes(
     const stack: HashTreeNode[] = [n];
     while (stack.length > 0) {
       const cur = stack.pop()!;
-      const kids = childrenOf(cur);
       const text = content.slice(cur.startIndex, cur.endIndex);
+      const comment = isComment(cur.type);
+      if (comment && isNeutralComment(cur.type, () => text, language, keepAll)) continue;
+      // A kept comment is one token, children and all: see `enter`.
+      const kids = comment ? [] : childrenOf(cur);
       if (kids.length === 0) {
-        if (isDroppedComment(cur.type, () => text)) continue;
         h.update(frame('L', cur.type, text));
         if (/wildcard|asterisk|glob/i.test(cur.type)) wildcard = true;
         if (text === '_') blank = true;
@@ -360,10 +446,22 @@ export function computeFileContentHashes(
   };
 
   const stack: Frame[] = [];
-  const enter = (n: HashTreeNode, parentWithin: number[]): void => {
+  const enter = (n: HashTreeNode, parentWithin: number[], parent?: Frame): void => {
     // A dropped comment takes its whole subtree with it (Rust doc comments have children).
-    if (isDroppedComment(n.type, () => content.slice(n.startIndex, n.endIndex))) return;
-    const kids = childrenOf(n);
+    const comment = isComment(n.type);
+    if (comment && isNeutralComment(n.type, () => content.slice(n.startIndex, n.endIndex), language, keepAll)) return;
+    if (parent) {
+      // A line break between this token and the last one hashed, inside one expression (see
+      // {@link LINE_BREAK_IS_SYNTAX}). A dropped comment between the two is part of the gap.
+      if (breakIsSyntax && parent.keptEnd >= 0 && !parent.stringLike && !STATEMENT_CONTAINER.has(parent.node.type)
+          && LINE_BREAK.test(content.slice(parent.keptEnd, n.startIndex))) {
+        emit(parent.within, frame('N', ''));
+      }
+      parent.keptEnd = Math.max(parent.keptEnd, n.endIndex);
+    }
+    // A kept comment is one token, children and all. Its children are comment nodes too (a Rust doc
+    // comment holds its text in a `doc_comment` child), and judged one by one they would be dropped.
+    const kids = comment ? [] : childrenOf(n);
     const within = containing(n);
     // A top-level import is hashed on its own (see {@link ImportStatementHash}).
     if (within.length === 0 && parentWithin.length === 0 && stack.length === 1 && IMPORT_TYPE.test(n.type)) {
@@ -378,7 +476,7 @@ export function computeFileContentHashes(
       return;
     }
     emit(within, frame('(', n.type));
-    stack.push({ node: n, kids, next: 0, prevEnd: n.startIndex, stringLike: STRING_LIKE.test(n.type), within });
+    stack.push({ node: n, kids, next: 0, prevEnd: n.startIndex, stringLike: STRING_LIKE.test(n.type), within, keptEnd: -1 });
   };
 
   enter(root, []);
@@ -388,7 +486,7 @@ export function computeFileContentHashes(
       const child = f.kids[f.next++];
       emitGap(f, f.prevEnd, child.startIndex);
       f.prevEnd = Math.max(f.prevEnd, child.endIndex);
-      enter(child, f.within);
+      enter(child, f.within, f);
       continue;
     }
     emitGap(f, f.prevEnd, f.node.endIndex);
@@ -561,8 +659,6 @@ function skeletonOf(cursor: SkeletonCursor, content: string): string {
     if (!breaks) { if (raw.length > 0) out(frame('W', raw)); return; }
     out(frame('N', f.container ? '' : String(whitespaceClass(raw.length))));
   };
-
-  const isComment = (type: string): boolean => type.toLowerCase().includes('comment');
 
   /**
    * Handle the node under the cursor as a child of `parent` (or as the root). Returns true when

@@ -41,6 +41,7 @@ import {
   granularityCaveat,
   importsAddedCaveat,
   noChangeClaim,
+  provenNeutralClaim,
   seededUnchangedCaveat,
   type ChangeGranularityReceipt,
   type DiffEntry,
@@ -662,6 +663,9 @@ export async function computeBlastRadius(
   if (granularityNote) caveats.push(granularityNote);
   const importsNote = changeGranularity && importsAddedCaveat(changeGranularity);
   if (importsNote) caveats.push(importsNote);
+  // The neutral part of a mixed diff, counted (change: add-behavior-neutral-change-verdict).
+  const neutralNote = changeGranularity && provenNeutralClaim(changeGranularity)?.text;
+  if (neutralNote) caveats.push(neutralNote);
   if (changeGranularity && seeds.length === 0) caveats.push(noChangeClaim(changeGranularity, changedFiles.length).text);
   const seededNote = seededUnchangedCaveat(narrowed.seededUnchanged ?? 0);
   if (seededNote) caveats.push(seededNote);
@@ -894,6 +898,8 @@ function renderHeadline(b: BlastRadiusBriefing): string {
   if ((b.changed.alsoSeeded ?? 0) > 0) {
     parts.push(`${b.changed.alsoSeeded} more analyzed but unchanged`);
   }
+  const neutral = b.changeGranularity?.provenNeutral.symbols ?? 0;
+  if (neutral > 0) parts.push(`${neutral} more proven behavior-neutral (comments or layout only)`);
   if (b.impact.highestRiskLevel !== 'none') parts.push(`highest risk: ${b.impact.highestRiskLevel}`);
   if (b.impact.hubsTouched.length > 0) parts.push(`${b.impact.hubsTouched.length} hub${b.impact.hubsTouched.length === 1 ? '' : 's'} affected`);
   // The headline is the line a reader acts on, so an uncomputed test set must appear

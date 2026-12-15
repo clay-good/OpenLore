@@ -1065,6 +1065,30 @@ describe('proof and action on every finding (change: reframe-governance-as-agent
     expect(text).toContain('[blast_radius] (fact: Review callers.; action: decide)');
     expect(text).toContain('[structural_diff] (fact: Confirm no caller still references it.; action: fix)');
   });
+
+  // change: add-behavior-neutral-change-verdict
+  it('before-stop: the proven-neutral item is stated once per session, with no action, and again only when the counts change', async () => {
+    const root = repo();
+    const neutral = (n: number) => ({ subject: `${n} touched symbol(s) are proven behavior-neutral (comments or layout only)`, check: 'proven_neutral', severity: 'info', nextAction: `${n} touched symbol(s) were not seeded.` });
+    verify.result = { items: [neutral(14)], findings: [] };
+    const first = await stopOut(root);
+    // The user's line, never a hand-back: a neutral verdict holds no stop.
+    expect(first.block).toBeUndefined();
+    expect(first.user).toContain('- 14 touched symbol(s) are proven behavior-neutral (comments or layout only) [proven_neutral] (fact: 14 touched symbol(s) were not seeded.)');
+    expect(first.user).not.toContain('action:');
+    // It is a fact about the change, so it is not filed under the run's limits in `openlore status`.
+    expect(readStopNotices(root)?.notices ?? []).toEqual([]);
+    // A second stop with the same counts prints nothing new.
+    expect(await stopOut(root)).toEqual({});
+    // Nothing in it to fix: it is recorded as shown, never as an open finding.
+    const shown = Object.values(readSession(root, 's1').findings);
+    expect(shown).toMatchObject([{ code: 'proven_neutral', audiences: ['user'] }]);
+    expect(shown[0].state).toBeUndefined();
+    // Different counts are a different fact.
+    verify.result = { items: [neutral(15)], findings: [] };
+    expect((await stopOut(root)).user).toContain('15 touched symbol(s) are proven behavior-neutral');
+    expect(await stopOut(root)).toEqual({});
+  });
 });
 
 describe('user-scope wiring stands down where the repository wires the moment (change: user-scope-loop-hooks)', () => {

@@ -31,6 +31,16 @@ which symbols are seeded or which tests are selected.
 - **WHEN** an edit changes only the inside of a string literal
 - **THEN** the symbol is reported as changed, not as proven neutral
 
+#### Scenario: The whole-diff wording needs every file
+
+- **WHEN** a diff holds a proven-neutral file and one more changed file of any kind, an untracked file included
+- **THEN** the `info` item states the count of proven-neutral symbols and does not say the diff is neutral
+
+#### Scenario: A symbol seeded for another reason is not counted
+
+- **WHEN** a symbol changes only in layout, and it names a changed symbol or holds a dynamic-dispatch site
+- **THEN** it stays seeded and is not counted as proven neutral
+
 #### Scenario: The before-stop receipt says it once
 
 - **WHEN** the before-stop hook runs twice in one session with the same neutral counts

@@ -29,6 +29,7 @@
  */
 
 import { computeBlastRadius, type BlastRadiusBriefing } from './blast-radius.js';
+import { provenNeutralClaim } from '../symbol-changed-set.js';
 import { handleStructuralDiff } from './structural-diff.js';
 import { validateDirectory, readCachedContext } from './utils.js';
 import { guardDiff, type DiffGuardResult } from '../generated-file-guard.js';
@@ -36,7 +37,7 @@ import { checkPhantomReferences, type PhantomReferenceResult } from '../phantom-
 import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type ClassifiedFinding, type EnforcementPolicy, type GovernanceFinding } from './enforcement-policy.js';
 import { addedLineText, addedSecrets, confirmCycles, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
-import { checkCoversDiff } from './check-coverage.js';
+import { checkCoversDiff, PROVEN_NEUTRAL_CHECK } from './check-coverage.js';
 import type { UseCompatibility } from './use-compatibility.js';
 import type { PublishedVerdict } from './published-package.js';
 import { raiseToLine } from '../ownership-evidence.js';
@@ -234,6 +235,17 @@ export function projectVerifyReceipt(
         : `Up to ${b.impact.maxAffectedCallers} caller(s) reach the changed symbols.`,
     });
   }
+  // ── Proven-neutral edits (change: add-behavior-neutral-change-verdict): one statement, no action ──
+  // "The diff is neutral" needs the count of every file the diff names; without it only the part is
+  // stated. A count is enough: a proven-neutral file differs between the merge-base and the working
+  // tree, so it is one of `changedPaths`, and equal counts mean the two sets are the same.
+  const neutral = b.changeGranularity && provenNeutralClaim(b.changeGranularity, changedPaths.size || undefined);
+  const neutralItem: ReceiptItem | undefined = neutral && {
+    subject: neutral.subject,
+    check: PROVEN_NEUTRAL_CHECK,
+    severity: 'info',
+    nextAction: neutral.whole && !b.tests.unavailable && b.tests.count === 0 ? `${neutral.text} No test is selected for it.` : neutral.text,
+  };
   for (const hub of b.impact.hubsTouched.slice(0, 5)) {
     items.push({
       subject: `hub ${hub.symbol} (fan-in ${hub.fanIn})`,
@@ -574,6 +586,8 @@ export function projectVerifyReceipt(
   items.sort((a, z) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[z.severity]);
   const kept = items.slice(0, DEFAULT_ITEM_CAP);
   const omitted = items.length - kept.length;
+  // A statement, not an action item: it is not counted, and the cap never cuts it.
+  if (neutralItem) kept.push(neutralItem);
 
   // ── Tests to run (select_tests, composed inside blast_radius) ──
   const testsToRun = b.tests.unavailable
