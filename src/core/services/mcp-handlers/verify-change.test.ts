@@ -718,7 +718,7 @@ describe('the proven-neutral item', () => {
     expect(neutral(r)).toHaveLength(1);
     expect(neutral(r)[0].subject).toBe('the diff is proven behavior-neutral: 3 symbol(s) in 1 file(s) differ only in comments or layout');
     expect(r.raiseTo).toContain('@org/api-team');
-    expect(r.items.some(i => i.subject === 'f (src/a.ts)')).toBe(true);
+    expect(r.items.some(i => i.subject === 'f (src/a.ts) is a hub and no rule in CODEOWNERS covers its file')).toBe(true);
   });
 
   it('uses the whole-diff wording only when every changed path is a proven-neutral file', () => {
