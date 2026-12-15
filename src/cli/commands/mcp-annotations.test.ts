@@ -50,6 +50,9 @@ const READ_ONLY_TOOL_MAY_WRITE: Record<string, string> = {
   'latchFailed@src/core/analyzer/cfg-spill.ts': 'removes its own CFG spill file',
   'sweepLeakedCfgSpills@src/core/analyzer/cfg-spill.ts': 'removes leaked CFG spill files',
   'sweepLeakedStaging@src/core/analyzer/text-line-index.ts': 'removes leaked text-index staging',
+  // Scratch files only (corpus sidecar temp, CFG spill): removes a stale entry at the temp path,
+  // then creates the file exclusively, so a link planted there is never written through.
+  'openTempExclusiveSync@src/utils/exclusive-temp.ts': 'exclusive create of a scratch temp file',
   'runGit@src/core/services/mcp-handlers/analysis.ts': 'OS temp directory, removed in finally; runs git diff',
   // The hardened git runner: read-only tools issue read subcommands (log, diff, show, ls-files,
   // rev-parse) and `gh` reads through it. A tool that issues a state-changing git command is a writer.

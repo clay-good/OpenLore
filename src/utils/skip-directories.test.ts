@@ -76,6 +76,10 @@ const NOT_A_SKIP_RULE: Record<string, { why: string; times: number }> = {
     why: "Deno's own subcommand names, matched against a task script: `deno coverage` is a command",
     times: 1,
   },
+  'src/cli/commands/view-files.ts: .git, .openlore': {
+    why: 'directories the viewer never serves a file from (they hold tokens and git state); no scan uses it',
+    times: 1,
+  },
 };
 
 describe('the shared skip rule', () => {

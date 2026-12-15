@@ -74,6 +74,63 @@ describe.skipIf(process.platform === 'win32')('writes under a committed symlink 
     expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
   });
 
+  it('agent config files (analyze --ai-configs): nothing is created through a dangling link or a linked folder', async () => {
+    const { generateAiConfigs } = await import('../analyzer/ai-config-generator.js');
+    const { root, outside } = await setup();
+    await symlink(join(outside, 'created-by-link.md'), join(root, 'CLAUDE.md'));
+    await symlink(outside, join(root, '.clinerules'));
+    const results = await generateAiConfigs({
+      rootDir: root, analysisDir: '.openlore/analysis', projectName: 'p', tools: ['claude', 'cline', 'cursor'], preset: 'substrate',
+    });
+    expect(await readdir(outside)).toEqual([]);
+    expect(results.find(r => r.rel === 'CLAUDE.md')).toMatchObject({ created: false });
+    expect(results.find(r => r.rel === '.clinerules/openlore.md')).toMatchObject({ created: false, refused: expect.stringMatching(/Path escape blocked/) });
+    // A refused file does not stop the others.
+    expect(results.find(r => r.rel === '.cursorrules')).toMatchObject({ created: true });
+  });
+
+  it('verification report (verify): not written through a linked report file', async () => {
+    const { SpecVerificationEngine } = await import('../verifier/verification-engine.js');
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    const outputDir = join(root, '.openlore', 'verification');
+    await mkdir(outputDir);
+    await symlink(victim, join(outputDir, 'report.json'));
+    const engine = new SpecVerificationEngine({} as never, { rootPath: root, openspecPath: join(root, 'openspec'), outputDir });
+    const save = (engine as unknown as { saveReport(report: unknown): Promise<void> }).saveReport.bind(engine);
+    await expect(save({})).rejects.toThrow(/Path escape blocked/);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('generation stage cache (generate): not written through a linked cache file', async () => {
+    const { SpecGenerationPipeline } = await import('../generator/spec-pipeline.js');
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    const outputDir = join(root, '.openlore', 'generation');
+    await mkdir(outputDir);
+    await symlink(victim, join(outputDir, 'stage1-survey.json'));
+    const pipeline = new SpecGenerationPipeline({} as never, { outputDir, rootPath: root });
+    await expect(pipeline.saveResult('stage1-survey', { a: 1 })).rejects.toThrow(/Path escape blocked/);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('interrupt state (generate, on a signal): not written through a linked state file', async () => {
+    const { ShutdownManager } = await import('../../utils/shutdown.js');
+    const { ARTIFACT_SHUTDOWN_STATE } = await import('../../constants.js');
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    await symlink(victim, join(root, '.openlore', ARTIFACT_SHUTDOWN_STATE));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const manager = new ShutdownManager(root, { skipHandlers: true });
+    manager.setState({ phase: 'generate' });
+    await (manager as unknown as { saveState(): Promise<void> }).saveState();
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
   it('session ledger: the agent-edit log does not append through a symlinked file or directory', async () => {
     const fileCase = await setup();
     const victim = join(fileCase.outside, 'target');

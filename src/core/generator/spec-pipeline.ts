@@ -5,7 +5,7 @@
  * in OpenSpec format from code analysis.
  */
 
-import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import { readFile, mkdir, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
@@ -30,6 +30,7 @@ import { buildDomainEvidence } from './domain-evidence.js';
 import { resolveDomainSelection } from './domain-evidence.js';
 import { normalizeDomainName } from './openspec-compat.js';
 import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { writeOutputFileConfined } from '../../utils/confined-output.js';
 import { PROMPTS } from './prompts.js';
 import { SUBSPEC_SCHEMA } from './schemas.js';
 import type {
@@ -836,7 +837,7 @@ export class SpecGenerationPipeline implements PipelineContext {
    */
   async saveResult(name: string, data: unknown): Promise<void> {
     const filepath = join(this.options.outputDir, `${this.scopedCacheName(name)}.json`);
-    await writeFile(filepath, JSON.stringify(data, null, 2));
+    await writeOutputFileConfined(this.options.rootPath || undefined, filepath, JSON.stringify(data, null, 2));
     logger.debug(`Saved ${name} to ${filepath}`);
   }
 

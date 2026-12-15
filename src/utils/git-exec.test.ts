@@ -180,6 +180,7 @@ describe('untrusted-repository config hardening', () => {
     expect(prefix).toContain('core.pager=cat');
     expect(prefix).toContain('protocol.ext.allow=never');
     expect(prefix).toContain('uploadpack.packObjectsHook=');
+    expect(prefix).toContain('log.showSignature=false');
     // Deliberately NOT a `-c` override: `-c diff.external=` makes git try to RUN the empty
     // string ("cannot run : No such file or directory") and breaks every diff. The driver
     // flags below are the documented off-switch.
@@ -270,6 +271,59 @@ describe('untrusted-repository config hardening', () => {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not start the signature checker the analyzed repository configured, on log or show',
+    async () => {
+      // `log.showSignature` makes `git log` / `git show` run `gpg.program` for each commit that
+      // carries a signature, under any `--format`. Both keys live in the repository's own
+      // .git/config, and history walks (provenance, coupling, complexity trend) run on its commits.
+      const dir = mkdtempSync(join(tmpdir(), 'openlore-showsig-'));
+      const marker = join(dir, 'RAN');
+      const checker = join(dir, 'checker.sh');
+      try {
+        const git = (...args: string[]) =>
+          childProcess.execFileSync('git', args, { cwd: dir, encoding: 'utf-8' }).trim();
+        git('init', '-q', '.');
+        writeFileSync(join(dir, 'a.txt'), 'hi');
+        git('add', '.');
+        git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x');
+        // A commit object with a signature header. No key is needed: git hands any signature to
+        // the checker. The object is only written, and named by its id below; no ref moves.
+        const commitFile = join(dir, 'signed-commit');
+        writeFileSync(commitFile, [
+          `tree ${git('rev-parse', 'HEAD^{tree}')}`,
+          `parent ${git('rev-parse', 'HEAD')}`,
+          'author t <t@t> 1700000000 +0000',
+          'committer t <t@t> 1700000000 +0000',
+          'gpgsig -----BEGIN PGP SIGNATURE-----',
+          ' ',
+          ' iQEzBAABCAAdFiEE',
+          ' -----END PGP SIGNATURE-----',
+          '',
+          'signed',
+          '',
+        ].join('\n'));
+        const signed = git('hash-object', '-t', 'commit', '-w', commitFile);
+        writeFileSync(checker, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+        git('config', 'log.showSignature', 'true');
+        git('config', 'gpg.program', checker);
+
+        // Not vacuous: plain git does start the checker for this commit.
+        git('log', '-1', '--format=%H', signed);
+        expect(existsSync(marker)).toBe(true);
+        rmSync(marker);
+
+        const logged = await execFileGit('git', ['log', '-1', '--format=%H', signed], { cwd: dir });
+        expect(String(logged.stdout).trim()).toBe(signed);
+        execFileGitSync('git', ['show', '-s', '--format=%cI', signed], { cwd: dir });
+        spawnGitSync('git', ['log', '--name-only', '--format=%x01%H', '-n', '2', signed], { cwd: dir, encoding: 'utf-8' });
+        expect(existsSync(marker)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    },
+  );
 
   it('leaves a non-git binary untouched', () => {
     // git's -c flags would be meaningless or hostile to another program; the

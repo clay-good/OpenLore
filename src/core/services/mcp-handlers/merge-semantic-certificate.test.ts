@@ -93,3 +93,37 @@ describe('crossJoin', () => {
     expect(crossJoin('theirs', added, 'ours', [], nameOf)).toEqual([]);
   });
 });
+
+describe('handleCertifyMerge ref arguments', () => {
+  it('refuses a ref that git would read as an option, before any git call', async () => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFileGitSync } = await import('../../../utils/git-exec.js');
+    const { handleCertifyMerge } = await import('./merge-semantic-certificate.js');
+    const root = await mkdtemp(join(tmpdir(), 'openlore-certify-ref-'));
+    try {
+      const git = (...args: string[]) => execFileGitSync('git', args, { cwd: root, stdio: 'ignore' });
+      git('init', '-q', '-b', 'main');
+      await writeFile(join(root, 'a.ts'), 'export const a = 1;\n');
+      git('add', '-A');
+      git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'one');
+
+      // `git merge-base --independent HEAD` succeeds, so without the check the first ref is
+      // accepted as an option and the failure comes later, from a different command.
+      for (const refs of [
+        { ours: '--independent', theirs: 'HEAD' },
+        { ours: 'HEAD', theirs: '--all' },
+        { ours: 'HEAD', theirs: 'HEAD', base: '--format=%(path)' },
+      ]) {
+        const result = await handleCertifyMerge({ directory: root, ...refs });
+        expect(result.error, JSON.stringify(refs)).toMatch(/^Invalid git ref/);
+      }
+      const ok = await handleCertifyMerge({ directory: root, ours: 'HEAD', theirs: 'main' });
+      expect(ok.error).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+

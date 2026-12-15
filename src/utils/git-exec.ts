@@ -90,6 +90,10 @@ export const GIT_UNTRUSTED_CONFIG_OFF: readonly string[] = [
   '-c', 'protocol.ext.allow=never',
   // Server-side hooks, reachable if a caller ever serves a repo.
   '-c', 'uploadpack.packObjectsHook=',
+  // With this on, `git log` and `git show` start the signature checker (`gpg.program`, also a
+  // repository setting) for every commit that carries a signature, whatever `--format` asks for.
+  // Nothing here reads a signature: no call passes `--show-signature` or a `%G` placeholder.
+  '-c', 'log.showSignature=false',
 ];
 
 /**

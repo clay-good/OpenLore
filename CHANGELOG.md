@@ -76,6 +76,25 @@ Each line names the replacement.
   points at `docs/configuration.md`. A new test checks every relative link in the README, `docs/`,
   `examples/` READMEs, and `skills/`.
 
+### Security
+
+Hardening for untrusted repositories, from a second review pass.
+
+- **The viewer's source endpoint serves source files only.** `/api/skeleton` now reads a file only
+  when the analysis lists it, and never a link or a file under `.openlore/` or `.git/`. Before, it could read
+  OpenLore's own state files, which hold the session tokens.
+- **More writes stay inside the repository.** A committed symbolic link no longer redirects the
+  verification report, the generation stage cache, the interrupt state file, the files from
+  `analyze --ai-configs`, or the temp files of the dependency graph, the keyword corpus and the
+  control-flow spill.
+- **Git starts no program the repository configured for signatures.** `log.showSignature` is turned
+  off on every git call, so `git log` and `git show` do not start the repository's `gpg.program`.
+- **The Pi extension runs its own CLI.** "Run openlore analyze now?" no longer starts `openlore` or
+  `npx openlore` by name, which the project directory could resolve to its own program.
+- `certify_merge` refuses a ref that git would read as an option.
+- Hook input on `orient`, `panic-check` and the status line has the 8 MiB limit the other hooks have.
+- A build-progress record with an inherited object key as its phase is refused.
+
 ## [3.10.1] - 2026-12-13
 
 A security fix for untrusted repositories, and accuracy fixes found by a new CI accuracy gate. No

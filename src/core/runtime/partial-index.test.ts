@@ -221,6 +221,15 @@ describe('partial first-run index', () => {
     expect(await readPartialIndexStamp(analysisDir)).toBeNull();
   });
 
+  it('refuses a build phase that is an inherited object key, not a known phase', async () => {
+    await flush();
+    const raw = JSON.parse(await readFile(partialStampPathOf(analysisDir), 'utf8'));
+    for (const buildPhase of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      await writeFile(partialStampPathOf(analysisDir), JSON.stringify({ ...raw, buildPhase }), 'utf8');
+      expect(await readPartialIndexStamp(analysisDir), buildPhase).toBeNull();
+    }
+  });
+
   it('refuses to write or delete through a symlinked runtime directory', async () => {
     // Node resolves symlinked DIRECTORY components. `O_NOFOLLOW` protects the final component of
     // a read and `rm` unlinks a symlink rather than following it — but neither says anything

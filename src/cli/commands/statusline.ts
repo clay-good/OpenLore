@@ -10,6 +10,7 @@ import { Command } from 'commander';
 import { openloreProjectRoot } from '../../utils/project-root.js';
 import { colorForCapturedStdout } from '../../utils/colors.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
+import { readStdin } from '../../utils/stdin.js';
 import { collectIndexStatus, type IndexStatus } from './status.js';
 import { countUnreviewedDecisions } from '../../core/decisions/autopilot.js';
 
@@ -78,20 +79,6 @@ export function workingDirectoryFromInput(input: string, fallback: string): stri
   return candidates[0];
 }
 
-async function readStdin(): Promise<string> {
-  if (process.stdin.isTTY) return '';
-  let input = '';
-  let timer: NodeJS.Timeout | undefined;
-  const read = (async () => {
-    for await (const chunk of process.stdin) input += chunk;
-  })().catch(() => { /* an unreadable stdin is the same as an empty one */ });
-  const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, STDIN_TIMEOUT_MS); });
-  await Promise.race([read, timeout]);
-  clearTimeout(timer);
-  process.stdin.destroy();
-  return input;
-}
-
 /** Render one status line. Never throws: a status-line command must fail soft. */
 export async function renderStatusLine(input: string, fallbackCwd: string): Promise<string> {
   const c = colorForCapturedStdout();
@@ -113,6 +100,7 @@ export const statuslineCommand = new Command('statusline')
   .option('--installed-by-openlore', 'Marks the status line `openlore install` owns (uninstall removes only that one)')
   .action(async () => {
     let input = '';
-    try { input = await readStdin(); } catch { /* manual use */ }
+    // The shared reader bounds the wait and the size; an oversized payload reads as none.
+    try { input = await readStdin(process.stdin, STDIN_TIMEOUT_MS); } catch { /* manual use */ }
     process.stdout.write(await renderStatusLine(input, process.cwd()) + '\n');
   });

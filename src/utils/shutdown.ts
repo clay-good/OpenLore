@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { OPENLORE_DIR, ARTIFACT_SHUTDOWN_STATE } from '../constants.js';
+import { confinedAtomicWriteFileSync } from './path-confinement.js';
 
 export interface ShutdownState {
   /** Current phase when interrupted */
@@ -27,10 +28,12 @@ export class ShutdownManager {
   private isShuttingDown = false;
   private state: ShutdownState | null = null;
   private stateFile: string;
+  private projectPath: string;
   private handlers: Map<string, (...args: unknown[]) => void> = new Map();
   private handlersAttached = false;
 
   constructor(projectPath: string = process.cwd(), options?: { skipHandlers?: boolean }) {
+    this.projectPath = projectPath;
     this.stateFile = path.join(projectPath, OPENLORE_DIR, ARTIFACT_SHUTDOWN_STATE);
     // Skip handlers in test environment or when explicitly disabled
     if (!options?.skipHandlers && process.env.NODE_ENV !== 'test') {
@@ -163,11 +166,9 @@ export class ShutdownManager {
     if (!this.state) return;
 
     try {
-      const dir = path.dirname(this.stateFile);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(this.stateFile, JSON.stringify(this.state, null, 2));
+      // Confined: a repository can commit a link at the state file's path, and a plain write
+      // would follow it out of the repository.
+      confinedAtomicWriteFileSync(this.projectPath, this.stateFile, JSON.stringify(this.state, null, 2));
       console.log(`📝 State saved to ${this.stateFile}`);
     } catch (error) {
       console.error('Failed to save state:', error);

@@ -29,8 +29,9 @@
  * in-memory and the overflowed path frame each row identically and drain it through the same
  * parser, so `cfg_overlay` is byte-identical whichever path a build takes.
  */
-import { openSync, writeSync, closeSync, unlinkSync } from 'node:fs';
+import { writeSync, closeSync, unlinkSync } from 'node:fs';
 import { open, readdir, unlink } from 'node:fs/promises';
+import { openTempExclusiveSync } from '../../utils/exclusive-temp.js';
 import { join } from 'node:path';
 
 import type { FunctionCfg } from './cfg.js';
@@ -179,7 +180,8 @@ export class CfgSpill {
   private overflow(): void {
     let fd: number;
     try {
-      fd = openSync(this.path, 'w');
+      // Not a plain 'w': the name is the process id, and a link planted there would be written through.
+      fd = openTempExclusiveSync(this.path);
     } catch {
       this.latchFailed();
       return;
