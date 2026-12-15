@@ -816,7 +816,9 @@ describe('handleOrient', () => {
     try {
       const none = await handleOrient(bare, 'auth') as Record<string, unknown>;
       expect(none.specDomains).toEqual([]);
-      expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec'] });
+      expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec', 'adr'] });
+      expect('adrItems' in none).toBe(false);
+      expect('notAssessed' in none).toBe(false);
 
       mkdirSync(join(withSpecs, 'openspec', 'specs', 'auth'), { recursive: true });
       writeFileSync(join(withSpecs, 'openspec', 'specs', 'auth', 'spec.md'), '# Auth\n');
@@ -825,6 +827,45 @@ describe('handleOrient', () => {
     } finally {
       rmSync(bare, { recursive: true, force: true });
       rmSync(withSpecs, { recursive: true, force: true });
+    }
+  });
+
+  it('returns ADR items for a repository with only docs/adr, and never lists them as governing', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    vi.mocked(VectorIndex.exists).mockReturnValue(true);
+    vi.mocked(VectorIndex.search).mockResolvedValue([makeSearchResult({ filePath: 'src/auth.ts' })]);
+    const root = mkdtempSync(join(tmpdir(), 'olorient-adr-'));
+    try {
+      mkdirSync(join(root, 'docs', 'adr'), { recursive: true });
+      writeFileSync(join(root, 'docs', 'adr', '0001-session-tokens.md'), '# 1. Use signed session tokens for auth\n\n## Status\n\nAccepted\n\n## Decision\n\nWe sign every session token.\n');
+      writeFileSync(join(root, 'docs', 'adr', '0002-billing.md'), '# 2. Bill monthly\n\n## Status\n\nAccepted\n\n## Decision\n\nInvoices go out monthly.\n');
+      writeFileSync(join(root, 'docs', 'adr', '0003-binary.md'), Buffer.from([0x23, 0x20, 0x61, 0x75, 0x74, 0x68, 0]));
+      const r = await handleOrient(root, 'auth session') as Record<string, unknown>;
+      expect(r.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+      expect(r.specDomains).toEqual([]);
+      expect(r.adrItems).toEqual([{
+        id: 'adr:docs/adr/0001-session-tokens', title: '1. Use signed session tokens for auth', status: 'Accepted',
+        decision: 'We sign every session token.', file: 'docs/adr/0001-session-tokens.md', line: 1, decisionLine: 9,
+        shape: 'nygard', matchedTerms: ['auth', 'session'],
+      }]);
+      // A file that was found and not read is said, not dropped.
+      expect(r.notAssessed).toEqual([{ source: 'adr', file: 'docs/adr/0003-binary.md', reason: 'binary content (NUL byte): not read' }]);
+      expect('governingDecisions' in r).toBe(false);
+
+      // No word of the task in any ADR: the source is still named, and no item is invented.
+      const miss = await handleOrient(root, 'websocket reconnect') as Record<string, unknown>;
+      expect(miss.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+      expect('adrItems' in miss).toBe(false);
+
+      // With OpenSpec too, both are named in order.
+      mkdirSync(join(root, 'openspec', 'specs', 'auth'), { recursive: true });
+      writeFileSync(join(root, 'openspec', 'specs', 'auth', 'spec.md'), '# Auth\n');
+      const both = await handleOrient(root, 'auth session') as Record<string, unknown>;
+      expect(both.specSources).toEqual({ found: ['openspec', 'adr'], lookedFor: ['openspec', 'adr'] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

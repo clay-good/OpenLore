@@ -4,9 +4,11 @@
  * corpus says it with this one vocabulary: `reason: "no-spec-source"` and `lookedFor`, the source
  * ids checked.
  *
- * `SPEC_SOURCES_LOOKED_FOR` lists only the sources this version actually detects. Each adapter that
- * lands (Spec Kit, BMAD, ADR folders, …) adds its id here, so "looked for" never names a source
- * that was not checked.
+ * `SPEC_SOURCES_LOOKED_FOR` lists the sources checked by the answers that need a code anchor (spec
+ * drift, mapping, spec coverage, decision sync): only OpenSpec has anchors today, so only it is
+ * checked there, and "looked for" never names a source that was not checked. The answers that read
+ * every source (`orient`, `search_specs`) name the registered adapters instead
+ * (`detectSpecSources`, `SPEC_SOURCE_ADAPTERS` in `index.ts`).
  */
 export const SPEC_SOURCES_LOOKED_FOR: readonly string[] = ['openspec'];
 

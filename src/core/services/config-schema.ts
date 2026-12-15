@@ -808,6 +808,21 @@ export function checkConfigVersion(
 }
 
 /**
+ * One `adrPaths` entry as a clean repository-relative folder path (`docs/adr`), or null when it
+ * must not be read: not a string, empty, the repository root, absolute (POSIX, UNC or a Windows
+ * drive), holding `..` or a NUL, or over 1,024 characters. The one rule for the config finding
+ * and for the ADR reader (`spec-sources/adr.ts`), so what is reported as ignored is what is ignored.
+ */
+export function normalizeAdrPath(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 1_024 || value.includes('\0')) return null;
+  const p = value.trim().replaceAll('\\', '/');
+  if (!p || p.startsWith('/') || (p.length > 1 && p[1] === ':')) return null;
+  const parts = p.split('/').filter(part => part !== '' && part !== '.');
+  if (!parts.length || parts.includes('..')) return null;
+  return parts.join('/');
+}
+
+/**
  * Validate a parsed config object against the type-derived schema. Pure and
  * deterministic: returns findings ordered as unknown keys, missing required fields,
  * type mismatches, then version skew. Never throws or mutates; the config read boundary
@@ -873,9 +888,7 @@ export function validateOpenLoreConfig(
     // named, not followed. Not fatal — the rest of the config is still usable.
     parsed.adrPaths.forEach((value, index) => {
       if (typeof value !== 'string') return; // the type rule already names it
-      const p = value.trim().replace(/\\/g, '/');
-      const absolute = p.startsWith('/') || /^[A-Za-z]:\//.test(p) || p.startsWith('//');
-      if (!p || absolute || p.split('/').includes('..')) {
+      if (normalizeAdrPath(value) === null) {
         findings.mismatches.push({
           kind: 'type-mismatch', key: `adrPaths[${index}]`,
           message: `config key 'adrPaths[${index}]' must be a non-empty path inside the repository (no absolute path, no '..'); it is ignored`,

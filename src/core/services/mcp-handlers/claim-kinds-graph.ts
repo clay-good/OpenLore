@@ -310,20 +310,29 @@ async function decisionGoverned(root: string, subject: string): Promise<unknown>
     }
     const indexCommit = await readIndexCommit(root);
     const subjectRef = { symbol: emittedText(node.name), file: emittedText(node.filePath) };
+    // An ADR file that names the symbol is written intent with no code anchor: it is listed with
+    // the records that do not govern, and never changes the verdict (spec-framework-neutrality 8.2).
+    const { adrMentions, ADR_NOT_ANCHORED } = await import('./adr-items.js');
+    const adr = await adrMentions(root, node.name);
+    const listed = [...notGoverning, ...(adr?.mentions ?? [])];
+    const adrNote = adr?.total ? ` ${adr.total} ADR file(s) name "${subjectRef.symbol}" (${ADR_NOT_ANCHORED}): ${adr.mentions.map(m => `${m.file}:${m.line}`).join(', ')}${adr.total > adr.mentions.length ? ', …' : ''}.` : '';
+    const adrUnread = adr?.notAssessed.length ? { notAssessed: adr.notAssessed } : {};
     if (governing.length) {
       const auto = governing.some(g => g.approvedBy === 'autopilot');
       const evidence = `${governing.length} authoritative record(s) are anchored to "${subjectRef.symbol}" (${governing.map(g => `${g.kind} ${g.id}, ${g.freshness}`).join('; ')})`;
       return {
         claim, verdict: 'confirmed' as Verdict,
-        reason: `${evidence}${auto ? ' (a decision was auto-accepted by decision autopilot and not yet human-reviewed — disclose this provenance when citing it)' : ''}. Changing or removing it touches recorded intent: read them first.`,
-        receipt: { indexCommit, subject: subjectRef, governing, ...(notGoverning.length ? { notGoverning } : {}), evidence },
+        reason: `${evidence}${auto ? ' (a decision was auto-accepted by decision autopilot and not yet human-reviewed — disclose this provenance when citing it)' : ''}. Changing or removing it touches recorded intent: read them first.${adrNote}`,
+        receipt: { indexCommit, subject: subjectRef, governing, ...(listed.length ? { notGoverning: listed } : {}), evidence },
+        ...adrUnread,
         confidenceBoundary: assembleBoundary({ staleness }),
       };
     }
     const evidence = `no authoritative decision or memory is anchored to "${subjectRef.symbol}"${notGoverning.length ? ` (${notGoverning.length} record(s) are anchored but not in force: ${notGoverning.map(n => `${n.kind} ${n.id}, ${n.why}`).join('; ')})` : ''}`;
     return {
-      claim, verdict: 'refuted' as Verdict, reason: `${evidence}. Unanchored or file-level records are not counted.`,
-      receipt: { indexCommit, subject: subjectRef, governing: [], ...(notGoverning.length ? { notGoverning } : {}), evidence },
+      claim, verdict: 'refuted' as Verdict, reason: `${evidence}. Unanchored or file-level records are not counted.${adrNote}`,
+      receipt: { indexCommit, subject: subjectRef, governing: [], ...(listed.length ? { notGoverning: listed } : {}), evidence },
+      ...adrUnread,
       confidenceBoundary: assembleBoundary({ staleness }),
     };
   } finally {

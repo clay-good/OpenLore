@@ -29,7 +29,7 @@ OpenLore needs no spec folder. Two keys point it at specs you already keep; both
 | Key | Type | Meaning |
 |---|---|---|
 | `openspecPath` | string | The OpenSpec folder. `init` writes it only when it finds an OpenSpec corpus or you pass `--openspec-path`; without it, readers use `openspec`. |
-| `adrPaths` | string[] | Folders of architecture decision records, read-only. Each must be inside the repository (no absolute path, no `..`); an entry that is not is named in the config check and ignored. Validated now; no OpenLore feature reads ADR folders yet. |
+| `adrPaths` | string[] | Folders of architecture decision records, read-only. Each must be inside the repository (no absolute path, no `..`); an entry that is not is named in the config check and ignored. `orient`, `search_specs` and `verify_claim` read them, with `docs/adr` and `docs/decisions`, which are read without this key. |
 
 With no spec source, spec answers say `no spec source found (looked for: …)` instead of an empty or
 failed result; code answers work in full.

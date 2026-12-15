@@ -30,7 +30,7 @@ import { isIacLanguage } from '../../analyzer/iac/types.js';
 import { isContractLanguage } from '../../analyzer/contract/types.js';
 import type { RagManifest } from '../../generator/rag-manifest-generator.js';
 import { ARTIFACT_RAG_MANIFEST, ARTIFACT_STYLE_FINGERPRINT, OPENSPEC_SPECS_SUBDIR, ORIENT_BUDGET_CANDIDATE_POOL } from '../../../constants.js';
-import { SPEC_SOURCES_LOOKED_FOR } from '../../spec-sources/state.js';
+import { adrNotAssessed, loadAdrFolders, matchAdrRecords, specSourcesLookedFor } from './adr-items.js';
 import { fitPayloadToBudget } from './budget-fit.js';
 import { estimateTokens } from '../llm-service.js';
 import { loadArchitectureRules } from '../../architecture/rules.js';
@@ -282,6 +282,9 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
   };
 }
 
+/** ADR items listed in one briefing; the count of all matches is stated beside them. */
+const ORIENT_ADR_ITEMS = 5;
+
 /**
  * How many spec domains the corpus holds, for the one question `specDomains: []` cannot answer on
  * its own: is this repository ungoverned, or is the link index simply not built? A depth-bounded
@@ -479,7 +482,15 @@ export async function handleOrient(
   const specCount = await countSpecDomains(absDir, cfg?.openspecPath);
   // No spec source at all is a state of the repository, not an empty result: `specDomains: []`
   // alone would read as "nothing governs this code" (change: spec-framework-neutrality, task 2.1).
-  const specSources = specCount === 0 ? { found: [] as string[], lookedFor: [...SPEC_SOURCES_LOOKED_FOR] } : undefined;
+  // ADR folders are a second source of written intent (task 8.2). They have no code anchor, so
+  // their items are matched by the words of the task and are never listed as governing.
+  const adr = lean ? null : await loadAdrFolders(absDir, { config: cfg });
+  const adrFound = !!adr && adr.folders.length > 0;
+  const specSources = specCount === 0 || adrFound
+    ? { found: [...(specCount > 0 ? ['openspec'] : []), ...(adrFound ? ['adr'] : [])], lookedFor: specSourcesLookedFor() }
+    : undefined;
+  const adrMatch = adr ? matchAdrRecords(adr.records, task, ORIENT_ADR_ITEMS) : { items: [], total: 0 };
+  const adrUnread = adr ? adrNotAssessed(adr) : [];
   if (!mappingIdx) {
     if (specCount > 0) {
       specLinkage = {
@@ -1363,6 +1374,9 @@ export async function handleOrient(
     ...(regionStyle !== undefined ? { regionStyle } : {}),
     ...(specLinkage ? { specLinkage } : {}),
     ...(specSources ? { specSources } : {}),
+    ...(adrMatch.items.length ? { adrItems: adrMatch.items } : {}),
+    ...(adrMatch.total > adrMatch.items.length ? { adrItemsMatched: adrMatch.total } : {}),
+    ...(adrUnread.length ? { notAssessed: adrUnread } : {}),
     ...(contracts !== undefined ? { contracts } : {}),
     ...(infrastructure !== undefined ? { infrastructure } : {}),
     nextSteps,
