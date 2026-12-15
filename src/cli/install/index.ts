@@ -449,7 +449,7 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
   // is the registry itself), so accept it explicitly.
   if (effectivePreset && effectivePreset !== FULL_PRESET) {
     const { TOOL_PRESETS } = await import('../commands/mcp.js');
-    if (!TOOL_PRESETS[effectivePreset]) {
+    if (!Object.hasOwn(TOOL_PRESETS, effectivePreset)) {
       logger.error(
         `Unknown --preset "${opts.preset}". Known presets: ${[...Object.keys(TOOL_PRESETS), FULL_PRESET].join(', ')}.`
       );

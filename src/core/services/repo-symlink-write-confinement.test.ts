@@ -18,6 +18,20 @@ import { addRepo, removeRepo } from '../federation/registry.js';
 import { handleFederationStatus } from './mcp-handlers/federation.js';
 import { openBuildProgress } from './build-progress.js';
 import { casWritePanicState, defaultPanicState, writePanicState } from './mcp-handlers/panic-response.js';
+import { takeAutoAcceptsSinceLastSession } from '../decisions/autopilot.js';
+import { writeAnalysisContentProvenance } from './served-content.js';
+import { handleGenerateChangeProposal } from './mcp-handlers/change.js';
+import { validateDirectory } from './mcp-handlers/utils.js';
+import { writeHotspotArtifact } from '../../cli/commands/panic-hotspots.js';
+import { setPanicMode } from '../../cli/commands/setup.js';
+import { SpecSnapshotGenerator } from '../analyzer/spec-snapshot-generator.js';
+import { SpecVectorIndex } from '../analyzer/spec-vector-index.js';
+import { emit } from './telemetry.js';
+import { getDefaultConfig } from './config-manager.js';
+import { startDetachedIndexBuild } from './one-shot-index-build.js';
+import { EdgeStore } from './edge-store.js';
+import { runScipExport } from '../../cli/export/scip.js';
+import { runBundleExport } from '../../cli/export/bundle.js';
 
 const created: string[] = [];
 async function tempDir(prefix: string): Promise<string> {
@@ -162,8 +176,8 @@ describe.skipIf(process.platform === 'win32')('writes under a committed symlink 
     const other = await tempDir('openlore-symlink-other-');
     expect(() => addRepo(root, other)).toThrow(/Path escape blocked/);
     expect(await readdir(outside)).toEqual([]);
-    // The read-only MCP tool degrades to "unreadable" and writes nothing.
-    expect(await handleFederationStatus(root)).toMatchObject({ code: 'registry-unreadable' });
+    // The MCP tool is refused at the root check, before any read, and writes nothing.
+    await expect(handleFederationStatus(root)).rejects.toThrow(/Path escape blocked/);
     expect(await readdir(outside)).toEqual([]);
   });
 
@@ -196,5 +210,169 @@ describe.skipIf(process.platform === 'win32')('writes under a committed symlink 
     expect(writePanicState(root, state)).toBe(state.revision ?? 0);
     expect(casWritePanicState(root, 0, state)).toBe(false);
     expect(await readdir(outside)).toEqual([]);
+  });
+});
+
+/**
+ * The same class, found in the writers the first pass did not reach: a fixed artifact name written
+ * with a plain `writeFile` after only its DIRECTORY was confined, and readers that join
+ * `.openlore/analysis` by name. Each case fails if its writer follows the link.
+ */
+describe.skipIf(process.platform === 'win32')('fixed-name artifacts and state directories under a committed symlink', () => {
+  /** A victim file outside the repository and a link to it at `rel` inside. */
+  async function plant(rel: string): Promise<{ root: string; outside: string; victim: string }> {
+    const { root, outside } = await setup();
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    await mkdir(join(root, rel, '..'), { recursive: true });
+    await symlink(victim, join(root, rel));
+    return { root, outside, victim };
+  }
+
+  it('session cursor: the session-start primer does not overwrite through the cursor file', async () => {
+    const { root, victim } = await plant('.openlore/runtime/decisions-session-cursor.json');
+    await takeAutoAcceptsSinceLastSession(root);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('analysis origin marker: the marker replaces a link instead of writing through it', async () => {
+    const { root, victim } = await plant('.openlore/analysis/analysis-origin.json');
+    await writeAnalysisContentProvenance(join(root, '.openlore', 'analysis'), 'source-derived');
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+    expect(await readFile(join(root, '.openlore', 'analysis', 'analysis-origin.json'), 'utf-8')).toContain('source-derived');
+  });
+
+  it('MCP generate_change_proposal: proposal.md is not written through a committed link', async () => {
+    const { root, victim } = await plant('openspec/changes/add-x/proposal.md');
+    await handleGenerateChangeProposal(root, 'add x', 'add-x').catch(() => undefined);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('panic-hotspots --write: the artifact is not written through a link or a linked directory', async () => {
+    const report = { generated_from_events: 0, modules_observed: 0, hotspots: [] };
+    const fileCase = await plant('.openlore/analysis/behavioral-hotspots.json');
+    expect(() => writeHotspotArtifact(fileCase.root, report)).toThrow(/Path escape blocked/);
+    expect(await readFile(fileCase.victim, 'utf-8')).toBe(VICTIM);
+
+    const dirCase = await setup();
+    await symlink(dirCase.outside, join(dirCase.root, '.openlore', 'analysis'));
+    expect(() => writeHotspotArtifact(dirCase.root, report)).toThrow(/Path escape blocked/);
+    expect(await readdir(dirCase.outside)).toEqual([]);
+  });
+
+  it('setup --panic off: the disabled sentinel is not written through a committed link', async () => {
+    const { root, victim } = await plant('.openlore/panic-check-disabled');
+    await writeFile(join(root, '.openlore', 'config.json'), JSON.stringify(getDefaultConfig('nodejs')));
+    vi.spyOn(logger, 'success').mockImplementation(() => {});
+    vi.spyOn(logger, 'info').mockImplementation(() => {});
+    await setPanicMode(root, 'off', false);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('spec snapshot: the snapshot is not written through a committed link', async () => {
+    const { root, victim } = await plant('.openlore/analysis/spec-snapshot.json');
+    await new SpecSnapshotGenerator(root).generate().catch(() => undefined);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('spec vector index: the table is not created through a linked vector-index directory', async () => {
+    const { root, outside } = await setup();
+    const analysisDir = join(root, '.openlore', 'analysis');
+    await mkdir(analysisDir, { recursive: true });
+    await symlink(outside, join(analysisDir, 'vector-index'));
+    const specsDir = join(root, 'openspec', 'specs');
+    await mkdir(join(specsDir, 'auth'), { recursive: true });
+    await writeFile(join(specsDir, 'auth', 'spec.md'), '# Auth\n\n## Requirements\n\n### Requirement: Login\n\nThe system SHALL log a user in.\n');
+    await expect(SpecVectorIndex.build(analysisDir, specsDir, null)).rejects.toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('telemetry: an event is not appended through a linked log file or directory', async () => {
+    vi.stubEnv('OPENLORE_TELEMETRY', '1');
+    try {
+      const fileCase = await plant('.openlore/telemetry/cache.jsonl');
+      emit(fileCase.root, 'cache', { event: 'cache_read' });
+      expect(await readFile(fileCase.victim, 'utf-8')).toBe(VICTIM);
+
+      const dirCase = await setup();
+      await symlink(dirCase.outside, join(dirCase.root, '.openlore', 'telemetry'));
+      emit(dirCase.root, 'cache', { event: 'cache_read' });
+      expect(await readdir(dirCase.outside)).toEqual([]);
+
+      // The ordinary case still writes.
+      const plain = await setup();
+      emit(plain.root, 'cache', { event: 'cache_read' });
+      expect(await readFile(join(plain.root, '.openlore', 'telemetry', 'cache.jsonl'), 'utf-8')).toContain('cache_read');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('one-shot build: no attempt stamp and no child when .openlore/runtime is linked outside', async () => {
+    const { root, outside } = await setup();
+    await symlink(outside, join(root, '.openlore', 'runtime'));
+    const spawnProcess = vi.fn();
+    const build = startDetachedIndexBuild(root, 'integrity-mismatched', { cliPath: '/nonexistent/cli.js', spawnProcess: spawnProcess as never });
+    expect(build.state).toBe('unavailable');
+    expect(spawnProcess).not.toHaveBeenCalled();
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('graph store: a linked call-graph.db is refused on both open paths, and a dangling one creates nothing', async () => {
+    const live = await plant('.openlore/analysis/call-graph.db');
+    const liveDb = EdgeStore.dbPath(join(live.root, '.openlore', 'analysis'));
+    expect(() => EdgeStore.openForAnalyze(liveDb)).toThrow(/Path escape blocked/);
+    expect(() => EdgeStore.open(liveDb)).toThrow(/Path escape blocked/);
+    expect(await readFile(live.victim, 'utf-8')).toBe(VICTIM);
+
+    const dangling = await setup();
+    await mkdir(join(dangling.root, '.openlore', 'analysis'));
+    const danglingDb = EdgeStore.dbPath(join(dangling.root, '.openlore', 'analysis'));
+    await symlink(join(dangling.outside, 'new.sqlite'), danglingDb);
+    expect(() => EdgeStore.open(danglingDb)).toThrow(/Path escape blocked/);
+    expect(() => EdgeStore.openForAnalyze(danglingDb)).toThrow(/Path escape blocked/);
+    expect(await readdir(dangling.outside)).toEqual([]);
+  });
+
+  it("graph store and MCP root check: another repository's index is not served through a linked analysis directory", async () => {
+    // Repository B has a real index; repository A commits `.openlore/analysis -> B's`.
+    const b = await setup();
+    await mkdir(join(b.root, '.openlore', 'analysis'));
+    const bDb = EdgeStore.dbPath(join(b.root, '.openlore', 'analysis'));
+    EdgeStore.openForAnalyze(bDb).close();
+
+    const a = await setup();
+    await symlink(join(b.root, '.openlore', 'analysis'), join(a.root, '.openlore', 'analysis'));
+    expect(() => EdgeStore.open(EdgeStore.dbPath(join(a.root, '.openlore', 'analysis')))).toThrow(/Path escape blocked/);
+    await expect(validateDirectory(a.root)).rejects.toThrow(/Path escape blocked/);
+
+    // An ordinary repository, and an in-repository link, still pass.
+    await expect(validateDirectory(b.root)).resolves.toBe(b.root);
+    const inRepo = await setup();
+    await mkdir(join(inRepo.root, 'state'));
+    await symlink(join(inRepo.root, 'state'), join(inRepo.root, '.openlore', 'analysis'));
+    await expect(validateDirectory(inRepo.root)).resolves.toBe(inRepo.root);
+  });
+
+  it('export scip / export bundle: the default output is not written through a committed link', async () => {
+    const { root, outside } = await setup();
+    await writeFile(join(root, 'a.ts'), 'export function a() { return 1; }\n');
+    await handleAnalyzeCodebase(root, true);
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    vi.spyOn(logger, 'warning').mockImplementation(() => {});
+
+    const scipVictim = join(outside, 'scip-target');
+    await writeFile(scipVictim, VICTIM);
+    await symlink(scipVictim, join(root, 'index.scip'));
+    expect(await runScipExport({ projectRoot: root })).toBe(2);
+    expect(await readFile(scipVictim, 'utf-8')).toBe(VICTIM);
+
+    const bundleVictim = join(outside, 'bundle-target');
+    await writeFile(bundleVictim, VICTIM);
+    await symlink(bundleVictim, join(root, '.openlore', 'index-bundle.olbundle'));
+    expect(await runBundleExport({ projectRoot: root })).toBe(2);
+    expect(await readFile(bundleVictim, 'utf-8')).toBe(VICTIM);
+
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/Path escape blocked/));
   });
 });

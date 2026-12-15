@@ -16,7 +16,7 @@
  */
 
 import { Command } from 'commander';
-import { readFile, writeFile, mkdir, access, unlink, lstat, realpath } from 'node:fs/promises';
+import { readFile, mkdir, access, unlink, lstat, realpath } from 'node:fs/promises';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -1001,7 +1001,7 @@ export async function uninstallPanicHooks(rootPath: string): Promise<void> {
 }
 
 /** Set panicResponse.mode in .openlore/config.json. Returns true on success. */
-async function setPanicMode(rootPath: string, mode: string, acknowledgeUnvalidated: boolean): Promise<boolean> {
+export async function setPanicMode(rootPath: string, mode: string, acknowledgeUnvalidated: boolean): Promise<boolean> {
   const valid: PanicResponseMode[] = ['off', 'observe', 'advisory', 'experimental_blocking'];
   if (!valid.includes(mode as PanicResponseMode)) {
     logger.error(`Unknown panic mode "${mode}". Valid: ${valid.join(', ')}`);
@@ -1035,7 +1035,8 @@ async function setPanicMode(rootPath: string, mode: string, acknowledgeUnvalidat
   const sentinelPath = join(rootPath, '.openlore', PANIC_DISABLED_SENTINEL);
   try {
     if (interventional) { await unlink(sentinelPath).catch(() => {}); }
-    else { await writeFile(sentinelPath, 'panic-check disabled in off/observe mode — remove to force the hook to run\n', 'utf-8'); }
+    // Confined: a committed symlink at the sentinel must not carry the write out of the repository.
+    else { await confinedAtomicWriteFile(rootPath, sentinelPath, 'panic-check disabled in off/observe mode — remove to force the hook to run\n'); }
   } catch { /* sentinel is a best-effort fast-path optimization — never fail setup over it */ }
 
   logger.success(`panic response mode set to "${mode}" in .openlore/config.json`);

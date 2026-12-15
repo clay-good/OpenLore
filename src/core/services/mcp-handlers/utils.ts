@@ -23,7 +23,7 @@ import { recordGraphDigest } from './traversal.js';
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import { ANALYSIS_AGE_WARNING_HOURS, ANALYSIS_STALE_THRESHOLD_MS, ARTIFACT_CALL_GRAPH_DB, ARTIFACT_FINGERPRINT, ARTIFACT_INDEX_ATTESTATION, ARTIFACT_LLM_CONTEXT, ARTIFACT_SKIPPED_SOURCE, DEFAULT_MAX_FILES, FINGERPRINT_BUDGET_OFFENDER_MIN_SHARE, FINGERPRINT_BUDGET_TOP_OFFENDERS, MAX_QUERY_LENGTH, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, STALE_REGION_REPAIR_THRESHOLD } from '../../../constants.js';
 import { canRepairInBackground, repairInBackground, type RepairReason } from '../cold-start-bootstrap.js';
-import { isConfinedPath } from '../../../utils/path-confinement.js';
+import { assertRepoStateDirsConfined, isConfinedPath } from '../../../utils/path-confinement.js';
 import { sanitizeForTerminal } from '../../../utils/misc.js';
 import { readPartialArtifact, readPartialIndexStamp } from '../../runtime/partial-index.js';
 import { notePartialIndexServed } from './partial-request.js';
@@ -291,6 +291,8 @@ export async function validateDirectoryImpl(directory: string, maxDepth?: number
     logger.error(`Directory validation failed: Not a directory: ${absDir}`);
     throw new Error(`Not a directory: ${absDir}`);
   }
+  // A committed `.openlore` (or analysis/runtime) symlink must not point a reader at another index.
+  assertRepoStateDirsConfined(absDir);
   logger.success(`Successfully validated directory: ${absDir}`);
   return absDir;
 }

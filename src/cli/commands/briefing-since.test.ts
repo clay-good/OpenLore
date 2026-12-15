@@ -12,7 +12,8 @@ vi.mock('../../core/services/mcp-handlers/briefing-since.js', () => ({
 }));
 
 const writes: string[] = [];
-vi.mock('../output.js', () => ({
+vi.mock('../output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../output.js')>()),
   writeStdout: vi.fn(async (s: string) => { writes.push(s); }),
 }));
 vi.mock('../../utils/logger.js', () => ({

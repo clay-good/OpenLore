@@ -16,6 +16,7 @@ import type { FileChangeCoupling, CoupledFile, ChangeCouplingResult } from '../p
 import type { DecisionStatus } from '../../types/index.js';
 import { ARTIFACT_CALL_GRAPH_DB, HUB_THRESHOLD } from '../../constants.js';
 import { quarantineCorruptSync } from '../decisions/atomic-store.js';
+import { assertStateFileNotRedirected } from '../../utils/path-confinement.js';
 import {
   combineStaleFileCompositions,
   type StaleFileComposition,
@@ -1949,6 +1950,8 @@ export class EdgeStore {
   }
 
   private static openInternal(dbPath: string, mode: 'read' | 'analyze'): EdgeStore {
+    // Before any open: SQLite follows a committed symlink and creates a missing target.
+    assertStateFileNotRedirected(dbPath);
     const existed = existsSync(dbPath);
     // Held so the catch can release it. `openDatabase` SUCCEEDS on a corrupt file — the
     // corruption surfaces from the schema probe in the EdgeStore constructor below — so the

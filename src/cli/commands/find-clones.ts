@@ -12,7 +12,7 @@
 
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { positiveIntegerOption, ratioOption } from '../numeric-options.js';
@@ -103,7 +103,7 @@ export async function runFindClonesCli(opts: FindClonesCliOptions): Promise<numb
 
   if (result && typeof result === 'object' && 'error' in result) {
     const r = result as CloneQueryView;
-    if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput(result) + '\n');
     else {
       logger.warning(`find-clones: ${toCliVocabulary(r.error ?? '')}`);
       if (r.candidates?.length) logger.info('candidates', r.candidates.join(', '));
@@ -112,7 +112,7 @@ export async function runFindClonesCli(opts: FindClonesCliOptions): Promise<numb
     return 1;
   }
 
-  if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput(result) + '\n');
   else await writeStdout(toCliVocabulary(renderHuman(result as CloneQueryView)) + '\n');
   return 0;
 }

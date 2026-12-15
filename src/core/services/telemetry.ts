@@ -12,12 +12,13 @@
  * to <domain>.1.jsonl and older rotated files shifted (keeps MAX_ROTATED_FILES).
  */
 
-import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { redactSecrets } from './secret-redaction.js';
+import { safeJoin } from '../../utils/path-confinement.js';
 
 const TELEMETRY_SUBDIR = 'telemetry';
 const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
@@ -182,7 +183,12 @@ export function emit(
   if (!directory) return;
   try {
     const dir = join(directory, OPENLORE_DIR, TELEMETRY_SUBDIR);
-    if (!_createdDirs.has(dir)) { mkdirSync(dir, { recursive: true }); _createdDirs.add(dir); }
+    if (!_createdDirs.has(dir)) {
+      // A committed symlink at `.openlore/` or `telemetry/` would put the log outside the repository.
+      safeJoin(resolve(directory), join(OPENLORE_DIR, TELEMETRY_SUBDIR));
+      mkdirSync(dir, { recursive: true });
+      _createdDirs.add(dir);
+    }
     const filePath = join(dir, `${domain}.jsonl`);
     // Rotate before writing if file exceeds threshold
     try {
@@ -203,7 +209,13 @@ export function emit(
     }
     const safe = redactSecrets({ ...getTelemetryIdentity(), ...pathSafePayload });
     const line = JSON.stringify({ ts: new Date().toISOString(), ...safe }) + '\n';
-    appendFileSync(filePath, line, 'utf-8');
+    // Never through a link, and only into a regular file (a committed FIFO or device is not one).
+    const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o666);
+    try {
+      if (fstatSync(fd).isFile()) writeSync(fd, line);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     // never crash the hot path
   }

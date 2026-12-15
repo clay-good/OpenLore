@@ -8,7 +8,7 @@
 import { Command } from 'commander';
 import { constants, realpathSync, accessSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { readStdin } from '../../utils/stdin.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
@@ -128,7 +128,7 @@ export async function runCheckEditCli(opts: CheckEditCliOptions): Promise<number
   if (opts.file && !requestedFile) {
     const message = 'check-edit: --file must resolve to a file inside the repository.';
     if (opts.hook) { process.stderr.write(message + '\n'); return 0; }
-    if (opts.json) await writeStdout(JSON.stringify({ kind: 'edit-verdict', version: 1, status: 'invalid', reason: message }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ kind: 'edit-verdict', version: 1, status: 'invalid', reason: message }) + '\n');
     else await writeStdout(message + '\n');
     return 1;
   }
@@ -179,7 +179,7 @@ export async function runCheckEditCli(opts: CheckEditCliOptions): Promise<number
     }
 
     if (opts.json) {
-      await writeStdout(JSON.stringify({ kind: 'edit-verdict', version: 1, ...result }, null, 2) + '\n');
+      await writeStdout(jsonOutput({ kind: 'edit-verdict', version: 1, ...result }) + '\n');
     } else {
       await writeStdout(result.status === 'current' ? renderCurrent(result.entries, result.storeBoundaries) : renderUnavailable(result));
     }
@@ -190,7 +190,7 @@ export async function runCheckEditCli(opts: CheckEditCliOptions): Promise<number
       process.stderr.write(renderUnavailable({ status: 'invalid', entries: [], reason }));
       return 0;
     }
-    if (opts.json) await writeStdout(JSON.stringify({ kind: 'edit-verdict', version: 1, status: 'invalid', reason }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ kind: 'edit-verdict', version: 1, status: 'invalid', reason }) + '\n');
     else await writeStdout(renderUnavailable({ status: 'invalid', entries: [], reason }));
     return 0;
   }

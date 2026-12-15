@@ -28,6 +28,7 @@ import {
   type RepairReason,
 } from './cold-start-bootstrap.js';
 import { childEnvWithoutScopedTlsRelaxation } from './tls-scope.js';
+import { assertRepoStateDirsConfined } from '../../utils/path-confinement.js';
 
 /** A finished attempt is not repeated inside this window, whatever its outcome. */
 export const ONE_SHOT_BUILD_COOLDOWN_MS = 2 * 60_000;
@@ -118,6 +119,12 @@ export function startDetachedIndexBuild(
     return { state: 'suppressed', detail: suppression.detail };
   }
 
+  // A committed symlink at `.openlore/` or `runtime/` must not carry the attempt stamp out.
+  try {
+    assertRepoStateDirsConfined(directory);
+  } catch {
+    return { state: 'unavailable' };
+  }
   const runtimeDir = runtimeDirOf(join(directory, OPENLORE_ANALYSIS_REL_PATH));
   const owner = readState(join(runtimeDir, OWNERSHIP_LOCK_FILE));
   // An owner whose process is gone is not a running build, even before its lock is reclaimable:

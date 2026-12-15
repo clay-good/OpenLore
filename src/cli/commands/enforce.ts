@@ -31,7 +31,7 @@ import { Command } from 'commander';
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout, writeStderr } from '../output.js';
+import { writeStdout, writeStderr, jsonOutput } from '../output.js';
 import { writeSarifLog } from '../../core/services/sarif.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { readOpenLoreConfigStrict } from '../../core/services/config-manager.js';
@@ -898,7 +898,7 @@ export async function runEnforceCli(opts: EnforceCliOptions): Promise<number> {
   if (reconciled.baseline.caveat) collected.caveats.push(reconciled.baseline.caveat);
 
   if (opts.json) {
-    await writeStdout(JSON.stringify({
+    await writeStdout(jsonOutput({
       schemaVersion: 3,
       gated: result.gated,
       blocking: result.blocking,
@@ -926,7 +926,7 @@ export async function runEnforceCli(opts: EnforceCliOptions): Promise<number> {
           }
         : undefined,
       caveats: collected.caveats,
-    }, null, 2) + '\n');
+    }) + '\n');
   } else {
     const showRatchetReceipt = activeFrozenAssessment || failedGateCodes.length > 0;
     const out = renderHuman(

@@ -481,7 +481,7 @@ async function runServe(options: ServeCliOptions): Promise<ServeOutcome> {
       'a loopback host or wildcard bind (0.0.0.0 or ::).',
     );
   }
-  if (!isFullSurface && !TOOL_PRESETS[presetName]) {
+  if (!isFullSurface && !Object.hasOwn(TOOL_PRESETS, presetName)) {
     return refused('unknown-preset', `Unknown --preset "${presetName}". Known: ${Object.keys(TOOL_PRESETS).join(', ')}, ${FULL_PRESET_ALIAS}, ${FULL_PRESET}.`);
   }
   if (options.stop) {

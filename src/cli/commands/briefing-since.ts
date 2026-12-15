@@ -12,7 +12,7 @@
 import { Command } from 'commander';
 import { isChangedSetCaveat } from '../../core/services/symbol-changed-set.js';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { positiveIntegerOption } from '../numeric-options.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
@@ -169,13 +169,13 @@ export async function runBriefingSinceCli(opts: BriefingSinceCliOptions): Promis
 
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`briefing-since: ${error}`);
     return 1;
   }
 
   if (opts.json) {
-    await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    await writeStdout(jsonOutput(result) + '\n');
   } else {
     await writeStdout(renderHuman(result as BriefingResult) + '\n');
   }

@@ -11,7 +11,7 @@
  * unreviewed count from here into the Pi host process.
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import {
@@ -20,7 +20,7 @@ import {
   OPENLORE_DECISIONS_SUBDIR,
   OPENLORE_DIR,
 } from '../../constants.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, safeJoin } from '../../utils/path-confinement.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { LedgerEntry } from './ledger.js';
 
@@ -242,8 +242,9 @@ const SESSION_CURSOR_FILE = 'decisions-session-cursor.json';
  */
 export async function takeAutoAcceptsSinceLastSession(rootPath: string): Promise<LedgerEntry[]> {
   try {
-    const runtimeDir = safeJoin(resolve(rootPath), join(OPENLORE_DIR, 'runtime'));
-    const cursorPath = join(runtimeDir, SESSION_CURSOR_FILE);
+    // The file, not only its directory: a committed link at the cursor must be neither read nor
+    // written through.
+    const cursorPath = safeJoin(resolve(rootPath), join(OPENLORE_DIR, 'runtime', SESSION_CURSOR_FILE));
     let since = 0;
     try {
       const parsed = Date.parse((JSON.parse(await readFile(cursorPath, 'utf-8')) as { at?: string }).at ?? '');
@@ -253,8 +254,7 @@ export async function takeAutoAcceptsSinceLastSession(rootPath: string): Promise
     const fresh = (await readLedger(rootPath)).filter((e) => e.to === 'auto-approved' && Date.parse(e.at) > since);
     const { stat } = await import('node:fs/promises');
     if ((await stat(safeJoin(resolve(rootPath), OPENLORE_DIR))).isDirectory()) {
-      await mkdir(runtimeDir, { recursive: true });
-      await writeFile(cursorPath, JSON.stringify({ at: new Date().toISOString() }) + '\n', 'utf-8');
+      await confinedAtomicWriteFile(resolve(rootPath), cursorPath, JSON.stringify({ at: new Date().toISOString() }) + '\n');
     }
     return fresh;
   } catch {

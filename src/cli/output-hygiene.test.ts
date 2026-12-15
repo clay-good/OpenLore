@@ -789,14 +789,31 @@ describe('CLI output hygiene — untrusted values reaching a terminal sink', () 
  * — so the one sanctioned serializer screens at the VALUES: `jsonOutput` (src/cli/output.ts).
  */
 describe('CLI output hygiene — machine-readable (--json) output', () => {
-  const JSON_SINK = /(?:console\.(?:log|error|warn|info|debug)|process\.(?:stdout|stderr)\.write)\s*\(\s*JSON\.stringify/;
+  const JSON_SINK_OPEN = /(?:console\.(?:log|error|warn|info|debug)|process\.(?:stdout|stderr)\.write|\bwriteStdout|\bwriteStderr)\s*\(/g;
+
+  /**
+   * Lines of every terminal sink whose ARGUMENT contains a bare `JSON.stringify`. Scanning the
+   * whole argument, not only its first token, is what sees `write(json ? JSON.stringify(x) : text)`
+   * and `writeStdout(JSON.stringify(x))`: the first has the serializer behind a ternary, and the
+   * second screens only the finished document, where a control character is already `\u001b`.
+   */
+  function rawJsonSinks(src: string): number[] {
+    const lines: number[] = [];
+    for (const match of src.matchAll(JSON_SINK_OPEN)) {
+      const [a, b] = argumentSpan(src, match.index + match[0].length - 1);
+      if (/\bJSON\.stringify\s*\(/.test(src.slice(a, b))) lines.push(src.slice(0, match.index).split('\n').length);
+    }
+    return lines;
+  }
 
   it('fires on the shape it is meant to catch (non-vacuity)', () => {
-    expect(JSON_SINK.test('console.log(JSON.stringify(payload, null, 2));')).toBe(true);
-    expect(JSON_SINK.test("process.stdout.write(JSON.stringify(x) + '\\n');")).toBe(true);
-    expect(JSON_SINK.test('console.log(JSON.stringify({\n')).toBe(true);
-    expect(JSON_SINK.test('console.log(jsonOutput(payload));')).toBe(false);
-    expect(JSON_SINK.test("await writeFile(p, JSON.stringify(x) + '\\n');")).toBe(false);
+    expect(rawJsonSinks('console.log(JSON.stringify(payload, null, 2));')).toEqual([1]);
+    expect(rawJsonSinks("process.stdout.write(JSON.stringify(x) + '\\n');")).toEqual([1]);
+    expect(rawJsonSinks('console.log(JSON.stringify({\n  a,\n}));')).toEqual([1]);
+    expect(rawJsonSinks("process.stdout.write(json ? JSON.stringify(r, null, 2) + '\\n' : render(r));")).toEqual([1]);
+    expect(rawJsonSinks('await writeStdout(JSON.stringify(result, null, 2));')).toEqual([1]);
+    expect(rawJsonSinks('console.log(jsonOutput(payload));')).toEqual([]);
+    expect(rawJsonSinks("await writeFile(p, JSON.stringify(x) + '\\n');")).toEqual([]);
   });
 
   it('every --json emitter goes through jsonOutput', () => {
@@ -809,11 +826,7 @@ describe('CLI output hygiene — machine-readable (--json) output', () => {
       if (rel === 'cli/output.ts') continue;
       const src = readFileSync(file, 'utf-8');
       const lines = src.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        // Statement-scoped: match the sink's opening against the line plus the next one, so a
-        // `console.log(JSON.stringify({` split across lines is still seen.
-        if (JSON_SINK.test(`${lines[i]} ${lines[i + 1] ?? ''}`)) offenders.push(`${rel}:${i + 1}  ${lines[i].trim()}`);
-      }
+      for (const line of rawJsonSinks(src)) offenders.push(`${rel}:${line}  ${lines[line - 1].trim()}`);
     }
 
     expect(

@@ -9,11 +9,14 @@
  */
 
 import { Command } from 'commander';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { confinedAtomicWriteFileSync } from '../../utils/path-confinement.js';
 import { OPENLORE_DIR } from '../../constants.js';
 import { computeBehavioralHotspots } from '../../core/services/mcp-handlers/behavioral-hotspots.js';
 import type { LeaseHotspotEvent, BehavioralHotspotReport } from '../../core/services/mcp-handlers/behavioral-hotspots.js';
+import { jsonOutput } from '../output.js';
+import { sanitizeForTerminal } from '../../utils/misc.js';
 
 const ARTIFACT_REL = join(OPENLORE_DIR, 'analysis', 'behavioral-hotspots.json');
 
@@ -29,7 +32,12 @@ function readLeaseEvents(directory: string): LeaseHotspotEvent[] {
   return out;
 }
 
-function render(report: BehavioralHotspotReport): string {
+/**
+ * The human report. Screened here because the telemetry it prints is a file the repository can
+ * commit: a module, tool or trigger name with ESC, CR or a bidi override would otherwise redraw
+ * the report (a forged verdict line).
+ */
+export function renderHotspots(report: BehavioralHotspotReport): string {
   const L: string[] = [];
   L.push('BEHAVIORAL HOTSPOTS — where agents destabilize (observe → memory)');
   L.push('────────────────────────────────────────────────────────────────');
@@ -47,7 +55,13 @@ function render(report: BehavioralHotspotReport): string {
   }
   L.push('');
   L.push('→ these are the regions orient/memory should pre-load context for. Persist with --write.');
-  return L.join('\n');
+  return sanitizeForTerminal(L.join('\n'), { keepNewlines: true });
+}
+
+/** Persist the report. Confined: a committed symlink at the artifact (or its directory) is never written through. */
+export function writeHotspotArtifact(directory: string, report: BehavioralHotspotReport): void {
+  const root = resolve(directory);
+  confinedAtomicWriteFileSync(root, join(root, ARTIFACT_REL), JSON.stringify({ ...report, generatedAt: new Date().toISOString() }, null, 2) + '\n');
 }
 
 export const panicHotspotsCommand = new Command('panic-hotspots')
@@ -62,13 +76,11 @@ export const panicHotspotsCommand = new Command('panic-hotspots')
       const report = computeBehavioralHotspots(events, options.top > 0 ? options.top : 0);
 
       // Print the report FIRST — a --write failure must not swallow the computed output.
-      process.stdout.write(options.json ? JSON.stringify(report, null, 2) + '\n' : render(report) + '\n');
+      process.stdout.write(options.json ? jsonOutput(report) + '\n' : renderHotspots(report) + '\n');
 
       if (options.write) {
-        const path = join(options.directory, ARTIFACT_REL);
         try {
-          mkdirSync(dirname(path), { recursive: true });
-          writeFileSync(path, JSON.stringify({ ...report, generatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf-8');
+          writeHotspotArtifact(options.directory, report);
           if (!options.json) process.stdout.write(`\nwrote ${ARTIFACT_REL}\n`);
         } catch (e) {
           process.stderr.write(`panic-hotspots: could not write ${ARTIFACT_REL}: ${e instanceof Error ? e.message : String(e)}\n`);

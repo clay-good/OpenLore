@@ -13,7 +13,7 @@
 
 import { Command } from 'commander';
 import { isChangedSetCaveat } from '../../core/services/symbol-changed-set.js';
-import { writeStdout, writeStderr } from '../output.js';
+import { writeStdout, writeStderr, jsonOutput } from '../output.js';
 import { logger, configureLogger } from '../../utils/logger.js';
 import { renderPushedMemories } from './pushed-memory-render.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
@@ -260,13 +260,13 @@ export async function runBlastRadiusCli(opts: BlastRadiusCliOptions): Promise<nu
     // Advisory: an infrastructure failure (no graph, not a repo) must NEVER block
     // a commit. Surface the reason and exit 0 in hook mode.
     const error = toCliVocabulary(String(result.error));
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`blast-radius: ${error}`);
     return 0;
   }
 
   if (opts.json) {
-    await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    await writeStdout(jsonOutput(result) + '\n');
   } else {
     // Hook mode prints to stderr so it never pollutes scripted stdout.
     const out = renderHuman(result);

@@ -13,6 +13,7 @@ import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import { resolve, join, relative, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { logger } from '../../utils/logger.js';
+import { safeJoin } from '../../utils/path-confinement.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_CALL_GRAPH_DB } from '../../constants.js';
 import { EdgeStore } from '../../core/services/edge-store.js';
 import { buildBundle, BundleError, BUNDLE_DEFAULT_FILENAME } from '../../core/analyzer/index-bundle.js';
@@ -80,6 +81,16 @@ export async function runBundleExport(opts: BundleExportOptions): Promise<number
 
   // Create the output's parent dir so `--out dist/x.olbundle` into a not-yet-existing folder
   // writes cleanly instead of throwing an uncaught ENOENT (the default path always exists).
+  // The default path is inside the repository, where a committed symlink could redirect it.
+  // An operator-chosen `--out` is theirs to place.
+  if (!opts.out) {
+    try {
+      safeJoin(projectRoot, relative(projectRoot, outPath));
+    } catch (err) {
+      logger.error(err instanceof Error ? err.message : String(err));
+      return 2;
+    }
+  }
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, result.buffer);
 

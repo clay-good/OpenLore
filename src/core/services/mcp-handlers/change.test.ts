@@ -68,6 +68,19 @@ vi.mock('node:fs/promises', () => ({
   readFile: (...args: any[]) => mockFs.readFile(...args),
 }));
 
+// The proposal goes through the confined atomic writer; route it to the same fs mock so the
+// path and content assertions below still see the write.
+vi.mock('../../../utils/path-confinement.js', async (importOriginal) => {
+  const { dirname } = await import('node:path');
+  return {
+    ...(await importOriginal<typeof import('../../../utils/path-confinement.js')>()),
+    confinedAtomicWriteFile: async (_root: string, path: string, data: string) => {
+      await mockFs.mkdir(dirname(path), { recursive: true });
+      await mockFs.writeFile(path, data, 'utf8');
+    },
+  };
+});
+
 // ── Imports (after mocks) ─────────────────────────────────────────────────────
 
 import { handleGenerateChangeProposal, handleAnnotateStory } from './change.js';

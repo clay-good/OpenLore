@@ -33,7 +33,7 @@ import { randomUUID } from 'node:crypto';
 /** Upper bound on a symlink chain, so a cycle cannot spin the resolver. */
 const MAX_SYMLINK_HOPS = 64;
 const MAX_RECOVERY_JOURNAL_BYTES = 4 * 1024;
-import { OPENSPEC_DIR } from '../constants.js';
+import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, OPENSPEC_DIR } from '../constants.js';
 import { noteRepoContentWritten } from '../core/services/provenance-request.js';
 
 /**
@@ -139,6 +139,42 @@ export function safeJoin(absDir: string, filePath: string): string {
     throw new Error(`Path escape blocked: "${filePath}" canonicalizes outside the project directory`);
   }
   return resolved;
+}
+
+/** `.openlore` directories that many readers join by name without a per-file check. */
+const REPO_STATE_DIRS = [OPENLORE_DIR, join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR), join(OPENLORE_DIR, 'runtime')];
+
+/**
+ * Refuse a repository whose `.openlore`, `.openlore/analysis` or `.openlore/runtime` is a
+ * committed symlink that leaves the repository. Readers join artifact names onto these
+ * directories, so one such link would serve another repository's index as this one's and let
+ * the watcher write into it. Throws `Path escape blocked`; an absent directory passes.
+ */
+export function assertRepoStateDirsConfined(absRoot: string): void {
+  const root = resolve(absRoot);
+  for (const rel of REPO_STATE_DIRS) safeJoin(root, rel);
+}
+
+/**
+ * Refuse a state file (the graph store) that a repository has redirected: a symlink at the file
+ * itself, or, in the standard `<root>/.openlore/analysis/` layout, a directory link that leaves
+ * the root. SQLite follows a link on open and creates a missing target, so this must run before
+ * the open. An operator-chosen output directory outside that layout has no root to confine to.
+ */
+export function assertStateFileNotRedirected(absPath: string): void {
+  const target = resolve(absPath);
+  let isLink = false;
+  try {
+    isLink = lstatSync(target).isSymbolicLink();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (isLink) throw new Error(`Path escape blocked: "${basename(target)}" is a symbolic link`);
+  const analysisDir = dirname(target);
+  const stateDir = dirname(analysisDir);
+  if (basename(analysisDir) === OPENLORE_ANALYSIS_SUBDIR && basename(stateDir) === OPENLORE_DIR) {
+    safeJoin(dirname(stateDir), join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR));
+  }
 }
 
 function sameFile(

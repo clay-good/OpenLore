@@ -16,7 +16,7 @@ import { parse as parseYaml } from 'yaml';
 import { safeJoin } from '../../utils/path-confinement.js';
 import { OPENSPEC_DIR } from '../../constants.js';
 import { configuredSpecRoot, specRootPath } from '../../core/services/mcp-handlers/spec-paths.js';
-import { writeStdout, writeStderr } from '../output.js';
+import { writeStdout, writeStderr, jsonOutput } from '../output.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
 
 const CHANGE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -456,7 +456,7 @@ export async function runChangeStatusCli(options: ChangeStatusCliOptions): Promi
       validateChange: options.validateChange,
     });
     if (options.json) {
-      await writeStdout(JSON.stringify({ evidenceDisclaimer: EVIDENCE_DISCLAIMER, changes: results }, null, 2) + '\n');
+      await writeStdout(jsonOutput({ evidenceDisclaimer: EVIDENCE_DISCLAIMER, changes: results }) + '\n');
     } else if (options.table) {
       await writeStdout(renderStatusTable(results));
     } else {

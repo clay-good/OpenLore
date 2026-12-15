@@ -5,7 +5,7 @@
 
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
@@ -52,11 +52,11 @@ async function run(args: Record<string, unknown>, json: boolean | undefined): Pr
   }
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);
-    if (json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`footprint: ${safe(error)}`);
     return 1;
   }
-  await writeStdout((json ? JSON.stringify(result, null, 2) : renderFootprint(result as Record<string, unknown>)) + '\n');
+  await writeStdout((json ? jsonOutput(result) : renderFootprint(result as Record<string, unknown>)) + '\n');
   return 0;
 }
 
