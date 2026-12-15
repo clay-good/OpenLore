@@ -98,7 +98,8 @@ Skip Steps 5 to 7 if the team does not want OpenSpec-format specs: OpenLore read
 planning files as they are, and every code answer works without specs. Only spec drift and
 spec coverage need them.
 
-If the team wants drift checks and `list_spec_domains` returns `reason: "no-spec-source"`,
+If the team wants drift checks and `list_spec_domains` returns
+`reason: "no-spec-source"` or `reason: "source-has-no-code-anchors"`,
 generate the specs (this step needs an LLM provider):
 
 ```bash

@@ -310,8 +310,8 @@ describe('drift command', () => {
 
         const { driftCommand } = await import('./drift.js');
         const { logger } = await import('../../utils/logger.js');
-        const { noSpecSourceStateText, NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR } =
-          await import('../../core/spec-sources/state.js');
+        const { NO_SPEC_SOURCE } = await import('../../core/spec-sources/state.js');
+        const looked = ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'];
 
         // Human-readable face: the state's shared sentence, not an error, and exit 0.
         process.exitCode = undefined;
@@ -319,7 +319,7 @@ describe('drift command', () => {
         await driftCommand.parseAsync([], { from: 'user' });
         expect(logger.error).not.toHaveBeenCalled();
         expect(logger.success).toHaveBeenCalledWith(
-          `spec drift not assessed: ${noSpecSourceStateText()}.`,
+          `spec drift not assessed: no spec source found (looked for: ${looked.join(', ')}); code answers work in full.`,
         );
         expect(process.exitCode).toBeUndefined();
 
@@ -336,7 +336,7 @@ describe('drift command', () => {
         const result = JSON.parse(chunks.join('')) as DriftResult;
         expect(result).toMatchObject({
           reason: NO_SPEC_SOURCE,
-          lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
+          lookedFor: looked,
           hasDrift: false,
           totalChangedFiles: 0,
           analyzedFiles: 0,
@@ -348,6 +348,28 @@ describe('drift command', () => {
         // `invalid` is what made it print a could-not-check notice on every commit.
         expect(result.totalChangedFiles).toBe(result.analyzedFiles + result.filesOmitted);
         expect(result.specRelevantFiles).toBeLessThanOrEqual(result.analyzedFiles);
+
+        // A source with no code anchor is named as found and not assessed, never as "no spec
+        // source" (change: spec-framework-neutrality, task 12.1). Same exit code.
+        await mkdir(join(testDir, 'docs', 'adr'), { recursive: true });
+        await writeFile(join(testDir, 'docs', 'adr', '0001-gateway.md'), '# 1. Use one gateway\n\n## Status\n\nAccepted\n');
+        vi.clearAllMocks();
+        await driftCommand.parseAsync([], { from: 'user' });
+        expect(logger.error).not.toHaveBeenCalled();
+        expect(logger.success).toHaveBeenCalledWith(
+          `spec drift not assessed: source has no code anchors (found: adr; looked for: ${looked.join(', ')}); code answers work in full.`,
+        );
+        expect(process.exitCode).toBeUndefined();
+        chunks.length = 0;
+        process.stdout.write = ((chunk: string | Uint8Array) => {
+          chunks.push(String(chunk));
+          return true;
+        }) as typeof process.stdout.write;
+        await driftCommand.parseAsync(['--json'], { from: 'user' });
+        process.stdout.write = originalWrite;
+        expect(JSON.parse(chunks.join(''))).toMatchObject({
+          reason: 'source-has-no-code-anchors', lookedFor: looked, specSources: { found: ['adr'], lookedFor: looked }, hasDrift: false,
+        });
       } finally {
         process.stdout.write = originalWrite;
         process.chdir(originalCwd);
@@ -358,17 +380,17 @@ describe('drift command', () => {
     it('states a spec-less repository the same way doctor does', async () => {
       // The two surfaces disagreed about one tree (issue #884). They now read the sentence from
       // one place; this fails if either grows its own wording.
-      const { noSpecSourceStateText } = await import('../../core/spec-sources/state.js');
+      const { anchorOnlyStateText } = await import('../../core/spec-sources/anchor-state.js');
+      const sentence = anchorOnlyStateText({ reason: 'no-spec-source', found: [], lookedFor: ['openspec'], notFullyRead: [], text: 'no spec source found (looked for: openspec)' });
       const doctorSource = await readFile(
         new URL('./doctor.ts', import.meta.url), 'utf-8',
       );
       const driftSource = await readFile(
         new URL('./drift.ts', import.meta.url), 'utf-8',
       );
-      expect(noSpecSourceStateText()).toContain('no spec source found');
-      expect(noSpecSourceStateText()).toContain('code answers work in full');
-      expect(doctorSource).toContain('noSpecSourceStateText()');
-      expect(driftSource).toContain('noSpecSourceStateText()');
+      expect(sentence).toBe('no spec source found (looked for: openspec); code answers work in full');
+      expect(doctorSource).toContain('anchorOnlyStateText(state)');
+      expect(driftSource).toContain('anchorOnlyStateText(state)');
       // Neither may hand-roll the sentence's tail beside the shared helper.
       expect(doctorSource.includes("code answers work in full'")).toBe(false);
       expect(driftSource.includes("code answers work in full'")).toBe(false);

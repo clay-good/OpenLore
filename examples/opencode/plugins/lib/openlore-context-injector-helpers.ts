@@ -32,7 +32,10 @@ export interface SpecDomain {
 
 // ─── loadSpecDomains ─────────────────────────────────────────────────────────
 
-/** Lit l'index des domaines OpenSpec depuis openspec/specs/. */
+/**
+ * Lit l'index des domaines OpenSpec depuis openspec/specs/. Sans ce dossier : liste vide, jamais
+ * une erreur (un dépôt sans corpus OpenSpec est un état normal).
+ */
 export function loadSpecDomains(rootDir = process.cwd()): SpecDomain[] {
   const specsDir = join(rootDir, 'openspec', 'specs');
   try {

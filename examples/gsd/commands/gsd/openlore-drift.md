@@ -52,7 +52,7 @@ openlore check_spec_drift
   directory: $PROJECT_ROOT
 ```
 
-If the answer has `reason: "no-spec-source"`: spec drift needs OpenSpec-format specs, and this
+If the answer has `reason: "no-spec-source"` or `reason: "source-has-no-code-anchors"`: spec drift needs OpenSpec-format specs, and this
 project has none. Say "Spec drift not assessed: no OpenSpec-format specs. Nothing is wrong." and
 stop. Do not report zero drift, and do not ask the user to generate specs.
 </step>

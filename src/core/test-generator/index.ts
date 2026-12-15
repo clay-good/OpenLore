@@ -2,7 +2,7 @@
  * test-generator barrel export
  */
 
-export { parseScenarios, toKebabCase } from './scenario-parser.js';
+export { hasSpecFiles, parseScenarios, toKebabCase } from './scenario-parser.js';
 export { matchThenClauses } from './then-matchers.js';
 export type { ThenMatch } from './then-matchers.js';
 export { generateTests } from './test-generator.js';

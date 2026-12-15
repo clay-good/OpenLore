@@ -13,7 +13,8 @@ gaps, stale references, and uncovered files.
 
 > **Spec Kit files only?** Drift needs a code anchor under each requirement
 > (`- **Implementation**: ...`), and only OpenSpec-format specs have one. With no OpenSpec corpus,
-> `check_spec_drift` answers `no spec source found` and assesses nothing. That is a normal state,
+> `check_spec_drift` answers `not assessed: source has no code anchors (found: spec-kit; …)` and
+> assesses nothing. That is a normal state,
 > not a failure: your `specs/<feature>/spec.md` files are still read by `orient` and
 > `search_specs` (see `/speckit.openlore.orient`).
 
@@ -47,7 +48,7 @@ openlore check_spec_drift
 
 ## Step 3 — No OpenSpec corpus
 
-If the answer has `reason: "no-spec-source"`:
+If the answer has `reason: "no-spec-source"` or `reason: "source-has-no-code-anchors"`:
 > "Spec drift was not assessed: this project has no OpenSpec-format specs. Nothing is wrong.
 > Spec Kit requirements are served by `orient` and `search_specs`."
 

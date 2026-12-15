@@ -71,7 +71,7 @@ describe('analyzeTestCoverage', () => {
     try {
       const none = await analyzeTestCoverage({ rootPath: bare, testDirs: ['spec-tests'], minCoverage: 80 });
       expect(none.coveragePercent).toBeNull();
-      expect(none).toMatchObject({ reason: 'no-spec-source', lookedFor: ['openspec'], note: 'no spec source found (looked for: openspec)', belowThreshold: false });
+      expect(none).toMatchObject({ reason: 'no-spec-source', lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'], note: 'no spec source found (looked for: openspec, spec-kit, bmad, adr, markdown-requirements)', belowThreshold: false });
     } finally {
       await rm(bare, { recursive: true, force: true });
     }

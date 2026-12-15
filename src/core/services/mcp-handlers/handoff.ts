@@ -26,7 +26,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { SPEC_SOURCES_LOOKED_FOR } from '../../spec-sources/state.js';
+import { anchorOnlyState } from '../../spec-sources/anchor-state.js';
 import { validateDirectory } from './utils.js';
 import { execFileGit } from '../../../utils/git-exec.js';
 import { gitPathArgs } from '../../../utils/git-args.js';
@@ -198,7 +198,8 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
   const budget = Math.max(300, Math.min(Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_BUDGET, 8000));
   const files = await uncommitted(root);
   let openspec = 'openspec';
-  try { openspec = confinedOpenspecRel(root, (await readOpenLoreConfig(root))?.openspecPath); } catch { /* default */ }
+  let config: Awaited<ReturnType<typeof readOpenLoreConfig>> = null;
+  try { config = await readOpenLoreConfig(root); openspec = confinedOpenspecRel(root, config?.openspecPath); } catch { /* default */ }
 
   const { readLiveLedger } = await import('../session-ledger.js');
   const live = readLiveLedger(root);
@@ -266,7 +267,7 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
       boundaries.push(`${br.specs.willGoStale - br.specs.items.length} more spec item(s) may go stale; \`check_spec_drift\` lists them.`);
     }
     if (br.driftAssessment.notApplicable) {
-      boundaries.push(`This repository has no spec source, so spec, memory, and decision drift were not assessed (${br.driftAssessment.notApplicable}).`);
+      boundaries.push(`Spec, memory, and decision drift were not assessed (${br.driftAssessment.notApplicable}).`);
     } else if (!br.driftAssessment.complete) {
       boundaries.push(`Spec, memory, and decision drift was not fully assessed${br.driftAssessment.unavailable ? ` (${br.driftAssessment.unavailable})` : ''}: an empty list here is not "no drift".`);
     }
@@ -312,6 +313,8 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
   if (scope.orphanedWithheld) boundaries.push(`${scope.orphanedWithheld} anchored memory or decision record(s) in scope were orphaned by these edits and are withheld; \`recall\` lists them.`);
   if (!ledger) boundaries.push(`No session ledger: only the working tree is in the touched set (${'withheld' in live ? live.withheld : 'none'}).`);
 
+  // The sources found have no code anchor: drift is not assessed for them (task 12.1).
+  const noOpenSpec = existsSync(join(root, openspec)) ? undefined : await anchorOnlyState(root, config);
   const briefing: Record<string, unknown> = {
     tool: 'get_handoff_briefing',
     inFlight: true,
@@ -329,7 +332,7 @@ export async function handleGetHandoffBriefing(input: HandoffInput): Promise<Rec
     },
     // No OpenSpec folder: `openChanges: []` and `driftedSpecs: []` are a state of the repository,
     // not "nothing open" (change: spec-framework-neutrality, task 2.5).
-    ...(!existsSync(join(root, openspec)) ? { specSources: { found: [] as string[], lookedFor: [...SPEC_SOURCES_LOOKED_FOR] } } : {}),
+    ...(noOpenSpec ? { specSources: { found: noOpenSpec.found, lookedFor: noOpenSpec.lookedFor } } : {}),
     ...(boundaries.length ? { boundaries: boundaries.sort() } : {}),
     note: 'Computed from the repository (no transcript). Each element\'s `expand` is the call that returns its detail.',
   };

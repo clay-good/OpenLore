@@ -275,11 +275,9 @@ builders edit `src/`, `docs/`, `skills/`, `examples/`, `plugin/` later. Lines ar
   pages link to it. `docs/viewer.md`, `examples/mistral-vibe/README.md` and the
   `openlore-execute-refactor` skill no longer say `openlore generate` is required.
 
-## 12. Left (found while writing groups 10-11; the change stays open)
+## 12. Left (found while writing groups 10-11)
 
-The stated goal is not fully met, so this change is not archived.
-
-- [ ] 12.1 A source without code anchors is not named in the anchor-only answers. Spec
+- [x] 12.1 A source without code anchors is not named in the anchor-only answers. Spec
   (`architecture` delta, scenario "A source without code anchors is not assessed for drift"): the
   answer says it was not assessed because the source has no code anchors. Today, in a repository
   whose only sources are Spec Kit, BMAD, ADR folders or Markdown requirements, these say
@@ -288,19 +286,52 @@ The stated goal is not fully met, so this change is not archived.
   `audit_spec_coverage`, `get_test_coverage`, `get_handoff_briefing`, `blast_radius`, and the
   "Spec index skipped" note of `analyze`. `SPEC_SOURCES_LOOKED_FOR` is `['openspec']`. Done when:
   each names the sources found and says `not assessed: source has no code anchors`.
-- [ ] 12.2 Text that still says to run `openlore generate` when there is no OpenSpec corpus:
+  Built: `spec-sources/anchor-state.ts` (`anchorOnlyState`). An answer with no OpenSpec corpus
+  reads Spec Kit, BMAD, the ADR folders and the Markdown requirements with their own bounded
+  readers and says one of two states: `no spec source found (looked for: openspec, spec-kit, bmad,
+  adr, markdown-requirements)` with reason `no-spec-source`, or `not assessed: source has no code
+  anchors (found: …; looked for: …)` with reason `source-has-no-code-anchors` and
+  `specSources: { found, lookedFor }`. A source with a file that was found and not read is named
+  after `not fully read:`. Test titles are not read here: alone they are never a spec source.
+  Every surface in the list above uses it; `verify_change` keeps `check_spec_drift` in
+  `checksNotApplicable` for both states. `SPEC_SOURCES_LOOKED_FOR` stays `['openspec']` for the
+  two answers that read OpenSpec and nothing else (decision sync, `generate_tests`). A domain
+  filter of `get_mapping` that matches no spec of a corpus no longer says "no spec source".
+  Measured on this repository: 188 ms the first call, 40 ms after (parsed-file cache).
+  End-to-end proof: `anchor-only.e2e.integration.test.ts`.
+- [x] 12.2 Text that still says to run `openlore generate` when there is no OpenSpec corpus:
   `openlore digest` (`digest-generator.ts`, `digest.ts`), `openlore verify` (`verify.ts`),
   `src/utils/errors.ts`, `src/utils/progress.ts`, `src/utils/shutdown.ts`,
   `spec-vector-index.ts` (empty spec folder), and the `search_unified` tool description
   ("a prior openlore generate run"). Done when: none names generation as a requirement.
-- [ ] 12.3 `orient` advice: `nextSteps` and `suggestedTools` name `check_spec_drift` ("verify the
+  Built: each text says the command reads OpenSpec-format specs only. `shutdown.ts` keeps
+  `Run: openlore generate` for an interrupted generation and says it resumes it; `errors.ts`
+  keeps the retry advice of `generationFailed`, which is about a generation that was run. A test
+  case in `docs-index.test.ts` reads the eight files, with a check that the pattern is not vacuous.
+- [x] 12.3 `orient` advice: `nextSteps` and `suggestedTools` name `check_spec_drift` ("verify the
   code matches the spec") when the repository has no OpenSpec corpus, where the tool answers "not
   assessed". Done when: the step is given only when there is an OpenSpec corpus.
-- [ ] 12.4 `adrItems` and `specItems` are served by the `orient` and `search_specs` tools and by
+  Built: both are given only when the OpenSpec corpus has a spec file.
+- [x] 12.4 `adrItems` and `specItems` are served by the `orient` and `search_specs` tools and by
   `openlore orient --json` only. The text output of `openlore orient` and the prompt-hook block do
   not show them. The proposal also names `blast_radius`, `verify_change` and `recall`; none of
   them serves these items (`verify_claim` lists a matching ADR as not governing). Decide: serve
   them there, or correct the proposal line.
-- [ ] 12.5 `generate_tests` with no OpenSpec corpus returns `files: []` and a message, without
+  Decided and built: the text output of `openlore orient` shows the sources and the items, each
+  with file and line, under a heading that says they are matched by words and not anchored to
+  code. The prompt-hook block does not: it states only what an exact code anchor of the prompt
+  resolves to (the anchor gate), it runs the lean lookup, and reading four sources there costs
+  hook time. `blast_radius` and `verify_change` weigh a diff and `recall` returns anchored
+  records, so a word-matched item has no place in them; they state the source state (12.1). The
+  proposal line is corrected.
+- [x] 12.5 `generate_tests` with no OpenSpec corpus returns `files: []` and a message, without
   `reason: "no-spec-source"`. The Pi tool descriptions of the spec tools do not say what happens
   with no OpenSpec corpus (only the `check_spec_drift` guideline was corrected).
+  Built: `generate_tests` returns `reason: "no-spec-source"` and `lookedFor: ["openspec"]`; a
+  corpus with no scenario keeps its message and has no reason. Seven Pi descriptions say what the
+  tool answers with no OpenSpec corpus (the `all` surface stays inside its token budget). The
+  OpenCode plugins read `openspec/specs/` from disk by design (11.3): their header now says that
+  with no OpenSpec corpus they inject nothing, and where the other sources reach the agent.
+  Found with it: the scenario parser dropped every scenario that had no `GIVEN` line, so
+  `get_test_coverage` gave `totalScenarios: 0` for a spec with one `WHEN`/`THEN` scenario. `GIVEN`
+  is now optional.

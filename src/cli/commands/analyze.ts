@@ -7,6 +7,8 @@
 
 import { setPriority } from 'node:os';
 import { noSpecSourceText } from '../../core/spec-sources/state.js';
+import { anchorOnlyState } from '../../core/spec-sources/anchor-state.js';
+import { resolveOpenspecDir } from '../../utils/openspec-dir.js';
 import { Command, Option } from 'commander';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import {
@@ -23,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
 import { openBuildProgress, reportBuildPhase, reportFileDone } from '../../core/services/build-progress.js';
 import { setPass1ProgressListener } from '../../core/analyzer/extraction-pool.js';
-import { formatDuration, formatAge, getAnalysisAge } from '../../utils/command-helpers.js';
+import { fileExists, formatDuration, formatAge, getAnalysisAge } from '../../utils/command-helpers.js';
 import { safeJoin } from '../../utils/path-confinement.js';
 import { EdgeStore } from '../../core/services/edge-store.js';
 import { ARTIFACT_CALL_GRAPH_DB } from '../../constants.js';
@@ -40,6 +42,8 @@ import {
   DEFAULT_MAX_FILES,
   OPENLORE_ANALYSIS_REL_PATH,
   OPENLORE_CONFIG_REL_PATH,
+  OPENSPEC_DIR,
+  OPENSPEC_SPECS_SUBDIR,
 } from '../../constants.js';
 import { refreshPublishedSourceState } from '../../core/analyzer/source-state.js';
 import type { AnalyzeOptions, OpenLoreConfig } from '../../types/index.js';
@@ -1183,11 +1187,14 @@ async function runEmbedStep(
   generationId?: string,
   waitForLock = false,
 ): Promise<void> {
+  // With no OpenSpec corpus the skip note names the sources found and looked for (task 12.1).
+  const specsDir = join(resolveOpenspecDir(rootPath, openloreConfig?.openspecPath ?? OPENSPEC_DIR), OPENSPEC_SPECS_SUBDIR);
+  const noCorpus = (await fileExists(specsDir)) ? undefined : (await anchorOnlyState(rootPath, openloreConfig)).text;
   const reporter = {
     report(event: IndexReport): void {
       const label = event.index === 'function' ? 'Function index' : event.index === 'text' ? 'Text line index' : 'Spec index';
       if (event.index === 'spec' && (event.status === 'warning' || event.status === 'skip')) {
-        console.log(formatSpecIndexFailure(event.detail ?? 'unknown error', freshSpecDirectory, defaultSpecsDir(rootPath)));
+        console.log(formatSpecIndexFailure(event.detail ?? 'unknown error', freshSpecDirectory, defaultSpecsDir(rootPath), noCorpus));
       } else if (event.status === 'warning') console.log(`    ⚠ ${label} skipped: ${safe(event.detail ?? 'unknown error')}`);
       else if (event.status === 'skip') console.log(`    ℹ ${label} skipped${event.detail ? `: ${safe(event.detail)}` : ''}`);
       else if (event.status === 'complete') console.log(`    ✓ ${label} built${event.detail ? ` ${safe(event.detail)}` : ''}`);
@@ -1243,9 +1250,11 @@ export function formatSpecIndexFailure(
    * — which are the user's, not ours (change: fix-spec-skip-path-comparison).
    */
   defaultSpecs?: string,
+  /** The sentence of `anchorOnlyState`, when the caller has read the other spec sources. */
+  noCorpus: string = noSpecSourceText(),
 ): string {
   if (message.includes('No OpenSpec specs directory')) {
-    return `    ℹ Spec index skipped: ${noSpecSourceText()}`;
+    return `    ℹ Spec index skipped: ${noCorpus}`;
   }
   if (message.includes('exists but contains no spec.md files')) {
     // change: align-first-run-ctas-with-repo-shape — an empty specs directory OpenLore's own

@@ -1291,6 +1291,17 @@ describe('NAV_TOOLS surface', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
+  it('each spec tool that reads OpenSpec only says what it answers with no OpenSpec corpus (task 12.5)', () => {
+    const openSpecOnly = ['get_test_coverage', 'search_specs', 'search_unified', 'get_spec', 'check_spec_drift', 'audit_spec_coverage', 'list_spec_domains'];
+    for (const name of openSpecOnly) {
+      const tool = NAV_TOOLS.find(t => t.name === name);
+      expect(tool, name).toBeDefined();
+      const text = `${tool!.description} ${tool!.guideline}`;
+      expect(text, name).toMatch(name === 'search_specs' ? /`adrItems` and `specItems`/ : /With no OpenSpec corpus/);
+      expect(text, name).not.toContain('openlore generate');
+    }
+  });
+
   it('every entry is fully specified for registration', () => {
     for (const t of NAV_TOOLS) {
       expect(t.name, `name on ${JSON.stringify(t)}`).toMatch(/^[a-z][a-z_]*$/);

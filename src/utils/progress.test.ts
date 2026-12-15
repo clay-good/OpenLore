@@ -301,7 +301,8 @@ describe('showNextSteps', () => {
   it('should show steps after analysis', () => {
     showNextSteps({ analyzed: true });
     const output = consoleSpy.mock.calls.flat().join('\n');
-    expect(output).toContain('openlore generate');
+    expect(output).toContain('1. openlore orient');
+    expect(output).toContain('openlore generate        # Optional');
   });
 
   it('should show steps after generation', () => {

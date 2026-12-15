@@ -210,7 +210,8 @@ describe('error factory functions', () => {
 
       expect(error.code).toBe('VERIFICATION_FAILED');
       expect(error.message).toContain('No specs to verify');
-      expect(error.suggestion).toContain('openlore generate');
+      expect(error.suggestion).toContain('OpenSpec-format specs only');
+      expect(error.suggestion).not.toContain('openlore generate');
     });
   });
 

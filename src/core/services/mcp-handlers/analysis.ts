@@ -9,6 +9,7 @@
 import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { resolveQualifiedSymbol } from './symbol-query.js';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
+import { anchorOnlyFields, anchorOnlyState, type AnchorOnlyState } from '../../spec-sources/anchor-state.js';
 import { readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, relative, sep } from 'node:path';
@@ -415,7 +416,7 @@ export async function handleCheckSpecDrift(
   domains: string[] = [],
   failOn: 'error' | 'warning' | 'info' = 'warning',
   maxFiles = DEFAULT_DRIFT_MAX_FILES
-): Promise<DriftResult | { error: string; reason?: typeof NO_SPEC_SOURCE; lookedFor?: string[] }> {
+): Promise<DriftResult | { error: string; reason?: AnchorOnlyState['reason']; lookedFor?: string[]; specSources?: { found: string[]; lookedFor: string[] } }> {
   const absDir = await validateDirectory(directory);
 
   if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) {
@@ -445,7 +446,8 @@ export async function handleCheckSpecDrift(
     if (code !== 'ENOENT' && code !== 'ENOTDIR') {
       return { error: `The spec corpus at ${specsPath} could not be read (${code ?? 'unknown error'}); spec drift is not assessed.` };
     }
-    return { error: `${noSpecSourceText()}; spec drift is not assessed.`, reason: NO_SPEC_SOURCE, lookedFor: [...SPEC_SOURCES_LOOKED_FOR] };
+    const state = await anchorOnlyState(absDir, openloreConfig);
+    return { error: `${state.text}; spec drift is not assessed.`, ...anchorOnlyFields(state) };
   }
 
   const startTime = Date.now();
@@ -1311,7 +1313,7 @@ export async function handleGenerateTests(args: {
 }): Promise<Record<string, unknown>> {
   const absDir = await validateDirectory(args.directory);
 
-  const { parseScenarios, generateTests, writeTestFiles, detectFramework } =
+  const { parseScenarios, hasSpecFiles, generateTests, writeTestFiles, detectFramework } =
     await import('../../../core/test-generator/index.js');
   const { FRAMEWORK_EXTENSIONS } = await import('../../../types/test-generator.js');
   type TestFramework = keyof typeof FRAMEWORK_EXTENSIONS;
@@ -1322,6 +1324,11 @@ export async function handleGenerateTests(args: {
   });
 
   if (scenarios.length === 0) {
+    // No OpenSpec corpus is a state with its reason, not an empty result (task 12.5). This tool
+    // reads OpenSpec scenarios and nothing else, so `lookedFor` names OpenSpec only.
+    if (!(await hasSpecFiles(absDir))) {
+      return { files: [], reason: NO_SPEC_SOURCE, lookedFor: [...SPEC_SOURCES_LOOKED_FOR], message: `${noSpecSourceText()}; generate_tests reads OpenSpec scenarios only.` };
+    }
     return { files: [], message: 'No scenarios found in the spec corpus.' };
   }
 

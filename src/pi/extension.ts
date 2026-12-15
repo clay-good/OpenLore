@@ -1361,7 +1361,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'get_test_coverage',
     label: 'openlore get_test_coverage',
-    description: 'Show which parts of the code have tests and which do not.',
+    description: 'Show which OpenSpec scenarios have tests and which do not. With no OpenSpec corpus `coveragePercent` is null, never 0.',
     guideline: 'To check whether code is tested before changing it or before a PR, call openlore_get_test_coverage.',
     parameters: Type.Object({
       domains: Type.Optional(Type.Array(Type.String(), { description: 'Limit to these spec domains' })),
@@ -1595,7 +1595,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'search_specs',
     label: 'openlore search_specs',
-    description: 'Search OpenSpec specifications by meaning — find which requirement covers a concept.',
+    description: 'Search OpenSpec specifications by meaning — find which requirement covers a concept. ADR, Spec Kit, BMAD and Markdown requirement items come back in `adrItems` and `specItems`.',
     guideline: 'Before writing code for a feature, call openlore_search_specs to find what the spec says about it.',
     parameters: Type.Object({
       query: Type.String({ description: 'REQUIRED. Natural language query, e.g. "email validation workflow"' }),
@@ -1607,7 +1607,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'search_unified',
     label: 'openlore search_unified',
-    description: 'Search code and specs simultaneously — returns functions and requirements that match, cross-boosted when they are linked.',
+    description: 'Search code and specs simultaneously — returns functions and requirements that match, cross-boosted when they are linked. With no OpenSpec corpus only code results are returned.',
     guideline: 'When you want to find where something is implemented AND what the spec says about it in one call, use openlore_search_unified.',
     parameters: Type.Object({
       query: Type.String({ description: 'REQUIRED. Natural language query, e.g. "validate user authentication"' }),
@@ -1620,7 +1620,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'get_spec',
     label: 'openlore get_spec',
-    description: 'Read the full specification for a domain — all requirements, scenarios, and linked source files.',
+    description: 'Read the full OpenSpec specification for a domain — all requirements, scenarios, and linked source files. With no OpenSpec corpus it answers that the spec was not found.',
     guideline: 'When you know which spec domain covers your task, call openlore_get_spec with the domain name to read its requirements before writing code.',
     parameters: Type.Object({
       domain: Type.String({ description: 'REQUIRED. Domain name (e.g. "auth", "analyzer") — use search_specs to discover domain names.' }),
@@ -1700,7 +1700,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
     name: 'check_spec_drift',
     label: 'openlore check_spec_drift',
     description: 'Check whether your code changes have drifted from the specs — which changed files are no longer covered by their spec.',
-    guideline: 'After modifying code, or before opening a PR, call openlore_check_spec_drift to see whether the specs are still in sync with what you changed. With no OpenSpec corpus it answers `no spec source found`.',
+    guideline: 'After modifying code, or before opening a PR, call openlore_check_spec_drift to see whether the specs are still in sync with what you changed. With no OpenSpec corpus it assesses nothing and names the spec sources it found.',
     parameters: Type.Object({
       base: Type.Optional(Type.String({ description: 'Git ref to compare against (default: auto-detect main/master).' })),
       domains: Type.Optional(Type.Array(Type.String(), { description: 'Only check these spec domains (default: all).' })),
@@ -1710,7 +1710,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'audit_spec_coverage',
     label: 'openlore audit_spec_coverage',
-    description: 'Find spec coverage gaps — functions with no spec, hub gaps, orphan requirements, and stale domains.',
+    description: 'Find spec coverage gaps — functions with no spec, hub gaps, orphan requirements, and stale domains. With no OpenSpec corpus the mapping is `unavailable` and coverage numbers are null.',
     guideline: 'Before starting a new feature, or to audit spec health, call openlore_audit_spec_coverage to see what needs specs.',
     parameters: Type.Object({
       hubThreshold: Type.Optional(Type.Number({ description: 'Minimum fanIn to flag a function as a hub gap (default 5).' })),
@@ -1720,7 +1720,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'list_spec_domains',
     label: 'openlore list_spec_domains',
-    description: 'List all spec domains in the project.',
+    description: 'List all OpenSpec spec domains in the project. With no OpenSpec corpus it returns none, with the reason.',
     guideline: 'When you need to know which spec domains exist before a targeted search_specs or get_spec, call openlore_list_spec_domains.',
     parameters: Type.Object({}),
   },

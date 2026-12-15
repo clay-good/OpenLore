@@ -70,13 +70,18 @@ repository gives none.
 |---|---|
 | `orient` MCP tool, and `openlore orient --json` | `specDomains` (OpenSpec only). `adrItems` (up to 5) and `specItems` (up to 5): the items that share a word with the task. `adrItemsMatched` or `specItemsMatched` when more matched. `specSources: { found, lookedFor }` when there is no OpenSpec corpus, or when another source is present |
 | `search_specs` MCP tool | `results` (OpenSpec only, from the spec index). `adrItems` and `specItems`, each up to `limit`, and `specSources` under the same rule. With a `domain` or `section` filter, only OpenSpec is searched |
+| `openlore orient` (text output) | One `Spec sources:` line under the same rule, then the same ADR and spec items, each as `file:line  text`, under a heading that says they are matched by words of the task and not anchored to code |
 | `verify_claim` kind `decision-governed` | An ADR that names the symbol as a whole identifier (3 characters or more) is listed in `receipt.notGoverning` as `found in ADR folder, not anchored`. It never changes the verdict |
+| `blast_radius`, `verify_change`, `get_handoff_briefing`, and the other features that need a code anchor | The state only: which sources were found, and that they are not assessed (see [below](#features-that-read-openspec-only)). No item |
 
 Items are matched by whole words of the task or query, most words first; each carries
 `matchedTerms`. They are never mixed into `results` or `specDomains`.
 
-Not served: the text output of `openlore orient` (use `--json`), and the short block the prompt
-hook injects.
+Not served, by design: the short block the prompt hook injects, `blast_radius`, `verify_change`
+and `recall`. The hook block states only what an exact code anchor of the prompt resolves to, and
+an item is matched by words, which is not that evidence. `blast_radius` and `verify_change` weigh a
+diff and `recall` returns records anchored to code; an item has no code anchor, so it has no place
+in those answers.
 
 ## What "no spec source found" means
 
@@ -85,10 +90,13 @@ an empty result. The answer names the sources it looked for:
 
 - `orient` and `search_specs` look for all six. With an OpenSpec corpus they leave out test
   titles, and `lookedFor` names five.
-- Every other answer looks for `openspec` only (see the next section).
+- The features that need a code anchor (see the next section) look for five: `openspec`,
+  `spec-kit`, `bmad`, `adr` and `markdown-requirements`. Test titles alone are never a spec
+  source, so they are not read there.
+- Decision sync and `generate_tests` read OpenSpec and nothing else, and name `openspec` only.
 
-A number that needs specs is `null` with `reason: "no-spec-source"`, never `0`. An answer never
-tells you to run `openlore generate`.
+A number that needs specs is `null` with its `reason`, never `0`. An answer never tells you to run
+`openlore generate`.
 
 "Not assessed" means OpenLore did not check, and says why. It never means "checked, and nothing
 was wrong". `hasDrift: false` beside `reason: "no-spec-source"` is not a proof that code and specs
@@ -98,28 +106,35 @@ agree.
 
 Spec drift, the requirement-to-code mapping and spec coverage need a code anchor under each
 requirement (`- **Implementation**: …`, see [spec link index](spec-link-index.md)). Only OpenSpec
-has one. These features read OpenSpec only:
+has one. These features assess OpenSpec only.
+
+With no OpenSpec corpus they read the other four sources to say which of two states holds:
+
+| State | Sentence | `reason` | Other fields |
+|---|---|---|---|
+| No source | `no spec source found (looked for: openspec, spec-kit, bmad, adr, markdown-requirements)` | `no-spec-source` | `lookedFor` |
+| Spec Kit, BMAD, ADR folders or Markdown requirements are present | `not assessed: source has no code anchors (found: …; looked for: …)` | `source-has-no-code-anchors` | `lookedFor`, and `specSources: { found, lookedFor }` |
+
+When a file or folder of a source was found and not read, the sentence ends with
+`; not fully read: <source ids>`.
 
 | Feature | With no OpenSpec corpus |
 |---|---|
-| `openlore drift`, `check_spec_drift`, the drift part of `blast_radius` and `get_handoff_briefing` | Spec drift is not assessed. `openlore drift` exits `0` |
-| `get_mapping`, `openlore mapping refresh`, `audit_spec_coverage` | Mapping is `unavailable` with `reason: "specs-unavailable"`; coverage numbers are `null` |
-| `get_test_coverage`, `openlore test` | `coveragePercent` is `null` |
-| `generate_tests` | No file, with a message |
-| `list_spec_domains`, `get_spec`, `prepare_spec_repair` | No domain; `get_spec` and repair say the spec was not found |
+| `openlore drift`, `check_spec_drift`, the drift part of `blast_radius` and `verify_change` | Spec drift is not assessed, with the sentence. `openlore drift` exits `0` |
+| `get_handoff_briefing` | `specSources: { found, lookedFor }` |
+| `get_mapping`, `openlore mapping refresh`, `audit_spec_coverage` | Mapping is `unavailable` with `reason: "specs-unavailable"`, the sentence in the message, and `specSources` when a source is present |
+| `get_test_coverage`, `openlore test` | `coveragePercent` is `null`, with the sentence in `note` |
+| `list_spec_domains` | No domain, with the sentence in `note` |
+| `get_spec`, `prepare_spec_repair` | They say the spec was not found |
+| `openlore doctor`, check `Spec source` | `none: …` or `<sources found>: spec drift, mapping and spec coverage not assessed: …`, with status ok |
+| The spec index built by `openlore analyze` | Skipped, with the sentence |
+| `generate_tests` | No file, with `reason: "no-spec-source"` and `lookedFor: ["openspec"]` |
 | Decision sync (`sync_decisions`, `openlore decisions --sync`) | Nothing is written. Decisions stay in `.openlore/decisions/` |
-| `openlore doctor`, check `Spec source` | `none`, with status ok |
-| The spec index built by `openlore analyze` | Skipped, with a note |
+| `orient` | `nextSteps` and `suggestedTools` do not name `check_spec_drift` |
+| `openlore digest`, `openlore verify` | They say they read OpenSpec-format specs only, and exit `1` |
 
-**Known gap.** In a repository whose only sources are Spec Kit, BMAD, ADR folders or Markdown
-requirements, the features in this table say `no spec source found (looked for: openspec)`, and
-`doctor` shows `Spec source: none`. The sentence is exact about what was looked for, but it does
-not yet say "not assessed: this source has no code anchors". Read it as "no OpenSpec corpus".
-`orient` and `search_specs` do name the other sources in that repository.
-
-Two commands still print `Run "openlore generate" first` when there is no OpenSpec corpus:
-`openlore digest` and `openlore verify`. Both work on OpenSpec-format specs only; generation is
-one way to get them, not a requirement of OpenLore.
+In a scenario, `GIVEN` is optional: a scenario with a `WHEN` and a `THEN` is counted by
+`get_test_coverage` and read by `generate_tests`.
 
 ## Commands that write OpenSpec-format files
 

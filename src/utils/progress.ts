@@ -266,8 +266,8 @@ export function showNextSteps(options: {
   console.log('Next steps:');
 
   if (options.analyzed && !options.generated) {
-    console.log('1. openlore generate     # Generate specs from analysis');
-    console.log('2. openspec list --specs # Review generated specs');
+    console.log('1. openlore orient "<task>" # Ask about the code');
+    console.log('2. openlore generate        # Optional: write OpenSpec-format specs (needs an LLM provider)');
   } else if (options.generated && !options.verified) {
     console.log('1. openspec list --specs   # Review generated specs');
     console.log('2. openspec validate --all # Validate structure');

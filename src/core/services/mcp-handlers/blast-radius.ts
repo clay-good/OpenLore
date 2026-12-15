@@ -49,6 +49,7 @@ import {
 import { handleAnalyzeImpact } from './graph.js';
 import { handleCheckSpecDrift } from './analysis.js';
 import { NO_SPEC_SOURCE } from '../../spec-sources/state.js';
+import { NO_CODE_ANCHORS } from '../../spec-sources/anchor-state.js';
 import { assembleBoundary, computeStaleness, crossingsFromBasis, reconcileCompleteness, type EdgeBasis } from './confidence-boundary.js';
 
 /**
@@ -529,7 +530,9 @@ export async function computeBlastRadius(
   if (driftRaw && typeof driftRaw === 'object' && 'error' in driftRaw) {
     // "No spec source" is a state of the repository, not a check that failed: a drift pass with
     // nothing to read has assessed everything there is, so it is complete and not applicable.
-    if ((driftRaw as { reason?: string }).reason === NO_SPEC_SOURCE) driftNotApplicable = (driftRaw as { error: string }).error;
+    const reason = (driftRaw as { reason?: string }).reason;
+    // A source with no code anchor gives the drift pass no input either (task 12.1).
+    if (reason === NO_SPEC_SOURCE || reason === NO_CODE_ANCHORS) driftNotApplicable = (driftRaw as { error: string }).error;
     else driftUnavailable = (driftRaw as { error: string }).error;
   } else {
     const drift = driftRaw as DriftResult;

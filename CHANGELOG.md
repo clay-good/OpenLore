@@ -79,9 +79,27 @@ command, tool, preset, skill folder, or config key is removed or renamed.
   uninstall note says install creates no `openspec/` folder. A proposal from
   `generate_change_proposal` with no matching spec domain says so, and no longer says to run
   `openlore generate`.
-- Known gap, stated in `docs/spec-sources.md`: in a repository whose only sources are Spec Kit,
-  BMAD, ADR or Markdown files, drift, mapping, coverage and `openlore doctor` say
-  `no spec source found (looked for: openspec)`. Read it as "no OpenSpec corpus".
+- **A spec source with no code anchor is named, not called "none".** In a repository whose only
+  sources are Spec Kit, BMAD, ADR folders or Markdown requirements, the answers that need a code
+  anchor say `not assessed: source has no code anchors (found: …; looked for: …)`, with
+  `reason: "source-has-no-code-anchors"` and `specSources: { found, lookedFor }`: `openlore drift`,
+  `check_spec_drift`, the API drift, `openlore doctor`, `list_spec_domains`, `get_mapping`,
+  `audit_spec_coverage`, `get_test_coverage`, `get_handoff_briefing`, the drift part of
+  `blast_radius` and `verify_change`, and the "Spec index skipped" note of `openlore analyze`.
+  Before, they said `no spec source found (looked for: openspec)`. With no source at all they
+  still say `no spec source found`, and `lookedFor` now names the five sources that were read
+  (was `openspec` only). A caller that tests `reason === "no-spec-source"` must also accept the
+  new reason. Exit codes do not change.
+- `orient` gives the `check_spec_drift` step in `nextSteps` and `suggestedTools` only when the
+  repository has an OpenSpec corpus.
+- The text output of `openlore orient` shows the spec sources found and the ADR and spec items
+  (`adrItems`, `specItems`), each with its file and line. The prompt-hook block, `blast_radius`,
+  `verify_change` and `recall` do not serve these items, by design; `docs/spec-sources.md` says why.
+- `generate_tests` with no OpenSpec corpus returns `reason: "no-spec-source"` and
+  `lookedFor: ["openspec"]` beside `files: []`. The Pi descriptions of the spec tools say what each
+  answers with no OpenSpec corpus.
+- `openlore digest`, `openlore verify`, the empty-spec-folder note and the `search_unified`
+  description no longer say to run `openlore generate`.
 
 ### Removed
 
@@ -108,6 +126,10 @@ Each line names the replacement.
 
 ### Fixed
 
+- `get_test_coverage` and `generate_tests` now count a scenario that has a `WHEN` and a `THEN` and
+  no `GIVEN`. Before, such a scenario was skipped, so a spec whose scenarios had no `GIVEN` line
+  gave `totalScenarios: 0`. `GIVEN` is optional in OpenSpec. The coverage percent of a corpus with
+  such scenarios changes, because more scenarios are counted.
 - `openlore features` pointed "Blast-radius blocking" at a docs page that does not exist. It now
   points at `docs/configuration.md`. A new test checks every relative link in the README, `docs/`,
   `examples/` READMEs, and `skills/`.

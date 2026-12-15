@@ -146,7 +146,7 @@ live registry.
 | `coordination` | 8 | 3,745 | 3,880 |
 | `substrate` | 15 | 5,435 | 5,500 |
 | `plugin` | 11 | 4,359 | 4,450 |
-| `full` | 84 | 27,844 | 29,000 |
+| `full` | 84 | 27,859 | 29,000 |
 <!-- standing-context-cost:end -->
 
 #### Choose MCP or the command line
@@ -305,7 +305,7 @@ Most tools run on **pure static analysis** — no LLM quota consumed. Exceptions
 | `get_architecture_overview` | High-level cluster map: roles (entry layer, orchestrator, core utilities, API layer, internal), inter-cluster dependencies, global entry points, and critical hubs. No LLM required. | Yes |
 | `get_minimal_context` | The minimum context to safely modify a function: its signature + body, direct callers and callees (signatures only), and which test files cover it. Cheaper than reading whole files. | Yes |
 | `get_cluster` | All functions in the same community as a given function — label-propagation clusters of tightly-coupled code computed at analyze time. | Yes |
-| `search_unified` | Search code functions AND spec requirements in one call, cross-boosting results — "where is X implemented and what does the spec say about it?" | Yes |
+| `search_unified` | Search code functions AND spec requirements in one call, cross-boosting results — "where is X implemented and what does the spec say about it?" With no OpenSpec corpus only code results are returned. | Yes |
 
 **Stack inventory**
 
@@ -354,11 +354,11 @@ test titles), and each answer with no spec source, are in [spec sources](spec-so
 |------|-------------|:---:|
 | `get_spec` | Read the full content of an OpenSpec-format domain spec by domain name. With no spec for the domain it returns an error. | OpenSpec corpus |
 | `get_mapping` | Requirement->function links read from the `Implementation` anchors of OpenSpec-format specs ([spec link index](spec-link-index.md)): the link state and functions of each requirement, and orphan functions no requirement names. No LLM. | Yes (analyze) + OpenSpec corpus |
-| `check_spec_drift` | Detect code changes not reflected in OpenSpec-format specs. Compares git-changed files against spec coverage maps. Issues: gap / stale / uncovered / orphaned-spec / adr-gap. With no OpenSpec corpus it answers `no spec source found` and assesses nothing. | OpenSpec corpus |
+| `check_spec_drift` | Detect code changes not reflected in OpenSpec-format specs. Compares git-changed files against spec coverage maps. Issues: gap / stale / uncovered / orphaned-spec / adr-gap. With no OpenSpec corpus it assesses nothing and names the spec sources it found. | OpenSpec corpus |
 | `search_specs` | Semantic search over OpenSpec specifications to find requirements, design notes, and architecture decisions by meaning. Also searches ADR files (`decisions/adr-*.md` under the configured OpenSpec root) indexed under domain `decisions`. Returns linked source files, a self-describing `scoreKind`, and index freshness (`builtAt` plus changed authoritative files) for graph highlighting and staleness checks. Use this when asked "which spec covers X?" or "where should we implement Z?" or "what decisions were made about Y?". `results` needs the spec index built with `openlore analyze` or `--reindex-specs`. Text from ADR folders (`adrItems`) and from Spec Kit, BMAD and plain requirement files (`specItems`) that shares a word with the query is returned beside `results`, with file and line, and needs no index. | Spec index for `results` |
-| `list_spec_domains` | List the OpenSpec-format spec domains of this project, before a targeted `search_specs` or `get_spec` call. With no OpenSpec corpus it returns none, with `reason: "no-spec-source"`. | OpenSpec corpus |
+| `list_spec_domains` | List the OpenSpec-format spec domains of this project, before a targeted `search_specs` or `get_spec` call. With no OpenSpec corpus it returns none, with the reason and the spec sources found. | OpenSpec corpus |
 | `audit_spec_coverage` | Parity audit: uncovered functions (in call graph, no spec), hub gaps (high fan-in + no spec), orphan requirements (spec with no implementation found), and stale domains (source changed after spec). Run before starting a feature to understand coverage health. No LLM required. | Yes (analyze) |
-| `generate_tests` | Generate test files from the scenarios of OpenSpec-format specs — vitest, playwright (JS/TS), pytest (Python), gtest/catch2 (C++), junit (Java/Kotlin), gotest (Go). With no OpenSpec corpus it returns no file. | OpenSpec corpus |
+| `generate_tests` | Generate test files from the scenarios of OpenSpec-format specs — vitest, playwright (JS/TS), pytest (Python), gtest/catch2 (C++), junit (Java/Kotlin), gotest (Go). With no OpenSpec corpus it returns no file, with `reason: "no-spec-source"`. | OpenSpec corpus |
 | `get_test_coverage` | Which scenarios of OpenSpec-format specs have a test — scans test files for `// openlore:` / `# openlore:` tags (added automatically by `generate_tests`). With no OpenSpec corpus `coveragePercent` is `null`, never 0. | OpenSpec corpus |
 | `get_language_support` | The deterministic per-language **capability matrix** (`signatures`, `callGraph`, `testDetection`, `complexity`, `imports`, `cfgOverlay`, `typeInference`, `receiverResolution`, `styleFingerprint`, `iacProjection`, `iacCodeBinding`, `contractSchemas`, `crossServiceHttp`, `errorPropagation`, `dynamicBoundary`, `literalReflection`, `messageTopology`) for the repo's detected languages — or, with a `language` name, that one language (a pure registry lookup; an unknown language returns an honest all-unsupported record). Vue, Svelte, and Astro names or extensions return recognized script-container records with their JS/TS extraction scope and remaining framework boundaries. Tells you whether a quiet structural result means "nothing found" or "this language is only partly supported". Fail-soft: an unsupported capability yields nothing, never a guess. Full surface only (opt-in `--preset full`); not in the lean default. | Repo mode: yes; named mode: no |
 

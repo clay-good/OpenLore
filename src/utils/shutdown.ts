@@ -213,7 +213,7 @@ export class ShutdownManager {
         }
         break;
       case 'generate':
-        console.log('   Run: openlore generate');
+        console.log('   Run: openlore generate   (resumes the interrupted generation)');
         if (this.state.savedResults) {
           console.log(`   Partial specs saved to: ${this.state.savedResults}`);
         }

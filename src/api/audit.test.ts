@@ -314,10 +314,19 @@ describe('openloreAudit — coverage availability', () => {
 
   it('reports unavailable when no specifications exist to derive links from', async () => {
     const report = await openloreAudit({ rootPath: await fixture(), save: false });
-    expect(report.mappingCoverage).toMatchObject({ state: 'unavailable', reason: 'specs-unavailable', lookedFor: ['openspec'] });
-    expect(report.mappingCoverage.message).toContain('no spec source found (looked for: openspec)');
+    expect(report.mappingCoverage).toMatchObject({ state: 'unavailable', reason: 'specs-unavailable', lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'] });
+    expect(report.mappingCoverage.message).toContain('no spec source found (looked for: openspec, spec-kit, bmad, adr, markdown-requirements)');
     expect(report.mappingCoverage.remediation).not.toContain('openlore generate');
     expect(report.summary.coveragePct).toBe(0);
+  });
+
+  it('a domain filter that matches no spec of a corpus is not "no spec source"', async () => {
+    const { resolveSpecLinkIndex } = await import('../core/generator/spec-link-service.js');
+    const rootPath = await fixture({ specs: { core: specWith('Works', 'work::src/a.ts') } });
+    const resolution = await resolveSpecLinkIndex({ rootPath, domains: ['billing'] });
+    expect(resolution).toMatchObject({ state: 'unavailable', reason: 'specs-unavailable', message: 'No domain specification was found for the requested domains.' });
+    expect('lookedFor' in resolution).toBe(false);
+    expect((await resolveSpecLinkIndex({ rootPath, domains: ['core'] })).state).toBe('available');
   });
 
   it('derives coverage in memory when mapping.json has never been generated', async () => {

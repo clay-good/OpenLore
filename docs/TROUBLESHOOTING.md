@@ -339,7 +339,7 @@ This sends each diff to the LLM for semantic analysis, classifying changes as re
 1. Changes are on the same branch as the base ref
 2. The changed files don't map to any spec domain
 3. The spec was updated alongside the code
-4. The repository has no OpenSpec corpus: the output says `spec drift not assessed: no spec source found`. This is a normal state; see [spec sources](./spec-sources.md)
+4. The repository has no OpenSpec corpus: the output says `spec drift not assessed: no spec source found (…)`, or `spec drift not assessed: source has no code anchors (…)` when it has Spec Kit, BMAD, ADR or Markdown requirement files. This is a normal state; see [spec sources](./spec-sources.md)
 
 **Debug**: Run with `--verbose` to see what's being analyzed:
 ```bash

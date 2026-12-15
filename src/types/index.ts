@@ -1,6 +1,7 @@
 import type { FilePolicies, ConfigurationAssistantConfig } from '../core/configuration/types.js';
 import type { SkippedTrackedSourceFile } from '../core/analyzer/file-walker.js';
 import type { NO_SPEC_SOURCE } from '../core/spec-sources/state.js';
+import type { NO_CODE_ANCHORS } from '../core/spec-sources/anchor-state.js';
 /**
  * Core type definitions for openlore
  */
@@ -665,9 +666,11 @@ export interface DriftResult {
    * nothing was analyzed, not because the tree is proven in sync: `notAssessed` says so, so a
    * reader cannot mistake `hasDrift: false` for a verdict (issue #884).
    */
-  reason?: typeof NO_SPEC_SOURCE;
+  reason?: typeof NO_SPEC_SOURCE | typeof NO_CODE_ANCHORS;
   /** The spec-source ids that were checked. Set with `reason`. */
   lookedFor?: string[];
+  /** The sources found that have no code anchor. Set with `source-has-no-code-anchors`. */
+  specSources?: { found: string[]; lookedFor: string[] };
   /** The one-sentence statement of what was not assessed, and why. Set with `reason`. */
   notAssessed?: string;
 }
@@ -791,6 +794,8 @@ export interface MappingCoverageStatus {
   remediation?: string;
   /** With `specs-unavailable`: the spec sources checked (change: spec-framework-neutrality). */
   lookedFor?: string[];
+  /** With `specs-unavailable`: the sources found that have no code anchor, when there is one. */
+  specSources?: { found: string[]; lookedFor: string[] };
   artifactPath: string;
   /** Where available coverage came from: the persisted cache, or an in-memory rebuild. */
   source?: 'cache' | 'derived';

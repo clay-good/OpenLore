@@ -193,8 +193,8 @@ Try running 'openlore analyze' first, then 'openlore generate'.`
     return new OpenLoreError(
       `Verification failed: ${reason}`,
       'VERIFICATION_FAILED',
-      `Ensure specs exist in openspec/specs/ directory.
-Run 'openlore generate' first if you haven't already.`
+      `This check reads OpenSpec-format specs only, from the spec root (openspec/specs/ by default).
+With no OpenSpec corpus there is nothing to verify.`
     );
   },
 
@@ -243,7 +243,7 @@ Use 'openlore drift --verbose' for detailed issue descriptions.`
     return new OpenLoreError(
       'No OpenSpec specifications found',
       'NO_SPECS_FOUND',
-      `Run 'openlore generate' to create specifications from your codebase.`
+      `This command reads OpenSpec-format specs only. OpenLore needs no spec corpus: code answers work without one.`
     );
   },
 

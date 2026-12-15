@@ -150,6 +150,7 @@ async function audit(options: AuditApiOptions): Promise<AuditReport> {
         message: resolution.message,
         remediation: resolution.remediation,
         ...(resolution.lookedFor ? { lookedFor: resolution.lookedFor } : {}),
+        ...(resolution.specSources ? { specSources: resolution.specSources } : {}),
         artifactPath: resolution.artifactPath,
       };
   const index = resolution.state === 'available' ? resolution.index : null;

@@ -31,7 +31,7 @@ vi.mock('../../core/services/one-shot-index-build.js', async (importOriginal) =>
   };
 });
 
-import { TIMED_OUT, autoAcceptLine, implicitOrientRoot, orientCommand, promptSubmittedOff, readStdin, withinLimit } from './orient.js';
+import { TIMED_OUT, autoAcceptLine, implicitOrientRoot, intentItemLines, orientCommand, promptSubmittedOff, readStdin, withinLimit } from './orient.js';
 import { appendLedgerEntries } from '../../core/decisions/ledger.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -535,5 +535,40 @@ describe('the prompt-submitted moment (change: hook-reliability)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('intentItemLines: the text output shows the other spec sources (task 12.4)', () => {
+  it('prints nothing for a result with none of the fields (an OpenSpec-only repository)', () => {
+    expect(intentItemLines({ task: 't', specDomains: [{ domain: 'billing' }] })).toEqual([]);
+  });
+
+  it('states the sources, each item with file and line, and how many matches are not shown', () => {
+    const lines = intentItemLines({
+      specSources: { found: ['adr', 'spec-kit'], lookedFor: ['openspec', 'spec-kit', 'adr'] },
+      adrItems: [{ title: 'Use one gateway', file: 'docs/adr/0001.md', line: 1, status: 'Accepted' }, { title: 'No status', file: 'docs/adr/0002.md', line: 3 }],
+      adrItemsMatched: 7,
+      specItems: [{ source: 'spec-kit', kind: 'requirement', text: 'FR-001: System MUST refund', file: 'specs/001/spec.md', line: 13 }],
+      notAssessed: [{ source: 'adr', file: 'docs/adr/big.md', reason: 'larger than 256 KB: not read' }],
+    });
+    expect(lines).toEqual([
+      '', 'Spec sources: adr, spec-kit (looked for: openspec, spec-kit, adr)',
+      '', 'ADR items (matched by words of the task; not anchored to code):',
+      '  docs/adr/0001.md:1  Use one gateway [Accepted]',
+      '  docs/adr/0002.md:3  No status',
+      '  2 of 7 matches shown',
+      '', 'Spec items (matched by words of the task; not anchored to code):',
+      '  specs/001/spec.md:13  [spec-kit requirement] FR-001: System MUST refund',
+      '', 'Found and not read:',
+      '  adr docs/adr/big.md: larger than 256 KB: not read',
+    ]);
+  });
+
+  it('says "none found" with what was looked for, and strips terminal escapes from repository text', () => {
+    expect(intentItemLines({ specSources: { found: [], lookedFor: ['openspec', 'adr'] } })).toEqual(['', 'Spec sources: none found (looked for: openspec, adr)']);
+    const [, , line] = intentItemLines({ adrItems: [{ title: 'Evil \u001b[2J\u001b]0;owned\u0007title', file: 'docs/adr/x.md', line: 1 }] });
+    expect(line).not.toContain('\u001b');
+    expect(line).not.toContain('\u0007');
+    expect(line).toContain('docs/adr/x.md:1');
   });
 });

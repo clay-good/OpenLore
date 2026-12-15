@@ -17,7 +17,8 @@
 
 import { realpathSync, statSync } from 'node:fs';
 import { readSpecDomainEntries } from '../spec-sources/openspec.js';
-import { SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../spec-sources/state.js';
+import { anchorOnlyState } from '../spec-sources/anchor-state.js';
+import { readOpenLoreConfig } from '../services/config-manager.js';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
@@ -69,6 +70,8 @@ export interface LinkIndexResolutionUnavailable {
   remediation: string;
   /** With `specs-unavailable`: the spec sources checked (change: spec-framework-neutrality). */
   lookedFor?: string[];
+  /** With `specs-unavailable`: the sources found that have no code anchor, when there is one. */
+  specSources?: { found: string[]; lookedFor: string[] };
   artifactPath: string;
 }
 
@@ -281,12 +284,25 @@ export async function resolveSpecLinkIndex(options: ResolveLinkIndexOptions): Pr
 
   const specs = await loadSpecCorpus(rootPath, options.openspecPath, options.domains);
   if (specs.length === 0) {
+    // A domain filter that matches nothing in a corpus that has specs is not "no spec source".
+    if (options.domains?.length && (await loadSpecCorpus(rootPath, options.openspecPath)).length > 0) {
+      return {
+        state: 'unavailable',
+        reason: 'specs-unavailable',
+        message: 'No domain specification was found for the requested domains.',
+        remediation: 'Nothing to repair: check the domain names against the spec corpus.',
+        artifactPath,
+      };
+    }
+    // The sources found and looked for; a source with no code anchor is not assessed (task 12.1).
+    const state = await anchorOnlyState(rootPath, await readOpenLoreConfig(rootPath).catch(() => null));
     return {
       state: 'unavailable',
       reason: 'specs-unavailable',
-      message: `No domain specifications were found to derive requirement links from: ${noSpecSourceText()}.`,
+      message: `No domain specifications were found to derive requirement links from: ${state.text}.`,
       remediation: 'Nothing to repair: requirement links need a spec source. If this repository keeps specs elsewhere, point openspecPath at them.',
-      lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
+      lookedFor: [...state.lookedFor],
+      ...(state.found.length ? { specSources: { found: [...state.found], lookedFor: [...state.lookedFor] } } : {}),
       artifactPath,
     };
   }
@@ -435,7 +451,7 @@ export function mappingViewOf(
   orphansOnly?: boolean,
 ): Record<string, unknown> {
   if (resolution.state === 'unavailable') {
-    return { schemaVersion: 2, error: `${resolution.message} ${resolution.remediation}`, reason: resolution.reason, ...(resolution.lookedFor ? { lookedFor: resolution.lookedFor } : {}) };
+    return { schemaVersion: 2, error: `${resolution.message} ${resolution.remediation}`, reason: resolution.reason, ...(resolution.lookedFor ? { lookedFor: resolution.lookedFor } : {}), ...(resolution.specSources ? { specSources: resolution.specSources } : {}) };
   }
 
   const { index } = resolution;

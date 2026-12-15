@@ -171,7 +171,7 @@ export async function generateDigest(opts: {
   try {
     entries = await readSpecFolderNames(specsDir);
   } catch {
-    throw new Error(`No specs directory found at ${specsDir}. Run "openlore generate" first.`);
+    throw new Error(`No OpenSpec specs directory found at ${specsDir}. The digest reads OpenSpec-format specs only.`);
   }
 
   const domainFilter = opts.domains && opts.domains.length > 0

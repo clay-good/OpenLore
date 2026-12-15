@@ -92,5 +92,7 @@ A repository with **no spec source** is a supported state, not a check that coul
 exits `0`, reports it with the same sentence `doctor` uses, and `--json` carries
 `reason: "no-spec-source"`, the `lookedFor` source ids, and a `notAssessed` statement beside its
 zeroed counts, so `hasDrift: false` is never read as a proven in-sync verdict. The pre-commit hook
-stays quiet in that state. Drift looks for `openspec` only, so a repository that keeps only Spec Kit,
-BMAD or ADR files gets the same answer; see [spec sources](spec-sources.md#features-that-read-openspec-only).
+stays quiet in that state. A repository that keeps only Spec Kit, BMAD, ADR or Markdown requirement
+files gets `reason: "source-has-no-code-anchors"` and `specSources`, with the same exit code: drift
+needs a code anchor, and only OpenSpec has one; see
+[spec sources](spec-sources.md#features-that-read-openspec-only).

@@ -98,8 +98,8 @@ and written by `openlore-debug` (Step 7) when a bug reveals a cross-cutting fail
 
 ## OpenSpec spec baseline
 
-Specs are optional. `check_spec_drift` checks OpenSpec-format specs only; with none it answers
-`no spec source found` and assesses nothing. `search_specs` also serves text from ADR folders,
+Specs are optional. `check_spec_drift` checks OpenSpec-format specs only; with none it assesses
+nothing and names the spec sources it found. `search_specs` also serves text from ADR folders,
 Spec Kit, BMAD and plain requirement files. Run `/openlore-generate` when you want OpenSpec-format
 specs to check drift against. Use `/openlore-repair` when an existing
 domain spec needs additions, corrections, stale-reference reconciliation, or orphan review.

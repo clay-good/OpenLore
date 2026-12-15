@@ -130,9 +130,12 @@ function extractBullets(lines: string[], keyword: string): string[] {
   return results;
 }
 
-/** Check if a scenario block has a complete G/W/T */
-function isComplete(given: string[], when: string[], then: string[]): boolean {
-  return given.length > 0 && when.length > 0 && then.length > 0;
+/**
+ * Check if a scenario block can be tested: a WHEN and a THEN. GIVEN is optional in OpenSpec, and
+ * requiring it dropped every WHEN/THEN scenario from generation and from the coverage count.
+ */
+function isComplete(when: string[], then: string[]): boolean {
+  return when.length > 0 && then.length > 0;
 }
 
 // ============================================================================
@@ -293,8 +296,8 @@ export async function parseScenarios(opts: {
         const when = extractBullets(bodyLines, 'when');
         const then = extractBullets(bodyLines, 'then');
 
-        if (!isComplete(given, when, then)) {
-          // Incomplete G/W/T — skip silently (caller may log)
+        if (!isComplete(when, then)) {
+          // No WHEN or no THEN — skip silently (caller may log)
           continue;
         }
 
