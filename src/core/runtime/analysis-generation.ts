@@ -21,11 +21,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { stat, unlink } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { basename, join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { ARTIFACT_REFACTOR_PRIORITIES } from '../../constants.js';
+import { confinedUnlink, outputWriteRoot } from '../../utils/path-confinement.js';
 
 /** Name of the manifest inside the analysis output directory. */
 export const GENERATION_MANIFEST_FILE = 'generation.json';
@@ -162,7 +163,7 @@ export async function publishGeneration(
     coherence: options.coherence ?? 'full',
   };
 
-  await atomicWriteFile(manifestPathOf(analysisDir), JSON.stringify(manifest, null, 2));
+  await atomicWriteFile(outputWriteRoot(analysisDir), manifestPathOf(analysisDir), JSON.stringify(manifest, null, 2));
   return manifest;
 }
 
@@ -323,7 +324,7 @@ export async function readGenerationSnapshot<T>(
 
 /** Remove a manifest, e.g. when abandoning an interrupted publication. */
 export async function discardGeneration(analysisDir: string): Promise<void> {
-  await unlink(manifestPathOf(analysisDir)).catch(() => {});
+  await confinedUnlink(outputWriteRoot(analysisDir), manifestPathOf(analysisDir)).catch(() => {});
 }
 
 /**
@@ -334,6 +335,7 @@ export async function discardGeneration(analysisDir: string): Promise<void> {
  */
 export async function markGenerationUnavailable(analysisDir: string): Promise<void> {
   await atomicWriteFile(
+    outputWriteRoot(analysisDir),
     manifestPathOf(analysisDir),
     JSON.stringify({ version: GENERATION_MANIFEST_VERSION, state: PUBLISHING_SENTINEL_STATE }),
   );

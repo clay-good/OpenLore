@@ -31,8 +31,9 @@
  * `JSON.stringify` directly, including at a split threshold low enough to split nearly everything.
  */
 import { createHash } from 'node:crypto';
-import { open, mkdir, rename, unlink } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { openTempExclusive } from '../../utils/exclusive-temp.js';
+import { confinedMkdir, confinedRename, confinedUnlink, type WriteRoot } from '../../utils/path-confinement.js';
 import { dirname, basename, join } from 'node:path';
 import { recordPerfWork } from './perf-counters.js';
 
@@ -178,16 +179,16 @@ export function stringifyStreamingForTesting(value: unknown): string {
  * is computed over the same bytes as they stream past, so a caller that must stamp another artifact
  * with it (the traversal index) never needs the string either.
  */
-export async function writeJsonAtomicStreaming(path: string, value: unknown): Promise<string> {
+export async function writeJsonAtomicStreaming(root: WriteRoot, path: string, value: unknown): Promise<string> {
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true });
+  await confinedMkdir(root, dir, { recursive: true });
   const tmp = join(dir, `.${basename(path)}.tmp-${process.pid}-${_counter++}`);
   const hash = createHash('sha256');
   let renamed = false;
 
   try {
     // Not a plain 'w': the name is predictable, and a link planted there would be written through.
-    const fh = await openTempExclusive(tmp);
+    const fh = await openTempExclusive(root, tmp);
     try {
       let buffer = '';
       for (const chunk of emit(value, 0)) {
@@ -210,10 +211,10 @@ export async function writeJsonAtomicStreaming(path: string, value: unknown): Pr
     } finally {
       await fh.close();
     }
-    await rename(tmp, path);
+    await confinedRename(root, tmp, path);
     renamed = true;
   } finally {
-    if (!renamed) await unlink(tmp).catch(() => { /* nothing to clean up */ });
+    if (!renamed) await confinedUnlink(root, tmp).catch(() => { /* nothing to clean up */ });
   }
 
   try {

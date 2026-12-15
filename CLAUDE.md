@@ -47,6 +47,11 @@ Each tool's description says when to use it. The full list, grouped by capabilit
 > declare it with `assembleBoundary({ disclosures })`, and never pass a standing methodology caveat,
 > which would pin `complete` to false forever (change: never-claim-complete-beside-a-refusal).
 
+> **Writing, renaming or deleting a file?** Use the `confined*` functions in
+> `src/utils/path-confinement.ts` (or `atomicWriteFile`) and pass the repository root. A repository
+> can commit a symbolic link at any path, so a mutating `node:fs` import anywhere else fails
+> `confined-write-guard.test.ts`.
+
 > **Authoring a new governance finding?** Register its stable `code` (with a source-declared default
 > class + description) in `FINDING_CODE_REGISTRY` in `src/core/services/mcp-handlers/enforcement-policy.ts`,
 > and emit it in the unified `GovernanceFinding` shape (`{ code, severity, source, subject, message }`).

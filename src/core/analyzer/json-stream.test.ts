@@ -14,7 +14,7 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { readFile, rm, mkdtemp } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   stringifyStreamingForTesting as streamed,
@@ -159,7 +159,7 @@ describe('writeJsonAtomicStreaming', () => {
       meta: { ok: true },
     };
     const path = join(dir, 'artifact.json');
-    const digest = await writeJsonAtomicStreaming(path, value);
+    const digest = await writeJsonAtomicStreaming(dirname(path), path, value);
 
     const onDisk = await readFile(path, 'utf-8');
     expect(onDisk).toBe(JSON.stringify(value, null, 2));
@@ -172,7 +172,7 @@ describe('writeJsonAtomicStreaming', () => {
     // The buffer flushes at 4 MB; a fixture below that never exercises the boundary at all.
     const value = Array.from({ length: 120_000 }, (_, i) => ({ i, s: `value-${i}-🎉` }));
     const path = join(dir, 'big.json');
-    const digest = await writeJsonAtomicStreaming(path, value);
+    const digest = await writeJsonAtomicStreaming(dirname(path), path, value);
     const onDisk = await readFile(path, 'utf-8');
     expect(onDisk.length).toBeGreaterThan(4 * 1024 * 1024);
     expect(onDisk).toBe(JSON.stringify(value, null, 2));
@@ -184,7 +184,7 @@ describe('writeJsonAtomicStreaming', () => {
     // split a surrogate pair. Fill with 4-byte emoji so boundaries land inside them often.
     const value = { s: Array.from({ length: 400_000 }, () => '🎉').join('') };
     const path = join(dir, 'emoji.json');
-    await writeJsonAtomicStreaming(path, value);
+    await writeJsonAtomicStreaming(dirname(path), path, value);
     const onDisk = await readFile(path, 'utf-8');
     expect(onDisk).toBe(JSON.stringify(value, null, 2));
     expect(onDisk).not.toContain('�'); // no replacement characters from a torn pair
@@ -192,12 +192,12 @@ describe('writeJsonAtomicStreaming', () => {
 
   it('leaves no temp file behind, and the previous artifact survives a failure', async () => {
     const path = join(dir, 'a.json');
-    await writeJsonAtomicStreaming(path, { first: true });
+    await writeJsonAtomicStreaming(dirname(path), path, { first: true });
     const before = await readFile(path, 'utf-8');
 
     const circular: Record<string, unknown> = { a: 1 };
     circular.self = circular;
-    await expect(writeJsonAtomicStreaming(path, circular)).rejects.toThrow();
+    await expect(writeJsonAtomicStreaming(dirname(path), path, circular)).rejects.toThrow();
 
     expect(await readFile(path, 'utf-8'), 'a failed write clobbered the committed artifact').toBe(before);
     const { readdir } = await import('node:fs/promises');

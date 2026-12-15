@@ -7,11 +7,10 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { logger } from '../../utils/logger.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedWriteFile, operatorFileWriteRoot, safeJoin } from '../../utils/path-confinement.js';
 import { readCachedContext } from '../../core/services/mcp-handlers/utils.js';
 import { exportScip, type ExportReport } from '../../core/scip/index.js';
 import type { PackageInfo } from '../../core/scip/moniker.js';
@@ -104,7 +103,7 @@ export async function runScipExport(opts: ScipExportOptions): Promise<number> {
       return 2;
     }
   }
-  await writeFile(outPath, buffer);
+  await confinedWriteFile(operatorFileWriteRoot(projectRoot, outPath), outPath, buffer);
 
   logger.success(`Wrote ${outPath} (${buffer.byteLength} bytes)`);
   logger.info('documents', report.documentCount);

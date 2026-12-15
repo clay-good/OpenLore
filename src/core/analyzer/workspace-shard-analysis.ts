@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { open, unlink } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { withAnalysisLock } from '../runtime/advisory-lock.js';
@@ -20,6 +20,7 @@ import {
 import { INCREMENTAL_CLOSURE_BUDGET } from '../../constants.js';
 import { readSourceCapped } from './bounded-file-scan.js';
 import { factKey, pass1InputFor } from './pass1-fact-cache.js';
+import { confinedUnlink, outputWriteRoot } from '../../utils/path-confinement.js';
 
 export const ARTIFACT_WORKSPACE_SHARDS = 'workspace-shards.json';
 const MAX_RECEIPT_SHARDS = MAX_WORKSPACE_SHARDS + 1; // detected/configured shards plus implicit root
@@ -234,7 +235,7 @@ export async function writeFullShardReceipt(
 ): Promise<ShardScopedAnalysisReceipt | null> {
   // Preserve the legacy single-package artifact set byte-for-byte.
   if (report.source === 'single-root') {
-    await unlink(join(outputPath, ARTIFACT_WORKSPACE_SHARDS)).catch(error => {
+    await confinedUnlink(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_WORKSPACE_SHARDS)).catch(error => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     });
     return null;
@@ -266,7 +267,7 @@ export async function writeFullShardReceipt(
     ignoredMembers: report.ignoredMembers,
   };
   const receiptJson = serializeShardReceipt(receipt);
-  await atomicWriteFile(join(outputPath, ARTIFACT_WORKSPACE_SHARDS), receiptJson);
+  await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_WORKSPACE_SHARDS), receiptJson);
   return receipt;
 }
 
@@ -593,7 +594,7 @@ export async function runShardScopedAnalysis(args: {
         store.getAllClasses(),
       ));
 
-      await atomicWriteFile(join(outputPath, ARTIFACT_WORKSPACE_SHARDS), receiptJson);
+      await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_WORKSPACE_SHARDS), receiptJson);
       return receipt;
     } finally {
       store.close();

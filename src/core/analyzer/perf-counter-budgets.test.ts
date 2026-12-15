@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { measurePerfWorkForTests, recordPerfWork } from './perf-counters.js';
 import { writeJsonAtomicStreaming } from './json-stream.js';
@@ -90,8 +90,8 @@ describe('deterministic performance counter boundaries', () => {
     const directPath = join(dir, 'direct.json');
     const streamedPath = join(dir, 'streamed.json');
     const { counters } = await measurePerfWorkForTests(async () => {
-      await atomicWriteFile(directPath, text);
-      await writeJsonAtomicStreaming(streamedPath, jsonValue);
+      await atomicWriteFile(dirname(directPath), directPath, text);
+      await writeJsonAtomicStreaming(dirname(streamedPath), streamedPath, jsonValue);
     });
     const streamed = await readFile(streamedPath, 'utf8');
     expect(JSON.parse(streamed)).toEqual(jsonValue);

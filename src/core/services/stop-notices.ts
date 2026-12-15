@@ -57,7 +57,7 @@ export async function recordStopNotices(root: string, notices: readonly StopNoti
       at: at.toISOString(),
       notices: notices.slice(0, MAX_NOTICES).map(n => ({ code: n.code, subject: n.subject, text: n.text.slice(0, MAX_TEXT) })),
     };
-    await atomicWriteFile(stopNoticesPath(root), JSON.stringify(record));
+    await atomicWriteFile(root, stopNoticesPath(root), JSON.stringify(record));
   } catch { /* the status line loses a notice; the stop loses nothing */ }
 }
 

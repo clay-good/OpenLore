@@ -8,8 +8,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { confinedWriteFileSync } from '../../utils/path-confinement.js';
 
 export type Condition = 'with' | 'without';
 
@@ -105,16 +105,16 @@ export function writeProveMcpConfigs(
   cliEntry: string,
 ): { withPath: string; withoutPath: string; systemPrompt: string } {
   const withPath = join(workDir, 'openlore-prove-with.json');
-  writeFileSync(
+  confinedWriteFileSync(
+    workDir,
     withPath,
     JSON.stringify(
       { mcpServers: { openlore: { command: 'node', args: [cliEntry, 'mcp', '--no-watch-auto', '--preset', 'navigation'] } } },
       null, 2,
     ),
-    'utf-8',
   );
   const withoutPath = join(workDir, 'openlore-prove-without.json');
-  writeFileSync(withoutPath, JSON.stringify({ mcpServers: {} }, null, 2), 'utf-8');
+  confinedWriteFileSync(workDir, withoutPath, JSON.stringify({ mcpServers: {} }, null, 2));
   return { withPath, withoutPath, systemPrompt: ORIENT_NUDGE };
 }
 

@@ -10,8 +10,8 @@
  *   existing ones are skipped (no duplicate detection by content hash).
  */
 
-import { readFile, mkdir } from 'node:fs/promises';
-import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
+import { readFile } from 'node:fs/promises';
+import { confinedAtomicWriteFile, confinedMkdir } from '../../utils/path-confinement.js';
 import { dirname, resolve, sep } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
 import type { GeneratedTestFile } from '../../types/test-generator.js';
@@ -170,7 +170,7 @@ export async function writeTestFiles(opts: {
     }
 
     // New file
-    await mkdir(dirname(absPath), { recursive: true });
+    await confinedMkdir(rootPath, dirname(absPath), { recursive: true });
     await confinedAtomicWriteFile(rootPath, absPath, file.content);
     file.isNew = true;
     result.written++;

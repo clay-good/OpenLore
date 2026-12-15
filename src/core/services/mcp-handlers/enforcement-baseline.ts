@@ -185,7 +185,7 @@ async function ensureBaselineTrackable(rootPath: string): Promise<void> {
       throw new Error('managed .gitignore enforcement-baseline block is malformed or duplicated');
     }
   } else {
-    await atomicWriteFile(path, `${existing.trimEnd()}${existing.trim() ? '\n\n' : ''}${GITIGNORE_BLOCK}\n`);
+    await atomicWriteFile(rootPath, path, `${existing.trimEnd()}${existing.trim() ? '\n\n' : ''}${GITIGNORE_BLOCK}\n`);
   }
   await verifyGitTrackability(rootPath);
 }
@@ -448,7 +448,7 @@ export async function applyEnforcementBaseline(
     try {
       await assertDirectoryIdentity(openlorePath, pinnedDirectory);
       try {
-        await atomicWriteFile(path, nextText);
+        await atomicWriteFile(rootPath, path, nextText);
       } finally {
         await assertDirectoryIdentity(openlorePath, pinnedDirectory);
       }

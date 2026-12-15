@@ -4,7 +4,7 @@
  * and registers the OpenLore MCP server in `.cursor/mcp.json`.
  */
 
-import { mkdir, readFile, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyMarkdownBlock, uninstallMarkdownBlock, hasManagedBlock } from './markdown-block.js';
@@ -14,7 +14,7 @@ import { previewCreate, previewDiff } from '../diff.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
 import { resolveOpenloreCommand } from '../../../utils/platform-command.js';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 
 const RULES_FILE = '.cursorrules';
 const MDC_FILE = '.cursor/rules/openlore.mdc';
@@ -123,7 +123,7 @@ export const cursorAdapter: Adapter = {
             : previewDiff(mdcPath, existing, desired),
       };
       if (!ctx.dryRun) {
-        await mkdir(dirname(mdcPath), { recursive: true });
+        await confinedMkdir(ctx.root, dirname(mdcPath), { recursive: true });
         await confinedAtomicWriteFile(ctx.root, mdcPath, desired, { preserveMode: true });
       }
       rulesResult.changes.push(change);
@@ -174,7 +174,7 @@ export const cursorAdapter: Adapter = {
           : previewDiff(mcpPath, beforeMcp, afterMcp),
     });
     if (!ctx.dryRun && (mcpAction !== 'noop' || !mcpHad)) {
-      await mkdir(dirname(mcpPath), { recursive: true });
+      await confinedMkdir(ctx.root, dirname(mcpPath), { recursive: true });
       await confinedAtomicWriteFile(ctx.root, mcpPath, JSON.stringify(nextMcp, null, 2) + '\n', { preserveMode: true });
     }
     return rulesResult;
@@ -187,7 +187,7 @@ export const cursorAdapter: Adapter = {
     try {
       const raw = await readFile(mdcPath, 'utf8');
       if (/^openlore-fingerprint:/m.test(raw)) {
-        if (!ctx.dryRun) await unlink(mdcPath);
+        if (!ctx.dryRun) await confinedUnlink(ctx.root, mdcPath);
         rules.changes.push({
           path: mdcPath,
           kind: 'delete',
@@ -205,7 +205,7 @@ export const cursorAdapter: Adapter = {
       if (removed) {
         const isEmpty = Object.keys(next).length === 0;
         if (isEmpty) {
-          if (!ctx.dryRun) await unlink(mcpPath);
+          if (!ctx.dryRun) await confinedUnlink(ctx.root, mcpPath);
           rules.changes.push({
             path: mcpPath,
             kind: 'delete',

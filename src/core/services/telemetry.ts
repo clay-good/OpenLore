@@ -12,13 +12,15 @@
  * to <domain>.1.jsonl and older rotated files shifted (keeps MAX_ROTATED_FILES).
  */
 
-import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { redactSecrets } from './secret-redaction.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedMkdirSync, confinedOpenSync, confinedRenameSync, confinedUnlinkSync,
+} from '../../utils/path-confinement.js';
 import { escapeRegExp } from '../../utils/misc.js';
 
 const TELEMETRY_SUBDIR = 'telemetry';
@@ -154,19 +156,20 @@ export function resetTelemetryIdentityForTests(): void {
   _sessionId = null;
 }
 
-function rotateTelemetryFile(filePath: string): void {
+function rotateTelemetryFile(root: string, filePath: string): void {
   // Shift existing rotated files: .5.jsonl deleted, .4 → .5, …, .1 → .2
   const base = filePath.replace(/\.jsonl$/, '');
-  try { unlinkSync(`${base}.${MAX_ROTATED_FILES}.jsonl`); } catch { /* not present */ }
+  try { confinedUnlinkSync(root, `${base}.${MAX_ROTATED_FILES}.jsonl`); } catch { /* not present */ }
   for (let i = MAX_ROTATED_FILES - 1; i >= 1; i--) {
-    try { renameSync(`${base}.${i}.jsonl`, `${base}.${i + 1}.jsonl`); } catch { /* not present */ }
+    try { confinedRenameSync(root, `${base}.${i}.jsonl`, `${base}.${i + 1}.jsonl`); } catch { /* not present */ }
   }
-  try { renameSync(filePath, `${base}.1.jsonl`); } catch { /* rename failed — continue writing */ }
+  try { confinedRenameSync(root, filePath, `${base}.1.jsonl`); } catch { /* rename failed — continue writing */ }
 }
 
 /** Open a log for append, creating it. Never through a link (`O_NOFOLLOW`), never blocking on a FIFO. */
-function openTelemetryLog(filePath: string): number {
-  return openSync(
+function openTelemetryLog(root: string, filePath: string): number {
+  return confinedOpenSync(
+    root,
     filePath,
     fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
     0o666,
@@ -190,9 +193,7 @@ export function emit(
   try {
     const dir = join(directory, OPENLORE_DIR, TELEMETRY_SUBDIR);
     if (!_createdDirs.has(dir)) {
-      // A committed symlink at `.openlore/` or `telemetry/` would put the log outside the repository.
-      safeJoin(resolve(directory), join(OPENLORE_DIR, TELEMETRY_SUBDIR));
-      mkdirSync(dir, { recursive: true });
+      confinedMkdirSync(directory, dir, { recursive: true });
       _createdDirs.add(dir);
     }
     const filePath = join(dir, `${domain}.jsonl`);
@@ -211,7 +212,7 @@ export function emit(
     const safe = redactSecrets({ ...getTelemetryIdentity(), ...pathSafePayload });
     const line = JSON.stringify({ ts: new Date().toISOString(), ...safe }) + '\n';
     // One descriptor for the type check, the size and the append: no check-then-use on the path.
-    let fd = openTelemetryLog(filePath);
+    let fd = openTelemetryLog(directory, filePath);
     try {
       let info = fstatSync(fd);
       // Only into a regular file (a committed FIFO or device is not one).
@@ -220,8 +221,8 @@ export function emit(
         // Rotate, then append to the fresh file through a new descriptor.
         closeSync(fd);
         fd = -1;
-        rotateTelemetryFile(filePath);
-        fd = openTelemetryLog(filePath);
+        rotateTelemetryFile(directory, filePath);
+        fd = openTelemetryLog(directory, filePath);
         info = fstatSync(fd);
         if (!info.isFile()) return;
       }

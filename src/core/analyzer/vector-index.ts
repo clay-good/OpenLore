@@ -17,7 +17,7 @@ import type { FilePolicyResolver } from '../configuration/policy.js';
  *   const results = await VectorIndex.search(outputDir, "authenticate user with JWT", embedSvc);
  */
 
-import { constants, existsSync, readFileSync, writeFileSync, rmSync, openSync, readSync, writeSync, closeSync, statSync, fstatSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { constants, existsSync, readFileSync, openSync, readSync, writeSync, closeSync, statSync, fstatSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { isModuleCaller } from './call-graph-types.js';
@@ -27,6 +27,7 @@ import type { Embedder } from './embedding-service.js';
 import { getSkeletonContent, isSkeletonWorthIncluding } from './code-shaper.js';
 import { isProjectedLanguage, PROJECTED_LANGUAGE_SQL } from './projected-language.js';
 import { logger } from '../../utils/logger.js';
+import { connectIndexDb } from './lance-db.js';
 import { quietNativeLoggingOnce } from './lance-logging.js';
 import { noteUpdateAndMaybeCompact } from './index-compaction.js';
 import { TOKENIZER_VERSION, tokenize } from './bm25-tokenizer.js';
@@ -40,7 +41,10 @@ import {
 } from './repo-vocabulary.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { openTempExclusiveSync } from '../../utils/exclusive-temp.js';
-import { isConfinedPath } from '../../utils/path-confinement.js';
+import {
+  confinedRenameSync, confinedRmSync, confinedUnlinkSync, isConfinedPath, outputWriteRoot,
+  writeDescriptorSync,
+} from '../../utils/path-confinement.js';
 import { acquireLockAt } from '../runtime/advisory-lock.js';
 import {
   LEXICAL_MATCH_FIELDS,
@@ -322,7 +326,7 @@ function metaHasEmbeddings(meta: MetaReadResult): boolean {
 }
 
 async function writeMeta(outputDir: string, meta: VectorIndexMeta): Promise<void> {
-  await atomicWriteFile(metaFilePath(outputDir), JSON.stringify(meta, null, 2) + '\n');
+  await atomicWriteFile(outputWriteRoot(outputDir), metaFilePath(outputDir), JSON.stringify(meta, null, 2) + '\n');
 }
 
 /** Convert a raw LanceDB row to a FunctionRecord (without the vector field). */
@@ -782,6 +786,7 @@ async function withVectorIndexMutation<T>(
   // reclaims a lock left by a crashed build (one sat unreclaimed for 16 days), and the
   // contention mode is the caller's to choose rather than an inherited "wait".
   const lock = await acquireLockAt(lockDir, '.vector-index.lock', {
+    root: outputWriteRoot(outputDir), // the path as given: `lockDir` already followed its links
     onContended: options.contention ?? 'report',
     ...(options.maxWaitMs === undefined ? {} : { maxWaitMs: options.maxWaitMs }),
   });
@@ -1203,19 +1208,19 @@ function persistCorpusSidecar(
   const temp = `${target}.tmp-${process.pid}-${corpusTempCounter++}`;
   let renamed = false;
   try {
-    const fd = openTempExclusiveSync(temp);
+    const fd = openTempExclusiveSync(outputWriteRoot(dbPath), temp);
     try {
-      writeFileSync(fd, serializeBm25Corpus(corpus, contentHash), 'utf-8');
+      writeDescriptorSync(fd, serializeBm25Corpus(corpus, contentHash));
     } finally {
       closeSync(fd);
     }
-    renameSync(temp, target);
+    confinedRenameSync(outputWriteRoot(dbPath), temp, target);
     renamed = true;
   } catch {
     /* optional cache — ignore */
   } finally {
     if (!renamed) {
-      try { unlinkSync(temp); } catch { /* absent */ }
+      try { confinedUnlinkSync(outputWriteRoot(dbPath), temp); } catch { /* absent */ }
     }
   }
 }
@@ -1254,7 +1259,7 @@ function persistCorpusSidecarStreaming(
   let renamed = false;
   try {
     // Not a plain 'w': the name is predictable, and a link planted there would be written through.
-    fd = openTempExclusiveSync(temp);
+    fd = openTempExclusiveSync(outputWriteRoot(dbPath), temp);
     const df = new Map<string, number>();
     const rowDigests: string[] = [];
     const payloadHash = createHash('sha256');
@@ -1300,7 +1305,7 @@ function persistCorpusSidecarStreaming(
     flush(true);
     closeSync(fd);
     fd = undefined;
-    renameSync(temp, target);
+    confinedRenameSync(outputWriteRoot(dbPath), temp, target);
     renamed = true;
     return { df, contentHash };
   } catch {
@@ -1311,14 +1316,14 @@ function persistCorpusSidecarStreaming(
       try { closeSync(fd); } catch { /* already closed */ }
     }
     if (!renamed) {
-      try { unlinkSync(temp); } catch { /* absent or already renamed */ }
+      try { confinedUnlinkSync(outputWriteRoot(dbPath), temp); } catch { /* absent or already renamed */ }
     }
   }
 }
 
 function deleteCorpusSidecar(dbPath: string): void {
   try {
-    rmSync(corpusFilePath(dbPath), { force: true });
+    confinedRmSync(outputWriteRoot(dbPath), corpusFilePath(dbPath), { force: true });
   } catch {
     /* ignore */
   }
@@ -1595,7 +1600,6 @@ export class VectorIndex {
     signatureOnlySymbols: number;
   }> {
     quietNativeLoggingOnce();
-    const { connect } = await import('@lancedb/lancedb');
 
     const repoNodes = nodes.filter(isRepoFunction);
     const sigIndex = buildSignatureIndex(signatures);
@@ -1685,7 +1689,7 @@ export class VectorIndex {
     // Write the corpus without a `vector` column so the table can never be
     // searched with ANN, and record `hasEmbeddings: false` in the sidecar.
     if (!embedSvc) {
-      const db = await connect(dbPath);
+      const db = await connectIndexDb(dbPath);
       invalidateRepositoryVocabulary(dbPath, true);
       deleteCorpusSidecar(dbPath);
       await db.createTable(
@@ -1747,7 +1751,7 @@ export class VectorIndex {
 
     if (canReuseVectors) {
       try {
-        const db = await connect(dbPath);
+        const db = await connectIndexDb(dbPath);
         const table = await db.openTable(TABLE_NAME);
         // Full table scan to load existing vectors
         const existing = await table.query().toArray();
@@ -1810,7 +1814,7 @@ export class VectorIndex {
     }
 
     // ── Write table ──────────────────────────────────────────────────────────
-    const db = await connect(dbPath);
+    const db = await connectIndexDb(dbPath);
     invalidateRepositoryVocabulary(dbPath, true);
     deleteCorpusSidecar(dbPath);
     const table = await db.createTable(TABLE_NAME, fullRecords as unknown as Record<string, unknown>[], { mode: 'overwrite' });
@@ -1997,8 +2001,7 @@ export class VectorIndex {
 
     quietNativeLoggingOnce();
 
-    const { connect } = await import('@lancedb/lancedb');
-    const db = await connect(dbPath);
+    const db = await connectIndexDb(dbPath);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const table: any = await db.openTable(TABLE_NAME);
     const predicate = filePathInPredicate(changedFilePaths);
@@ -2227,8 +2230,7 @@ export class VectorIndex {
     if (!tableEntry) {
       _cacheStats.tableMisses++;
       quietNativeLoggingOnce();
-      const { connect } = await import('@lancedb/lancedb');
-      const db = await connect(dbPath);
+      const db = await connectIndexDb(dbPath);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const table: any = await db.openTable(TABLE_NAME);
       tableEntry = { table };
@@ -2495,8 +2497,7 @@ export class VectorIndex {
 
     if (!cachedEntry) {
       quietNativeLoggingOnce();
-      const { connect } = await import('@lancedb/lancedb');
-      const db = await connect(dbPath);
+      const db = await connectIndexDb(dbPath);
       const table = await db.openTable(TABLE_NAME);
       const rows = withoutEmbeddingColumn(
         (await table.query().toArray() as Record<string, unknown>[]).filter(isRepoFunctionRow),

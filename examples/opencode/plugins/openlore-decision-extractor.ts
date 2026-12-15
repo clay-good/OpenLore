@@ -19,7 +19,7 @@
  */
 
 import { execSync } from 'child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { Plugin } from '@opencode-ai/plugin';
@@ -146,6 +146,10 @@ function buildPrompt(filePath: string, content: string, score: FileScore | null)
 function writeToPending(decision: any, sessionId: string, rootDir = process.cwd()): void {
   const dir = join(rootDir, '.openlore', 'decisions');
   const file = join(dir, 'pending.json');
+  // A repository can commit any of these as a symbolic link, which would redirect the write.
+  for (const path of [join(rootDir, '.openlore'), dir, file]) {
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+  }
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   const store = existsSync(file)

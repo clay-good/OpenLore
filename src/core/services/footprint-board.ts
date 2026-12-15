@@ -19,10 +19,10 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, realpath, rm } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import { join, isAbsolute, dirname, basename, relative } from 'node:path';
 import { execFileGit } from '../../utils/git-exec.js';
-import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { confinedRm, outputWriteRoot, readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { trustedGitCommonDir } from '../../utils/trusted-git-dir.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { PANIC_SESSION_EXPIRY_MS } from './mcp-handlers/panic-constants.js';
@@ -171,7 +171,7 @@ export async function writeEntry(root: string, entry: BoardEntry): Promise<void>
   if (!dir) throw new Error('no board: this is not a git work tree, or its git directory is not this clone\'s own');
   const text = JSON.stringify(entry);
   if (Buffer.byteLength(text) > MAX_ENTRY_BYTES) throw new Error(`the entry is larger than ${MAX_ENTRY_BYTES / 1024} KB`);
-  await atomicWriteFile(fileFor(dir, entry.actorId), text);
+  await atomicWriteFile(dir, fileFor(dir, entry.actorId), text);
 }
 
 /** Remove an entry. Returns whether one existed. */
@@ -180,7 +180,7 @@ export async function removeEntry(root: string, actorId: string): Promise<boolea
   if (!dir) return false;
   const f = fileFor(dir, actorId);
   if (!existsSync(f)) return false;
-  await rm(f, { force: true });
+  await confinedRm(dir, f, { force: true });
   return true;
 }
 
@@ -461,6 +461,7 @@ export async function pruneEnded(ended: BoardRead['ended']): Promise<void> {
       const now = JSON.parse(await readFileConfined(dirname(e.file), basename(e.file), MAX_ENTRY_BYTES, true)) as { lastSeenAt?: string };
       if (now.lastSeenAt !== e.lastSeenAt) continue;
     } catch { /* unreadable: nothing to keep */ }
-    await rm(e.file, { force: true }).catch(() => undefined);
+    const dir = dirname(e.file);
+    await confinedRm(outputWriteRoot(dir), e.file, { force: true }).catch(() => undefined);
   }
 }

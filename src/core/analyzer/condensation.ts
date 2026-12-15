@@ -44,11 +44,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { ARTIFACT_TRAVERSAL_INDEX } from '../../constants.js';
 import type { SerializedCallGraph } from './call-graph.js';
+import { confinedRm, outputWriteRoot } from '../../utils/path-confinement.js';
 
 /**
  * The invalidation key binding a persisted structure to the graph it describes:
@@ -844,14 +844,14 @@ export async function writeTraversalIndexArtifact(
 ): Promise<void> {
   const path = join(outputDir, ARTIFACT_TRAVERSAL_INDEX);
   try {
-    await atomicWriteFile(path, serializeTraversalIndex(cg, digest));
+    await atomicWriteFile(outputWriteRoot(outputDir), path, serializeTraversalIndex(cg, digest));
   } catch (err) {
     // The write is atomic, so a failure leaves the PREVIOUS generation's structure
     // on disk. Its digest can never match again, so it would sit there indefinitely
     // — dead weight that every cold read pays a stat, a digest, and a read to
     // reject. Remove it, so a failed write degrades to "no structure" (rebuild in
     // memory) rather than "a structure nothing can ever use".
-    await rm(path, { force: true }).catch(() => {});
+    await confinedRm(outputWriteRoot(outputDir), path, { force: true }).catch(() => {});
     throw err;
   }
 }

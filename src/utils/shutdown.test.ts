@@ -11,7 +11,8 @@ import {
 } from './shutdown.js';
 
 // Mock fs
-vi.mock('fs', () => ({
+vi.mock('fs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('fs')>(),
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),

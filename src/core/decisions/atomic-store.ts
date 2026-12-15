@@ -23,11 +23,15 @@
  *      `*.corrupt-<n>` and signal it, instead of silently substituting empty.
  */
 
-import { open, rename, unlink, mkdir, access, link, stat } from 'node:fs/promises';
+import { open, access, stat } from 'node:fs/promises';
 import { noteRepoContentWritten } from '../services/provenance-request.js';
-import { constants, linkSync, unlinkSync, renameSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, basename, join, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
+import {
+  confinedLink, confinedLinkSync, confinedMkdir, confinedOpen, confinedRename, confinedRenameSync,
+  confinedUnlink, confinedUnlinkSync, type WriteRoot,
+} from '../../utils/path-confinement.js';
 import { acquireLockAt, isLockHeld } from '../runtime/advisory-lock.js';
 import { recordAtomicArtifactPayload } from '../analyzer/perf-counters.js';
 
@@ -158,18 +162,18 @@ const isRenameContention = (err: unknown): boolean => {
 const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * {@link rename}, retried while the destination is briefly held by another handle.
+ * A confined rename, retried while the destination is briefly held by another handle.
  *
  * Exported because it is not specific to this store: any write-temp-then-rename publish has the
  * same Windows failure mode, and a second copy of the ladder would drift from the one that was
  * actually measured. The analysis progress sidecar publishes that way under concurrency and hit
  * exactly this `EPERM`.
  */
-export async function renameWithContentionRetry(tmp: string, path: string): Promise<void> {
+export async function renameWithContentionRetry(root: WriteRoot, tmp: string, path: string): Promise<void> {
   const delays = renameRetryDelaysMs();
   for (let attempt = 0; ; attempt++) {
     try {
-      await rename(tmp, path);
+      await confinedRename(root, tmp, path);
       return;
     } catch (err) {
       const delay = delays[attempt];
@@ -180,7 +184,8 @@ export async function renameWithContentionRetry(tmp: string, path: string): Prom
 }
 
 /**
- * Write `data` to `path` atomically. The data goes to a sibling temp file, is
+ * Write `data` to `path` atomically, never outside `root` (a path a repository's symlink leads
+ * out of `root` is refused). The data goes to a sibling temp file, is
  * flushed to disk (`fsync`), and is moved into place with a single atomic
  * `rename`. A crash or interruption before the rename leaves the previously
  * committed file untouched — never a partially written (torn) file.
@@ -189,7 +194,7 @@ export async function renameWithContentionRetry(tmp: string, path: string): Prom
  * {@link RENAME_CONTENTION_DELAYS_MS}. Atomicity is unaffected — each attempt is
  * the same single atomic replace.
  */
-export async function atomicWriteFile(path: string, data: string, newFileMode = 0o666): Promise<void> {
+export async function atomicWriteFile(root: WriteRoot, path: string, data: string, newFileMode = 0o666): Promise<void> {
   // Repository content is about to change, so any provenance snapshot this request already read
   // describes a state the repository no longer has. Dropping it here — at one of the two atomic-write
   // funnels, which carry the spec, ADR and index writes a request makes — is what stops a request
@@ -200,7 +205,7 @@ export async function atomicWriteFile(path: string, data: string, newFileMode = 
   noteRepoContentWritten();
   try {
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true });
+  await confinedMkdir(root, dir, { recursive: true });
   // Unique temp name per in-flight write (pid + monotonic counter): concurrent
   // writers to the same path — even outside the commit lock — never collide on a
   // shared temp file.
@@ -209,7 +214,7 @@ export async function atomicWriteFile(path: string, data: string, newFileMode = 
   let mode = newFileMode;
   try { mode = (await stat(path)).mode & 0o777; } catch { /* new file: respect process umask */ }
   try {
-    const fh = await open(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, mode);
+    const fh = await confinedOpen(root, tmp, 'wx', mode);
     try {
       await fh.writeFile(data, 'utf-8');
       recordAtomicArtifactPayload(data);
@@ -217,12 +222,12 @@ export async function atomicWriteFile(path: string, data: string, newFileMode = 
     } finally {
       await fh.close();
     }
-    await renameWithContentionRetry(tmp, path); // atomic replace
+    await renameWithContentionRetry(root, tmp, path); // atomic replace
     renamed = true;
   } finally {
     // If we never renamed (write/sync threw), remove the orphaned temp so a failed
     // write does not litter the store directory.
-    if (!renamed) await unlink(tmp).catch(() => {});
+    if (!renamed) await confinedUnlink(root, tmp).catch(() => {});
   }
   // Best-effort: fsync the directory so the rename (a metadata op) is durable
   // across a crash. POSIX allows fsync on a directory fd; platforms that reject it
@@ -316,6 +321,7 @@ export async function withCommitLock<T>(lockPath: string, fn: () => Promise<T>):
  * — a raw, lock-free write to the same path defeats the serialization.
  */
 export async function casUpdate<T extends SequencedStore>(opts: {
+  root: WriteRoot;
   storePath: string;
   load: () => Promise<T>;
   mutate: (current: T) => T;
@@ -328,7 +334,7 @@ export async function casUpdate<T extends SequencedStore>(opts: {
   const operation = previous.then(() => withCommitLock(lockPath, async () => {
     const current = await opts.load(); // fresh read inside the lock
     const next = { ...opts.mutate(current), sequence: (current.sequence ?? 0) + 1 } as T;
-    await atomicWriteFile(opts.storePath, opts.serialize(next));
+    await atomicWriteFile(opts.root, opts.storePath, opts.serialize(next));
     return next;
   }));
   // A rejected write must not poison subsequent turns or create an unhandled
@@ -360,15 +366,15 @@ async function exists(p: string): Promise<boolean> {
  * quarantine path, or `null` when the move was unnecessary or impossible (caller
  * still degrades to empty, but loudly).
  */
-export async function quarantineCorrupt(path: string, reason: string): Promise<string | null> {
+export async function quarantineCorrupt(root: WriteRoot, path: string, reason: string): Promise<string | null> {
   try {
     for (let n = 0; ; n++) {
       const dest = `${path}.corrupt-${n}`;
       try {
         // Atomic claim: link succeeds only if `dest` does not yet exist, so a
         // racing loader that took this `n` is never overwritten.
-        await link(path, dest);
-        await unlink(path); // link + unlink = move-without-clobber
+        await confinedLink(root, path, dest);
+        await confinedUnlink(root, path); // link + unlink = move-without-clobber
         logger.warning(
           `store quarantine: ${path} failed validation (${reason}) — moved to ${dest}. ` +
             `Persisted data was NOT silently dropped; inspect or restore the quarantined file.`,
@@ -392,7 +398,7 @@ export async function quarantineCorrupt(path: string, reason: string): Promise<s
           let m = 0;
           while (await exists(`${path}.corrupt-${m}`)) m++;
           const dest2 = `${path}.corrupt-${m}`;
-          await rename(path, dest2);
+          await confinedRename(root, path, dest2);
           logger.warning(
             `store quarantine: ${path} failed validation (${reason}) — moved to ${dest2}. ` +
               `Persisted data was NOT silently dropped; inspect or restore the quarantined file.`,
@@ -422,16 +428,16 @@ export async function quarantineCorrupt(path: string, reason: string): Promise<s
  * present. Returns the quarantine path, or `null` when the move was unnecessary or
  * impossible (caller still degrades honestly, never silently empty).
  */
-export function quarantineCorruptSync(path: string, reason: string): string | null {
+export function quarantineCorruptSync(root: WriteRoot, path: string, reason: string): string | null {
   try {
     for (let n = 0; ; n++) {
       const dest = `${path}.corrupt-${n}`;
       try {
         // Atomic claim: link succeeds only if `dest` does not yet exist, so a
         // racing loader that took this `n` is never overwritten.
-        linkSync(path, dest);
-        unlinkSync(path); // link + unlink = move-without-clobber
-        moveSiblingsSync(path, dest);
+        confinedLinkSync(root, path, dest);
+        confinedUnlinkSync(root, path); // link + unlink = move-without-clobber
+        moveSiblingsSync(root, path, dest);
         logger.warning(
           `store quarantine: ${path} failed to open (${reason}) — moved to ${dest}. ` +
             `Persisted data was NOT silently dropped; inspect or restore the quarantined file.`,
@@ -455,8 +461,8 @@ export function quarantineCorruptSync(path: string, reason: string): string | nu
           let m = 0;
           while (existsSync(`${path}.corrupt-${m}`)) m++;
           const dest2 = `${path}.corrupt-${m}`;
-          renameSync(path, dest2);
-          moveSiblingsSync(path, dest2);
+          confinedRenameSync(root, path, dest2);
+          moveSiblingsSync(root, path, dest2);
           logger.warning(
             `store quarantine: ${path} failed to open (${reason}) — moved to ${dest2}. ` +
               `Persisted data was NOT silently dropped; inspect or restore the quarantined file.`,
@@ -481,10 +487,10 @@ export function quarantineCorruptSync(path: string, reason: string): string | nu
  * fresh database. Failures are swallowed — the sidecars are recoverable state, and the
  * main file is already safely aside.
  */
-function moveSiblingsSync(path: string, dest: string): void {
+function moveSiblingsSync(root: WriteRoot, path: string, dest: string): void {
   for (const suffix of ['-wal', '-shm']) {
     try {
-      if (existsSync(`${path}${suffix}`)) renameSync(`${path}${suffix}`, `${dest}${suffix}`);
+      if (existsSync(`${path}${suffix}`)) confinedRenameSync(root, `${path}${suffix}`, `${dest}${suffix}`);
     } catch {
       /* sidecar move is best-effort */
     }

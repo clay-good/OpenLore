@@ -16,8 +16,6 @@
  */
 
 import { Command } from 'commander';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +48,7 @@ import {
   computeScorecard, renderScorecard, serializeScorecard, renderScorecardMarkdown, money,
   type Scorecard, type ScorecardMeta, type ProveMode,
 } from '../../core/agent-eval/scorecard.js';
+import { confinedMkdirSync, confinedWriteFileSync, makeTempDirSync } from '../../utils/path-confinement.js';
 
 interface ProveOptions {
   directory?: string;
@@ -310,7 +309,7 @@ export async function runProve(opts: {
   }
 
   // ── Measured / dry-run arms: WITH vs WITHOUT agent passes ───────────────────
-  const work = mkdtempSync(join(tmpdir(), 'openlore-prove-'));
+  const work = makeTempDirSync('openlore-prove-');
   const cfg = writeProveMcpConfigs(work, localCliEntry());
   const runner = opts.runner ?? claudeRunner;
 
@@ -361,7 +360,7 @@ export function saveScorecard(absDir: string, result: ProveResult): string {
   const sc = result.scorecard!;
   const meta = result.meta!;
   const dir = join(absDir, OPENLORE_PROVE_REL_PATH);
-  mkdirSync(dir, { recursive: true });
+  confinedMkdirSync(absDir, dir, { recursive: true });
   const day = meta.generatedAt.slice(0, 10); // YYYY-MM-DD
   const payload = JSON.stringify(
     {
@@ -378,7 +377,7 @@ export function saveScorecard(absDir: string, result: ProveResult): string {
   for (let n = 1; ; n++) {
     const path = join(dir, n === 1 ? `prove-${day}.json` : `prove-${day}-${n}.json`);
     try {
-      writeFileSync(path, payload, { encoding: 'utf-8', flag: 'wx' });
+      confinedWriteFileSync(absDir, path, payload, { flag: 'wx' });
       return path;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;

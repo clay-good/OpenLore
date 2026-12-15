@@ -28,7 +28,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 
 /** Node's own phrasing per code, so a synthetic error reads like the real one. */
@@ -92,7 +92,7 @@ describe('atomicWriteFile — a contended rename (issue #451)', () => {
       renameCode = code;
       renameFailures = 2;
 
-      await atomicWriteFile(target, '{"signatures":["written"]}');
+      await atomicWriteFile(dirname(target), target, '{"signatures":["written"]}');
 
       expect(JSON.parse(await readFile(target, 'utf-8'))).toEqual({ signatures: ['written'] });
       expect(renameCalls).toBe(3); // two contended attempts, then the commit
@@ -102,10 +102,10 @@ describe('atomicWriteFile — a contended rename (issue #451)', () => {
 
   it('overwrites existing content rather than leaving the previous version in place', async () => {
     // The #451 symptom precisely: the artifact stayed at what was already on disk.
-    await atomicWriteFile(target, '{"signatures":[]}');
+    await atomicWriteFile(dirname(target), target, '{"signatures":[]}');
     renameFailures = 3;
 
-    await atomicWriteFile(target, '{"signatures":["delta"]}');
+    await atomicWriteFile(dirname(target), target, '{"signatures":["delta"]}');
 
     expect(await readFile(target, 'utf-8')).toContain('delta');
   });
@@ -115,7 +115,7 @@ describe('atomicWriteFile — a contended rename (issue #451)', () => {
 
     // The ORIGINAL error, not a wrapper: an operator must see the real cause, and
     // callers that branch on `code` must still be able to.
-    await expect(atomicWriteFile(target, 'never lands')).rejects.toMatchObject({
+    await expect(atomicWriteFile(dirname(target), target, 'never lands')).rejects.toMatchObject({
       code: 'EPERM',
       message: expect.stringContaining('rename'),
     });
@@ -149,7 +149,7 @@ describe('atomicWriteFile — a contended rename (issue #451)', () => {
     renameCode = 'ENOSPC';
     renameFailures = Number.MAX_SAFE_INTEGER;
 
-    await expect(atomicWriteFile(target, 'no room')).rejects.toThrow(/ENOSPC/);
+    await expect(atomicWriteFile(dirname(target), target, 'no room')).rejects.toThrow(/ENOSPC/);
     // A full disk is not a race: retrying it would only delay the same failure.
     expect(renameCalls).toBe(1);
   });

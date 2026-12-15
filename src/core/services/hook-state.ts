@@ -13,11 +13,11 @@
  * records, so every field is checked when read, and nothing read from them is printed as text:
  * only moment names this version knows, and counts.
  */
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
-import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedMkdirSync } from '../../utils/path-confinement.js';
 import { HOOK_MOMENTS, LOOP_MOMENTS, plainDirs, readSmallRegularFile, type LoopMoment } from './hook-session.js';
 import { HARNESS_NAME, type HookHarness, type HookRun } from './hook-health.js';
 
@@ -93,7 +93,7 @@ export async function recordCodexHookCommands(root: string, now: readonly Instal
         : { hash, since: at.toISOString(), replaced: was !== undefined || (earlier !== undefined && earlier !== command) };
     }
     if (JSON.stringify(next) === JSON.stringify(prior)) return;
-    mkdirSync(join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
+    confinedMkdirSync(root, join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
     await confinedAtomicWriteFile(root, codexHookCommandsPath(root), `${JSON.stringify({ version: 1, hooks: next }, null, 2)}\n`);
   } catch { /* the record is best-effort */ }
 }

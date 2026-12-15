@@ -16,7 +16,7 @@
  */
 
 import { Command } from 'commander';
-import { readFile, mkdir, access, unlink, lstat, realpath } from 'node:fs/promises';
+import { readFile, access, lstat, realpath } from 'node:fs/promises';
 import { join, dirname, relative, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,9 @@ import { readProjectOpenLoreConfig, writeOpenLoreConfig } from '../../core/servi
 import { validatePanicSignal, readPanicTelemetry } from '../../core/services/mcp-handlers/panic-validation.js';
 import type { PanicGateReport } from '../../core/services/mcp-handlers/panic-validation.js';
 import type { PanicResponseMode } from '../../types/index.js';
-import { confinedAtomicWriteFile, readFileConfinedWithStat, safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedAtomicWriteFile, confinedMkdir, confinedUnlink, readFileConfinedWithStat, safeJoin,
+} from '../../utils/path-confinement.js';
 import { isGuardedWriteFailure, withGuardedConfigWrite } from '../install/guarded-config-write.js';
 import { classifyPiFile, looksLikeOpenLoreExtension, renderPiShim } from '../install/pi-extension.js';
 
@@ -127,7 +129,7 @@ async function copyFile(
   if (exists && !force) return 'skipped';
   const raw = await readFile(src, 'utf-8');
   const content = transform ? transform(raw) : raw;
-  await mkdir(dirname(confinedDest), { recursive: true });
+  await confinedMkdir(confinementRoot, dirname(confinedDest), { recursive: true });
   const verifiedDest = safeJoin(confinementRoot, relative(confinementRoot, confinedDest));
   await confinedAtomicWriteFile(confinementRoot, verifiedDest, content, { preserveMode: true });
   return exists ? 'updated' : 'created';
@@ -328,7 +330,7 @@ async function runSetup(
           // Only when it is recognisably ours: an unrelated openlore.ts is the
           // user's own extension, and deleting it would destroy their code.
           const oldContent = await readFileOrNull(oldTs);
-          if (oldContent !== null && (looksLikeOpenLoreExtension(oldContent) || force)) await unlink(oldTs);
+          if (oldContent !== null && (looksLikeOpenLoreExtension(oldContent) || force)) await confinedUnlink(confinementRoot, oldTs);
         }
       }
       const rel = entry.dest.startsWith(projectRoot)
@@ -782,7 +784,7 @@ async function verifiedProjectSettingsPath(
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !createDirectory) return undefined;
-    await mkdir(claudeDir, { recursive: true });
+    await confinedMkdir(rootPath, claudeDir, { recursive: true });
     const created = await lstat(claudeDir);
     if (created.isSymbolicLink() || !created.isDirectory()) {
       logger.error(`${claudeDir} is not a real in-repository directory — refusing to write hook settings.`);
@@ -1034,7 +1036,7 @@ export async function setPanicMode(rootPath: string, mode: string, acknowledgeUn
   // sentinel and the guarded hook skips spawning Node entirely. Interventional modes clear it.
   const sentinelPath = join(rootPath, '.openlore', PANIC_DISABLED_SENTINEL);
   try {
-    if (interventional) { await unlink(sentinelPath).catch(() => {}); }
+    if (interventional) { await confinedUnlink(rootPath, sentinelPath).catch(() => {}); }
     // Confined: a committed symlink at the sentinel must not carry the write out of the repository.
     else { await confinedAtomicWriteFile(rootPath, sentinelPath, 'panic-check disabled in off/observe mode — remove to force the hook to run\n'); }
   } catch { /* sentinel is a best-effort fast-path optimization — never fail setup over it */ }

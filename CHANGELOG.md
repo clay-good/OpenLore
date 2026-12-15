@@ -173,6 +173,14 @@ Each line names the replacement.
 
 Hardening for untrusted repositories, from a second review pass.
 
+- **Every file write now goes through one confined module** (GHSA-jvvr-72fh-89gc). A repository that
+  committed `.openlore/session-ledger/tokens` as a symbolic link made `orient` and `recall` write a
+  token in the linked folder and delete its old `.json` files. The cause was the same as in the
+  earlier link reports: each writer had to remember the check. Now the functions that write, rename,
+  copy or delete need the repository root and refuse a path that a link leads out of it, and a test
+  fails when shipped code writes in any other way. The move also closed the same gap in the vector
+  indexes, `manifest emit`, and a link that goes through a second linked folder with `..`. A link
+  that stays in the repository still works, but not one that leads into `.git`.
 - **The viewer's source endpoint serves source files only.** `/api/skeleton` now reads a file only
   when the analysis lists it, and never a link or a file under `.openlore/` or `.git/`. Before, it could read
   OpenLore's own state files, which hold the session tokens.

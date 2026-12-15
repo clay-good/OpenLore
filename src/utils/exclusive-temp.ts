@@ -14,21 +14,19 @@
  * Use them for a temp file whose name can be known in advance. A name that carries a random part
  * and is opened with `'wx'` needs nothing more.
  */
-import { constants, openSync, unlinkSync } from 'node:fs';
-import { open, unlink, type FileHandle } from 'node:fs/promises';
-
-const EXCLUSIVE_WRITE = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+import type { FileHandle } from 'node:fs/promises';
+import { confinedOpen, confinedOpenSync, confinedUnlink, confinedUnlinkSync, type WriteRoot } from './path-confinement.js';
 
 function ignoreAbsent(error: unknown): void {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 }
 
-export function openTempExclusiveSync(path: string): number {
-  try { unlinkSync(path); } catch (error) { ignoreAbsent(error); }
-  return openSync(path, EXCLUSIVE_WRITE, 0o666);
+export function openTempExclusiveSync(root: WriteRoot, path: string): number {
+  try { confinedUnlinkSync(root, path); } catch (error) { ignoreAbsent(error); }
+  return confinedOpenSync(root, path, 'wx');
 }
 
-export async function openTempExclusive(path: string): Promise<FileHandle> {
-  await unlink(path).catch(ignoreAbsent);
-  return open(path, EXCLUSIVE_WRITE, 0o666);
+export async function openTempExclusive(root: WriteRoot, path: string): Promise<FileHandle> {
+  await confinedUnlink(root, path).catch(ignoreAbsent);
+  return confinedOpen(root, path, 'wx');
 }

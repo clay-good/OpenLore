@@ -10,10 +10,16 @@
  * by the decision syncer, and `openspec/decisions -> elsewhere` received ADRs.
  */
 
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath, open, rename } from 'node:fs/promises';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, readlink, symlink, rm, realpath, open, rename } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  UnconfinedWrite, assertDatabaseConfined, confinedCopyFile, confinedMkdir, confinedOpen, confinedRename, confinedRm,
+  confinedRmSync, confinedUnlinkSync, confinedWriteFile, confinedWriteFileSync, makeTempDirSync, operatorFileWriteRoot,
+  outputWriteRoot, removeTempDirSync,
+} from './path-confinement.js';
 import { confinedAtomicWriteFile, readFileConfined, readFileConfinedWithStat, recoverConfinedAtomicWriteFile, safeJoin, safeOpenspecDir, isConfinedPath } from './path-confinement.js';
 
 let root: string;
@@ -356,5 +362,155 @@ describe('isConfinedPath', () => {
     expect(isConfinedPath(root, join(root, 'openspec/specs/core/spec.md'))).toBe(true);
     expect(isConfinedPath(root, join(root, 'openspec/escaping-spec.md'))).toBe(false);
     expect(isConfinedPath(root, join(outside, 'secret.md'))).toBe(false);
+  });
+});
+
+// Windows needs elevation to create symlinks; the resolver is platform-neutral.
+describe.skipIf(process.platform === 'win32')('write primitives', () => {
+  let repo: string;
+  let victimDir: string;
+  let victim: string;
+  const VICTIM = 'victim content\n';
+
+  beforeEach(async () => {
+    const base = await mkdtemp(join(tmpdir(), 'openlore-write-primitives-'));
+    repo = join(base, 'repo');
+    victimDir = join(base, 'victim');
+    victim = join(victimDir, 'target');
+    await mkdir(join(repo, '.openlore'), { recursive: true });
+    await mkdir(victimDir);
+    await writeFile(victim, VICTIM);
+    await symlink(victim, join(repo, 'file-link'));
+    await symlink(victimDir, join(repo, 'dir-link'));
+    await symlink(join(victimDir, 'created'), join(repo, 'dangling'));
+  });
+  afterEach(async () => { await rm(join(repo, '..'), { recursive: true, force: true }); });
+
+  const untouched = async () => {
+    expect(await readdir(victimDir)).toEqual(['target']);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  };
+
+  it.each([
+    ['confinedWriteFile through a file link', () => confinedWriteFile(repo, join(repo, 'file-link'), 'x')],
+    ['confinedWriteFile through a dangling link', () => confinedWriteFile(repo, join(repo, 'dangling'), 'x')],
+    ['confinedWriteFile below a linked folder', () => confinedWriteFile(repo, join(repo, 'dir-link', 'new'), 'x')],
+    ['confinedWriteFileSync below a linked folder', async () => confinedWriteFileSync(repo, join(repo, 'dir-link', 'new'), 'x')],
+    ['confinedWriteFile to a path outside', () => confinedWriteFile(repo, join(repo, '..', 'victim', 'new'), 'x')],
+    ['confinedMkdir through a linked folder', () => confinedMkdir(repo, join(repo, 'dir-link', 'new'), { recursive: true })],
+    ['confinedOpen for append through a link', () => confinedOpen(repo, join(repo, 'file-link'), 'a')],
+    ['confinedCopyFile to a link', () => confinedCopyFile(repo, victim, join(repo, 'dangling'))],
+    ['confinedRename out of the root', () => confinedRename(repo, join(repo, 'file-link'), join(repo, 'dir-link', 'new'))],
+    ['confinedRename into the root', () => confinedRename(repo, join(repo, 'dir-link', 'target'), join(repo, 'stolen'))],
+    ['confinedRm below a linked folder', () => confinedRm(repo, join(repo, 'dir-link', 'target'))],
+    ['confinedUnlinkSync below a linked folder', async () => confinedUnlinkSync(repo, join(repo, 'dir-link', 'target'))],
+    ['confinedRm of the root itself', () => confinedRm(repo, repo, { recursive: true })],
+    ['confinedRm of the root through `..`', () => confinedRm(repo, join(repo, '.openlore', '..'), { recursive: true })],
+  ])('refuses %s', async (_name, attempt) => {
+    await expect((async () => attempt())()).rejects.toThrow(/Path escape blocked/);
+    await untouched();
+    expect(existsSync(join(repo, '.openlore'))).toBe(true);
+  });
+
+  it('removes a link itself and never its target', async () => {
+    confinedRmSync(repo, join(repo, 'dir-link'), { recursive: true });
+    confinedUnlinkSync(repo, join(repo, 'file-link'));
+    expect(await readdir(repo)).toEqual(expect.not.arrayContaining(['dir-link', 'file-link']));
+    await untouched();
+  });
+
+  it('resolves `..` against the real folder, so a link through a linked folder cannot escape', async () => {
+    // `sneaky -> sub/../planted` reads as `<repo>/planted`, but `sub` is a link: the system goes to
+    // the parent of the linked folder.
+    await symlink(victimDir, join(repo, 'sub'));
+    await symlink('sub/../planted', join(repo, 'sneaky')); // not `join`, which would remove the `..`
+    expect(() => safeJoin(repo, 'sneaky')).toThrow(/Path escape blocked/);
+    await expect(confinedWriteFile(repo, join(repo, 'sneaky'), 'x')).rejects.toThrow(/Path escape blocked/);
+    expect(existsSync(join(repo, '..', 'planted'))).toBe(false);
+  });
+
+  it('writes through a link that stays in the repository, and keeps the link', async () => {
+    await writeFile(join(repo, 'AGENTS.md'), 'old');
+    await symlink('AGENTS.md', join(repo, 'CLAUDE.md'));
+    await confinedWriteFile(repo, join(repo, 'CLAUDE.md'), 'new');
+    expect(await readFile(join(repo, 'AGENTS.md'), 'utf-8')).toBe('new');
+    expect(await readlink(join(repo, 'CLAUDE.md'))).toBe('AGENTS.md');
+  });
+
+  it('refuses a link into .git, where a write becomes a hook or configuration', async () => {
+    await mkdir(join(repo, '.git', 'hooks'), { recursive: true });
+    await symlink(join('.git', 'hooks'), join(repo, 'generated'));
+    await expect(confinedWriteFile(repo, join(repo, 'generated', 'pre-commit'), 'x')).rejects.toThrow(/into \.git/);
+    expect(await readdir(join(repo, '.git', 'hooks'))).toEqual([]);
+    // A caller that names .git itself (the hook installer) is not affected.
+    await confinedWriteFile(repo, join(repo, '.git', 'hooks', 'pre-commit'), 'x');
+  });
+
+  it('refuses a root that is itself a planted link inside .openlore', async () => {
+    const planted = join(repo, '.openlore', 'tokens');
+    await symlink(victimDir, planted);
+    await expect(confinedWriteFile(planted, join(planted, 'new'), 'x')).rejects.toThrow(/Path escape blocked/);
+    expect(() => confinedUnlinkSync(planted, join(planted, 'target'))).toThrow(/Path escape blocked/);
+    await untouched();
+  });
+
+  it('an exclusive create does not follow a link inside the repository', async () => {
+    await writeFile(join(repo, 'real'), 'keep');
+    await symlink('real', join(repo, 'alias'));
+    await expect(confinedWriteFile(repo, join(repo, 'alias'), 'x', { flag: 'wx' })).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(await readFile(join(repo, 'real'), 'utf-8')).toBe('keep');
+  });
+
+  it('assertDatabaseConfined refuses a link at any depth of a database folder', async () => {
+    const db = join(repo, '.openlore', 'analysis', 'vector-index');
+    expect(() => assertDatabaseConfined(db)).not.toThrow(); // not built yet
+    await mkdir(join(db, 'functions.lance'), { recursive: true });
+    expect(() => assertDatabaseConfined(db)).not.toThrow();
+    await symlink(victimDir, join(db, 'functions.lance', 'data'));
+    expect(() => assertDatabaseConfined(db)).toThrow(/Path escape blocked/);
+  });
+
+  it('reads a relative path against the working directory, as node:fs does, not against the root', async () => {
+    await mkdir(join(repo, 'pkg'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(join(repo, 'pkg'));
+    try {
+      await confinedWriteFile(repo, 'out.txt', 'x');
+      await expect(confinedWriteFile(join(repo, 'pkg'), '../up.txt', 'x')).rejects.toThrow(/Path escape blocked/);
+    } finally {
+      cwd.mockRestore();
+    }
+    expect(existsSync(join(repo, 'pkg', 'out.txt'))).toBe(true);
+    expect(existsSync(join(repo, 'out.txt'))).toBe(false);
+  });
+
+  it('treats two names of one folder as one folder (a Windows short name, or another letter case)', async () => {
+    const other = repo.replace(/[^/\\]+$/, name => name.toUpperCase());
+    if (other === repo || !existsSync(other)) return; // a case-sensitive filesystem has one name only
+    await confinedWriteFile(repo, join(other, 'other-name.txt'), 'x');
+    await confinedWriteFile(other, join(await realpath(repo), 'real-name.txt'), 'x');
+    expect(existsSync(join(repo, 'other-name.txt'))).toBe(true);
+    expect(existsSync(join(repo, 'real-name.txt'))).toBe(true);
+    await expect(confinedWriteFile(other, join(victimDir, 'x.txt'), 'x')).rejects.toThrow(/Path escape blocked/);
+  });
+
+  it('assertDatabaseConfined refuses a linked database folder outside .openlore too', () => {
+    expect(() => assertDatabaseConfined(join(repo, 'dir-link'))).toThrow(/Path escape blocked/);
+  });
+
+  it('picks the repository as the root of an output directory in .openlore, else the directory', () => {
+    expect(outputWriteRoot(join(repo, '.openlore', 'analysis'))).toBe(repo);
+    expect(outputWriteRoot(join(repo, 'out'), repo)).toBe(repo);
+    expect(outputWriteRoot(join(repo, 'out'))).toBe(join(repo, 'out'));
+    expect(operatorFileWriteRoot(repo, join(repo, 'report.json'))).toBe(repo);
+    expect(operatorFileWriteRoot('/', '/x/y')).toBe('/');
+    expect(operatorFileWriteRoot(repo, join(victimDir, 'report.json'))).toBeInstanceOf(UnconfinedWrite);
+  });
+
+  it('removeTempDir removes only what is in the system temp directory', () => {
+    const dir = makeTempDirSync('openlore-write-primitives-tmp-');
+    removeTempDirSync(dir);
+    expect(existsSync(dir)).toBe(false);
+    expect(() => removeTempDirSync(tmpdir())).toThrow(/Path escape blocked/);
+    expect(() => removeTempDirSync(process.cwd())).toThrow(/Path escape blocked/);
   });
 });

@@ -6,12 +6,11 @@
  */
 
 import { Command } from 'commander';
-import { writeFile } from 'node:fs/promises';
 import { logger } from '../../utils/logger.js';
 import { parseList } from '../../utils/command-helpers.js';
 import { generateDigest, renderDigestMarkdown } from '../../core/digest/digest-generator.js';
 import { configuredSpecRoot, specRootPath } from '../../core/services/mcp-handlers/spec-paths.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedWriteFile, operatorFileWriteRoot, safeJoin } from '../../utils/path-confinement.js';
 
 export const digestCommand = new Command('digest')
   .description('Generate a plain-English digest of your specs for human review')
@@ -72,7 +71,7 @@ Examples:
           : null;
 
       if (outputPath) {
-        await writeFile(outputPath, markdown, 'utf-8');
+        await confinedWriteFile(operatorFileWriteRoot(rootPath, outputPath), outputPath, markdown);
         logger.success(`Digest written to ${outputPath}`);
         logger.info('Domains', result.domains.length);
         logger.info('Requirements', result.totalRequirements);

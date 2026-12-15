@@ -5,7 +5,7 @@
  * Handles initialization, merging with existing specs, and output tracking.
  */
 
-import { readFile, writeFile, mkdir, cp, copyFile, readdir, rm } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { join, dirname, relative, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
@@ -22,7 +22,9 @@ import {
   ARTIFACT_GENERATION_REPORT,
 } from '../../constants.js';
 import { fileExists } from '../../utils/command-helpers.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedCopyFile, confinedCopyTree, confinedMkdir, confinedRm, confinedWriteFile, outputWriteRoot, safeJoin,
+} from '../../utils/path-confinement.js';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
 import { detectOpenSpecPackageVersion, OPENLORE_PACKAGE_VERSION } from '../runtime/package-versions.js';
 import {
@@ -133,6 +135,8 @@ export class OpenSpecWriter {
   private rootPath: string;
   private openspecRoot: string;
   private openloreRoot: string;
+  private specWriteRoot: string;
+  private stateWriteRoot: string;
   private options: Required<OpenSpecWriterOptions>;
   private configManager: OpenSpecConfigManager;
 
@@ -144,6 +148,8 @@ export class OpenSpecWriter {
     this.openloreRoot = options.openloreRoot
       ? resolve(options.openloreRoot)
       : safeJoin(this.rootPath, OPENLORE_DIR);
+    this.specWriteRoot = outputWriteRoot(this.openspecRoot, this.rootPath);
+    this.stateWriteRoot = outputWriteRoot(this.openloreRoot, this.rootPath);
     this.options = {
       rootPath: this.rootPath,
       openspecRoot: this.openspecRoot,
@@ -163,16 +169,16 @@ export class OpenSpecWriter {
    */
   async initialize(): Promise<void> {
     // Create openspec directory structure
-    await mkdir(safeJoin(this.openspecRoot, OPENSPEC_SPECS_SUBDIR), { recursive: true });
-    await mkdir(safeJoin(this.openspecRoot, OPENSPEC_DECISIONS_SUBDIR), { recursive: true });
-    await mkdir(safeJoin(this.openspecRoot, join('changes', 'archive')), { recursive: true });
+    await confinedMkdir(this.specWriteRoot, safeJoin(this.openspecRoot, OPENSPEC_SPECS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.specWriteRoot, safeJoin(this.openspecRoot, OPENSPEC_DECISIONS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.specWriteRoot, safeJoin(this.openspecRoot, join('changes', 'archive')), { recursive: true });
 
     // Create the .openlore directory structure under the configured root, which a
     // preview redirects away from the project.
-    await mkdir(safeJoin(this.openloreRoot, OPENLORE_ANALYSIS_SUBDIR), { recursive: true });
-    await mkdir(safeJoin(this.openloreRoot, OPENLORE_BACKUPS_SUBDIR), { recursive: true });
-    await mkdir(safeJoin(this.openloreRoot, OPENLORE_OUTPUTS_SUBDIR), { recursive: true });
-    await mkdir(safeJoin(this.openloreRoot, OPENLORE_LOGS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.stateWriteRoot, safeJoin(this.openloreRoot, OPENLORE_ANALYSIS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.stateWriteRoot, safeJoin(this.openloreRoot, OPENLORE_BACKUPS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.stateWriteRoot, safeJoin(this.openloreRoot, OPENLORE_OUTPUTS_SUBDIR), { recursive: true });
+    await confinedMkdir(this.stateWriteRoot, safeJoin(this.openloreRoot, OPENLORE_LOGS_SUBDIR), { recursive: true });
 
     logger.success('Initialized OpenSpec directory structure');
   }
@@ -242,13 +248,13 @@ export class OpenSpecWriter {
             this.openloreRoot,
             join(OPENLORE_BACKUPS_SUBDIR, timestamp, OPENSPEC_SPECS_SUBDIR, stale.name),
           );
-          await cp(stale.domainDir, backupDir, { recursive: true });
+          await confinedCopyTree(this.stateWriteRoot, stale.domainDir, backupDir);
           report.filesBackedUp.push(toRepositoryPath(relative(this.rootPath, backupDir)));
         }
       }
 
       for (const stale of staleDomains) {
-        await rm(stale.domainDir, { recursive: true, force: true });
+        await confinedRm(this.specWriteRoot, stale.domainDir, { recursive: true, force: true });
         report.domainsRemoved.push(stale.name);
         logger.warning(`Removed stale domain: ${stale.name}`);
       }
@@ -363,7 +369,7 @@ export class OpenSpecWriter {
             if (this.options.createBackups) {
               const backupPath = await this.backupFile(fullPath, relativePath);
               await this.ensureDir(fullPath);
-              await writeFile(fullPath, spec.content, 'utf-8');
+              await confinedWriteFile(this.specWriteRoot, fullPath, spec.content);
               logger.success(`Wrote ${relativePath} (backed up existing)`);
               return { path: relativePath, action: 'backed_up', success: true, backupPath };
             }
@@ -372,7 +378,7 @@ export class OpenSpecWriter {
 
       // Write new file
       await this.ensureDir(fullPath);
-      await writeFile(fullPath, spec.content, 'utf-8');
+      await confinedWriteFile(this.specWriteRoot, fullPath, spec.content);
       logger.success(`Wrote ${relativePath}`);
       return { path: relativePath, action: 'written', success: true };
     } catch (error) {
@@ -419,10 +425,10 @@ export class OpenSpecWriter {
           const mergedContent = [humanContent, generatedBlock, trailingHumanContent]
             .filter(Boolean)
             .join('\n\n');
-          await writeFile(fullPath, mergedContent, 'utf-8');
+          await confinedWriteFile(this.specWriteRoot, fullPath, mergedContent);
         } else {
           const preserved = this.escapeGeneratedBoundaryTokens(existingContent).trimEnd();
-          await writeFile(fullPath, `${preserved}\n\n${generatedBlock}`, 'utf-8');
+          await confinedWriteFile(this.specWriteRoot, fullPath, `${preserved}\n\n${generatedBlock}`);
           logger.warning(`Preserved unbounded legacy generated content while migrating ${relativePath}`);
         }
       } else {
@@ -430,7 +436,7 @@ export class OpenSpecWriter {
         // so preserve the entire file and append a deterministic paired block.
         const preserved = this.escapeGeneratedBoundaryTokens(existingContent).trimEnd();
         const mergedContent = `${preserved}\n\n${generatedBlock}`;
-        await writeFile(fullPath, mergedContent, 'utf-8');
+        await confinedWriteFile(this.specWriteRoot, fullPath, mergedContent);
       }
 
       logger.success(`Merged ${relativePath}`);
@@ -487,8 +493,8 @@ export class OpenSpecWriter {
       join(OPENLORE_BACKUPS_SUBDIR, timestamp, relativePath),
     );
 
-    await mkdir(dirname(backupPath), { recursive: true });
-    await copyFile(fullPath, backupPath);
+    await confinedMkdir(this.stateWriteRoot, dirname(backupPath), { recursive: true });
+    await confinedCopyFile(this.stateWriteRoot, fullPath, backupPath);
 
     // SERVED, so POSIX on every host (#458). `filesWritten`/`filesMerged` in the same report come
     // from `spec.path`, which is always POSIX — a native `filesBackedUp` made one report carry two
@@ -563,8 +569,8 @@ export class OpenSpecWriter {
       this.openloreRoot,
       join(OPENLORE_OUTPUTS_SUBDIR, ARTIFACT_GENERATION_REPORT),
     );
-    await mkdir(dirname(reportPath), { recursive: true });
-    await writeFile(reportPath, JSON.stringify(report, null, 2), 'utf-8');
+    await confinedMkdir(this.stateWriteRoot, dirname(reportPath), { recursive: true });
+    await confinedWriteFile(this.stateWriteRoot, reportPath, JSON.stringify(report, null, 2));
     logger.discovery(`Saved generation report to ${relative(this.rootPath, reportPath)}`);
   }
 
@@ -614,7 +620,7 @@ export class OpenSpecWriter {
    * Ensure directory exists for file
    */
   private async ensureDir(filePath: string): Promise<void> {
-    await mkdir(dirname(filePath), { recursive: true });
+    await confinedMkdir(this.specWriteRoot, dirname(filePath), { recursive: true });
   }
 
   /**

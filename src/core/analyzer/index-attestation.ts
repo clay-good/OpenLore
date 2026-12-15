@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { ARTIFACT_INDEX_ATTESTATION } from '../../constants.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
+import { outputWriteRoot } from '../../utils/path-confinement.js';
 
 /**
  * Upper bound on the attestation file size read at load. The attestation lives under
@@ -156,6 +157,7 @@ export function computeAttestation(
 /** Write the attestation atomically alongside the index (mirrors the store-write ethos). */
 export async function writeAttestation(outputDir: string, attestation: IndexAttestation): Promise<void> {
   await atomicWriteFile(
+    outputWriteRoot(outputDir),
     join(outputDir, ARTIFACT_INDEX_ATTESTATION),
     JSON.stringify(attestation, null, 2),
   );

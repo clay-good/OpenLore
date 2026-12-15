@@ -63,7 +63,7 @@ export async function installImpactCertificateHook(rootPath: string): Promise<vo
   if (!launcher) { logger.error('Cannot pin an OpenLore installation outside this repository. Install OpenLore globally and retry.'); process.exitCode = 1; return; }
   const hookContent = renderHookContent(renderTrustedHookCommand(launcher, ['impact-certificate', '--hook']));
   let alreadyInstalled = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing?.includes(HOOK_MARKER)) { alreadyInstalled = true; const refreshed = existing.replace(/# openlore-impact-certificate-hook[\s\S]*?# end-openlore-impact-certificate-hook/, hookContent.trimEnd()); return refreshed === existing ? null : refreshed; }
     return insertHookBlock(existing, hookContent);
   });
@@ -89,7 +89,7 @@ export async function uninstallImpactCertificateHook(rootPath: string): Promise<
   const { hookPath } = target;
   let found = false;
   let blockFound = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     found = true;
     const cleaned = existing.replace(

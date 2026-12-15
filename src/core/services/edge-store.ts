@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { CallEdge, FunctionNode, ClassNode, InheritanceEdge } from '../analyzer/call-graph.js';
 import { EDGE_CONFIDENCE_VALUES, EDGE_KIND_VALUES, MODULE_CALLER_NAME, isModuleCaller } from '../analyzer/call-graph-types.js';
@@ -16,7 +16,7 @@ import type { FileChangeCoupling, CoupledFile, ChangeCouplingResult } from '../p
 import type { DecisionStatus } from '../../types/index.js';
 import { ARTIFACT_CALL_GRAPH_DB, HUB_THRESHOLD } from '../../constants.js';
 import { quarantineCorruptSync } from '../decisions/atomic-store.js';
-import { assertStateFileNotRedirected } from '../../utils/path-confinement.js';
+import { assertStateFileNotRedirected, outputWriteRoot } from '../../utils/path-confinement.js';
 import {
   combineStaleFileCompositions,
   type StaleFileComposition,
@@ -1991,7 +1991,7 @@ export class EdgeStore {
       // to retry rather than quarantining a healthy store.
       if (!isCorruptionError(err)) throw err;
       // CorruptGraphStoreQuarantineParity: move the unreadable file (+ WAL/SHM) aside.
-      const quarantinePath = quarantineCorruptSync(dbPath, (err as Error).message);
+      const quarantinePath = quarantineCorruptSync(outputWriteRoot(dirname(dbPath)), dbPath, (err as Error).message);
       if (mode === 'analyze') {
         // The corrupt file is aside; analyze repopulates, so open a fresh store here. Held in
         // `fresh` rather than a temporary so a throw between the open and the constructor

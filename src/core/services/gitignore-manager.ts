@@ -4,9 +4,9 @@
  * Handles adding entries to .gitignore
  */
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedWriteFile, safeJoin } from '../../utils/path-confinement.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import { execFileGit } from '../../utils/git-exec.js';
 
@@ -93,7 +93,7 @@ export async function addToGitignore(
   content += `${entry}\n`;
 
   // Write back
-  await writeFile(gitignorePath, content, 'utf-8');
+  await confinedWriteFile(rootPath, gitignorePath, content);
   return true;
 }
 
@@ -150,5 +150,5 @@ export async function createGitignore(
     content += `${entry}\n`;
   }
 
-  await writeFile(gitignorePathOf(rootPath), content, 'utf-8');
+  await confinedWriteFile(rootPath, gitignorePathOf(rootPath), content);
 }

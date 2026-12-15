@@ -9,15 +9,16 @@ import { Command } from 'commander';
 import { allowInsecureTls } from '../../core/services/tls-scope.js';
 import { confirm } from '@inquirer/prompts';
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, mkdtemp, open, readdir, readFile, stat, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { joinCapped, INVENTORY_ITEMS_SHOWN } from '../../utils/capped-list.js';
 import { resolveTrustedApiBase, resolveTrustedSslVerify, rejectRepoConfiguredTlsOptOut } from '../../core/services/repo-config-trust.js';
 import { resolveOpenspecDir } from '../../utils/openspec-dir.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedRm, confinedWriteFile, makeTempDir, removeTempDir, safeJoin,
+} from '../../utils/path-confinement.js';
 import { fileExists, formatDuration, formatAge, parseList, readJsonFile, estimateCost } from '../../utils/command-helpers.js';
 import {
   COST_CONFIRMATION_THRESHOLD,
@@ -161,7 +162,7 @@ export async function copyRegularTree(sourceRoot: string, destinationRoot: strin
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
-    await mkdir(safeJoin(destinationRoot, relativePath || '.'), { recursive: true });
+    await confinedMkdir(destinationRoot, safeJoin(destinationRoot, relativePath || '.'), { recursive: true });
     for (const entry of entries) {
       const child = join(relativePath, entry.name);
       // Inspect the directory entry itself before canonicalizing its target. A
@@ -186,8 +187,8 @@ export async function copyRegularTree(sourceRoot: string, destinationRoot: strin
         const current = await stat(currentPath);
         if (current.dev !== verified.dev || current.ino !== verified.ino) continue;
         const destination = safeJoin(destinationRoot, child);
-        await mkdir(dirname(destination), { recursive: true });
-        await writeFile(destination, await handle.readFile());
+        await confinedMkdir(destinationRoot, dirname(destination), { recursive: true });
+        await confinedWriteFile(destinationRoot, destination, await handle.readFile());
       } finally {
         await handle.close();
       }
@@ -507,7 +508,7 @@ Each spec.md follows OpenSpec conventions:
     let shutdownManager: ShutdownManager | null = null;
     let releaseGeneration: (() => Promise<void>) | null = null;
     const removePreview = async (): Promise<void> => {
-      if (previewRoot) await rm(previewRoot, { recursive: true, force: true });
+      if (previewRoot) await removeTempDir(previewRoot);
     };
 
     // Inherit global options (--api-base, --insecure, etc.)
@@ -542,7 +543,7 @@ Each spec.md follows OpenSpec conventions:
       comparisonOpenspecRoot = options.outputDir
         ? resolveGenerateOutputPath(rootPath, options.outputDir)
         : resolveOpenspecDir(rootPath, openloreConfig.openspecPath);
-      previewRoot = opts.preview ? await mkdtemp(join(tmpdir(), 'openlore-preview-')) : null;
+      previewRoot = opts.preview ? await makeTempDir('openlore-preview-') : null;
       if (previewRoot) {
         shutdownManager = getShutdownManager(rootPath);
         shutdownManager.onCleanup(removePreview);
@@ -758,7 +759,7 @@ Each spec.md follows OpenSpec conventions:
       // --force: clear intermediate stage files while holding generation ownership.
       if (options.force === true && !opts.preview) {
         const generationDir = join(rootPath, OPENLORE_DIR, OPENLORE_GENERATION_SUBDIR);
-        await rm(generationDir, { recursive: true, force: true });
+        await confinedRm(rootPath, generationDir, { recursive: true, force: true });
         logger.discovery('--force: cleared generation cache');
       }
 

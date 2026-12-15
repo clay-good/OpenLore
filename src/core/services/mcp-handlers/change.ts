@@ -11,11 +11,11 @@
  *   - analyze_impact()→ risk scores for the top 2 functions
  */
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { noteRepoContentWritten } from '../provenance-request.js';
 import { join } from 'node:path';
 import { validateDirectory, safeJoin } from './utils.js';
-import { confinedAtomicWriteFile } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedWriteFile } from '../../../utils/path-confinement.js';
 import { handleOrient } from './orient.js';
 import { handleSearchSpecs } from './semantic.js';
 import { handleAnalyzeImpact } from './graph.js';
@@ -525,7 +525,7 @@ export async function handleAnnotateStory(
   const riskBlock = buildRiskContextBlock(orient, impacts, generatedAt);
   const patched = patchRiskContext(original, riskBlock);
 
-  await writeFile(absStory, patched, 'utf8');
+  await confinedWriteFile(absDir, absStory, patched);
   // Not an atomic-write funnel, so the request's provenance read is dropped here by hand: this
   // handler runs inside `dispatchTool`'s scope, and a read taken earlier in the request describes
   // the corpus before this file (change: bound-orient-git-work).

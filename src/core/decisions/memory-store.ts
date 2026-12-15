@@ -44,7 +44,7 @@ export async function loadMemoryStore(rootPath: string, opts: { readOnly?: boole
   if (!(await fileExists(path))) return emptyStore();
   const corrupt = async (reason: string): Promise<MemoryStore> => {
     if (opts.readOnly) throw new Error(`memory store is unreadable (${reason})`);
-    await quarantineCorrupt(path, reason);
+    await quarantineCorrupt(rootPath, path, reason);
     return emptyStore();
   };
   let raw: string;
@@ -81,7 +81,7 @@ export async function saveMemoryStore(rootPath: string, store: MemoryStore): Pro
     updatedAt: new Date().toISOString(),
     sequence: (store.sequence ?? 0) + 1,
   };
-  await atomicWriteFile(memoryPath(rootPath), JSON.stringify(updated, null, 2) + '\n', 0o600);
+  await atomicWriteFile(rootPath, memoryPath(rootPath), JSON.stringify(updated, null, 2) + '\n', 0o600);
 }
 
 /**
@@ -95,6 +95,7 @@ export async function updateMemoryStore(
   mutate: (store: MemoryStore) => MemoryStore,
 ): Promise<MemoryStore> {
   return casUpdate<MemoryStore>({
+    root: rootPath,
     storePath: memoryPath(rootPath),
     load: () => loadMemoryStore(rootPath),
     mutate: (current) => ({ ...mutate(current), updatedAt: new Date().toISOString() }),

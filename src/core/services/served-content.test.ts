@@ -814,8 +814,8 @@ describe('batched provenance (bound-orient-git-work)', () => {
         const before = await reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
         // Without the funnel's invalidation these two come back `reviewed-corpus` from the
         // snapshot taken by the call above.
-        await atomicWriteFile(join(root, 'openspec/decisions/later.md'), '# later, edited\n');
-        await atomicWriteFile(join(root, 'openspec/decisions/created.md'), '# created\n');
+        await atomicWriteFile(root, join(root, 'openspec/decisions/later.md'), '# later, edited\n');
+        await atomicWriteFile(root, join(root, 'openspec/decisions/created.md'), '# created\n');
         return {
           before,
           modified: await reviewedFileContentProvenance(root, 'openspec/decisions/later.md'),
@@ -1215,7 +1215,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       });
       const requestB = (async () => {
         await aRead;
-        await withProvenanceRequestScope(() => atomicWriteFile(fresh, '# fresh\n'));
+        await withProvenanceRequestScope(() => atomicWriteFile(root, fresh, '# fresh\n'));
         bHasWritten();
       })();
 
@@ -1319,7 +1319,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
         await withProvenanceRequestScope(async () => {
           // Both calls run synchronously far enough to matter: the write's head invalidation
           // fires before this line returns, and the read installs its snapshot before it awaits.
-          const write = atomicWriteFile(join(root, 'openspec/decisions/target.md'), '# edited\n');
+          const write = atomicWriteFile(root, join(root, 'openspec/decisions/target.md'), '# edited\n');
           const across = reviewedFileContentProvenance(root, 'openspec/decisions/committed.md');
           await Promise.all([write, across]);
           spawnsBefore = gitWork(await readFile(shim.log, 'utf8')).status;

@@ -21,10 +21,11 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } fr
 import { readdir, readFile } from 'node:fs/promises';
 import { join, basename, dirname, relative, isAbsolute } from 'node:path';
 import { fileExists } from '../../utils/command-helpers.js';
-import { isConfinedPath, readFileConfined } from '../../utils/path-confinement.js';
+import { isConfinedPath, outputWriteRoot, readFileConfined } from '../../utils/path-confinement.js';
 import { readSpecFolderNames } from '../spec-sources/openspec.js';
 import { specRowProse } from './spec-row-text.js';
 import type { Embedder } from './embedding-service.js';
+import { connectIndexDb } from './lance-db.js';
 import { tokenize, buildBm25Corpus, bm25MatchEvidence, bm25Score, dbPathFor } from './vector-index.js';
 import type { MatchEvidence, SearchableFields } from './retrieval-evidence.js';
 import { vectorMatchEvidence } from './retrieval-evidence.js';
@@ -275,10 +276,10 @@ function readSpecMeta(outputDir: string): SpecMetaState {
 }
 
 async function writeSpecMeta(outputDir: string, meta: SpecIndexMeta): Promise<void> {
-  await atomicWriteFile(specMetaPath(outputDir), JSON.stringify(meta, null, 2) + '\n');
+  await atomicWriteFile(outputWriteRoot(outputDir), specMetaPath(outputDir), JSON.stringify(meta, null, 2) + '\n');
   // Establish an explicit zero point. If this second write is interrupted,
   // freshness() reports unavailable rather than claiming a false zero.
-  await atomicWriteFile(specFreshnessPath(outputDir), JSON.stringify({
+  await atomicWriteFile(outputWriteRoot(outputDir), specFreshnessPath(outputDir), JSON.stringify({
     schemaVersion: 1,
     indexBuiltAt: meta.builtAt,
     changedFiles: [],
@@ -577,7 +578,6 @@ export class SpecVectorIndex {
     mappingJsonPath?: string,
     decisionsDir?: string,
   ): Promise<{ recordCount: number; hasEmbeddings: boolean }> {
-    const { connect } = await import('@lancedb/lancedb');
 
     // Load mapping index (optional)
     let mappingIndex = new Map<string, string[]>();
@@ -681,7 +681,7 @@ export class SpecVectorIndex {
     // ── BM25-only build (no embedding service) ───────────────────────────────
     // Write records without a `vector` column and record hasEmbeddings:false.
     if (!embedSvc) {
-      const db = await connect(dbPath);
+      const db = await connectIndexDb(dbPath);
       const table = await db.createTable(
         TABLE_NAME,
         records as unknown as Record<string, unknown>[],
@@ -717,7 +717,7 @@ export class SpecVectorIndex {
     }));
 
     // Write to LanceDB (same DB folder, table "specs")
-    const db = await connect(dbPath);
+    const db = await connectIndexDb(dbPath);
     const table = await db.createTable(TABLE_NAME, fullRecords as unknown as Record<string, unknown>[], { mode: 'overwrite' });
     const persistedRows = await table.query().toArray() as Record<string, unknown>[];
 
@@ -825,7 +825,6 @@ export class SpecVectorIndex {
       vocabularyExpansion?: boolean;
     },
   ): Promise<LockedSpecSearchResult> {
-    const { connect } = await import('@lancedb/lancedb');
 
     const { limit = 10, domain, section, traceCandidates = false, vocabularyExpansion = true } = opts;
 
@@ -834,7 +833,7 @@ export class SpecVectorIndex {
     }
 
     const dbPath = specDbPath(outputDir);
-    const db = await connect(dbPath);
+    const db = await connectIndexDb(dbPath);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const table: any = await db.openTable(TABLE_NAME);
 
@@ -1006,7 +1005,7 @@ export class SpecVectorIndex {
       // be reconstructed from the current batch. Persist an explicit sticky
       // unavailable state until a full rebuild establishes a new zero point.
       if (!previous || previous.indexBuiltAt !== builtAt) {
-        await atomicWriteFile(receiptPath, JSON.stringify({
+        await atomicWriteFile(outputWriteRoot(outputDir), receiptPath, JSON.stringify({
           schemaVersion: 1,
           indexBuiltAt: builtAt,
           changedFiles: [],
@@ -1032,7 +1031,7 @@ export class SpecVectorIndex {
           trackingUnavailable: true,
         } satisfies SpecFreshnessReceipt, null, 2) + '\n';
       }
-      await atomicWriteFile(receiptPath, payload);
+      await atomicWriteFile(outputWriteRoot(outputDir), receiptPath, payload);
     } finally {
       await release();
     }
@@ -1102,8 +1101,7 @@ export class SpecVectorIndex {
     try {
       let table = existingTable;
       if (!table) {
-        const { connect } = await import('@lancedb/lancedb');
-        const db = await connect(specDbPath(outputDir));
+        const db = await connectIndexDb(specDbPath(outputDir));
         table = await db.openTable(TABLE_NAME);
       }
       const dbPath = join(outputDir, DB_FOLDER);

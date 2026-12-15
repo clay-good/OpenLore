@@ -4,7 +4,7 @@
  * Handles reading/writing .openlore/config.json and openspec/config.yaml
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { detectOpenSpecRoot } from '../spec-sources/openspec.js';
 import { YAML_QUIET } from '../analyzer/yaml-diagnostics.js';
 import { dirname, join, resolve } from 'node:path';
@@ -22,7 +22,9 @@ import {
   OPENSPEC_CONFIG_FILENAME,
 } from '../../constants.js';
 import { fileExists } from '../../utils/command-helpers.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedWriteFile, operatorFileWriteRoot, safeJoin, type WriteRoot,
+} from '../../utils/path-confinement.js';
 import { readConfigObject, readLayeredConfig, readConfigObjectSync, readLayeredConfigSync } from '../../utils/config-layers.js';
 import {
   validateOpenLoreConfig,
@@ -99,9 +101,9 @@ export function resolveOpenLoreConfigPath(rootPath: string, configPath?: string)
 /**
  * Ensure directory exists, creating it if necessary
  */
-async function ensureDir(dirPath: string): Promise<void> {
+async function ensureDir(root: WriteRoot, dirPath: string): Promise<void> {
   try {
-    await mkdir(dirPath, { recursive: true });
+    await confinedMkdir(root, dirPath, { recursive: true });
   } catch (error) {
     // Ignore if directory already exists
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
@@ -337,8 +339,9 @@ export async function writeOpenLoreConfig(
 ): Promise<void> {
   const configPath = resolveOpenLoreConfigPath(rootPath, explicitConfigPath);
 
-  await ensureDir(dirname(configPath));
-  await writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf-8');
+  const root = operatorFileWriteRoot(rootPath, configPath);
+  await ensureDir(root, dirname(configPath));
+  await confinedWriteFile(root, configPath, JSON.stringify(config, null, 2) + '\n');
 }
 
 /**
@@ -376,8 +379,9 @@ export async function writeOpenSpecConfig(
 ): Promise<void> {
   const configPath = join(openspecPath, OPENSPEC_CONFIG_FILENAME);
 
-  await ensureDir(openspecPath);
-  await writeFile(configPath, YAML.stringify(config), 'utf-8');
+  const root = dirname(resolve(openspecPath));
+  await ensureDir(root, openspecPath);
+  await confinedWriteFile(root, configPath, YAML.stringify(config));
 }
 
 /**
@@ -398,8 +402,9 @@ export async function openspecConfigExists(openspecPath: string): Promise<boolea
  * Create minimal OpenSpec directory structure
  */
 export async function createOpenSpecStructure(openspecPath: string): Promise<void> {
-  await ensureDir(openspecPath);
-  await ensureDir(join(openspecPath, 'specs'));
+  const root = dirname(resolve(openspecPath));
+  await ensureDir(root, openspecPath);
+  await ensureDir(root, join(openspecPath, 'specs'));
 }
 
 /** A spec directory discovered on disk before `init` decides where to point. */

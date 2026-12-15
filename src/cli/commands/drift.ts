@@ -375,7 +375,7 @@ export async function installPreCommitHook(rootPath: string): Promise<void> {
   let updated = false;
   let appended = false;
   let incompatibleReason: string | null = null;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing !== null) {
       const shebang = existing.split(/\r?\n/, 1)[0];
       if (!usesShellInterpreter(shebang)) {
@@ -433,7 +433,7 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
   let blockFound = false;
   let malformedReason: string | null = null;
   let deleted = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     hookFound = true;
     const block = findDriftHookBlock(existing);

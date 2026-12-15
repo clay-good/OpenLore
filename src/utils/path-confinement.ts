@@ -11,23 +11,38 @@
  * that need them span the MCP handlers, the CLI, the decision syncer and the
  * analyzer; a shared guard that only one face can import is how the drift that
  * motivated this file happened in the first place.
+ *
+ * This module is also the ONLY one that may call a mutating `node:fs` function
+ * (`confined-write-guard.test.ts` fails CI otherwise). Every write names the directory it may
+ * not leave, so "is this path confined?" is a required argument and not something each writer
+ * has to remember. Three advisories in one week were writers that had not remembered.
  */
 
 import {
+  appendFileSync,
   closeSync,
   constants,
+  linkSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
+  readdirSync,
   realpathSync,
   lstatSync,
   readlinkSync,
   renameSync,
+  rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { link, lstat, mkdir, open, realpath, rename, stat, unlink } from 'node:fs/promises';
-import { basename, dirname, join, parse, relative, resolve, sep } from 'node:path';
+import {
+  appendFile, copyFile, cp, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir, stat, unlink, writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 /** Upper bound on a symlink chain, so a cycle cannot spin the resolver. */
@@ -36,56 +51,70 @@ const MAX_RECOVERY_JOURNAL_BYTES = 4 * 1024;
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR, OPENSPEC_DIR } from '../constants.js';
 import { noteRepoContentWritten } from '../core/services/provenance-request.js';
 
+function tooManyHops(p: string): Error {
+  // Never hand back a path that was not canonicalized: the caller's "is it inside the root?"
+  // check would then pass it, on input an attacker chooses the depth of.
+  return new Error(`Path escape blocked: exceeded ${MAX_SYMLINK_HOPS} link/ancestor hops resolving "${p}"`);
+}
+
+/**
+ * Where the kernel would land for `p`, whether or not it exists: the existing part is
+ * symlink-resolved and the missing names are appended, so the result holds no symlink.
+ *
+ * ENOENT means one of two very different things, and conflating them is a confinement hole: either
+ * `p` is absent, or `p` IS a symlink whose TARGET is absent — and a plain write follows that link
+ * and creates the target. The link text is walked one component at a time from the link's REAL
+ * directory, because `..` applies after a link is followed: with `sub -> /outside/dir`, the text
+ * `sub/../evil` is `/outside/evil`, while `path.resolve` would call it the in-root `evil`.
+ */
+function canonicalPath(p: string): string {
+  let hops = 0;
+  const walk = (cur: string): string => {
+    if (++hops > MAX_SYMLINK_HOPS) throw tooManyHops(p);
+    try {
+      // Native, as `fs/promises` is: the JS version keeps a Windows short name (`RUNNER~1`) and the
+      // letter case as given, so two names of one folder would look like two folders.
+      return realpathSync.native(cur);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return cur; // filesystem root
+    const realParent = walk(parent);
+    let linkText: string | undefined;
+    try {
+      if (lstatSync(cur).isSymbolicLink()) linkText = readlinkSync(cur);
+    } catch { /* genuinely absent */ }
+    if (linkText === undefined) return join(realParent, basename(cur));
+    const { root } = parse(linkText);
+    let at = isAbsolute(linkText) ? resolve(root) : realParent;
+    for (const part of linkText.slice(root.length).split(sep === '\\' ? /[\\/]/ : '/')) {
+      if (part === '' || part === '.') continue;
+      at = part === '..' ? dirname(at) : walk(join(at, part));
+    }
+    return at;
+  };
+  return walk(p);
+}
+
 /**
  * The canonical (symlink-resolved) path of `p`, or — when `p` does not exist (a
  * write target) — the canonical path of its nearest existing ancestor. Used to
  * confine on the REAL filesystem location rather than the lexical path.
  */
 export function realPathOrNearestExisting(p: string): string {
-  let cur = p;
-  // Bounds a symlink chain (including a cycle) so this can never spin.
-  for (let hops = 0; hops < MAX_SYMLINK_HOPS; hops++) {
+  let cur = canonicalPath(p);
+  for (;;) {
     try {
-      return realpathSync(cur);
+      lstatSync(cur);
+      return cur;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-
-      // ENOENT means one of two very different things, and conflating them is a
-      // confinement hole: either `cur` genuinely does not exist (walk up to the
-      // nearest existing ancestor, which is what a write target needs), or `cur`
-      // IS a symlink whose TARGET does not exist. In the second case `realpath`
-      // fails but `writeFile` still follows the link and creates the file at the
-      // target — so a repo committing `openspec/specs/d/spec.md -> ~/.zshenv`
-      // would be confined against its in-root PARENT and pass. Resolve the link
-      // ourselves and keep confining on where the write would actually land.
-      try {
-        if (lstatSync(cur).isSymbolicLink()) {
-          // Resolve the target against the link's REAL directory, not its lexical
-          // one. `readlink` is relative to where the link actually lives, so with
-          // `root/self -> .` the path `root/self/M` has lexical dirname `root/self`
-          // — and a target of `../evil` then resolves to the in-root `root/evil`
-          // while the kernel resolves it from the real dir to `<outside>/evil`.
-          // That difference is an escape, and it is in the ALLOW direction.
-          const target = resolve(realpathSync(dirname(cur)), readlinkSync(cur));
-          if (target !== cur) {
-            cur = target;
-            continue;
-          }
-        }
-      } catch {
-        // lstat (or the parent realpath) failed — `cur` is genuinely absent, or its
-        // parent is unresolvable; fall through to the ancestor walk.
-      }
-
       const parent = dirname(cur);
-      if (parent === cur) return cur; // reached filesystem root
+      if (parent === cur) return cur;
       cur = parent;
     }
   }
-  // Hop budget exhausted. Returning `cur` here would hand back a path that was never
-  // canonicalized, and the caller's `startsWith(realRoot)` check would then pass it —
-  // fail-open, on input an attacker chooses the depth of. Refuse instead.
-  throw new Error(`Path escape blocked: exceeded ${MAX_SYMLINK_HOPS} link/ancestor hops resolving "${p}"`);
 }
 
 /**
@@ -106,7 +135,7 @@ export function safeJoin(absDir: string, filePath: string): string {
   // the root's.
   let realRoot: string;
   try {
-    realRoot = realpathSync(absDir);
+    realRoot = realpathSync.native(absDir);
   } catch (err) {
     // A root that does not exist is a caller error, not an attack — nothing can be
     // inside it, and an embedding host may legitimately pass one (a path it is about
@@ -692,5 +721,244 @@ export function safeOpenspecDir(
       `openspecPath "${configuredPath}" resolves outside the project root — using the default "${OPENSPEC_DIR}" instead.`,
     );
     return safeJoin(absRoot, OPENSPEC_DIR);
+  }
+}
+
+// ── write primitives ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A declared exemption from confinement: a write whose path no repository controls (the user's
+ * home configuration, an output file the operator placed elsewhere). `confined-write-guard.test.ts`
+ * pins every use, so adding one is a reviewed decision.
+ */
+export class UnconfinedWrite {
+  constructor(readonly reason: string) {}
+}
+
+/** The directory a write may not leave, or a declared {@link UnconfinedWrite}. */
+export type WriteRoot = string | UnconfinedWrite;
+
+/**
+ * The write root for an index/output directory: the repository when the path has the standard
+ * `<root>/.openlore/...` layout, `projectRoot` when the directory is inside it, else the directory
+ * itself (an operator-chosen `--output`). Read from the path's text, so nothing a repository
+ * commits can change the answer.
+ */
+export function outputWriteRoot(outputDir: string, projectRoot?: string): string {
+  const dir = resolve(outputDir);
+  return enclosingStateRoot(dir) ?? (projectRoot !== undefined && isInside(resolve(projectRoot), dir) ? resolve(projectRoot) : dir);
+}
+
+/** The write root for a file the operator named: the project when it is inside, else no root. */
+export function operatorFileWriteRoot(projectRoot: string, filePath: string): WriteRoot {
+  const root = resolve(projectRoot);
+  return isInside(root, resolve(filePath))
+    ? root
+    : new UnconfinedWrite('the operator named an output file outside the project');
+}
+
+/** The directory that holds the last `.openlore` component of `absPath`, or undefined. */
+function enclosingStateRoot(absPath: string): string | undefined {
+  const marker = `${sep}${OPENLORE_DIR}`;
+  const at = `${absPath}${sep}`.lastIndexOf(`${marker}${sep}`);
+  return at === -1 ? undefined : absPath.slice(0, at) || parse(absPath).root;
+}
+
+const isInside = (root: string, path: string): boolean =>
+  path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+
+const hasGitComponent = (path: string): boolean => path.split(sep).some(part => part.toLowerCase() === '.git');
+
+/**
+ * The link-free path a mutation must act on, or a `Path escape blocked` error. Callers act on the
+ * RETURNED path, never on their own, so what was checked is what is written.
+ *
+ * `follow` resolves a link at the last component too (a write goes through it, and an in-repository
+ * link such as `CLAUDE.md -> AGENTS.md` keeps working); `entry` acts on the directory entry itself
+ * (unlink, rename, exclusive create), so only the parents are resolved.
+ *
+ * Two checks do not depend on the caller passing a good root. A root that is itself inside
+ * `.openlore` must also stay in the repository around it, so naming a planted link as the root
+ * gains nothing. And a link may not lead into `.git`, where a write becomes configuration or a hook.
+ */
+function writeTarget(root: WriteRoot, path: string, last: 'follow' | 'entry'): string {
+  if (root instanceof UnconfinedWrite) return resolve(path);
+  const lexicalRoot = resolve(root);
+  const lexical = resolve(path); // against the working directory, as `node:fs` reads a path
+  const canonicalRoot = canonicalPath(lexicalRoot);
+  const outer = enclosingStateRoot(lexicalRoot);
+  if (outer !== undefined && !isInside(canonicalPath(outer), canonicalRoot)) {
+    throw new Error(`Path escape blocked: "${root}" canonicalizes outside the project directory`);
+  }
+  const target = last === 'follow' ? canonicalPath(lexical) : join(canonicalPath(dirname(lexical)), basename(lexical));
+  if (!isInside(canonicalRoot, target) || (last === 'entry' && target === canonicalRoot)) {
+    throw new Error(`Path escape blocked: "${path}" canonicalizes outside the project directory`);
+  }
+  if (hasGitComponent(target) && !hasGitComponent(lexical) && !hasGitComponent(canonicalRoot)) {
+    throw new Error(`Path escape blocked: "${path}" leads into .git through a symbolic link`);
+  }
+  return target;
+}
+
+type WriteFlag = 'w' | 'wx' | 'a' | 'ax' | 'a+' | 'r+';
+const WRITE_FLAGS: Record<WriteFlag, number> = {
+  w: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
+  wx: constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+  a: constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
+  ax: constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_EXCL,
+  'a+': constants.O_RDWR | constants.O_CREAT | constants.O_APPEND,
+  'r+': constants.O_RDWR,
+};
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0; // absent on Windows
+
+/** The checked path and flags for an open that can write. */
+function writeOpen(root: WriteRoot, path: string, flag: WriteFlag | number): { target: string; flags: number } {
+  const flags = typeof flag === 'number' ? flag : WRITE_FLAGS[flag];
+  // An exclusive or no-follow open never follows a link at the file itself: keep that refusal.
+  const entry = (flags & constants.O_EXCL) !== 0 || (NO_FOLLOW !== 0 && (flags & NO_FOLLOW) !== 0);
+  return {
+    target: writeTarget(root, path, entry ? 'entry' : 'follow'),
+    flags: root instanceof UnconfinedWrite ? flags : flags | NO_FOLLOW,
+  };
+}
+
+interface WriteOptions { mode?: number; flag?: WriteFlag }
+
+export async function confinedWriteFile(root: WriteRoot, path: string, data: string | Uint8Array, options: WriteOptions = {}): Promise<void> {
+  const { target, flags } = writeOpen(root, path, options.flag ?? 'w');
+  await writeFile(target, data, { flag: flags as unknown as string, mode: options.mode ?? 0o666 });
+}
+
+export function confinedWriteFileSync(root: WriteRoot, path: string, data: string | Uint8Array, options: WriteOptions = {}): void {
+  const { target, flags } = writeOpen(root, path, options.flag ?? 'w');
+  writeFileSync(target, data, { flag: flags as unknown as string, mode: options.mode ?? 0o666 });
+}
+
+export async function confinedAppendFile(root: WriteRoot, path: string, data: string): Promise<void> {
+  const { target, flags } = writeOpen(root, path, 'a');
+  await appendFile(target, data, { flag: flags as unknown as string });
+}
+
+/** Open for writing. Reads use `node:fs` directly. */
+export async function confinedOpen(root: WriteRoot, path: string, flag: WriteFlag | number, mode = 0o666): Promise<FileHandle> {
+  const { target, flags } = writeOpen(root, path, flag);
+  return open(target, flags, mode);
+}
+
+export function confinedOpenSync(root: WriteRoot, path: string, flag: WriteFlag | number, mode = 0o666): number {
+  const { target, flags } = writeOpen(root, path, flag);
+  return openSync(target, flags, mode);
+}
+
+/** Write all of `data` to a descriptor that a confined open returned. */
+export function writeDescriptorSync(fd: number, data: string): void {
+  appendFileSync(fd, data, 'utf-8');
+}
+
+interface MkdirOptions { recursive?: boolean; mode?: number }
+
+export async function confinedMkdir(root: WriteRoot, path: string, options: MkdirOptions = {}): Promise<void> {
+  // Without `recursive` the caller wants "fail if anything is there", a link included.
+  await mkdir(writeTarget(root, path, options.recursive ? 'follow' : 'entry'), options);
+}
+
+export function confinedMkdirSync(root: WriteRoot, path: string, options: MkdirOptions = {}): void {
+  mkdirSync(writeTarget(root, path, options.recursive ? 'follow' : 'entry'), options);
+}
+
+interface RmOptions { recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number }
+
+/** Remove an entry. A link is removed itself; its target is never touched. Refuses the root. */
+export async function confinedRm(root: WriteRoot, path: string, options: RmOptions = {}): Promise<void> {
+  await rm(writeTarget(root, path, 'entry'), options);
+}
+
+export function confinedRmSync(root: WriteRoot, path: string, options: RmOptions = {}): void {
+  rmSync(writeTarget(root, path, 'entry'), options);
+}
+
+export async function confinedUnlink(root: WriteRoot, path: string): Promise<void> {
+  await unlink(writeTarget(root, path, 'entry'));
+}
+
+export function confinedUnlinkSync(root: WriteRoot, path: string): void {
+  unlinkSync(writeTarget(root, path, 'entry'));
+}
+
+export async function confinedRmdir(root: WriteRoot, path: string): Promise<void> {
+  await rmdir(writeTarget(root, path, 'entry'));
+}
+
+export async function confinedRename(root: WriteRoot, from: string, to: string): Promise<void> {
+  await rename(writeTarget(root, from, 'entry'), writeTarget(root, to, 'entry'));
+}
+
+export function confinedRenameSync(root: WriteRoot, from: string, to: string): void {
+  renameSync(writeTarget(root, from, 'entry'), writeTarget(root, to, 'entry'));
+}
+
+export async function confinedLink(root: WriteRoot, existing: string, created: string): Promise<void> {
+  await link(writeTarget(root, existing, 'entry'), writeTarget(root, created, 'entry'));
+}
+
+export function confinedLinkSync(root: WriteRoot, existing: string, created: string): void {
+  linkSync(writeTarget(root, existing, 'entry'), writeTarget(root, created, 'entry'));
+}
+
+/** Copy a file to a confined destination. The source is only read; its caller vouches for it. */
+export async function confinedCopyFile(root: WriteRoot, source: string, destination: string, mode = 0): Promise<void> {
+  const last = (mode & constants.COPYFILE_EXCL) !== 0 ? 'entry' : 'follow';
+  await copyFile(source, writeTarget(root, destination, last), mode);
+}
+
+/** Copy a directory tree to a confined destination. Links are copied as links, never followed. */
+export async function confinedCopyTree(root: WriteRoot, source: string, destination: string): Promise<void> {
+  await cp(source, writeTarget(root, destination, 'follow'), { recursive: true });
+}
+
+export function confinedUtimesSync(root: WriteRoot, path: string, atime: Date | number, mtime: Date | number): void {
+  utimesSync(writeTarget(root, path, 'follow'), atime, mtime);
+}
+
+/** A fresh private directory under `parent` (the system temp directory by default). */
+export async function makeTempDir(prefix: string, parent?: { root: WriteRoot; dir: string }): Promise<string> {
+  return mkdtemp(join(parent ? writeTarget(parent.root, parent.dir, 'follow') : tmpdir(), prefix));
+}
+
+export function makeTempDirSync(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/** Remove a directory that {@link makeTempDir} created in the system temp directory. */
+export async function removeTempDir(dir: string, options: RmOptions = {}): Promise<void> {
+  await confinedRm(tmpdir(), dir, { recursive: true, force: true, ...options });
+}
+
+export function removeTempDirSync(dir: string, options: RmOptions = {}): void {
+  confinedRmSync(tmpdir(), dir, { recursive: true, force: true, ...options });
+}
+
+/**
+ * Check a database before its own engine writes to it: the path does not leave the folder that
+ * holds it, and no table in a LanceDB folder (`<name>.lance`) is or holds a symbolic link, because
+ * the engine would follow one. OpenLore's own files beside the tables use the confined primitives.
+ */
+export function assertDatabaseConfined(dbPath: string): void {
+  writeTarget(outputWriteRoot(dirname(dbPath)), dbPath, 'follow');
+  assertNoLinksBelow(dbPath, name => name.toLowerCase().endsWith('.lance'));
+}
+
+function assertNoLinksBelow(dir: string, wanted: (name: string) => boolean = () => true): void {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    if (['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) return;
+    throw err;
+  }
+  for (const entry of entries) {
+    if (!wanted(entry.name)) continue;
+    if (entry.isSymbolicLink()) throw new Error(`Path escape blocked: "${join(dir, entry.name)}" is a symbolic link`);
+    if (entry.isDirectory()) assertNoLinksBelow(join(dir, entry.name));
   }
 }

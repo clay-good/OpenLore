@@ -595,7 +595,7 @@ function proofStamp(paths: readonly string[]): string {
 export function getSourceRoots(directory: string): string[] {
   try {
     const dbPath = join(directory, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_CALL_GRAPH_DB);
-    const db = new DatabaseSync(dbPath);
+    const db = new DatabaseSync(dbPath, { readOnly: true });
     const rows = db.prepare('SELECT DISTINCT file_path FROM nodes WHERE is_external = 0').all() as Array<{ file_path: string }>;
     db.close();
     const roots = new Set<string>();

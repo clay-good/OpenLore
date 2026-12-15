@@ -9,12 +9,13 @@
  * same session, once.
  */
 import { spawn } from 'node:child_process';
-import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, lstatSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { deliveredDir, recordDirIsPlain, readSmallRegularFile, type SessionMark } from './hook-session.js';
 import { childEnvWithoutScopedTlsRelaxation } from './tls-scope.js';
+import { confinedMkdirSync, confinedOpenSync, confinedUnlinkSync } from '../../utils/path-confinement.js';
 
 /** The environment variables that hand the worker its job (never repository-controlled). */
 export const CATCH_UP_ENV = { base: 'OPENLORE_CATCH_UP_BASE', ledger: 'OPENLORE_CATCH_UP_LEDGER', ledgerId: 'OPENLORE_CATCH_UP_LEDGER_ID', out: 'OPENLORE_CATCH_UP_OUT' } as const;
@@ -62,8 +63,8 @@ export function startCatchUpWorker(directory: string, sessionId: string, mark: S
   if (!cliPath || !mark.head || !COMMIT_RE.test(mark.head) || !recordDirIsPlain(root)) return false;
   const { start, result } = catchUpPaths(root, sessionId);
   try {
-    mkdirSync(deliveredDir(root), { recursive: true });
-    closeSync(openSync(start, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
+    confinedMkdirSync(root, deliveredDir(root), { recursive: true });
+    closeSync(confinedOpenSync(root, start, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
   } catch {
     return false;
   }
@@ -85,7 +86,7 @@ export function startCatchUpWorker(directory: string, sessionId: string, mark: S
     child.unref();
     return true;
   } catch {
-    try { unlinkSync(start); } catch { /* gone */ }
+    try { confinedUnlinkSync(root, start); } catch { /* gone */ }
     return false;
   }
 }
@@ -106,6 +107,6 @@ export async function runCatchUpWorker(directory: string, env: NodeJS.ProcessEnv
     const ledgerId = /^[0-9a-f]{16}$/.test(env[CATCH_UP_ENV.ledgerId] ?? '') ? env[CATCH_UP_ENV.ledgerId] : undefined;
     const { renderCatchUp } = await import('./session-catch-up.js');
     const lines = await renderCatchUp(root, { session: '0'.repeat(24), head: base, ...(ledgerBytes !== undefined ? { ledgerBytes } : {}), ...(ledgerId ? { ledgerId } : {}) });
-    await atomicWriteFile(out, JSON.stringify({ lines }));
+    await atomicWriteFile(root, out, JSON.stringify({ lines }));
   } catch { /* no result: the stale marker ends the wait */ }
 }

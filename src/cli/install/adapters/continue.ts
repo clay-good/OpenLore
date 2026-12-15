@@ -9,12 +9,12 @@
  * gated behind a follow-up TODO.
  */
 
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { mergeEntries, readMeta, removeManaged, isHandEdited } from '../json-managed.js';
 import { previewCreate, previewDiff } from '../diff.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
 import { formatPlatformCommand, resolveOpenloreCommand, windowsCommandHazard } from '../../../utils/platform-command.js';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 
 const CONFIG_PATH = '.continue/config.json';
 
@@ -161,7 +161,7 @@ export const continueAdapter: Adapter = {
     }
     const isEmpty = Object.keys(next).length === 0;
     if (isEmpty) {
-      if (!ctx.dryRun) await unlink(configPath);
+      if (!ctx.dryRun) await confinedUnlink(ctx.root, configPath);
       return {
         changes: [{ path: configPath, kind: 'delete', summary: `remove ${CONFIG_PATH} (was OpenLore-only)` }],
         warnings: [],

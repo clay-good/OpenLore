@@ -264,8 +264,9 @@ export function deserializeFacts(raw: string): { facts: FileExtractResult | unde
 // evidence AT EXTRACTION TIME (change: disclose-dynamic-boundary-regions). It is a stamp root
 // for exactly the reason every other one is: a change to what counts as a credential changes
 // what the extractor computes, and a cached row written under the old rules must not be reused.
+// `../services/provenance-request` is reached through the confined write module that the CFG spill uses.
 const STAMP_ROOTS = ['.', '../scip', '../../utils', '../../types', '../../constants',
-  '../services/secret-redaction'];
+  '../services/secret-redaction', '../services/provenance-request'];
 
 /** Files under a stamp root that cannot affect extraction output. */
 function isStampable(name: string): boolean {

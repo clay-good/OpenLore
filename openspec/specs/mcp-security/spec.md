@@ -383,6 +383,42 @@ outside the project root.
 - **THEN** it is confined to (or rejected against) the project's `.openlore/`/`openspec/`
   trees, and nothing outside the root is created or modified
 
+### Requirement: EveryFilesystemWriteUsesTheConfinedModule
+
+Every filesystem mutation in shipped code (write, append, create, rename, link, copy, remove,
+truncate, change of times or mode) SHALL go through `src/utils/path-confinement.ts`. Each of its
+primitives SHALL require the write root as its first argument, SHALL resolve every symbolic link
+component by component, and SHALL refuse a target outside that root before it acts. A write whose
+path no repository controls SHALL pass a declared exemption that states its reason. A database
+engine that writes with its own code SHALL open only after its path is checked. A test SHALL fail
+when a shipped source file can mutate the filesystem in any other way, and SHALL pin every
+exemption.
+
+#### Scenario: A committed link cannot redirect a write or a deletion
+
+- **GIVEN** a repository that commits a symbolic link, live or dangling, to a place outside it, at
+  a path where OpenLore writes or deletes
+- **WHEN** OpenLore writes or deletes there
+- **THEN** the operation is refused, and nothing outside the repository is created, changed or removed
+
+#### Scenario: A new raw write fails the build
+
+- **GIVEN** a change that imports a mutating `node:fs` function in a shipped source file
+- **WHEN** the unit tests run
+- **THEN** the guard fails and names the file, the line and the function
+
+#### Scenario: A link inside the repository keeps working
+
+- **GIVEN** `CLAUDE.md` is a link to `AGENTS.md` in the same repository
+- **WHEN** OpenLore writes `CLAUDE.md`
+- **THEN** `AGENTS.md` is written and the link remains
+
+#### Scenario: A link cannot lead a write into `.git`
+
+- **GIVEN** a committed link inside the repository that points into `.git`
+- **WHEN** OpenLore writes through it
+- **THEN** the write is refused
+
 ### Requirement: Spec-Generation Writer Confines LLM-Derived Paths
 
 The spec-generation writer (`openlore generate`, `OpenSpecFormatGenerator` +

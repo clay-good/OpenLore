@@ -27,7 +27,7 @@ import { readOpenLoreConfig } from './config-manager.js';
  *     OPENLORE_WATCH_DEBUG).
  */
 
-import { readFile, readdir, realpath, unlink } from 'node:fs/promises';
+import { readFile, readdir, realpath } from 'node:fs/promises';
 import { realpathSync, type Stats } from 'node:fs';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { acquireAnalysisLock } from '../runtime/advisory-lock.js';
@@ -175,7 +175,7 @@ import {
   MAX_EDIT_VERDICT_BASIS_FILE_BYTES,
   MAX_EDIT_VERDICT_BASIS_TOTAL_BYTES,
 } from './edit-verdict.js';
-import { isConfinedPath, readFileConfined } from '../../utils/path-confinement.js';
+import { confinedUnlink, isConfinedPath, outputWriteRoot, readFileConfined } from '../../utils/path-confinement.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { clearIndexEmbedFailure, recordIndexEmbedFailure } from '../analyzer/analysis-indexes.js';
 import {
@@ -2431,7 +2431,7 @@ export class McpWatcher {
     // harden-artifact-write-atomicity). Set-level serialization against a full analyze is
     // owned by the caller's analysis lock — persist itself stays lock-free (it runs inside a
     // lane that already holds the lock, so it must never re-acquire it).
-    await atomicWriteFile(this.contextPath, JSON.stringify(serializable, null, 2));
+    await atomicWriteFile(outputWriteRoot(this.outputPath), this.contextPath, JSON.stringify(serializable, null, 2));
     // NOT rewritten here: the precomputed reachability structure
     // (change: optimize-reachability-precompute). This lane patches `signatures`
     // (and, on delete, prunes them) — nothing in this watcher ever assigns
@@ -2816,7 +2816,7 @@ export class McpWatcher {
       // Atomic write (temp + rename via the shared atomicWriteFile) so a concurrent MCP
       // read never sees a torn JSON — matching the watcher's "readers never see a torn
       // graph" invariant (change: harden-artifact-write-atomicity — one atomic-write home).
-      await atomicWriteFile(graphPath, JSON.stringify(graph));
+      await atomicWriteFile(outputWriteRoot(this.outputPath), graphPath, JSON.stringify(graph));
       if (this.debug) {
         process.stderr.write(
           `[mcp-watcher] dependency graph: patched import edges for ${changedFiles.length} file(s)\n`,
@@ -2867,7 +2867,7 @@ export class McpWatcher {
       for (const r of fp.regions ?? []) if (r.label) labels[r.communityId] = r.label;
 
       const updated = assembleFromRegions([...byPath.values()], fp.fileRegions ?? {}, labels, fp.evidenceFloor);
-      await atomicWriteFile(fpPath, JSON.stringify(updated, null, 2));
+      await atomicWriteFile(outputWriteRoot(this.outputPath), fpPath, JSON.stringify(updated, null, 2));
       if (this.debug) {
         process.stderr.write(`[mcp-watcher] style fingerprint: refreshed ${changedFiles.length} changed / ${deletedRels.length} deleted\n`);
       }
@@ -2981,10 +2981,10 @@ export class McpWatcher {
       const report = buildDynamicBoundaryReport([...byPath.values()]);
       if (!report) {
         // The repository now records no site — remove the stale artifact rather than serve it.
-        if (raw !== null) await unlink(dbPath).catch(() => {});
+        if (raw !== null) await confinedUnlink(outputWriteRoot(this.outputPath), dbPath).catch(() => {});
         return;
       }
-      await atomicWriteFile(dbPath, JSON.stringify(report, null, 2));
+      await atomicWriteFile(outputWriteRoot(this.outputPath), dbPath, JSON.stringify(report, null, 2));
     } catch (err) {
       process.stderr.write(`[mcp-watcher] dynamic-boundary error: ${sanitizeForTerminal((err as Error).message)}\n`);
     }
@@ -3043,7 +3043,7 @@ export class McpWatcher {
       }
       if (!touched) return;
       const report = buildLogTemplateReport(byFile, existing.filesScanned);
-      if (report) await atomicWriteFile(path, JSON.stringify(report));
+      if (report) await atomicWriteFile(outputWriteRoot(this.outputPath), path, JSON.stringify(report));
     } catch {
       // Best-effort: the next full analyze rewrites the index, and every stated origin is re-checked on disk.
     }
@@ -3156,10 +3156,10 @@ export class McpWatcher {
       );
       if (!report) {
         // The repo is now clean AND no degradation stands — remove the stale artifact.
-        if (raw !== null) await unlink(phPath).catch(() => {});
+        if (raw !== null) await confinedUnlink(outputWriteRoot(this.outputPath), phPath).catch(() => {});
         return;
       }
-      await atomicWriteFile(phPath, JSON.stringify(report, null, 2));
+      await atomicWriteFile(outputWriteRoot(this.outputPath), phPath, JSON.stringify(report, null, 2));
       if (this.debug) {
         process.stderr.write(`[mcp-watcher] parse health: refreshed ${changedFiles.length} changed / ${deletedRels.length} deleted\n`);
       }
@@ -3411,7 +3411,7 @@ export class McpWatcher {
         n.metrics.inDegree = inn.get(n.id)?.size ?? 0;
       }
 
-      await atomicWriteFile(graphPath, JSON.stringify(graph));
+      await atomicWriteFile(outputWriteRoot(this.outputPath), graphPath, JSON.stringify(graph));
     } catch (err) {
       process.stderr.write(`[mcp-watcher] delete (dep-graph) error: ${sanitizeForTerminal((err as Error).message)}\n`);
     }

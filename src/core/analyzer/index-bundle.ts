@@ -39,13 +39,12 @@ import { CFG_SPILL_PREFIX } from './cfg-spill.js';
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { readFile, writeFile, readdir, mkdir, mkdtemp, copyFile, rm, rename, open } from 'node:fs/promises';
+import { open, readFile, readdir } from 'node:fs/promises';
 import {
   ANALYSIS_ARTIFACT_MAX_BYTES,
   readArtifactBounded,
   readArtifactBytesBounded,
 } from '../../utils/bounded-artifact-read.js';
-import { tmpdir } from 'node:os';
 import { join, basename, isAbsolute, dirname } from 'node:path';
 import {
   ARTIFACT_CALL_GRAPH_DB,
@@ -72,6 +71,10 @@ import {
 } from '../runtime/analysis-generation.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { readPartialIndexStamp } from '../runtime/partial-index.js';
+import {
+  assertDatabaseConfined, confinedCopyFile, confinedMkdir, confinedOpen, confinedRename, confinedRm, confinedWriteFile,
+  makeTempDir, outputWriteRoot, removeTempDir,
+} from '../../utils/path-confinement.js';
 
 /** Artifact format version. Bump only on a shape change of the envelope below. */
 export const BUNDLE_VERSION = 2;
@@ -167,7 +170,7 @@ async function sweepDeadImportStages(parent: string, current: string): Promise<v
     try {
       const owner = JSON.parse(await readFile(join(candidate, '.owner.json'), 'utf8')) as { pid?: unknown };
       if (typeof owner.pid === 'number' && Number.isSafeInteger(owner.pid) && !processIsAlive(owner.pid)) {
-        await rm(candidate, { recursive: true, force: true });
+        await confinedRm(outputWriteRoot(parent), candidate, { recursive: true, force: true });
       }
     } catch {
       // Unknown ownership is preserved; never delete a possibly active stage by age alone.
@@ -482,7 +485,7 @@ async function readStoreWithoutLocalCaches(
   // (an unset or read-only `TMPDIR`, a full volume), and silently shipping the local build
   // cache would be a worse outcome than staging next to the original. The analysis dir is
   // writable by construction here: analyze just wrote the store into it.
-  for (const stageIn of [() => mkdtemp(join(tmpdir(), 'openlore-export-')), null]) {
+  for (const stageIn of [() => makeTempDir('openlore-export-'), null]) {
     let stage: string | undefined;
     let scratch: string | undefined;
     try {
@@ -496,7 +499,7 @@ async function readStoreWithoutLocalCaches(
         // Still matched by `isLocalOnlyDebris`, so a leaked file can never be bundled.
         scratch = `${dbPath}.export-${process.pid}-${exportScratchSeq++}-${randomUUID()}`;
       }
-      await copyFile(dbPath, scratch);
+      await confinedCopyFile(stage ?? outputWriteRoot(dirname(dbPath)), dbPath, scratch);
       const db = new DatabaseSync(scratch);
       try {
         for (const table of LOCAL_CACHE_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
@@ -508,8 +511,8 @@ async function readStoreWithoutLocalCaches(
     } catch {
       continue; // try the next staging location
     } finally {
-      if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {});
-      else if (scratch) await rm(scratch, { force: true }).catch(() => {});
+      if (stage) await removeTempDir(stage).catch(() => {});
+      else if (scratch) await confinedRm(outputWriteRoot(dirname(dbPath)), scratch, { force: true }).catch(() => {});
     }
   }
   // Neither location worked. Bundling the store as-is keeps the export working; the memo
@@ -795,7 +798,7 @@ export function recomputeProductionDigest(store: EdgeStore): string {
 
 /** Materialize a parsed bundle's files into `targetDir` (created if needed). Overwrites by name. */
 export async function materializeBundle(bundle: Bundle, targetDir: string): Promise<void> {
-  await mkdir(targetDir, { recursive: true });
+  await confinedMkdir(targetDir, targetDir, { recursive: true });
   for (const [name, b64] of Object.entries(bundle.payload)) {
     // Defense in depth: parseBundle already rejects unsafe names, but never write outside the
     // target dir even if a caller hands us an unvalidated bundle.
@@ -806,7 +809,7 @@ export async function materializeBundle(bundle: Bundle, targetDir: string): Prom
     // analysis dir. The graph itself is unaffected: nothing reads these names.
     if (name.startsWith('.') || EXCLUDED_FILES.has(name) || isLocalOnlyDebris(name)) continue;
     // Safe names are flat basenames (validated above), so no parent-dir creation is needed.
-    await writeFile(join(targetDir, name), Buffer.from(b64, 'base64'));
+    await confinedWriteFile(targetDir, join(targetDir, name), Buffer.from(b64, 'base64'));
   }
 }
 
@@ -827,10 +830,11 @@ export async function promoteStagedIndex(
     localFiles?: readonly string[];
   } = {},
 ): Promise<void> {
-  await mkdir(analysisDir, { recursive: true });
   const promotionParent = dirname(analysisDir);
-  const promotionDir = await mkdtemp(join(promotionParent, `${IMPORT_STAGE_PREFIX}${randomUUID()}-`));
-  await writeFile(join(promotionDir, '.owner.json'), JSON.stringify({ pid: process.pid }));
+  const root = outputWriteRoot(promotionParent);
+  await confinedMkdir(root, analysisDir, { recursive: true });
+  const promotionDir = await makeTempDir(`${IMPORT_STAGE_PREFIX}${randomUUID()}-`, { root, dir: promotionParent });
+  await confinedWriteFile(root, join(promotionDir, '.owner.json'), JSON.stringify({ pid: process.pid }));
   const staged = new Map<string, string>();
 
   // Copy every candidate onto the destination filesystem before the commit begins. Each final
@@ -846,8 +850,8 @@ export async function promoteStagedIndex(
       }
       if (name.startsWith('.') || EXCLUDED_FILES.has(name) || isLocalOnlyDebris(name)) continue;
       const tempPath = join(promotionDir, name);
-      await copyFile(join(stagingDir, name), tempPath);
-      const handle = await open(tempPath, 'r+');
+      await confinedCopyFile(root, join(stagingDir, name), tempPath);
+      const handle = await confinedOpen(root, tempPath, 'r+');
       try {
         await handle.sync();
       } finally {
@@ -872,6 +876,7 @@ export async function promoteStagedIndex(
       // platforms that refuse the operation, fail before any payload replacement.
       const liveDbPath = join(analysisDir, ARTIFACT_CALL_GRAPH_DB);
       if (existsSync(liveDbPath)) {
+        assertDatabaseConfined(liveDbPath);
         const oldDb = new DatabaseSync(liveDbPath);
         try {
           const checkpoint = oldDb.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
@@ -898,12 +903,12 @@ export async function promoteStagedIndex(
         for (const sidecar of [`${liveDbPath}-wal`, `${liveDbPath}-shm`]) {
           if (!existsSync(sidecar)) continue;
           const backup = join(promotionDir, basename(sidecar));
-          await rename(sidecar, backup);
+          await confinedRename(root, sidecar, backup);
           detachedSidecars.set(sidecar, backup);
         }
 
         for (const [name, tempPath] of staged) {
-          await rename(tempPath, join(analysisDir, name));
+          await confinedRename(root, tempPath, join(analysisDir, name));
           staged.delete(name);
           replacements++;
           await testHooks.afterStep?.(`renamed:${name}`);
@@ -915,13 +920,14 @@ export async function promoteStagedIndex(
           if (entry.isFile() && !entry.name.startsWith('.') &&
               entry.name !== GENERATION_MANIFEST_FILE && !importedNames.has(entry.name) &&
               entry.name !== ARTIFACT_ANALYSIS_ORIGIN) {
-            await rm(join(analysisDir, entry.name), { force: true });
+            await confinedRm(root, join(analysisDir, entry.name), { force: true });
           }
         }
         for (const sub of REBUILDABLE_INDEX_SUBDIRS) {
-          await rm(join(analysisDir, sub), { recursive: true, force: true });
+          await confinedRm(root, join(analysisDir, sub), { recursive: true, force: true });
         }
         await atomicWriteFile(
+          root,
           join(analysisDir, ARTIFACT_ANALYSIS_ORIGIN),
           JSON.stringify({ provenance: 'imported' }),
         );
@@ -950,10 +956,10 @@ export async function promoteStagedIndex(
       } catch (err) {
         if (replacements === 0) {
           for (const [sidecar, backup] of detachedSidecars) {
-            if (existsSync(backup)) await rename(backup, sidecar);
+            if (existsSync(backup)) await confinedRename(root, backup, sidecar);
           }
-          if (priorManifest) await atomicWriteFile(join(analysisDir, GENERATION_MANIFEST_FILE), priorManifest);
-          else await rm(join(analysisDir, GENERATION_MANIFEST_FILE), { force: true });
+          if (priorManifest) await atomicWriteFile(root, join(analysisDir, GENERATION_MANIFEST_FILE), priorManifest);
+          else await confinedRm(root, join(analysisDir, GENERATION_MANIFEST_FILE), { force: true });
         } else {
           // A validation failure after publication must not leave the rejected generation readable.
           await markGenerationUnavailable(analysisDir);
@@ -962,11 +968,11 @@ export async function promoteStagedIndex(
       }
     });
   } finally {
-    await rm(promotionDir, { recursive: true, force: true }).catch(() => {});
+    await confinedRm(root, promotionDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 /** Best-effort directory removal (staging cleanup). */
 export async function removeDir(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true });
+  await removeTempDir(dir);
 }

@@ -6,11 +6,11 @@
  * Never rewrites existing content.
  */
 
-import { readFile, mkdir, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { toRepositoryPath } from '../analyzer/file-walker.js';
 import { fileExists } from '../../utils/command-helpers.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedMkdir, confinedRm, safeJoin } from '../../utils/path-confinement.js';
 import { logger } from '../../utils/logger.js';
 import { escapeRegExp } from '../../utils/misc.js';
 import { parseSpecHeader } from '../drift/spec-mapper.js';
@@ -229,13 +229,14 @@ async function syncDecision(
   try {
     if (owner) {
       if (!options.dryRun) {
-        writtenBySync.set(owner.specAbsPath, await appendToSpec(owner.specAbsPath, decision));
+        writtenBySync.set(owner.specAbsPath, await appendToSpec(options.rootPath, owner.specAbsPath, decision));
       }
       modified.push(owner.specPath);
 
       for (const other of others) {
         if (!options.dryRun) {
           const intended = await appendDecisionPointer(
+            options.rootPath,
             other.specAbsPath,
             other.specPath,
             decision,
@@ -282,12 +283,12 @@ async function syncDecision(
           if (writtenBySync.has(path) && current !== writtenBySync.get(path)) {
             rollbackErrors.push(`${path} changed concurrently; preserving those bytes instead of rolling them back`);
           } else if (writtenBySync.has(path)) {
-            await atomicWriteFile(path, content);
+            await atomicWriteFile(options.rootPath, path, content);
           }
         } catch (rollbackError) { rollbackErrors.push(String(rollbackError)); }
       }
       if (createdADR) {
-        try { await rm(createdADR, { force: true }); } catch (rollbackError) { rollbackErrors.push(String(rollbackError)); }
+        try { await confinedRm(options.rootPath, createdADR, { force: true }); } catch (rollbackError) { rollbackErrors.push(String(rollbackError)); }
       }
       if (rollbackErrors.length > 0) {
         throw new Error(`${String(error)}; rollback incomplete: ${rollbackErrors.join('; ')}`, { cause: error });
@@ -314,7 +315,7 @@ function noDurableTargetMessage(decision: PendingDecision): string {
   );
 }
 
-async function appendToSpec(specPath: string, decision: PendingDecision): Promise<string> {
+async function appendToSpec(rootPath: string, specPath: string, decision: PendingDecision): Promise<string> {
   let content = await readFile(specPath, 'utf-8');
 
   // 1. Update > Source files: header if new files present
@@ -328,7 +329,7 @@ async function appendToSpec(specPath: string, decision: PendingDecision): Promis
   // 3. Append to ## Decisions section (create if absent)
   content = appendDecisionSection(content, decision);
 
-  await atomicWriteFile(specPath, content);
+  await atomicWriteFile(rootPath, specPath, content);
   return content;
 }
 
@@ -336,6 +337,7 @@ async function appendToSpec(specPath: string, decision: PendingDecision): Promis
  * The canonical requirement/decision entry still appears in full only once.
  * (Requirement: DecisionSyncWritesOneOwningDomain) */
 async function appendDecisionPointer(
+  rootPath: string,
   specPath: string,
   mappedSpecPath: string,
   decision: PendingDecision,
@@ -350,7 +352,7 @@ async function appendDecisionPointer(
     ownerDomain,
     ownerSpecPath,
   );
-  if (next !== content) await atomicWriteFile(specPath, next);
+  if (next !== content) await atomicWriteFile(rootPath, specPath, next);
   return next;
 }
 
@@ -633,7 +635,7 @@ async function createADR(
     logger.warning(`${join(options.openspecPath, 'decisions')} resolves outside the project — skipping ADR creation`);
     return null;
   }
-  await mkdir(decisionsDir, { recursive: true });
+  await confinedMkdir(options.rootPath, decisionsDir, { recursive: true });
 
   // Find next ADR number
   let maxNum = 0;
@@ -682,7 +684,7 @@ ${decision.supersedes ? `> Supersedes: ${decision.supersedes}\n` : ''}
 ${constraintMarker ? `${constraintMarker}\n` : ''}
 `;
 
-  await atomicWriteFile(adrPath, content);
+  await atomicWriteFile(options.rootPath, adrPath, content);
   // Reported and matched against the POSIX spec corpus, so it must not carry the
   // platform separator (see the same rule in spec-mapper).
   return toRepositoryPath(relative(options.rootPath, adrPath));
@@ -756,7 +758,7 @@ export async function rewriteSyncedDecisionStatus(
     }
 
     if (content !== before) {
-      await atomicWriteFile(absPath, content);
+      await atomicWriteFile(rootPath, absPath, content);
       modified.push(relPath);
     }
   }

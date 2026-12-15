@@ -114,7 +114,7 @@ async function writeRunState(root: string, sessionId: string, update: (s: RunSta
     const next = update(readRunState(root, sessionId));
     next.editedFiles = [...new Set(next.editedFiles)].slice(-MAX_FILES);
     next.runs = next.runs.sort((a, b) => a.at - b.at).slice(-MAX_RUNS);
-    await atomicWriteFile(statePath(root, sessionId), JSON.stringify(next));
+    await atomicWriteFile(root, statePath(root, sessionId), JSON.stringify(next));
   } catch { /* best effort: at worst a run is not recorded */ }
 }
 

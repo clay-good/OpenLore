@@ -21,12 +21,15 @@
  */
 
 import { Command } from 'commander';
-import { existsSync, readFileSync, writeFileSync, unlinkSync, openSync, closeSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, closeSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { startGryphPolling } from '../../core/services/mcp-handlers/gryph-bridge.js';
 import { WATCHER_HEARTBEAT_MS, WATCHER_STALE_MS } from '../../core/services/mcp-handlers/panic-constants.js';
+import {
+  confinedOpenSync, confinedUnlinkSync, confinedUtimesSync, outputWriteRoot, writeDescriptorSync,
+} from '../../utils/path-confinement.js';
 
 const PID_FILE = 'gryph-watch.pid';
 
@@ -68,17 +71,17 @@ export function claimWatcherSingleton(pidPath: string, now: number = Date.now())
   for (let attempt = 0; attempt < 2; attempt++) {
     let fd: number;
     try {
-      fd = openSync(pidPath, 'wx'); // atomic create-exclusive
+      fd = confinedOpenSync(outputWriteRoot(dirname(pidPath)), pidPath, 'wx'); // atomic create-exclusive
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return 'held'; // e.g. missing dir → don't run
       if (isClaimStale(pidPath, now)) {
-        try { unlinkSync(pidPath); } catch { /* raced — another starter took it */ }
+        try { confinedUnlinkSync(outputWriteRoot(dirname(pidPath)), pidPath); } catch { /* raced — another starter took it */ }
         continue;
       }
       return 'held'; // a live, fresh claim exists
     }
     const claim: WatcherClaim = { pid: process.pid, startedAt: new Date(now).toISOString() };
-    try { writeFileSync(fd, JSON.stringify(claim), 'utf-8'); } catch { /* non-fatal */ }
+    try { writeDescriptorSync(fd, JSON.stringify(claim)); } catch { /* non-fatal */ }
     try { closeSync(fd); } catch { /* ignore */ }
     return 'claimed';
   }
@@ -124,7 +127,7 @@ export const gryphWatchCommand = new Command('gryph-watch')
     const cleanup = (): void => {
       if (cleanedUp) return; // idempotent — repeated signals must not double-act
       cleanedUp = true;
-      try { unlinkSync(pidPath); } catch { /* ignore */ }
+      try { confinedUnlinkSync(outputWriteRoot(dirname(pidPath)), pidPath); } catch { /* ignore */ }
       process.exit(0);
     };
     process.on('SIGTERM', cleanup);
@@ -134,7 +137,7 @@ export const gryphWatchCommand = new Command('gryph-watch')
     // Heartbeat: refresh the PID-file mtime so this live watcher's claim stays fresh and is never
     // mistaken for a recycled/orphaned PID by a concurrent starter (see isClaimStale).
     const heartbeat = setInterval((): void => {
-      try { const t = new Date(); utimesSync(pidPath, t, t); } catch { /* file gone — cleanup path handles it */ }
+      try { const t = new Date(); confinedUtimesSync(outputWriteRoot(dirname(pidPath)), pidPath, t, t); } catch { /* file gone — cleanup path handles it */ }
     }, WATCHER_HEARTBEAT_MS);
     heartbeat.unref(); // the poll loop's timers keep the process alive; don't double-hold it
 

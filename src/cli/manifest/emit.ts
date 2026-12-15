@@ -11,9 +11,8 @@
 
 import { isModuleCaller } from '../../core/analyzer/call-graph-types.js';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
+import { basename, join, resolve } from 'node:path';
+import { writeOutputFileConfined } from '../../utils/confined-output.js';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { createRequire } from 'node:module';
 import { logger } from '../../utils/logger.js';
@@ -359,12 +358,10 @@ export async function runManifestEmit(opts: ManifestEmitOptions): Promise<number
     // repo, so a dry run lets a user see the destination and size first).
     logger.success(`Dry run — would write ${outPath} (${Buffer.byteLength(bytes)} bytes); nothing written`);
   } else {
-    await mkdir(dirname(outPath), { recursive: true });
-    // Confined atomic publish, like every other file OpenLore writes into a repository: a
-    // committed `.well-known/openlore.json -> <somewhere else>` must not redirect the write, and a
-    // reader must never see a half-written manifest. Confinement is taken against the destination
-    // directory so an explicit `--out` outside the project still works.
-    await confinedAtomicWriteFile(dirname(outPath), outPath, bytes);
+    // Confined atomic publish, like every other file OpenLore writes into a repository: a committed
+    // link at `.well-known` or at the file must not redirect the write, and a reader must never see
+    // a half-written manifest. An explicit `--out` outside the project still works.
+    await writeOutputFileConfined(projectRoot, outPath, bytes);
     logger.success(`Wrote ${outPath} (${Buffer.byteLength(bytes)} bytes)`);
   }
   logger.info('public symbols', manifest.exports.public_symbols.length + (manifest.exports.truncated ? ' (truncated)' : ''));

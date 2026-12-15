@@ -47,8 +47,8 @@ import { Markdown, Text } from '@earendil-works/pi-tui';
 import { Type, type TObject, type TSchema } from 'typebox';
 
 import { execFile, spawn } from 'node:child_process';
-import { openSync, closeSync, readFileSync, existsSync } from 'node:fs';
-import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import { closeSync, readFileSync, existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, delimiter, dirname, join, relative, resolve as resolvePath } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +85,9 @@ import {
   specCorpusContentProvenance,
 } from '../core/services/served-content.js';
 import { withProvenanceRequestScope } from '../core/services/provenance-request.js';
-import { safeJoin } from '../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedOpenSync, confinedWriteFile, safeJoin, UnconfinedWrite,
+} from '../utils/path-confinement.js';
 import { resolveOpenspecDir } from '../utils/openspec-dir.js';
 import { isOpenloreProject, openloreProjectRoot } from '../utils/project-root.js';
 import { globalOpenLoreConfigPath, readConfigObject, readLayeredConfig, readLayeredConfigSync } from '../utils/config-layers.js';
@@ -296,8 +298,9 @@ function piToolSearchEnabledAtLoad(cwd: string): boolean {
 
 async function writeConfig(cwd: string, config: OpenLoreConfig, global = false): Promise<void> {
   const configPath = global ? globalOpenLoreConfigPath() : safeJoin(cwd, join(OPENLORE_DIR, 'config.json'));
-  await mkdir(dirname(configPath), { recursive: true });
-  await writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf-8');
+  const writeRoot = global ? new UnconfinedWrite('the user-wide OpenLore configuration') : cwd;
+  await confinedMkdir(writeRoot, dirname(configPath), { recursive: true });
+  await confinedWriteFile(writeRoot, configPath, JSON.stringify(config, null, 2) + '\n');
 }
 
 const PROVIDERS = [
@@ -957,8 +960,8 @@ export async function ensureDaemonResult(
     // CREATE_BREAKAWAY_FROM_JOB, so this does not escape a parent Job Object.
     const openloreDir = safeJoin(cwd, OPENLORE_DIR);
     const logPath = safeJoin(cwd, join(OPENLORE_DIR, 'serve.log'));
-    await mkdir(openloreDir, { recursive: true });
-    const logFd = openSync(logPath, 'a');
+    await confinedMkdir(cwd, openloreDir, { recursive: true });
+    const logFd = confinedOpenSync(cwd, logPath, 'a');
     try {
       const launch = options.launch ?? piDaemonSpawnCommand(cwd);
       const spawned = await new Promise<

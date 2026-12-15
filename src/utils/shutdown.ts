@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { OPENLORE_DIR, ARTIFACT_SHUTDOWN_STATE } from '../constants.js';
-import { confinedAtomicWriteFileSync } from './path-confinement.js';
+import { confinedAtomicWriteFileSync, confinedUnlinkSync, outputWriteRoot } from './path-confinement.js';
 
 export interface ShutdownState {
   /** Current phase when interrupted */
@@ -152,7 +152,7 @@ export class ShutdownManager {
     // Remove state file if it exists
     try {
       if (fs.existsSync(this.stateFile)) {
-        fs.unlinkSync(this.stateFile);
+        confinedUnlinkSync(outputWriteRoot(path.dirname(this.stateFile)), this.stateFile);
       }
     } catch {
       // Ignore errors

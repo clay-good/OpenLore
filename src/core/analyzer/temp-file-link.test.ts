@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { writeJsonAtomicStreaming } from './json-stream.js';
 import { CfgSpill, _setOverflowThresholdBytesForTesting } from './cfg-spill.js';
 import { VectorIndex, _resetVectorIndexCachesForTesting } from './vector-index.js';
@@ -40,7 +40,7 @@ describe.skipIf(process.platform === 'win32')('a planted link at a process-id-na
     for (let counter = 0; counter < 64; counter++) {
       await symlink(victim, join(dir, `.dependency-graph.json.tmp-${process.pid}-${counter}`));
     }
-    await writeJsonAtomicStreaming(target, { nodes: [1, 2, 3] });
+    await writeJsonAtomicStreaming(dirname(target), target, { nodes: [1, 2, 3] });
     expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
     expect(JSON.parse(await readFile(target, 'utf-8'))).toEqual({ nodes: [1, 2, 3] });
   });
@@ -50,7 +50,7 @@ describe.skipIf(process.platform === 'win32')('a planted link at a process-id-na
     for (let counter = 0; counter < 64; counter++) {
       await writeFile(join(dir, `.dependency-graph.json.tmp-${process.pid}-${counter}`), 'stale');
     }
-    await writeJsonAtomicStreaming(target, { ok: true });
+    await writeJsonAtomicStreaming(dirname(target), target, { ok: true });
     expect(JSON.parse(await readFile(target, 'utf-8'))).toEqual({ ok: true });
   });
 

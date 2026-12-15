@@ -1,10 +1,10 @@
-import { open, readFile, rm } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
 import { HOOK_MOMENTS } from '../../../core/services/hook-session.js';
 import { recordCodexHookCommands, type InstalledHook } from '../../../core/services/hook-state.js';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedRm, safeJoin } from '../../../utils/path-confinement.js';
 import { formatPlatformCommand, resolveOpenloreCommand } from '../../../utils/platform-command.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
 
@@ -443,7 +443,7 @@ async function applyLoopHooks(ctx: ApplyContext, changes: PlannedChange[], warni
   // The file held only OpenLore's loop hooks: it goes, as it came.
   if (remove && !serialized) {
     if (!ctx.dryRun) {
-      await rm(hooksPath, { force: true });
+      await confinedRm(ctx.root, hooksPath, { force: true });
       await recordCodexHookCommands(ctx.root, [], before);
     }
     changes.push({ path: hooksPath, kind: 'delete', summary: `${HOOKS_REL} — removed OpenLore agent-loop hooks` });
