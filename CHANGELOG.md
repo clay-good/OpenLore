@@ -18,6 +18,13 @@ command, tool, preset, skill folder, or config key is removed or renamed.
 - `openlore doctor` has a `Plugin wiring` check: it warns when the Claude Code plugin and the wiring
   from `openlore install` are both present, names the files, and gives the command that removes the
   CLI wiring (`openlore install --uninstall`).
+- **A change names its declared owners.** `blast_radius` reads the repository's `CODEOWNERS` file
+  (GitHub format) and reports, in `ownership`, the owners of the changed files and of the files
+  that hold an affected caller. `verify_change` shows them as one `raiseTo` line. A changed hub in
+  a file no rule covers is the advisory finding `unowned-critical-path`. Ownership is never
+  inferred from authorship, nothing is sent anywhere, and no tool is added. A repository with no
+  `CODEOWNERS` file, a GitLab or Bitbucket file, or a rule that cannot be read with certainty gives
+  "not assessed", never a guessed owner.
 
 ### Changed
 

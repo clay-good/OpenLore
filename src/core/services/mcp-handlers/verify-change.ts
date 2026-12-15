@@ -39,6 +39,7 @@ import { addedLineText, addedSecrets, confirmCycles, importEdgeDelta, introduced
 import { checkCoversDiff } from './check-coverage.js';
 import type { UseCompatibility } from './use-compatibility.js';
 import type { PublishedVerdict } from './published-package.js';
+import { raiseToLine } from '../ownership-evidence.js';
 
 type Severity = 'critical' | 'error' | 'warning' | 'info';
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, error: 1, warning: 2, info: 3 };
@@ -544,6 +545,21 @@ export function projectVerifyReceipt(
     });
   }
 
+  // ── Changed hubs with no declared owner (blast_radius ownership) ──
+  // Already classified by blast_radius against the same policy; `off` codes are already dropped.
+  const ownershipFindings = b.ownership?.findings ?? [];
+  for (const f of ownershipFindings) {
+    items.push({
+      subject: f.message,
+      check: 'blast_radius',
+      severity: f.severity,
+      nextAction: `No rule in ${b.ownership.file ?? 'CODEOWNERS'} matches the file, so the repository declares no owner for this hub.`,
+      finding: findingRef(f),
+    });
+  }
+  for (const code of b.ownership?.codesOff ?? []) offCodes.add(code);
+  const raiseTo = raiseToLine(b.ownership);
+
   // ── Spec drift (composed inside blast_radius) ──
   for (const s of b.specs.items.slice(0, 10)) {
     items.push({
@@ -574,7 +590,7 @@ export function projectVerifyReceipt(
   /** A count, or null when its check did not run or ran only partly: neither is "none". */
   const counted = (ok: unknown, n: number): number | null => (ok && (ok as { partial?: boolean }).partial !== true ? n : null);
   const extraFindings = [...surfaceGate.kept, ...contractGate.kept, ...archGate.kept, ...secretGate.kept, ...cycleGate.kept];
-  const allFindings = [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings, ...extraFindings];
+  const allFindings = [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings, ...extraFindings, ...ownershipFindings];
   // The checks whose answer is missing or partial (failed, timed out, capped, or a file skipped):
   // the absence of an item from them proves nothing.
   const incomplete = (x: unknown) => !x || (typeof x === 'object' && ('error' in (x as object) || (x as { partial?: boolean }).partial === true));
@@ -648,11 +664,13 @@ export function projectVerifyReceipt(
     ...(offCodes.size || weakening?.silenced?.length ? { codesOff: [...new Set([...offCodes, ...(weakening?.silenced ?? []).map(x => x.code)])].sort() } : {}),
     ...(omitted > 0 ? { truncated: { omitted, note: 'Lower-severity items omitted; raise the cap to see them.' } } : {}),
     testsToRun,
+    // Who to raise the change to, from the repository's CODEOWNERS; absent when no owner resolved.
+    ...(raiseTo ? { raiseTo } : {}),
     // Registered governance findings (GovernanceFinding shape) an enforcement policy can name.
     ...(allFindings.length ? {
       findings: allFindings,
       gated: guardGate.gated || refGate.gated || payloadGate.gated || evidenceGate.gated || surfaceGate.gated || contractGate.gated
-        || archGate.gated || secretGate.gated || cycleGate.gated || weakeningFindings.some(f => f.enforcementClass === 'blocking'),
+        || archGate.gated || secretGate.gated || cycleGate.gated || [...weakeningFindings, ...ownershipFindings].some(f => f.enforcementClass === 'blocking'),
     } : {}),
     ...(weakening?.baseline ? { checkWeakeningBaseline: weakening.baseline } : {}),
     // The guard's disclosures can also reach blast_radius's caveats: say each once.

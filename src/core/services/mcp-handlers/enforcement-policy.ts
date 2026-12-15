@@ -297,6 +297,14 @@ export const FINDING_CODE_REGISTRY: Record<string, FindingCodeSpec> = {
     description: 'The change orphans one or more code-anchored memories (their anchor symbols are removed).',
     remediation: 'Orphaned memory: {subject}; re-anchor or supersede the affected memory before continuing.',
   },
+  // ── ownership (add-codeowners-ownership-evidence) ──
+  // Returned by blast_radius and verify_change; `openlore enforce` does not collect it.
+  'unowned-critical-path': {
+    defaultClass: 'advisory',
+    source: 'blast-radius',
+    description: 'A diff changes a symbol labeled hub or chokepoint in a file that no rule of the repository\'s CODEOWNERS file (GitHub format) matches. Never raised when there is no CODEOWNERS file, when its format is unsupported, or when the file\'s owner could not be resolved with certainty.',
+    remediation: '{subject} has no declared owner; add a CODEOWNERS rule for its file, or record why it has none.',
+  },
   // ── memory anchor loss (add-memory-anchor-verdicts) ──
   'memory-anchor-lost': {
     defaultClass: 'advisory',

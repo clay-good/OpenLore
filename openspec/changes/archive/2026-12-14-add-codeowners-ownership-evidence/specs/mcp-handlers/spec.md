@@ -10,7 +10,10 @@ owners to raise the change to. No tool SHALL be added for this. The system SHALL
 advisory `unowned-critical-path` finding code, emitted when the diff changes a symbol that carries
 the existing `hub` or `chokepoint` label in a file no CODEOWNERS rule covers. When no CODEOWNERS
 file exists, `ownership` SHALL state that ownership was not assessed, and the finding SHALL NOT be
-emitted.
+emitted. The finding SHALL be emitted only when the file is certainly uncovered and the symbol is
+proven changed; a file whose owner is not certain SHALL be counted as not assessed. An owner SHALL
+be served only when it is a handle or an email address, and a handle that reads like an instruction
+SHALL be withheld.
 
 #### Scenario: A change that crosses owners names them
 

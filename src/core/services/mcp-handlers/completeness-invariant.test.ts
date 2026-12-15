@@ -265,6 +265,8 @@ describe('every incomplete answer names WHICH part is incomplete', () => {
       evidenceUnverifiable: [{ id: 'm1' }],
       opaqueEnvSources: ['a secrets manager'],
       'partialIndex.partial': true,
+      'ownership.status': 'unsupported-format',
+      'ownership.unassessedFiles': 2,
       checksIncomplete: ['import_cycles'],
       incomplete: { envDeclarations: 'the env check threw' },
       'checkWeakening.incomplete': ['file cap'],

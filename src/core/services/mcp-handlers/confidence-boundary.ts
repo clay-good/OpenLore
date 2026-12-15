@@ -717,6 +717,20 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
     fires: nonEmptyArray,
     detail: (v) => `${countOf(v)} configuration source(s) could not be listed — read \`opaqueEnvSources\`; declarations there are invisible here.`,
   },
+  // change: add-codeowners-ownership-evidence — blast_radius found a CODEOWNERS file and could not
+  // use it (another forge's format, a symbolic link, past a size or rule limit). `no-codeowners`
+  // does NOT fire: a repository with no file has nothing to read, which is a state, not a gap.
+  {
+    path: 'ownership.status',
+    fires: (v) => v === 'unsupported-format' || v === 'unreadable',
+    detail: () => 'A CODEOWNERS file is present and was not assessed — read `ownership.summary`; no owner is named, which is not "unowned".',
+  },
+  // A file whose owner depends on a rule that was not read, or that the work limit did not reach.
+  {
+    path: 'ownership.unassessedFiles',
+    fires: (v) => typeof v === 'number' && v > 0,
+    detail: (v) => `The owner of ${String(v)} changed or affected file(s) could not be resolved with certainty — read \`ownership\`; they are not counted as unowned.`,
+  },
   {
     path: 'partialIndex.partial',
     fires: (v) => v === true,
@@ -741,6 +755,10 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   // omitted relationship still counts in `strongestEvidence`, so the class the answer states is
   // complete; the evidence an answer could NOT assess is declared via assembleBoundary({ disclosures }).
   omittedRelationships: 'A listing cap: omitted relationships still count in strongestEvidence; unassessed evidence is declared via assembleBoundary({ disclosures }).',
+  // change: add-codeowners-ownership-evidence — CODEOWNERS rules that were not read. A rule not
+  // read matters to this answer only through a file whose owner depends on it, and every such file
+  // is counted in `ownership.unassessedFiles`, which IS a channel.
+  unreadRules: 'Counts CODEOWNERS rules that were not read; a file whose owner depends on one is counted in the `ownership.unassessedFiles` channel.',
   note: 'Overloaded: explains a conclusion as often as it qualifies one. Declared via assembleBoundary({ disclosures }) when it discloses.',
   notes: 'Standing methodology prose, like `caveats`.',
   hint: 'A next-step suggestion, not a statement about this answer\'s coverage.',

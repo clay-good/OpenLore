@@ -82,6 +82,11 @@ import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import type { DriftIssue, DriftResult } from '../../../types/index.js';
 import { specCorpusContentProvenance, type ServedContentProvenance } from '../served-content.js';
 import { withIndexStaleness } from './index-staleness.js';
+import { loadCodeowners } from '../../analyzer/codeowners.js';
+import { computeLandmarkSignals } from '../../analyzer/landmark-signals.js';
+import { buildOwnership, type OwnershipEvidence } from '../ownership-evidence.js';
+import { readOpenLoreConfig } from '../config-manager.js';
+import { classifyFindings, effectivePolicy } from './enforcement-policy.js';
 
 /** How many of the highest-fan-in changed symbols to run impact analysis on.
  * A briefing, not an audit: the riskiest symbols dominate the blast radius, and
@@ -294,6 +299,12 @@ export interface BlastRadiusBriefing {
     stillSet: Array<{ name: string; sites: Array<{ ecosystem: string; resource: string; file: string; line: number }> }>;
   };
   /**
+   * The declared owners (CODEOWNERS, GitHub format) of the changed files and the affected-caller
+   * files, as names and file counts (change: add-codeowners-ownership-evidence). Never inferred
+   * from authorship. With no CODEOWNERS file it says "not assessed", never an empty owner list.
+   */
+  ownership: OwnershipEvidence;
+  /**
    * Parts of the briefing that were not fully assessed, by name, so a caller never reads their
    * absence as clean (change: add-verification-feedback-loop). Absent when every part ran fully.
    */
@@ -390,6 +401,8 @@ export async function computeBlastRadius(
   // Every file the composed impact analyses traversed — the caller/callee closure, not just the
   // diff. Accumulated as the loop runs so the boundary disclosure covers what the briefing saw.
   const traversedFiles = new Set<string>(changedFiles);
+  // Files that hold a caller of a changed symbol: whose owners the change also reaches.
+  const callerFiles = new Set<string>();
   // The largest per-symbol count of synthesized edges, by rule, across the composed analyses — a
   // lower bound on the briefing's reliance on each rule (the closures overlap, so counts are not summed).
   const synthesizedAcross = new Map<string, number>();
@@ -421,7 +434,7 @@ export async function computeBlastRadius(
     });
     if (isHub) hubsTouched.push({ symbol: r.symbol, fanIn: r.metrics?.fanIn ?? 0 });
     if (r.file) traversedFiles.add(r.file);
-    for (const n of r.upstreamChain ?? []) if (n.file) traversedFiles.add(n.file);
+    for (const n of r.upstreamChain ?? []) if (n.file) { traversedFiles.add(n.file); callerFiles.add(n.file); }
     for (const n of r.downstreamCriticalPath ?? []) if (n.file) traversedFiles.add(n.file);
     for (const e of r.crossDomain?.ecosystems ?? []) layers.add(e);
     for (const d of r.governingDecisions ?? []) {
@@ -592,6 +605,46 @@ export async function computeBlastRadius(
     changedContracts = await changedContractsForSpecFiles(absDir, files);
   } catch { /* additive: the briefing never fails over it */ }
 
+  // ── 4g. Declared owners of the changed and affected-caller files (change: add-codeowners-ownership-evidence) ──
+  // CODEOWNERS sits at the repository root and names paths from it; the graph names them from the
+  // analyzed root. Best-effort like every composed check: a failure is a caveat, never a failed briefing.
+  let ownership: OwnershipEvidence;
+  let ownershipNotes: string[];
+  try {
+    const { getRepoPrefix } = await import('../../drift/git-diff.js');
+    const prefix = (await getRepoPrefix(absDir)) ?? '';
+    const codeowners = await loadCodeowners(absDir, prefix.split('/').filter(Boolean).length);
+    const changedHubs: Array<{ symbol: string; file: string; fanIn: number }> = [];
+    const hubFilesKeptWhole = new Set<string>();
+    if (codeowners.status === 'assessed') {
+      // The existing labels, not a new threshold; a chokepoint is a hub that does not branch widely.
+      const hubIds = new Set(computeLandmarkSignals(cg)
+        .filter(l => l.signals.some(sig => sig.label === 'hub' || sig.label === 'chokepoint')).map(l => l.id));
+      for (const s of seeds) {
+        if (!hubIds.has(s.id) || narrowed.unchangedSeedIds?.has(s.id)) continue;
+        // A file kept whole seeds every symbol it holds: whether its hub changed is not known.
+        if (narrowed.set?.byFile.get(s.filePath)?.granularity === 'symbol') changedHubs.push({ symbol: s.name, file: prefix + s.filePath, fanIn: s.fanIn ?? 0 });
+        else hubFilesKeptWhole.add(prefix + s.filePath);
+      }
+    }
+    const built = buildOwnership(codeowners, {
+      changedFiles, callerFiles: [...callerFiles].map(f => prefix + f), changedHubs, hubFilesKeptWhole: [...hubFilesKeptWhole],
+    });
+    ownership = built.ownership;
+    ownershipNotes = built.disclosures;
+    if (built.findings.length) {
+      // An unreadable config is "no policy declared": source defaults apply.
+      const policy = await readOpenLoreConfig(absDir).then(c => effectivePolicy(c)).catch(() => undefined);
+      const { classified } = classifyFindings(built.findings, policy);
+      const kept = classified.filter(f => f.enforcementClass !== 'off');
+      if (kept.length) ownership.findings = kept;
+      if (kept.length < classified.length) ownership.codesOff = [...new Set(classified.filter(f => f.enforcementClass === 'off').map(f => f.code))];
+    }
+  } catch (err) {
+    ownership = { status: 'unreadable', summary: 'not assessed (the ownership check failed)' };
+    ownershipNotes = [`Ownership was not assessed: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`];
+  }
+
   // ── 5. Compose the conclusion-shaped briefing ───────────────────────────────
   // The first two are STANDING methodology, true of every blast radius. Everything pushed
   // after them is a live disclosure about THIS answer's coverage, and only those drive
@@ -630,6 +683,7 @@ export async function computeBlastRadius(
   if (referencesNote) caveats.push(referencesNote);
   // A failed check, or a limit it hit, is always said; it never reads as a clean check.
   if (envNote) caveats.push(envNote);
+  caveats.push(...ownershipNotes);
   if (driftFilesOmitted > 0) {
     caveats.push(`Spec/memory drift omitted ${driftFilesOmitted} changed file${driftFilesOmitted === 1 ? '' : 's'} after reaching its analysis limit; absence of a finding does not cover those files.`);
   }
@@ -783,6 +837,7 @@ export async function computeBlastRadius(
       : {}),
     ...(contracts ? { contracts } : {}),
     ...(changedContracts ? { changedContracts } : {}),
+    ownership,
     ...(envRenames?.removedReads.length
       ? { envDeclarations: { removedReads: envRenames.removedReads, stillSet: envRenames.stillSet } }
       : {}),
