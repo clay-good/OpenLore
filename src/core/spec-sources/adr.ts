@@ -16,13 +16,12 @@
  * `notRead`. Folders are read one level deep (ADR tools write a flat folder). Text is parsed line by
  * line with no backtracking pattern, and it is data: nothing in it is run or resolved.
  */
-import { constants } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
-import { join, sep } from 'node:path';
 import { structuralMarkdownLines } from '../generator/openspec-compat.js';
 import { normalizeAdrPath } from '../services/config-schema.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource } from './types.js';
+import { NOT_FOLLOWED, ReadRefusal, compareText, folderUnchanged, listFolder, openFolder, readParsed, resolveRoot } from './bounded-reader.js';
+import { atxHeading, cut } from './markdown-shapes.js';
 
 /** The folders read without configuration. */
 const DEFAULT_ADR_FOLDERS: readonly string[] = ['docs/adr', 'docs/decisions'];
@@ -84,7 +83,6 @@ export interface AdrReadOptions {
   mention?: string;
 }
 
-const NOT_FOLLOWED = 'symbolic link: not followed';
 const ADR_PATH_REFUSED = 'not a folder path inside the repository (absolute, empty, the repository root, or with ".."): ignored';
 
 /** The folders to read: the defaults, then `adrPaths`, each once; bad `adrPaths` values are named. */
@@ -113,11 +111,6 @@ type FolderListing =
 
 const lower = (s: string) => s.toLowerCase();
 
-/** Code-unit order: the same on every machine and locale. */
-function compareText(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 /** Whether a markdown file name is an ADR and not the folder's index or template. */
 function isAdrFileName(name: string): boolean {
   const n = lower(name);
@@ -127,83 +120,23 @@ function isAdrFileName(name: string): boolean {
 
 /** The ADR file names of one folder, sorted. No link is followed on the way to it or inside it. */
 async function listAdrFolder(realRoot: string, rel: string): Promise<FolderListing> {
-  let current = realRoot;
-  for (const part of rel.split('/')) {
-    current = join(current, part);
-    let st;
-    try { st = await lstat(current); } catch { return { state: 'absent' }; }
-    if (st.isSymbolicLink()) return { state: 'refused', reason: NOT_FOLLOWED };
-    if (!st.isDirectory()) return { state: 'absent' };
-  }
-  // No component is a link, so the canonical path can differ from the one walked only in how a
-  // name is written (letter case or Unicode form on a disk that ignores them), or because a link
-  // was swapped in after the walk. The first is read under its true name; anything else is refused.
-  let dir: string;
-  try { dir = await realpath(current); } catch { return { state: 'absent' }; }
-  const sameName = (a: string, b: string) => lower(a.normalize('NFC')) === lower(b.normalize('NFC'));
-  if (dir !== current && !(dir.startsWith(realRoot + sep) && sameName(dir, current))) return { state: 'refused', reason: NOT_FOLLOWED };
-  const trueRel = dir.slice(realRoot.length + 1).split(sep).join('/');
+  const folder = await openFolder(realRoot, rel);
+  if (folder.state !== 'open') return folder;
+  const entries = await listFolder(folder.dir, ADR_LIMITS.folderEntries);
+  if (!Array.isArray(entries)) return { state: 'refused', reason: entries.refused };
   const files: string[] = [];
   const notRead: AdrNotRead[] = [];
-  let scanned = 0;
-  try {
-    for await (const entry of await opendir(dir)) {
-      if (++scanned > ADR_LIMITS.folderEntries) {
-        return { state: 'refused', reason: `more than ${ADR_LIMITS.folderEntries} entries: folder not read` };
-      }
-      if (!isAdrFileName(entry.name)) continue;
-      if (entry.isSymbolicLink()) notRead.push({ file: `${trueRel}/${entry.name}`, reason: NOT_FOLLOWED });
-      else if (entry.isFile()) files.push(entry.name);
-    }
-  } catch {
-    return { state: 'refused', reason: 'folder could not be listed' };
+  for (const entry of entries) {
+    if (!isAdrFileName(entry.name)) continue;
+    if (entry.kind === 'link') notRead.push({ file: `${folder.rel}/${entry.name}`, reason: NOT_FOLLOWED });
+    else if (entry.kind === 'file') files.push(entry.name);
   }
-  files.sort(compareText);
-  return { state: 'listed', rel: trueRel, dir, files, notRead };
+  return { state: 'listed', rel: folder.rel, dir: folder.dir, files, notRead };
 }
 
-class AdrReadRefusal extends Error {}
-
-/**
- * The text of one ADR file. `dir` is a canonical folder with no link on its path (see
- * {@link listAdrFolder}), so the only link left to refuse is the file itself: `O_NOFOLLOW` does that
- * at open, on the same descriptor the size check and the read use. `O_NONBLOCK` keeps a FIFO from
- * blocking. At most `fileBytes` are read, whatever the file grows to meanwhile.
- *
- * This is not `readFileConfined`: that guard re-resolves the whole path several times for each
- * file, which costs about 2 ms a file and is paid on every `orient` call.
- */
-async function readAdrFile(dir: string, name: string): Promise<string> {
-  let handle;
-  try {
-    handle = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    throw new AdrReadRefusal((error as NodeJS.ErrnoException).code === 'ELOOP' ? NOT_FOLLOWED : 'could not be read');
-  }
-  try {
-    const st = await handle.stat();
-    if (!st.isFile()) throw new AdrReadRefusal('not a regular file');
-    if (st.size > ADR_LIMITS.fileBytes) throw new AdrReadRefusal(`larger than ${ADR_LIMITS.fileBytes} bytes: not read`);
-    const bytes = Buffer.alloc(st.size);
-    let filled = 0;
-    while (filled < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, filled);
-      if (bytesRead === 0) break;
-      filled += bytesRead;
-    }
-    const content = bytes.subarray(0, filled);
-    if (content.includes(0)) throw new AdrReadRefusal('binary content (NUL byte): not read');
-    try {
-      return new TextDecoder('utf-8', { fatal: true }).decode(content);
-    } catch {
-      throw new AdrReadRefusal('not UTF-8 text');
-    }
-  } catch (error) {
-    if (error instanceof AdrReadRefusal) throw error;
-    throw new AdrReadRefusal('could not be read');
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
+/** The characters a record holds: its weight in the shared parsed-file cache. */
+function recordWeight(record: AdrRecord): number {
+  return 256 + record.id.length + record.file.length + record.title.length + (record.status?.length ?? 0) + (record.decision?.length ?? 0);
 }
 
 /**
@@ -213,8 +146,8 @@ async function readAdrFile(dir: string, name: string): Promise<string> {
 export async function readAdrFolders(root: string, config: OpenLoreConfig | null, options: AdrReadOptions = {}): Promise<AdrReadResult> {
   const candidates = adrFolderCandidates(config);
   const result: AdrReadResult = { folders: [], records: [], notRead: [...candidates.notRead] };
-  let realRoot: string;
-  try { realRoot = await realpath(root); } catch { return result; }
+  const realRoot = await resolveRoot(root);
+  if (realRoot === null) return result;
 
   let read = 0;
   let over = 0;
@@ -236,14 +169,17 @@ export async function readAdrFolders(root: string, config: OpenLoreConfig | null
       if (read >= ADR_LIMITS.files) { over++; firstOver ??= file; continue; }
       read++;
       try {
-        records.push(parseAdr(await readAdrFile(dir, name), file, options.mention));
+        // A record with a `mention` is for one symbol and is not kept; the plain record is.
+        const mention = options.mention;
+        const parsed = await readParsed(dir, name, ADR_LIMITS.fileBytes, text => parseAdr(text, file, mention), mention ? null : { parser: 'adr', file, weight: recordWeight });
+        records.push(parsed.value);
       } catch (error) {
-        notRead.push({ file, reason: error instanceof AdrReadRefusal ? error.message : 'could not be read' });
+        notRead.push({ file, reason: error instanceof ReadRefusal ? error.message : 'could not be read' });
       }
     }
     // The folder must still be where it was: text read through a folder that was swapped for a link
     // while it was read is dropped, not served.
-    if ((await realpath(dir).catch(() => null)) !== dir) { result.notRead.push({ file: rel, reason: 'changed while it was read' }); continue; }
+    if (!(await folderUnchanged(dir))) { result.notRead.push({ file: rel, reason: 'changed while it was read' }); continue; }
     result.folders.push(rel);
     result.records.push(...records);
     result.notRead.push(...notRead.sort((a, b) => compareText(a.file, b.file)));
@@ -255,28 +191,6 @@ export async function readAdrFolders(root: string, config: OpenLoreConfig | null
 }
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
-
-/** An ATX heading (`# Title`), read by hand: up to 3 spaces, 1 to 6 `#`, then a space or the end. */
-function atxHeading(line: string): { level: number; text: string } | null {
-  let i = 0;
-  while (i < 3 && line[i] === ' ') i++;
-  let level = 0;
-  while (level <= 6 && line[i + level] === '#') level++;
-  if (level < 1 || level > 6) return null;
-  const after = line[i + level];
-  if (after !== undefined && after !== ' ' && after !== '\t') return null;
-  let text = line.slice(i + level).trim();
-  // A closing run of `#` after a space is decoration, not text.
-  let end = text.length;
-  while (end > 0 && text[end - 1] === '#') end--;
-  if (end < text.length && (end === 0 || text[end - 1] === ' ')) text = text.slice(0, end).trim();
-  return { level, text };
-}
-
-function cut(text: string, max: number): string {
-  const clean = text.trim();
-  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
-}
 
 /** The value of `key: value` on one line (key matched without case), or null. Quotes are removed. */
 function keyValue(line: string, key: string): string | null {

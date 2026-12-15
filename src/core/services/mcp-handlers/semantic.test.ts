@@ -262,8 +262,8 @@ describe('handleSearchSpecs', () => {
     }));
     const { handleSearchSpecs } = await import('./semantic.js');
     const result = await handleSearchSpecs(tmpDir, 'email validation') as Record<string, unknown>;
-    expect(result).toMatchObject({ count: 0, results: [], reason: 'no-spec-source', lookedFor: ['openspec', 'adr'] });
-    expect(result.note).toContain('looked for: openspec, adr');
+    expect(result).toMatchObject({ count: 0, results: [], reason: 'no-spec-source', lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
+    expect(result.note).toContain('looked for: openspec, spec-kit, bmad, adr, markdown-requirements, tests');
     expect(result.error).toBeUndefined();
     expect('adrItems' in result).toBe(false);
     expect(JSON.stringify(result)).not.toMatch(/openlore generate|openlore analyze/);
@@ -279,7 +279,7 @@ describe('handleSearchSpecs', () => {
     await writeFile(join(tmpDir, 'docs', 'adr', '0003-other.md'), '# Something else\n');
     const { handleSearchSpecs } = await import('./semantic.js');
     const result = await handleSearchSpecs(tmpDir, 'email validation') as Record<string, unknown>;
-    expect(result.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+    expect(result.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     expect(result).toMatchObject({ count: 0, results: [] });
     expect('reason' in result).toBe(false);
     expect('lookedFor' in result).toBe(false);

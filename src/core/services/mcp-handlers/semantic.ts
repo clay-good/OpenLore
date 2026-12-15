@@ -6,7 +6,8 @@
 import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
-import { adrNotAssessed, loadAdrFolders, matchAdrRecords, specSourcesLookedFor } from './adr-items.js';
+import { adrNotAssessed, loadAdrFolders, matchAdrRecords } from './adr-items.js';
+import { loadIntentSources, matchSpecItems, specSourcesState } from './spec-items.js';
 import {
   INSERTION_SEMANTIC_WEIGHT,
   INSERTION_STRUCTURAL_WEIGHT,
@@ -876,39 +877,50 @@ export async function handleSearchSpecs(
 }
 
 /**
- * ADR items beside the spec results (change: spec-framework-neutrality, task 8.2). ADR files are
- * not in the spec index and have no code anchor: they are matched by the words of the query, served
- * in `adrItems`, and never mixed into `results`. A repository with no ADR folder gets `base` as is.
+ * Items of the other spec sources beside the spec results (change: spec-framework-neutrality,
+ * tasks 8.2, 6.2, 7.2, 9.1 and 9.2). ADR files, Spec Kit and BMAD files, Markdown requirements and
+ * test titles are not in the spec index and have no code anchor: they are matched by the words of
+ * the query, served in `adrItems` and `specItems`, and never mixed into `results`. A repository
+ * with none of them gets `base` as is.
  */
 async function withAdrItems(absDir: string, base: unknown, query: string, limit: number): Promise<unknown> {
   if (!base || typeof base !== 'object' || 'error' in base) return base;
-  const adr = await loadAdrFolders(absDir);
   const answer = { ...(base as Record<string, unknown>) };
   const noOpenSpec = answer.reason === NO_SPEC_SOURCE;
-  const lookedFor = specSourcesLookedFor();
-  if (adr.folders.length) {
+  const { readOpenLoreConfig } = await import('../config-manager.js');
+  // An unreadable configuration still leaves the default folders to read.
+  const config = await readOpenLoreConfig(absDir).catch(() => null);
+  const [adr, intent] = await Promise.all([loadAdrFolders(absDir, { config }), loadIntentSources(absDir, config, !noOpenSpec)]);
+  const state = specSourcesState(!noOpenSpec, adr.folders.length > 0, intent);
+  if (state.found.some(id => id !== 'openspec')) {
     if (noOpenSpec) {
-      // The ADR folder is a spec source: the "none found" state does not hold.
+      // Another spec source is present: the "none found" state does not hold.
       delete answer.reason;
       delete answer.lookedFor;
-      answer.note = 'No OpenSpec corpus; ADR folders were searched by the words of the query (adrItems). search_code searches the code itself.';
+      answer.note = state.found.length === 1 && state.found[0] === 'adr'
+        ? 'No OpenSpec corpus; ADR folders were searched by the words of the query (adrItems). search_code searches the code itself.'
+        : `No OpenSpec corpus; the spec sources found (${state.found.join(', ')}) were searched by the words of the query (adrItems, specItems). search_code searches the code itself.`;
     }
-    answer.specSources = { found: [...(noOpenSpec ? [] : ['openspec']), 'adr'], lookedFor };
+    answer.specSources = state;
   } else if (noOpenSpec) {
     // This answer looked for every source with an adapter, so it names them all.
-    answer.lookedFor = lookedFor;
-    answer.note = `no spec source found (looked for: ${lookedFor.join(', ')}). search_code searches the code itself.`;
+    answer.lookedFor = state.lookedFor;
+    answer.note = `no spec source found (looked for: ${state.lookedFor.join(', ')}). search_code searches the code itself.`;
   }
-  // `coverage` speaks for `results`, the spec index. With no index nothing in it matched; ADR items
-  // are word matches served beside it, each with its `matchedTerms`. The "no spec source" answer
-  // had no verdict at all, which the dispatch contract reports as a shape violation.
+  // `coverage` speaks for `results`, the spec index. With no index nothing in it matched; the items
+  // of the other sources are word matches served beside it, each with its `matchedTerms`. The "no
+  // spec source" answer had no verdict at all, which the dispatch contract reports as a shape violation.
   answer.coverage ??= coverageDisclosure('uncovered', 'why-decided');
-  const { items, total } = matchAdrRecords(adr.records, query, Math.max(1, Math.min(limit, 50)));
-  const unread = adrNotAssessed(adr);
+  const listed = Math.max(1, Math.min(limit, 50));
+  const { items, total } = matchAdrRecords(adr.records, query, listed);
+  const other = matchSpecItems(intent.items, query, listed);
+  const unread = [...adrNotAssessed(adr), ...intent.notAssessed];
   return {
     ...answer,
     ...(items.length ? { adrItems: items } : {}),
     ...(total > items.length ? { adrItemsMatched: total } : {}),
+    ...(other.items.length ? { specItems: other.items } : {}),
+    ...(other.total > other.items.length ? { specItemsMatched: other.total } : {}),
     ...(unread.length ? { notAssessed: unread } : {}),
   };
 }

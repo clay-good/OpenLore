@@ -30,7 +30,8 @@ import { isIacLanguage } from '../../analyzer/iac/types.js';
 import { isContractLanguage } from '../../analyzer/contract/types.js';
 import type { RagManifest } from '../../generator/rag-manifest-generator.js';
 import { ARTIFACT_RAG_MANIFEST, ARTIFACT_STYLE_FINGERPRINT, OPENSPEC_SPECS_SUBDIR, ORIENT_BUDGET_CANDIDATE_POOL } from '../../../constants.js';
-import { adrNotAssessed, loadAdrFolders, matchAdrRecords, specSourcesLookedFor } from './adr-items.js';
+import { adrNotAssessed, loadAdrFolders, matchAdrRecords } from './adr-items.js';
+import { loadIntentSources, matchSpecItems, specSourcesState } from './spec-items.js';
 import { fitPayloadToBudget } from './budget-fit.js';
 import { estimateTokens } from '../llm-service.js';
 import { loadArchitectureRules } from '../../architecture/rules.js';
@@ -284,6 +285,8 @@ async function openedFoldersNote(absDir: string): Promise<{ trackedSourceAdmitte
 
 /** ADR items listed in one briefing; the count of all matches is stated beside them. */
 const ORIENT_ADR_ITEMS = 5;
+/** Items of the other spec sources listed in one briefing, counted the same way. */
+const ORIENT_SPEC_ITEMS = 5;
 
 /**
  * How many spec domains the corpus holds, for the one question `specDomains: []` cannot answer on
@@ -484,13 +487,19 @@ export async function handleOrient(
   // alone would read as "nothing governs this code" (change: spec-framework-neutrality, task 2.1).
   // ADR folders are a second source of written intent (task 8.2). They have no code anchor, so
   // their items are matched by the words of the task and are never listed as governing.
-  const adr = lean ? null : await loadAdrFolders(absDir, { config: cfg });
+  // Spec Kit, BMAD, plain Markdown requirements and test titles are more written intent with no
+  // code anchor (groups 6, 7 and 9), served the same way in `specItems`.
+  const [adr, intent] = lean ? [null, null] : await Promise.all([
+    loadAdrFolders(absDir, { config: cfg }),
+    loadIntentSources(absDir, cfg, specCount > 0),
+  ]);
   const adrFound = !!adr && adr.folders.length > 0;
-  const specSources = specCount === 0 || adrFound
-    ? { found: [...(specCount > 0 ? ['openspec'] : []), ...(adrFound ? ['adr'] : [])], lookedFor: specSourcesLookedFor() }
-    : undefined;
+  const sourcesState = specSourcesState(specCount > 0, adrFound, intent ?? { found: [], lookedFor: [], items: [], notAssessed: [] });
+  // Named when there is no spec source, or when one that is not OpenSpec is present.
+  const specSources = specCount === 0 || sourcesState.found.some(id => id !== 'openspec') ? sourcesState : undefined;
   const adrMatch = adr ? matchAdrRecords(adr.records, task, ORIENT_ADR_ITEMS) : { items: [], total: 0 };
-  const adrUnread = adr ? adrNotAssessed(adr) : [];
+  const specItemMatch = intent ? matchSpecItems(intent.items, task, ORIENT_SPEC_ITEMS) : { items: [], total: 0 };
+  const sourcesUnread = [...(adr ? adrNotAssessed(adr) : []), ...(intent ? intent.notAssessed : [])];
   if (!mappingIdx) {
     if (specCount > 0) {
       specLinkage = {
@@ -1376,7 +1385,9 @@ export async function handleOrient(
     ...(specSources ? { specSources } : {}),
     ...(adrMatch.items.length ? { adrItems: adrMatch.items } : {}),
     ...(adrMatch.total > adrMatch.items.length ? { adrItemsMatched: adrMatch.total } : {}),
-    ...(adrUnread.length ? { notAssessed: adrUnread } : {}),
+    ...(specItemMatch.items.length ? { specItems: specItemMatch.items } : {}),
+    ...(specItemMatch.total > specItemMatch.items.length ? { specItemsMatched: specItemMatch.total } : {}),
+    ...(sourcesUnread.length ? { notAssessed: sourcesUnread } : {}),
     ...(contracts !== undefined ? { contracts } : {}),
     ...(infrastructure !== undefined ? { infrastructure } : {}),
     nextSteps,

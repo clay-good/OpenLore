@@ -7,11 +7,15 @@ import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource, SpecSourceId } from './types.js';
 import { openspecSource } from './openspec.js';
 import { adrSource } from './adr.js';
+import { specKitSource } from './spec-kit.js';
+import { bmadSource } from './bmad.js';
+import { markdownRequirementsSource } from './markdown-requirements.js';
+import { testsSource } from './tests.js';
 
 export const SPEC_SOURCE_ORDER: readonly SpecSourceId[] = ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'];
 
 /** The registered adapters, in {@link SPEC_SOURCE_ORDER}. */
-export const SPEC_SOURCE_ADAPTERS: readonly SpecSource[] = [openspecSource, adrSource];
+export const SPEC_SOURCE_ADAPTERS: readonly SpecSource[] = [openspecSource, specKitSource, bmadSource, adrSource, markdownRequirementsSource, testsSource];
 
 export interface DetectedSpecSources {
   /** Ids of the sources present, in order. */
@@ -24,7 +28,15 @@ export async function detectSpecSources(root: string, config: OpenLoreConfig | n
   const ordered = orderAdapters(adapters);
   const found: SpecSourceId[] = [];
   for (const a of ordered) if ((await a.detect(root, config).catch(() => [])).length) found.push(a.id);
-  return { found, lookedFor: ordered.map(a => a.id) };
+  return { found: withoutTestsAlone(found), lookedFor: ordered.map(a => a.id) };
+}
+
+/**
+ * Test titles are intent, not a spec: `tests` is named as found only beside another source. With
+ * tests alone the state is "no spec source" (design section 3).
+ */
+export function withoutTestsAlone(found: SpecSourceId[]): SpecSourceId[] {
+  return found.every(id => id === 'tests') ? [] : found;
 }
 
 /** Every item of every present source, source by source in order. */

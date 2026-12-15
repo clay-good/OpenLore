@@ -9,7 +9,6 @@
  * file that was found and not read is named in `notAssessed` with the reason.
  */
 import { readAdrFolders, type AdrReadResult, type AdrRecord } from '../../spec-sources/adr.js';
-import { SPEC_SOURCE_ADAPTERS } from '../../spec-sources/index.js';
 import { emittedText } from '../generated-file-guard.js';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { queryTerms } from './memory-ranking.js';
@@ -42,11 +41,6 @@ export interface AdrNotAssessed {
   source: 'adr';
   file?: string;
   reason: string;
-}
-
-/** Every spec source that has an adapter, in order: what `orient` and `search_specs` look for. */
-export function specSourcesLookedFor(): string[] {
-  return SPEC_SOURCE_ADAPTERS.map(a => a.id);
 }
 
 /**

@@ -108,26 +108,52 @@ builders edit `src/`, `docs/`, `skills/`, `examples/`, `plugin/` later. Lines ar
 
 ## 6. Adapter: Spec Kit
 
-- [ ] 6.1 Confirm the layout against `templates/spec-template.md` in the github/spec-kit repository at
+- [x] 6.1 Confirm the layout against `templates/spec-template.md` in the github/spec-kit repository at
   its latest release tag (record the tag); write it at the top of `spec-sources/spec-kit.ts` (new).
   Assumed: `.specify/`; `specs/<NNN-feature>/{spec,plan,tasks}.md`; `FR-NNN`; Given/When/Then.
   Test: `src/core/spec-sources/spec-kit.test.ts`. Done when: the comment names the tag.
-- [ ] 6.2 `FR-NNN` lines as `requirement`, scenarios as `scenario`, `tasks.md` checkboxes as `task`.
+  Built: confirmed at tag `v1.5.0` (commit `5e688358d1b016b4ea9ff0c06d463e0a526bdecf`, 2026-12-09),
+  from `templates/spec-template.md`, `templates/tasks-template.md` and the feature-folder scripts.
+  The assumed layout holds. The feature folder prefix is a number or a timestamp, so any
+  `specs/<name>/spec.md` is read when `.specify/` is there.
+- [x] 6.2 `FR-NNN` lines as `requirement`, scenarios as `scenario`, `tasks.md` checkboxes as `task`.
   Test: `spec-kit.test.ts`. Done when: `.specify/` plus `specs/001-x/spec.md` is detected as
   `spec-kit`, not `openspec`, and a repo with both `openspec/` and `.specify/` reports both.
+  Built: `- **FR-001**: …` lines (id `spec-kit:specs/<feature>/FR-001`), numbered
+  `**Given** … **When** … **Then** …` lines under `### User Story N` (`…/US1/scenario-1`), and
+  `tasks.md` checkboxes (`…/T001`). `plan.md` is not read. A `spec.md` with a `### Requirement:`
+  heading is an OpenSpec file and is left to that source. With no `.specify/`, a feature counts
+  only when its `spec.md` has an FR line. Limits, each named in `notRead`: 1,000 files, 256 KB a
+  file, 16 MB and 400 ms a call, 20,000 entries a folder, no symbolic link followed.
+  Open: a feature folder set with `SPECIFY_FEATURE_DIRECTORY` outside `specs/` is not read.
 
 ## 7. Adapter: BMAD
 
-- [ ] 7.1 Confirm the layout against the BMAD-METHOD repository (bmad-code-org/BMAD-METHOD) at its
+- [x] 7.1 Confirm the layout against the BMAD-METHOD repository (bmad-code-org/BMAD-METHOD) at its
   latest release tag (record the tag): the install marker, where the PRD, architecture and story
   files are written, and how requirements (`FR1`-style lines) and acceptance criteria look. Write
   it at the top of `spec-sources/bmad.ts` (new). Assumed: `.bmad-core/` or `_bmad/`; `docs/prd.md`
   or sharded `docs/prd/`; `docs/architecture.md`; `docs/stories/*.md`. Test:
   `src/core/spec-sources/bmad.test.ts` fixture mirrors the confirmed layout. Done when: the comment
   names the tag.
-- [ ] 7.2 PRD requirement lines as `requirement`, architecture decisions as `decision`, story
+  Built: confirmed at tag `v7.2.1` (commit `5b9138e610fb5f9d16e302b4be3f5f031f440864`, 2026-12-07).
+  The assumed layout does NOT hold at this tag. The marker is `_bmad/`; output goes to
+  `_bmad-output/` (the default of `core.output_folder`), in nested `program-` / `initiative-` /
+  `epic-<slug>/` folders: `prd-<slug>/prd-<slug>.md`, `arch-<slug>/arch-<slug>.md` with
+  `### AD-1 — Title` decisions, and `tickets/story-|bug-|spike-<slug>.md`. Requirement ids are
+  `E<n>-REQ-<n>`, `REQ-<n>`, `CAP-<n>` and the older `FR<n>` forms, under `## Requirements` or
+  `## Capabilities`. The reader follows the confirmed layout only.
+  Open: the older `.bmad-core/` + `docs/prd.md` layout is not in this release and is not read; a
+  folder set with `core.output_folder` is not read (when `_bmad/` is there and `_bmad-output/` is
+  not, `notRead` says so).
+- [x] 7.2 PRD requirement lines as `requirement`, architecture decisions as `decision`, story
   acceptance criteria and checkboxes as `task`. Test: `bmad.test.ts`. Done when: every item is
   listed with its line, a repo with `openspec/` and BMAD files reports both, and nothing is written.
+  Built: requirement lines as `requirement` in epic, PRD and other documents; `### AD-n` headings
+  as `decision`; in story, bug and spike files the requirement lines, `Verify:` lines,
+  `## Acceptance Criteria` items and checkboxes as `task`. Front matter is not read. Same limits
+  as Spec Kit, plus 2,000 folders and 10 levels. A BMAD `decision` is found text: it is never a
+  governing decision (`verify_claim` is unchanged).
 
 ## 8. Adapter: ADR folders
 
@@ -161,14 +187,39 @@ builders edit `src/`, `docs/`, `skills/`, `examples/`, `plugin/` later. Lines ar
 
 ## 9. Adapters: markdown requirements, then tests as intent
 
-- [ ] 9.1 New `spec-sources/markdown-requirements.ts`: tracked `*.md` outside other sources; sentences
+- [x] 9.1 New `spec-sources/markdown-requirements.ts`: tracked `*.md` outside other sources; sentences
   with upper-case SHALL / MUST / SHOULD or the EARS shape "WHEN … THE … SHALL"; a file counts with 3
   or more matches. Test: `markdown-requirements.test.ts` (new). Done when: EARS and RFC 2119 fixtures
   list every sentence with its line, and a README with lower-case "you must" lists 0.
-- [ ] 9.2 New `spec-sources/tests.ts`: where `isTestFile` (`test-file.ts:97`) is true, list
+  Built: paragraphs and list items only (no heading, table, block quote, code, HTML, front
+  matter). A sentence counts when it has a whole upper-case SHALL / MUST / SHOULD outside a code
+  span and outside a quotation, or the EARS shape (upper-case WHEN / WHILE / IF / WHERE, then
+  `the`, then `shall`). A sentence with no lower-case word, and the RFC 2119 boilerplate sentence,
+  do not count. Files of the other sources are left out, also `specs/*/{spec,plan,tasks}.md`.
+  Limits: 2,000 files, 1 MB a file, 16 MB and 400 ms a call. Measured: this repository gives 0 items (no
+  README or doc sentence is taken for a requirement); before its example corpora were removed
+  (#941) it gave 47 items in 10 files, 47 of 47 correct; 860 Markdown files of installed
+  packages gave 4 items in 1 file, 4 of 4 correct.
+  Open: a nested OpenSpec corpus that is not the configured one (`examples/x/openspec/specs`) is
+  read as plain Markdown.
+- [x] 9.2 New `spec-sources/tests.ts`: where `isTestFile` (`test-file.ts:97`) is true, list
   `describe` / `it` / `test` titles (TS, JS), `def test_*` (Python), `func Test*` (Go) as
   `test-intent`; others not assessed, named in `lookedFor`. Test: `tests.test.ts` (new). Done when:
   each language's fixture lists titles with lines; `tests` alone never fills `specSources.found` (design 3).
+  Built: a scanner marks which lines start in code (not in a string, template string, comment or
+  regular expression); a title is listed only from such a line, only when it is one plain string
+  literal, and only when the whole file was followed to its end. A file that was not followed
+  gives no title and is counted in `notRead`; so are test files in other languages.
+  Test titles are read only when the repository has no OpenSpec corpus, so answers for an
+  OpenSpec repository do not change and cost nothing more; then `tests` is not in `lookedFor`.
+  Limits: 2,000 files, 512 KB a file, 24 MB and 400 ms a call. Measured against the TypeScript
+  compiler: this repository 16,672 titles in 770 files, 0 wrong (2 missed of 16,674); installed
+  packages 2,951 titles in 232 files, 0 wrong.
+  Built for 6-9 together: one reader (`bounded-reader.ts`) that `adr.ts` also uses now, with a
+  bounded cache of parsed files keyed by device, inode, size and times; `orient` and
+  `search_specs` add `specItems` / `specItemsMatched` beside `adrItems`
+  (`mcp-handlers/spec-items.ts`). End-to-end proof: `intent-sources.e2e.integration.test.ts`.
+  Open: tool descriptions do not name `specItems` yet (10.1).
 
 ## 10. Text: tool descriptions
 
