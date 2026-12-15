@@ -89,6 +89,7 @@ import {
   resolveGitHookTarget,
 } from '../git-hooks.js';
 import { assessWiring, missingLauncherPaths } from '../install/wiring-scope.js';
+import { assessCliWiring, assessPluginInstall } from '../install/plugin-wiring.js';
 import { openloreCliEntry } from '../../utils/platform-command.js';
 import { jsonOutput } from '../output.js';
 import { confinedOpenspecRel } from '../../utils/openspec-dir.js';
@@ -948,6 +949,43 @@ export async function checkUserScopeWiring(
   return { name, status: 'ok', detail: 'user scope is wired; every repository and worktree reaches OpenLore' };
 }
 
+/**
+ * Plugin wiring (change: ship-claude-code-plugin, task 2.3): the Claude Code plugin beside the
+ * wiring `openlore install` wrote. The plugin keeps its hooks silent then, but both MCP servers
+ * start, and the user runs two installs that can differ in version. Null when the plugin is not
+ * installed for this repository, or is turned off. Removing either one is the user's choice, so
+ * there is no `--fix` remediation.
+ */
+export async function checkPluginDoubleWiring(rootPath: string, home: string): Promise<CheckResult | null> {
+  const name = 'Plugin wiring';
+  const plugin = assessPluginInstall(rootPath, home);
+  if (plugin.state === 'absent' || plugin.state === 'disabled') return null;
+  const cli = await assessCliWiring(rootPath, home);
+  if (cli.hookFiles.length + cli.mcpFiles.length === 0) {
+    // With no CLI wiring there is no double wiring, whatever an unread registry holds.
+    return plugin.state === 'installed'
+      ? { name, status: 'ok', detail: "the Claude Code plugin is installed; no 'openlore install' wiring is beside it" }
+      : null;
+  }
+  if (plugin.state === 'not-assessed') {
+    return { name, status: 'warn', detail: `not assessed — ${plugin.reason}` };
+  }
+  const where = [
+    ...(cli.hookFiles.length ? [`hooks in ${cli.hookFiles.join(', ')}`] : []),
+    ...(cli.mcpFiles.length ? [`MCP server in ${cli.mcpFiles.join(', ')}`] : []),
+  ].join('; ');
+  const effect = [
+    ...(cli.hookFiles.length ? ['the plugin keeps its own hooks silent'] : []),
+    ...(cli.mcpFiles.length ? ['two OpenLore MCP servers start'] : []),
+  ].join(', and ');
+  return {
+    name,
+    status: 'warn',
+    detail: `the Claude Code plugin and 'openlore install' wiring are both present (${where}): ${effect}`,
+    fix: "Run 'openlore install --uninstall' to remove the CLI wiring and keep only the plugin",
+  };
+}
+
 const CLI_PROVIDERS: Record<string, () => string> = {
   'claude-code': () => 'claude',
   'codex-cli': () => process.env.CODEX_CLI ?? 'codex',
@@ -1318,6 +1356,7 @@ Checks performed:
   • Injection-shaped unreviewed content (lexical advisory; never a guarantee)
   • MCP wiring (Claude Code reads .mcp.json, not .claude/settings.json)
   • User-scope wiring (a repository wired, but not every repository and worktree)
+  • Plugin wiring (the Claude Code plugin and 'openlore install' wiring both present)
   • LLM connection (live request with 10s timeout)
   • Embedding connection (if configured)
   • Available disk space
@@ -1337,7 +1376,7 @@ Checks performed:
     }
 
     const home = process.env.OPENLORE_HOME || homedir();
-    const [staticChecks, mcpCheck, installCheck, userScopeCheck, llmCheck, embeddingCheck, retrievalModeCheck, agentHooksCheck] = await Promise.all([
+    const [staticChecks, mcpCheck, installCheck, userScopeCheck, llmCheck, embeddingCheck, retrievalModeCheck, agentHooksCheck, pluginCheck] = await Promise.all([
       Promise.all([
         checkNodeVersion(),
         checkGit(rootPath),
@@ -1360,6 +1399,7 @@ Checks performed:
       checkEmbeddingConnection(rootPath),
       checkRetrievalMode(rootPath),
       checkAgentHooks(rootPath, home),
+      checkPluginDoubleWiring(rootPath, home),
     ]);
 
     const unredactedChecks = [
@@ -1368,6 +1408,7 @@ Checks performed:
       installCheck,
       ...(userScopeCheck ? [userScopeCheck] : []),
       ...(agentHooksCheck ? [agentHooksCheck] : []),
+      ...(pluginCheck ? [pluginCheck] : []),
       llmCheck,
       ...(embeddingCheck ? [embeddingCheck] : []),
       retrievalModeCheck,
