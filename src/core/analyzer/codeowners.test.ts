@@ -318,7 +318,7 @@ describe('resolveOwners: bounded work on hostile input', () => {
 describe('loadCodeowners: where GitHub looks, and what it would read', () => {
   let root: string;
   beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), 'openlore-codeowners-'))); });
-  afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const put = async (rel: string, text: string | Buffer) => {
     await mkdir(join(root, rel, '..'), { recursive: true });
     await writeFile(join(root, rel), text);

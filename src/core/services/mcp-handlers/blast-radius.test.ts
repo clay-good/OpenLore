@@ -665,7 +665,8 @@ describe('blast_radius names the declared owners (change: add-codeowners-ownersh
   });
   afterEach(async () => {
     const { rm } = await import('node:fs/promises');
-    await rm(root, { recursive: true, force: true });
+    // Retries: on Windows a git child of the test can still hold the directory (EBUSY).
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await changed('src/utils.ts');
     const actual = await vi.importActual<typeof import('./test-impact.js')>('./test-impact.js');
     vi.mocked(narrowToChangedSymbols).mockImplementation(actual.narrowToChangedSymbols);
