@@ -6,6 +6,7 @@
 import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
+import { anchorOnlyFields, anchorOnlyState } from '../../spec-sources/anchor-state.js';
 import { adrNotAssessed, loadAdrFolders, matchAdrRecords } from './adr-items.js';
 import { loadIntentSources, matchSpecItems, specSourcesState } from './spec-items.js';
 import {
@@ -831,11 +832,13 @@ export async function handleListSpecDomains(directory: string): Promise<unknown>
     OPENSPEC_SPECS_SUBDIR,
   ].join('/');
   if (!(await fileExists(specsDir))) {
+    // The sources found and looked for; a source with no code anchor has no domain (task 12.1).
+    const { readOpenLoreConfig } = await import('../config-manager.js');
+    const state = await anchorOnlyState(absDir, await readOpenLoreConfig(absDir).catch(() => null));
     return {
       domains: [],
-      reason: NO_SPEC_SOURCE,
-      lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
-      note: `${noSpecSourceText()}; no ${relativeSpecsDir}/ directory.`,
+      ...anchorOnlyFields(state),
+      note: `${state.text}; no ${relativeSpecsDir}/ directory.`,
     };
   }
 

@@ -31,6 +31,6 @@ describe('generateDigest', () => {
 
   it('a missing specs folder is an error that names it', async () => {
     const root = temp('oldigest-none-');
-    await expect(generateDigest({ rootPath: root })).rejects.toThrow(/No specs directory found/);
+    await expect(generateDigest({ rootPath: root })).rejects.toThrow(/No OpenSpec specs directory found at .*The digest reads OpenSpec-format specs only\.$/);
   });
 });

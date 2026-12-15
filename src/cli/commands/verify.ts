@@ -388,7 +388,7 @@ A score >= threshold indicates specs are production-ready.
 
       // Check if specs exist
       if (!(await fileExists(specsPath))) {
-        logger.error('No specs found. Run "openlore generate" first.');
+        logger.error('No OpenSpec corpus found. "openlore verify" checks OpenSpec-format specs only; nothing was verified.');
         process.exitCode = 1;
         return;
       }

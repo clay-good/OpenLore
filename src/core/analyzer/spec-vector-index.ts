@@ -597,7 +597,7 @@ export class SpecVectorIndex {
       const dirExists = await fileExists(specsDir);
       throw new Error(
         dirExists
-          ? `Spec directory ${specsDir} exists but contains no spec.md files — run 'openlore generate', or point openspecPath at your specs`
+          ? `Spec directory ${specsDir} exists but contains no spec.md files — if your OpenSpec specs are elsewhere, point openspecPath at them`
           : `Spec directory ${specsDir} does not exist — run 'openlore init' (it now detects docs/specs/ and specs/)`
       );
     }

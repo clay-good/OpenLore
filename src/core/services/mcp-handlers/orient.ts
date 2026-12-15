@@ -1108,7 +1108,9 @@ export async function handleOrient(
   if (/\b(test|coverage|spec.?driven)\b/.test(_taskLow)) _suggested.push('get_test_coverage');
   if (/\b(duplicate|clone|similar|refactor)\b/.test(_taskLow)) _suggested.push('get_duplicate_report');
   if (/\b(cluster|community|coupled|group)\b/.test(_taskLow)) _suggested.push('get_cluster');
-  if (!emptyResult) _suggested.push('check_spec_drift');
+  // Spec drift needs an OpenSpec corpus; with none the tool answers "not assessed", which is a
+  // wasted call (change: spec-framework-neutrality, task 12.3).
+  if (!emptyResult && specCount > 0) _suggested.push('check_spec_drift');
   const _seen = new Set<string>();
   // `suggestedTools` is a CALL LIST: an entry this process does not serve is a wasted turn.
   const suggestedTools = _suggested
@@ -1154,7 +1156,7 @@ export async function handleOrient(
         : `Call get_spec("${domain}") to read the full spec before writing code`;
     nextSteps.push(hint);
   }
-  if (!emptyResult) {
+  if (!emptyResult && specCount > 0) {
     nextSteps.push(toolIsWired('check_spec_drift')
       ? 'After implementing, run check_spec_drift to verify the code matches the spec'
       : 'After implementing, run `openlore drift` to verify the code matches the spec (the check_spec_drift tool is not in the wired preset)');

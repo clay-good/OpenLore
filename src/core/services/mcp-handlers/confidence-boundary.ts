@@ -789,7 +789,7 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   // incompleteness it marks is already stated by the `not-indexed` cause itself; this field is
   // the internal discriminator for that cause, not a second signal about it.
   indexMissing: 'Discriminates the no-retrieval-index branch of the `not-indexed` cause; the cause itself is the disclosure.',
-  lookedFor: 'Names the spec sources checked, beside `reason: "no-spec-source"`: a state of the repository, not a gap in the answer.',
+  lookedFor: 'Names the spec sources checked, beside `reason: "no-spec-source"` or `"source-has-no-code-anchors"`: a state of the repository (no source, or a source that has no code anchor to assess), not a gap in the answer.',
   skipped: 'Names a step that has nothing to act on in this repository (decision sync with no OpenSpec corpus): a state, not a gap in the answer.',
   specSources: 'A state of the repository (the spec sources found, or none, and the sources looked for), not a gap in the computed answer; an ADR file found and not read is in the `notAssessed` channel (change: spec-framework-neutrality).',
   // change: make-stop-quiet-and-fast, task 1.3 — the checks whose input this repository or this

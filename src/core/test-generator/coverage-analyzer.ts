@@ -19,7 +19,8 @@ import { fileExists } from '../../utils/command-helpers.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import { TEST_SCAN_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
 import { hasSpecFiles, parseScenarios } from './scenario-parser.js';
-import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../spec-sources/state.js';
+import { anchorOnlyFields, anchorOnlyState } from '../spec-sources/anchor-state.js';
+import { readOpenLoreConfig } from '../services/config-manager.js';
 import type {
   ParsedScenario,
   TestCoverageReport,
@@ -380,6 +381,8 @@ export async function analyzeTestCoverage(opts: {
         : Math.round((coveredScenarios / totalScenarios) * 1000) / 10;
   const belowThreshold =
     minCoverage !== undefined && coveragePercent !== null && coveragePercent < minCoverage;
+  // The sources found and looked for; a source with no code anchor is not assessed (task 12.1).
+  const sourceState = noSource ? await anchorOnlyState(rootPath, await readOpenLoreConfig(rootPath).catch(() => null)) : undefined;
 
   return {
     timestamp: new Date().toISOString(),
@@ -388,7 +391,7 @@ export async function analyzeTestCoverage(opts: {
     discoveredScenarios,
     coveredScenarios,
     coveragePercent,
-    ...(noSource ? { reason: NO_SPEC_SOURCE, lookedFor: [...SPEC_SOURCES_LOOKED_FOR], note: noSpecSourceText() } : {}),
+    ...(sourceState ? { ...anchorOnlyFields(sourceState), note: sourceState.text } : {}),
     byDomain,
     covered: allCovered,
     uncovered,

@@ -215,3 +215,31 @@ describe('examples read specs through OpenLore (change: spec-framework-neutralit
     expect(lsOfSpecFolder.test('tools/openspec/specs')).toBe(false);
   });
 });
+
+describe('no text names generation as a requirement (change: spec-framework-neutrality, task 12.2)', () => {
+  /** "Run openlore generate first", in the quoting styles the sources used. */
+  const generateFirst = /\brun:? ['"`]?openlore generate['"`]?(?! +\()|openlore generate['"`]? first|prior ['"`]?openlore generate/i;
+  const sources = [
+    'src/core/digest/digest-generator.ts', 'src/cli/commands/digest.ts', 'src/cli/commands/verify.ts',
+    'src/utils/errors.ts', 'src/utils/progress.ts', 'src/utils/shutdown.ts',
+    'src/core/analyzer/spec-vector-index.ts', 'src/cli/commands/mcp.ts',
+  ];
+
+  it('the texts named by the task do not', () => {
+    const hits = sources.flatMap(file => readFileSync(join(repoRoot, file), 'utf8').split('\n')
+      .map((line, i) => (generateFirst.test(line) ? `${file}:${i + 1}` : ''))
+      .filter(Boolean));
+    expect(hits, hits.join('\n')).toEqual([]);
+  });
+
+  it('the pattern catches the texts those files used to have', () => {
+    expect(generateFirst.test('No specs found. Run "openlore generate" first.')).toBe(true);
+    expect(generateFirst.test("Run 'openlore generate' first if you haven't already.")).toBe(true);
+    expect(generateFirst.test("contains no spec.md files — run 'openlore generate', or point openspecPath")).toBe(true);
+    expect(generateFirst.test('Requires "openlore analyze --embed" and a prior "openlore generate" run.')).toBe(true);
+    expect(generateFirst.test("console.log('   Run: openlore generate');")).toBe(true);
+    // An interrupted generation is resumed with the same command: that is not a requirement.
+    expect(generateFirst.test("console.log('   Run: openlore generate   (resumes the interrupted generation)');")).toBe(false);
+    expect(generateFirst.test('2. openlore generate        # Optional: write OpenSpec-format specs')).toBe(false);
+  });
+});

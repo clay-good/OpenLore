@@ -168,8 +168,8 @@ describe('handleListSpecDomains', () => {
     const { handleListSpecDomains } = await import('./semantic.js');
     const result = await handleListSpecDomains(tmpDir) as { domains: string[]; note?: string; reason?: string; lookedFor?: string[] };
     expect(result.domains).toEqual([]);
-    expect(result).toMatchObject({ reason: 'no-spec-source', lookedFor: ['openspec'] });
-    expect(result.note).toBe('no spec source found (looked for: openspec); no openspec/specs/ directory.');
+    expect(result).toMatchObject({ reason: 'no-spec-source', lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'] });
+    expect(result.note).toBe('no spec source found (looked for: openspec, spec-kit, bmad, adr, markdown-requirements); no openspec/specs/ directory.');
     expect(JSON.stringify(result)).not.toContain('openlore generate');
   });
 

@@ -88,7 +88,7 @@ describe('get_handoff_briefing', () => {
     const root = repo({ 'src/config.ts': 'export const a = 1;\n' });
     write(root, 'src/config.ts', 'export const a = 2;\n');
     const none = await handleGetHandoffBriefing({ directory: root });
-    expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec'] });
+    expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'] });
     write(root, 'openspec/changes/x/tasks.md', '- [ ] t\n');
     const some = await handleGetHandoffBriefing({ directory: root });
     expect(some.specSources).toBeUndefined();

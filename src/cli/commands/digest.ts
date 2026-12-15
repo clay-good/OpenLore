@@ -56,7 +56,7 @@ Examples:
       });
 
       if (result.domains.length === 0) {
-        logger.error('No spec files found. Run "openlore generate" first.');
+        logger.error('No OpenSpec spec files found. "openlore digest" reads OpenSpec-format specs only; there is nothing to digest.');
         process.exitCode = 1;
         return;
       }

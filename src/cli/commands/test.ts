@@ -19,7 +19,6 @@
  */
 
 import { Command } from 'commander';
-import { noSpecSourceText } from '../../core/spec-sources/state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { join } from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -62,8 +61,9 @@ function displayCoverageReport(report: TestCoverageReport, json: boolean): void 
     report.minCoverage !== undefined
       ? `  (target: ${report.minCoverage}%) ${report.belowThreshold ? '✗ below threshold' : '✓'}`
       : '';
+  const notAssessed = report.note?.startsWith('not assessed') ? report.note : `not assessed, ${report.note ?? 'no spec source found'}`;
   console.log(report.coveragePercent === null
-    ? `   Effective coverage: not assessed, ${noSpecSourceText()}`
+    ? `   Effective coverage: ${safe(notAssessed)}`
     : `   Effective coverage: ${report.coveragePercent}%${thresholdSuffix}`);
   console.log('');
   console.log('   By domain:');

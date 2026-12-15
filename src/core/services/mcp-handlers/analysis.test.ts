@@ -1961,3 +1961,39 @@ describe('handleCheckSpecDrift: an unreadable corpus is not "no spec source"', (
     expect(r.reason).toBe('no-spec-source');
   });
 });
+
+describe('handleCheckSpecDrift and handleGenerateTests: a repository with no OpenSpec corpus (tasks 12.1, 12.5)', () => {
+  async function bare(files: Record<string, string> = {}): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'olanchoronly-'));
+    spawnSync('git', ['init', '-q'], { cwd: dir });
+    await mkdir(join(dir, OPENLORE_DIR), { recursive: true });
+    await writeFile(join(dir, OPENLORE_DIR, 'config.json'), JSON.stringify(DRIFT_CONFIG));
+    for (const [rel, content] of Object.entries(files)) {
+      await mkdir(join(dir, rel, '..'), { recursive: true });
+      await writeFile(join(dir, rel), content);
+    }
+    const utils = await import('./utils.js');
+    vi.mocked(utils.validateDirectory).mockResolvedValue(dir);
+    return dir;
+  }
+
+  it('drift names an ADR folder as found and not assessed, never as "no spec source"', async () => {
+    const { handleCheckSpecDrift } = await import('./analysis.js');
+    const dir = await bare({ 'docs/adr/0001-gateway.md': '# 1. Use one gateway\n\n## Status\n\nAccepted\n' });
+    const r = await handleCheckSpecDrift(dir) as { error: string; reason: string; lookedFor: string[]; specSources?: { found: string[] } };
+    expect(r.reason).toBe('source-has-no-code-anchors');
+    expect(r.error).toBe('not assessed: source has no code anchors (found: adr; looked for: openspec, spec-kit, bmad, adr, markdown-requirements); spec drift is not assessed.');
+    expect(r.specSources?.found).toEqual(['adr']);
+    expect(r.lookedFor).toEqual(['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements']);
+  });
+
+  it('generate_tests gives the reason with no corpus, and only a message for a corpus with no scenario', async () => {
+    const { handleGenerateTests } = await import('./analysis.js');
+    expect(await handleGenerateTests({ directory: await bare() })).toEqual({
+      files: [], reason: 'no-spec-source', lookedFor: ['openspec'],
+      message: 'no spec source found (looked for: openspec); generate_tests reads OpenSpec scenarios only.',
+    });
+    const withCorpus = await bare({ 'openspec/specs/billing/spec.md': '# Billing\n\n## Requirements\n\n### Requirement: Charge\n\nThe system SHALL charge.\n' });
+    expect(await handleGenerateTests({ directory: withCorpus })).toEqual({ files: [], message: 'No scenarios found in the spec corpus.' });
+  });
+});

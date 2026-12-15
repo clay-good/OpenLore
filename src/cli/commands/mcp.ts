@@ -514,7 +514,7 @@ export const TOOL_DEFINITIONS = [
       'OpenSpec-format specs that cover them. Answers "is the code in sync with the spec?". ' +
       'Distinct from its sibling audit_spec_coverage: check_spec_drift asks whether EXISTING specs still ' +
       'match code you changed (drift), while audit_spec_coverage asks what requirements/code have NO spec at all (coverage gaps). ' +
-      'With no OpenSpec corpus it answers `no spec source found` and assesses nothing. No LLM.',
+      'With no OpenSpec corpus it assesses nothing and names the spec sources it found. No LLM.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1042,7 +1042,7 @@ export const TOOL_DEFINITIONS = [
     name: 'list_spec_domains',
     description:
       'List the OpenSpec-format spec domains of this project, for a targeted search_specs or get_spec call. ' +
-      'With no OpenSpec corpus it returns none, with `reason: "no-spec-source"`; search_specs serves the other spec sources.',
+      'With no OpenSpec corpus it returns none, with the reason and the spec sources found; search_specs serves the other spec sources.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1146,7 +1146,7 @@ export const TOOL_DEFINITIONS = [
       'cross-boosts results that are linked through mapping.json — so a function that implements a ' +
       'matching requirement ranks higher than one found by code search alone. ' +
       'Returns results with type "code", "spec", or "both" and a mappingBoost score. ' +
-      'Requires "openlore analyze --embed" and a prior "openlore generate" run.',
+      'Requires "openlore analyze --embed". With no OpenSpec corpus only code results are returned.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1473,7 +1473,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'generate_tests',
     description:
-      'Generate test files from the scenarios of OpenSpec-format specs; with no OpenSpec corpus it returns no file. ' +
+      'Generate test files from the scenarios of OpenSpec-format specs; with no OpenSpec corpus it returns no file, with `reason: "no-spec-source"`. ' +
       'Supports vitest, playwright (JS/TS), pytest (Python), gtest and catch2 (C++), ' +
       'junit (Java/Kotlin) and gotest (Go). ' +
       'A THEN clause pattern engine emits real assertions for common patterns ' +
@@ -1518,7 +1518,7 @@ export const TOOL_DEFINITIONS = [
       '(added automatically by generate_tests). ' +
       'Returns coverage percentage by domain, a list of uncovered scenarios, ' +
       'and flags domains where spec drift was detected. ' +
-      'With no OpenSpec corpus `coveragePercent` is null (`no-spec-source`), never 0. ' +
+      'With no OpenSpec corpus `coveragePercent` is null with the reason, never 0. ' +
       'Use minCoverage to enforce a CI coverage gate.',
     inputSchema: {
       type: 'object',

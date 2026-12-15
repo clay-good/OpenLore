@@ -117,6 +117,17 @@ describe('parseScenarios', () => {
     expect(result).toHaveLength(3);
   });
 
+  it('counts a scenario with WHEN and THEN and no GIVEN (GIVEN is optional in OpenSpec)', async () => {
+    // Was 0 scenarios: the parser required all of GIVEN, WHEN and THEN, so a spec whose one
+    // scenario had no GIVEN line gave `totalScenarios: 0` from get_test_coverage.
+    await createFixture(tmpDir, { overview: '# Overview\n\n## Requirements\n\n### Requirement: Grounded\n\nThe system SHALL be grounded.\n\n#### Scenario: Grounded in analysis\n\n- **WHEN** a capability serves context\n- **THEN** the answer is computed locally\n- **AND** no LLM is called\n' });
+
+    const result = await parseScenarios({ rootPath: tmpDir });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ scenarioName: 'Grounded in analysis', given: [], when: ['a capability serves context'], then: ['the answer is computed locally'] });
+  });
+
   it('extracts correct G/W/T for a scenario', async () => {
     await createFixture(tmpDir, { auth: AUTH_SPEC });
 

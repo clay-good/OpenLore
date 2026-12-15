@@ -398,6 +398,39 @@ function printPrimer(directory: string, asJson: boolean, buildNote?: string, dec
   if (decisionsLine) console.log(decisionsLine);
 }
 
+/**
+ * The spec-source state and the ADR and spec items of an orient result, as text lines (change:
+ * spec-framework-neutrality, task 12.4). An item is text found at a file and line by a word of the
+ * task; the headings say so, because it is never a record that governs code. Nothing is printed
+ * for a result that has none of these fields (a repository with only an OpenSpec corpus).
+ */
+export function intentItemLines(result: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  const sources = result.specSources as { found?: string[]; lookedFor?: string[] } | undefined;
+  if (sources) {
+    const looked = `looked for: ${safe((sources.lookedFor ?? []).join(', '))}`;
+    lines.push('', sources.found?.length ? `Spec sources: ${safe(sources.found.join(', '))} (${looked})` : `Spec sources: none found (${looked})`);
+  }
+  const adr = (result.adrItems as Array<{ title: string; file: string; line: number; status?: string }> | undefined) ?? [];
+  if (adr.length) {
+    lines.push('', 'ADR items (matched by words of the task; not anchored to code):');
+    for (const a of adr) lines.push(`  ${safe(a.file)}:${safe(String(a.line))}  ${safe(a.title)}${a.status ? ` [${safe(a.status)}]` : ''}`);
+    if (typeof result.adrItemsMatched === 'number') lines.push(`  ${adr.length} of ${safe(String(result.adrItemsMatched))} matches shown`);
+  }
+  const items = (result.specItems as Array<{ source: string; kind: string; text: string; file: string; line: number }> | undefined) ?? [];
+  if (items.length) {
+    lines.push('', 'Spec items (matched by words of the task; not anchored to code):');
+    for (const i of items) lines.push(`  ${safe(i.file)}:${safe(String(i.line))}  [${safe(i.source)} ${safe(i.kind)}] ${safe(i.text)}`);
+    if (typeof result.specItemsMatched === 'number') lines.push(`  ${items.length} of ${safe(String(result.specItemsMatched))} matches shown`);
+  }
+  const unread = Array.isArray(result.notAssessed) ? result.notAssessed as Array<{ source: string; file?: string; reason: string }> : [];
+  if (unread.length) {
+    lines.push('', 'Found and not read:');
+    for (const n of unread) lines.push(`  ${safe(String(n.source))}${n.file ? ` ${safe(String(n.file))}` : ''}: ${safe(String(n.reason))}`);
+  }
+  return lines;
+}
+
 /** Concise human-readable rendering of a handleOrient result. */
 function printHuman(result: Record<string, unknown>): void {
   if (result.error) {
@@ -433,6 +466,7 @@ function printHuman(result: Record<string, unknown>): void {
     console.log('\nInsertion points:');
     for (const ip of ips) console.log(`  ${ip.rank}. ${safe(ip.name)}  (${safe(ip.filePath)}) — ${safe(ip.reason)}`);
   }
+  for (const line of intentItemLines(result)) console.log(line);
   const budget = result.budget as { tokenBudget: number; estimatedTokens: number; fits: boolean; omitted?: Record<string, number>; addedBeyondLimit?: number } | undefined;
   if (budget) {
     const omitted = Object.entries(budget.omitted ?? {}).map(([section, count]) => `${count} ${section}`).join(', ');

@@ -111,8 +111,8 @@ Do not list folders; ask OpenLore:
 </use_mcp_tool>
 ```
 
-**If the answer has `reason: "no-spec-source"`:**
-> No spec source was found for this project. Note it in the Dev Agent Record and proceed
+**If the answer has `reason: "no-spec-source"` or `reason: "source-has-no-code-anchors"`:**
+> This project has no OpenSpec-format specs (no spec source, or only sources with no code anchor). Note it in the Dev Agent Record and proceed
 > with structural analysis only. This is a normal state; `check_spec_drift` (Step 7) will
 > say spec drift was not assessed.
 
@@ -215,7 +215,7 @@ Only run once tests are green.
 
 | Drift type | Resolution |
 |---|---|
-| `reason: "no-spec-source"` | Not assessed: the project has no OpenSpec-format specs. Not a failure |
+| `reason: "no-spec-source"` or `"source-has-no-code-anchors"` | Not assessed: the project has no OpenSpec-format specs. Not a failure |
 | `uncovered` on new files | Propose a spec update post-sprint |
 | `gap` on existing domain | Update the spec for `$DOMAIN` |
 | `stale` | Fix the reference |

@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceStateText } from '../../core/spec-sources/state.js';
+import { anchorOnlyFields, anchorOnlyState, anchorOnlyStateText } from '../../core/spec-sources/anchor-state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { basename, join } from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -695,6 +695,10 @@ Exit codes:
         // which have no `openspec/` at all. Exit 0 with the state's shared words instead, and
         // disclose in `--json` that drift was not assessed so no reader mistakes the zeroed
         // counts for a proven in-sync verdict.
+        // A source with no code anchor (Spec Kit, BMAD, ADR folders, Markdown requirements) is named
+        // as found and not assessed, never as "no spec source" (task 12.1).
+        const state = await anchorOnlyState(rootPath, openloreConfig);
+        const sentence = `spec drift ${state.found.length ? '' : 'not assessed: '}${anchorOnlyStateText(state)}.`;
         if (opts.json) {
           const notAssessed: DriftResult = {
             timestamp: new Date().toISOString(),
@@ -708,14 +712,13 @@ Exit codes:
             hasDrift: false,
             duration: Date.now() - startTime,
             mode: 'static',
-            reason: NO_SPEC_SOURCE,
-            lookedFor: [...SPEC_SOURCES_LOOKED_FOR],
-            notAssessed: `spec drift not assessed: ${noSpecSourceStateText()}.`,
+            ...anchorOnlyFields(state),
+            notAssessed: sentence,
           };
           // Straight to stdout so it bypasses the console -> stderr redirect.
           process.stdout.write(jsonOutput(notAssessed) + '\n');
         } else {
-          logger.success(`spec drift not assessed: ${noSpecSourceStateText()}.`);
+          logger.success(sentence);
         }
         return;
       }

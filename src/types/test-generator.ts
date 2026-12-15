@@ -149,9 +149,14 @@ export interface TestCoverageReport {
    * (change: spec-framework-neutrality, task 2.3).
    */
   coveragePercent: number | null;
-  /** With `coveragePercent: null`: `no-spec-source`, the sources checked, and a note for a reader. */
-  reason?: 'no-spec-source';
+  /**
+   * With `coveragePercent: null`: the reason, the sources checked, and a note for a reader.
+   * `source-has-no-code-anchors` when a source without code anchors is present; `specSources`
+   * then names it.
+   */
+  reason?: 'no-spec-source' | 'source-has-no-code-anchors';
   lookedFor?: string[];
+  specSources?: { found: string[]; lookedFor: string[] };
   note?: string;
   byDomain: Record<string, DomainCoverage>;
   covered: CoveredScenario[];

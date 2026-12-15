@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { noSpecSourceStateText } from '../../core/spec-sources/state.js';
+import { anchorOnlyState, anchorOnlyStateText } from '../../core/spec-sources/anchor-state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { embeddingTlsRelaxed, withRelaxedTls } from '../../core/services/tls-scope.js';
 import { access, stat, readFile, realpath } from 'node:fs/promises';
@@ -725,7 +725,11 @@ export async function checkOpenSpecDir(rootPath: string): Promise<CheckResult> {
     return { name: 'Spec source', status: 'ok', detail: `openspec: ${rel}` };
   } catch {
     // No spec source is a supported state, not a problem to fix (change: spec-framework-neutrality).
-    return { name: 'Spec source', status: 'ok', detail: `none: ${noSpecSourceStateText()}` };
+    // A source with no code anchor is named, with what is not assessed for it (task 12.1).
+    const state = await anchorOnlyState(rootPath, await readOpenLoreConfig(rootPath).catch(() => null));
+    return state.found.length
+      ? { name: 'Spec source', status: 'ok', detail: `${state.found.join(', ')}: spec drift, mapping and spec coverage ${anchorOnlyStateText(state)}` }
+      : { name: 'Spec source', status: 'ok', detail: `none: ${anchorOnlyStateText(state)}` };
   }
 }
 

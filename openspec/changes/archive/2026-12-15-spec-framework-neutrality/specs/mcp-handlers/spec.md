@@ -35,3 +35,25 @@ tests and decisions SHALL be returned in full.
 - **WHEN** the same tools are called
 - **THEN** their responses are the same as before this requirement, with no `specSources` field
   added to `orient`
+
+### Requirement: SourceWithoutCodeAnchorsIsNamedNotAssessed
+
+When a spec source is found and it has no code anchor (Spec Kit, BMAD, ADR folders, Markdown
+requirements), an answer that needs a code anchor SHALL say
+`not assessed: source has no code anchors`, give the machine-readable reason
+`source-has-no-code-anchors`, and name the sources found and the sources looked for. `orient`
+SHALL advise a spec drift check only when the repository has an OpenSpec corpus.
+
+#### Scenario: A source without code anchors is named, not called none
+
+- **GIVEN** a repository whose only spec sources are Spec Kit files and an ADR folder
+- **WHEN** an agent calls `check_spec_drift`, `get_mapping` or `get_test_coverage`
+- **THEN** the response says `not assessed: source has no code anchors`
+- **AND** `specSources` names the sources found and the sources looked for
+- **AND** no response text contains `no spec source found`
+
+#### Scenario: orient gives no drift step without an OpenSpec corpus
+
+- **GIVEN** a repository with Spec Kit files and no OpenSpec corpus
+- **WHEN** an agent calls `orient`
+- **THEN** `nextSteps` and `suggestedTools` do not name `check_spec_drift`

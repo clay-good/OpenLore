@@ -18,6 +18,10 @@
  *   3. experimental.session.compacting — injecte le contenu complet des specs
  *      actives lors des compactions pour préserver la connaissance des contrats.
  *
+ * Sans corpus OpenSpec (pas de `openspec/specs/`), ce plugin n'injecte rien et n'échoue pas :
+ * OpenLore n'exige aucun framework de specs. Les autres sources (Spec Kit, BMAD, dossiers ADR,
+ * exigences Markdown) arrivent à l'agent par `orient` et `search_specs` (`specItems`, `adrItems`).
+ *
  * Placer dans : .opencode/plugins/openlore-context-injector.ts
  */
 

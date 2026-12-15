@@ -7,7 +7,7 @@ Provides efficient, client-neutral MCP compositions that prepare deterministic e
 
 ### Requirement: Client-Neutral Specification Workflow Composites
 
-OpenLore SHALL expose read-only Generate and Repair preparation tools through its public MCP contract. The tools SHALL NOT depend on a provider SDK, ACP, Pi, Claude Code, Codex, or any client-specific skill.
+OpenLore SHALL expose read-only Generate and Repair preparation tools through its public MCP contract. The tools SHALL NOT depend on a provider SDK, ACP, Pi, Claude Code, Codex, or any client-specific skill. The tools prepare evidence for OpenSpec-format domain specs; they SHALL NOT require the `openspec` CLI or an existing `openspec/` folder, and their descriptions SHALL say that the format they prepare is OpenSpec.
 
 #### Scenario: A generic MCP host prepares specification generation
 
@@ -20,6 +20,12 @@ OpenLore SHALL expose read-only Generate and Repair preparation tools through it
 - **WHEN** an MCP-compatible host requests repair evidence for an existing specification
 - **THEN** it receives the same repair observations available to supported first-party host integrations
 - **AND** no client-specific reconciliation logic is executed by OpenLore
+
+#### Scenario: Generation evidence in a repository with no OpenSpec folder
+
+- **GIVEN** an analyzed repository with no `openspec/` folder and no `openspec` binary
+- **WHEN** a host requests generation evidence for a domain
+- **THEN** it receives the evidence, and the request creates no folder
 
 ### Requirement: Task-Specific Generation Composition
 

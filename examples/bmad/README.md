@@ -16,7 +16,7 @@ decisions and story criteria in `specItems`, each with file and line. No OpenSpe
 
 | State | What happens |
 |---|---|
-| BMAD files only | `search_specs` serves them in `specItems`; `check_spec_drift` says `no spec source found` and assesses nothing |
+| BMAD files only | `search_specs` serves them in `specItems`; `check_spec_drift` says `not assessed: source has no code anchors (found: bmad; …)` and assesses nothing |
 | OpenSpec-format specs exist | `search_specs` results and `check_spec_drift` work on them |
 | You want drift checks | Write OpenSpec-format specs: by hand, with the `openlore-generate` skill, or with `openlore generate` (needs an LLM provider). `tasks/onboarding.md` shows this optional step |
 
