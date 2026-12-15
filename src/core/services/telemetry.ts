@@ -21,7 +21,7 @@ import { redactSecrets } from './secret-redaction.js';
 import { safeJoin } from '../../utils/path-confinement.js';
 
 const TELEMETRY_SUBDIR = 'telemetry';
-const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
+export const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
 /** Number of rotated archive files kept per domain (`<domain>.1.jsonl` … `<domain>.N.jsonl`).
  *  Exported so readers that must span rotation (e.g. the panic accuracy gate) stay in lockstep. */
 export const MAX_ROTATED_FILES = 5;

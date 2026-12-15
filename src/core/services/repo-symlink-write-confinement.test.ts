@@ -4,7 +4,7 @@
  * Each case plants the link, runs the real writer, and checks the outside target is untouched.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { persistCertificate, type ImpactCertificate } from './mcp-handlers/impact-certificate.js';
@@ -26,7 +26,7 @@ import { writeHotspotArtifact } from '../../cli/commands/panic-hotspots.js';
 import { setPanicMode } from '../../cli/commands/setup.js';
 import { SpecSnapshotGenerator } from '../analyzer/spec-snapshot-generator.js';
 import { SpecVectorIndex } from '../analyzer/spec-vector-index.js';
-import { emit } from './telemetry.js';
+import { emit, ROTATE_THRESHOLD_BYTES } from './telemetry.js';
 import { getDefaultConfig } from './config-manager.js';
 import { startDetachedIndexBuild } from './one-shot-index-build.js';
 import { EdgeStore } from './edge-store.js';
@@ -303,6 +303,17 @@ describe.skipIf(process.platform === 'win32')('fixed-name artifacts and state di
       const plain = await setup();
       emit(plain.root, 'cache', { event: 'cache_read' });
       expect(await readFile(join(plain.root, '.openlore', 'telemetry', 'cache.jsonl'), 'utf-8')).toContain('cache_read');
+
+      // A full log rotates, and the event lands in the fresh file: the size comes from the
+      // descriptor that was opened, not from a second look at the path.
+      const full = join(plain.root, '.openlore', 'telemetry', 'full.jsonl');
+      await writeFile(full, '');
+      await truncate(full, ROTATE_THRESHOLD_BYTES); // sparse: the size without the bytes
+      emit(plain.root, 'full', { event: 'after_rotation' });
+      expect((await stat(join(plain.root, '.openlore', 'telemetry', 'full.1.jsonl'))).size).toBe(ROTATE_THRESHOLD_BYTES);
+      const fresh = await readFile(full, 'utf-8');
+      expect(fresh.trim().split('\n')).toHaveLength(1);
+      expect(fresh).toContain('after_rotation');
     } finally {
       vi.unstubAllEnvs();
     }
