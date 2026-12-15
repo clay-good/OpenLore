@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { collectSpecMarkdown, createViewerSourceGate, readConfinedFile } from './view-files.js';
+import { collectSpecMarkdown, createViewerSourceReader, readConfinedFile } from './view-files.js';
 
 const roots: string[] = [];
 async function tempRoot(): Promise<string> {
@@ -75,9 +75,13 @@ describe('collectSpecMarkdown', () => {
   });
 });
 
-describe('createViewerSourceGate', () => {
+describe('createViewerSourceReader', () => {
   /** A project with one analyzed file, the viewer and daemon descriptors, and a graph. */
-  async function project(graphPaths: string[] = ['src/a.ts']): Promise<{ root: string; graphPath: string; gate: (rel: string) => Promise<boolean> }> {
+  async function project(graphPaths: string[] = ['src/a.ts']): Promise<{
+    root: string; graphPath: string;
+    read: (rel: string, maxBytes?: number) => Promise<Buffer | null>;
+    gate: (rel: string) => Promise<boolean>;
+  }> {
     const root = await mkdtemp(join(tmpdir(), 'openlore-view-gate-'));
     roots.push(root);
     await mkdir(join(root, 'src'), { recursive: true });
@@ -88,14 +92,28 @@ describe('createViewerSourceGate', () => {
     await writeFile(join(root, '.openlore', 'serve.json'), '{"token":"t"}');
     const graphPath = join(root, '.openlore', 'analysis', 'dependency-graph.json');
     await writeFile(graphPath, JSON.stringify({ nodes: graphPaths.map(path => ({ id: path, file: { path } })) }));
-    const allowed = createViewerSourceGate(root, graphPath);
-    return { root, graphPath, gate: rel => allowed(join(root, rel)) };
+    const reader = createViewerSourceReader(root, graphPath);
+    const read = (rel: string, maxBytes = 1024) => reader(join(root, rel), maxBytes);
+    return { root, graphPath, read, gate: async rel => (await read(rel)) !== null };
   }
 
-  it('allows a file the graph lists', async () => {
-    const { gate } = await project();
-    expect(await gate('src/a.ts')).toBe(true);
+  it('reads a file the graph lists, up to the byte limit', async () => {
+    const { read } = await project();
+    expect((await read('src/a.ts'))?.toString('utf8')).toBe('export const a = 1;\n');
+    await expect(read('src/a.ts', 4)).rejects.toThrow(/byte limit/);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a listed path that is a link, so it cannot stand for another file',
+    async () => {
+      const { root, gate } = await project(['src/a.ts', 'src/linked.ts', 'lib/a.ts']);
+      await symlink(join(root, '.env'), join(root, 'src', 'linked.ts'));
+      await symlink(join(root, 'src'), join(root, 'lib'));
+      expect(await gate('src/linked.ts')).toBe(false);
+      expect(await gate('lib/a.ts')).toBe(false);
+      expect(await gate('src/a.ts')).toBe(true);
+    },
+  );
 
   it('refuses the descriptors that hold the session tokens, and any file the graph does not list', async () => {
     const { gate } = await project();

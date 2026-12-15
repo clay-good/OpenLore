@@ -74,10 +74,10 @@ vi.mock('./view-files.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./view-files.js')>()),
   collectSpecMarkdown: vi.fn().mockResolvedValue({ content: '# Spec', bytes: 6, truncated: false }),
   readConfinedFile: vi.fn().mockResolvedValue(Buffer.from('export const value = 1;')),
-  createViewerSourceGate: vi.fn(() => sourceGate),
+  createViewerSourceReader: vi.fn(() => sourceReader),
 }));
 // What the mocked source gate answers; the gate itself is tested in view-files.test.ts.
-const sourceGate = vi.fn(async (_absFile: string) => true);
+const sourceReader = vi.fn(async (_absFile: string, _maxBytes: number): Promise<Buffer | null> => Buffer.from('export const value = 1;'));
 
 vi.mock('./viewer-freshness.js', () => ({
   readViewerFreshness: vi.fn().mockResolvedValue({
@@ -559,7 +559,7 @@ describe('view server API guard wiring', () => {
     expect(readConfinedFile).not.toHaveBeenCalled();
   });
 
-  it('/api/skeleton reads a file only when the source gate allows it', async () => {
+  it('/api/skeleton serves only what the source reader returns', async () => {
     const cfg = await captureViteConfig();
     const plugin = (cfg.plugins.flat() as Array<{ name?: string; configureServer?: (s: unknown) => void }>)
       .find((p) => p && p.name === 'openlore-graph-api')!;
@@ -569,15 +569,18 @@ describe('view server API guard wiring', () => {
     } } });
     const { readConfinedFile } = await import('./view-files.js');
 
-    sourceGate.mockResolvedValueOnce(false);
+    sourceReader.mockResolvedValueOnce(null);
     const refused = { statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
     await routes.get('/api/skeleton')!({ url: '/?file=.openlore/view.json' }, refused);
     expect(refused.statusCode).toBe(403);
-    expect(readConfinedFile).not.toHaveBeenCalled();
+    expect(String(refused.end.mock.calls[0][0])).toContain('not a source file');
 
     const served = { statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
     await routes.get('/api/skeleton')!({ url: '/?file=src/a.ts' }, served);
     expect(served.statusCode).toBe(200);
-    expect(sourceGate).toHaveBeenLastCalledWith(expect.stringMatching(/src[\\/]a\.ts$/));
+    expect(sourceReader).toHaveBeenLastCalledWith(expect.stringMatching(/src[\\/]a\.ts$/), expect.any(Number));
+    expect(JSON.parse(served.end.mock.calls[0][0])).toMatchObject({ filePath: 'src/a.ts' });
+    // The route has no second read by path: the reader's bytes are what it serves.
+    expect(readConfinedFile).not.toHaveBeenCalled();
   });
 });

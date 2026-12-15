@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
-import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { safeJoin } from '../../utils/path-confinement.js';
 
 export const MAX_VIEW_SPEC_BYTES = 2 * 1024 * 1024;
@@ -36,24 +36,30 @@ export async function readConfinedFile(
     if (!opened.isFile()) throw new Error('Refusing non-regular file');
     if (opened.size > maxBytes) throw new Error('File exceeds viewer byte limit');
 
-    const buffer = Buffer.allocUnsafe(maxBytes + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.byteLength) {
-      const result = await handle.read(buffer, bytesRead, buffer.byteLength - bytesRead, null);
-      if (result.bytesRead === 0) break;
-      bytesRead += result.bytesRead;
-    }
-    if (bytesRead > maxBytes) throw new Error('File exceeds viewer byte limit');
+    const content = await readBounded(handle, maxBytes);
 
     safeJoin(confinementRoot, relative(confinementRoot, filePath));
     const after = await lstat(filePath);
     if (!sameFile(opened, after) || after.isSymbolicLink()) {
       throw new Error('File changed during read');
     }
-    return buffer.subarray(0, bytesRead);
+    return content;
   } finally {
     await handle.close();
   }
+}
+
+/** Read an open file to its end, and refuse it when it holds more than `maxBytes`. */
+async function readBounded(handle: FileHandle, maxBytes: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(maxBytes + 1);
+  let bytesRead = 0;
+  while (bytesRead < buffer.byteLength) {
+    const result = await handle.read(buffer, bytesRead, buffer.byteLength - bytesRead, null);
+    if (result.bytesRead === 0) break;
+    bytesRead += result.bytesRead;
+  }
+  if (bytesRead > maxBytes) throw new Error('File exceeds viewer byte limit');
+  return buffer.subarray(0, bytesRead);
 }
 
 /**
@@ -62,42 +68,89 @@ export async function readConfinedFile(
  */
 const NEVER_SERVED_DIRS = new Set(['.openlore', '.git']);
 
+/** Open for reading without following a link at the last path component. */
+const READ_NO_FOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+
 /**
- * The check `/api/skeleton` applies before it reads a file. The viewer shows the skeleton of a file
- * the dependency graph lists, so that is all the route serves:
+ * The reader `/api/skeleton` uses. The viewer shows the skeleton of a file the dependency graph
+ * lists, so that is all it reads. It returns the content, or `null` when the file is refused:
  *
  *  - the file is one the graph at `graphPath` lists (exact path, so a case or short-name variant
  *    of another file does not match), and
- *  - its real location is not in a state directory, whatever the request or the graph calls it.
- *    The names are compared in lower case on the resolved path, because a case-insensitive file
- *    system opens `.OPENLORE/view.json` too.
+ *  - its real location is inside the project and not in a state directory, whatever the request
+ *    or the graph calls it. The names are compared in lower case on the resolved path, because a
+ *    case-insensitive file system opens `.OPENLORE/view.json` too.
+ *
+ * The checks and the read are bound to ONE file: the reader opens the resolved path once (no
+ * follow), reads through that descriptor, and then confirms that the path still names the same
+ * file and still resolves to itself. A file or folder swapped between the check and the read is
+ * refused, not served.
  *
  * Anything that cannot be checked (no graph, an unreadable path) is refused. The parsed file list
  * is kept until the graph file changes, so a click does not parse a large graph again.
  */
-export function createViewerSourceGate(rootPath: string, graphPath: string): (absFile: string) => Promise<boolean> {
+export function createViewerSourceReader(
+  rootPath: string,
+  graphPath: string,
+): (absFile: string, maxBytes: number) => Promise<Buffer | null> {
   let cached: { key: string; files: Set<string> } | undefined;
   const graphFiles = async (): Promise<Set<string>> => {
-    const info = await stat(graphPath);
-    const key = `${info.mtimeMs}:${info.size}`;
-    if (cached?.key !== key) {
-      const graph = JSON.parse(await readFile(graphPath, 'utf8')) as { nodes?: Array<{ file?: { path?: unknown } }> };
-      const files = new Set<string>();
-      for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
-        const path = node?.file?.path;
-        if (typeof path === 'string') files.add(resolve(rootPath, path));
-      }
-      cached = { key, files };
-    }
-    return cached.files;
-  };
-  return async (absFile) => {
+    // One open: the change key and the content come from the same descriptor.
+    const handle = await open(graphPath, READ_NO_FOLLOW);
     try {
-      const real = relative(await realpath(rootPath), await realpath(absFile));
-      if (real.split(sep).some(part => NEVER_SERVED_DIRS.has(part.toLowerCase()))) return false;
-      return (await graphFiles()).has(resolve(absFile));
+      const info = await handle.stat();
+      const key = `${info.dev}:${info.ino}:${info.mtimeMs}:${info.size}`;
+      if (cached?.key !== key) {
+        const graph = JSON.parse(await handle.readFile('utf8')) as { nodes?: Array<{ file?: { path?: unknown } }> };
+        const files = new Set<string>();
+        for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+          const path = node?.file?.path;
+          if (typeof path === 'string') files.add(resolve(rootPath, path));
+        }
+        cached = { key, files };
+      }
+      return cached.files;
+    } finally {
+      await handle.close();
+    }
+  };
+  /** The resolved path of a file the viewer may serve, or null. */
+  const servablePath = async (absFile: string): Promise<string | null> => {
+    try {
+      const real = await realpath(absFile);
+      const realRoot = await realpath(rootPath);
+      const inProject = relative(realRoot, real);
+      if (inProject === '' || inProject.startsWith('..') || isAbsolute(inProject)) return null;
+      // Not through a link: the file the graph names must be the file itself, or a listed link
+      // could stand for any other file of the project.
+      if (real !== resolve(realRoot, relative(resolve(rootPath), resolve(absFile)))) return null;
+      if (inProject.split(sep).some(part => NEVER_SERVED_DIRS.has(part.toLowerCase()))) return null;
+      return (await graphFiles()).has(resolve(absFile)) ? real : null;
     } catch {
-      return false;
+      return null;
+    }
+  };
+  return async (absFile, maxBytes) => {
+    const real = await servablePath(absFile);
+    if (real === null) return null;
+    let handle: FileHandle;
+    try {
+      handle = await open(real, READ_NO_FOLLOW);
+    } catch {
+      return null; // gone, or now a link
+    }
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile()) return null;
+      if (opened.size > maxBytes) throw new Error('File exceeds viewer byte limit');
+      const content = await readBounded(handle, maxBytes);
+      // The checked path must still be this file, with no link on the way to it.
+      const after = await lstat(real).catch(() => null);
+      if (after === null || after.isSymbolicLink() || !sameFile(opened, after)) return null;
+      if ((await realpath(real).catch(() => null)) !== real) return null;
+      return content;
+    } finally {
+      await handle.close();
     }
   };
 }

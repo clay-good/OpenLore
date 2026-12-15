@@ -12,7 +12,6 @@
  * Returns the list of paths that were actually created.
  */
 
-import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
 import { resolveWiredPreset, presetToolNames, enablingCommandFor } from '../services/wired-preset.js';
@@ -209,17 +208,17 @@ function buildContent(
 // ============================================================================
 
 async function writeIfAbsent(rootDir: string, filePath: string, content: string): Promise<boolean> {
-  // `lstat`, not an access check: a dangling link is an entry too, and a write "through" it
-  // creates the link's target, which a repository can point anywhere.
+  // One step, with no check before it: the writer publishes only when nothing is at the path
+  // (`expectedIdentity: null` is an atomic no-replace link). An existing file is kept, and so is a
+  // dangling link, which a plain write would follow to create its target anywhere. Confined: a
+  // linked parent folder (`.clinerules` -> elsewhere) must not place the file outside.
   try {
-    await lstat(filePath);
-    return false;
+    await confinedAtomicWriteFile(rootDir, filePath, content, { expectedIdentity: null });
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (error instanceof Error && error.message.startsWith('Confined write conflict')) return false;
+    throw error;
   }
-  // Confined: a linked parent folder (`.clinerules` -> elsewhere) must not place the file outside.
-  await confinedAtomicWriteFile(rootDir, filePath, content);
-  return true;
 }
 
 // ============================================================================

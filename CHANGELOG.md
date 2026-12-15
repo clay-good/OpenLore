@@ -81,7 +81,7 @@ Each line names the replacement.
 Hardening for untrusted repositories, from a second review pass.
 
 - **The viewer's source endpoint serves source files only.** `/api/skeleton` now reads a file only
-  when the analysis lists it, and never a file under `.openlore/` or `.git/`. Before, it could read
+  when the analysis lists it, and never a link or a file under `.openlore/` or `.git/`. Before, it could read
   OpenLore's own state files, which hold the session tokens.
 - **More writes stay inside the repository.** A committed symbolic link no longer redirects the
   verification report, the generation stage cache, the interrupt state file, the files from
