@@ -23,7 +23,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -107,9 +107,13 @@ function aggregate(results: AgentResults): Record<Tier, TierAgg> {
 function pctOrDash(n: number): string { return Number.isFinite(n) ? `${Math.round(n * 100)}%` : '—'; }
 
 function main(): void {
-  const work = arg('--work', join(tmpdir(), 'openlore-bench-preset-completion'))!;
-  // bench-agent.ts refuses a work directory that other users can read or write.
-  mkdirSync(work, { recursive: true, mode: 0o700 });
+  // bench-agent.ts refuses a work directory that other users can read or write. With no --work it
+  // is a new directory with a random name, never a fixed name in the shared temporary folder.
+  const given = arg('--work');
+  if (!given && hasFlag('--skip-setup')) throw new Error('--skip-setup needs --work <dir>: the directory of the earlier setup.');
+  const work = given ?? mkdtempSync(join(tmpdir(), 'openlore-bench-preset-completion-'));
+  if (given) mkdirSync(work, { recursive: true, mode: 0o700 });
+  else console.error(`[bench-preset-completion] work directory: ${work}`);
   const json = hasFlag('--json');
   const presets = [arg('--preset-a', 'navigation')!, arg('--preset-b', 'substrate')!];
 

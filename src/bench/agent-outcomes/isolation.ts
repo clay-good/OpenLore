@@ -15,7 +15,7 @@
  * cannot place stops the run with the reason, and the owner corrects the shape from a real
  * transcript. It never treats "not seen" as "not there".
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
+import { constants, lstatSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { delimiter, join, relative } from 'node:path';
 import type { NormToolUse } from '../transcript-metrics.js';
 import { runsOpenLore } from './shell-program.js';
@@ -108,29 +108,24 @@ const present = (path: string): boolean => {
 };
 
 /**
- * A small regular file's text, read through one open descriptor so the file that is checked is the
- * file that is read. `undefined` when there is no such file. Throws when it is a link, not a
- * regular file, too large, or cannot be read.
+ * A small regular file's text, in one read-only operation on the path: there is no check before
+ * the read for the file to change after, and nothing is ever created. `undefined` when there is no
+ * such file. Throws when it is a link, not a regular file, too large, or cannot be read.
  */
 function readRegular(path: string): string | undefined {
   const notRegular = (): Error => new Error(`${path} is not a regular file of at most ${MAX_CONFIG_BYTES} bytes`);
-  let fd: number;
+  let bytes: Buffer;
   try {
-    // No link is followed, and a pipe left at the name does not block the open.
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    // Read-only, no create flag. No link is followed, and a pipe left at the name does not block.
+    bytes = readFileSync(path, { flag: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
-    if (code === 'ELOOP') throw notRegular();
+    if (code === 'ELOOP' || code === 'EISDIR') throw notRegular();
     throw new Error(`${path}: ${(error as Error).message}`, { cause: error });
   }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw notRegular();
-    return readFileSync(fd, 'utf8');
-  } finally {
-    closeSync(fd);
-  }
+  if (bytes.length > MAX_CONFIG_BYTES) throw notRegular();
+  return bytes.toString('utf8');
 }
 
 /** A small config file's text; `undefined` when absent; a leak when it cannot be read safely. */

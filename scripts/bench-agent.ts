@@ -25,7 +25,7 @@
  * existing benches and their npm entry points are unmodified.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -75,7 +75,7 @@ function parseArgs(argv: string[]): Opts {
     model: get('--model') ?? 'sonnet',
     repos: list('--repos'),
     tasks: list('--tasks'),
-    work: get('--work') ?? join(tmpdir(), 'openlore-bench-agent'),
+    work: get('--work') ?? '',
     out: get('--out') ?? join(process.cwd(), 'docs', 'AGENT-BENCHMARKS.md'),
     maxBudgetUsd: parseFloat(get('--max-budget-usd') ?? '2'),
     skipSetup: argv.includes('--skip-setup'),
@@ -530,6 +530,13 @@ async function main(): Promise<void> {
   }
 
   // The work directory holds the clones and MCP configs a session reads: it must be this user's alone.
+  // With no --work it is a new directory with a random name: a fixed name in the shared temporary
+  // folder could be made first by another user.
+  if (!opts.work) {
+    if (opts.skipSetup) throw new Error('--skip-setup needs --work <dir>: the directory of the earlier setup.');
+    opts.work = mkdtempSync(join(tmpdir(), 'openlore-bench-agent-'));
+    console.error(`[bench-agent] work directory: ${opts.work} (pass it as --work to use it again with --skip-setup)`);
+  }
   ensurePrivateDirectory(opts.work);
   const programs: Programs | undefined = opts.dryRun ? undefined : {
     node: realpathSync(process.execPath),
