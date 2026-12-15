@@ -5,7 +5,7 @@
  * the specs to predict code behavior and comparing against actual files.
  */
 
-import { readFile, writeFile, mkdir, access, readdir } from 'node:fs/promises';
+import { readFile, mkdir, access, readdir } from 'node:fs/promises';
 import { join, basename, relative, sep } from 'node:path';
 import logger from '../../utils/logger.js';
 import { VERIFICATION_PREDICTION_MAX_TOKENS } from '../../constants.js';
@@ -14,6 +14,7 @@ import type { DependencyGraphResult, DependencyNode } from '../analyzer/dependen
 import { ImportExportParser } from '../analyzer/import-parser.js';
 import { protectPrompt } from '../../utils/prompt-boundary.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { writeOutputFileConfined } from '../../utils/confined-output.js';
 
 // ============================================================================
 // TYPES
@@ -1327,13 +1328,13 @@ Respond in JSON:
 
     // Save JSON report
     const jsonPath = join(this.options.outputDir, 'report.json');
-    await writeFile(jsonPath, JSON.stringify(report, null, 2), 'utf-8');
+    await writeOutputFileConfined(this.options.rootPath, jsonPath, JSON.stringify(report, null, 2));
     logger.discovery(`Saved JSON report to ${relative(this.options.rootPath, jsonPath)}`);
 
     // Save Markdown report
     const mdPath = join(this.options.outputDir, 'REPORT.md');
     const markdown = this.generateMarkdownReport(report);
-    await writeFile(mdPath, markdown, 'utf-8');
+    await writeOutputFileConfined(this.options.rootPath, mdPath, markdown);
     logger.discovery(`Saved Markdown report to ${relative(this.options.rootPath, mdPath)}`);
   }
 

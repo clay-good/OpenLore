@@ -7,7 +7,14 @@
  */
 
 /**
+ * The most bytes a hook reads from stdin. A harness payload is a prompt or one tool call; this is
+ * far above any real one, and it keeps a writer that never stops from filling the heap.
+ */
+export const HOOK_STDIN_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
  * Read all of stdin (the hook payload). Resolves '' when stdin is a TTY (nothing piped).
+ * Rejects when the payload is larger than `maxBytes` ({@link HOOK_STDIN_MAX_BYTES} by default).
  * Exported for testing; defaults to `process.stdin`.
  *
  * Load-bearing for the "a hook must never hang the user's turn" contract: when the fallback timer
@@ -20,7 +27,7 @@
 export function readStdin(
   stream: NodeJS.ReadStream = process.stdin,
   timeoutMs = 1500,
-  maxBytes = Number.POSITIVE_INFINITY,
+  maxBytes = HOOK_STDIN_MAX_BYTES,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     if (stream.isTTY) return resolve('');

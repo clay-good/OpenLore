@@ -32,6 +32,7 @@
  */
 import { createHash } from 'node:crypto';
 import { open, mkdir, rename, unlink } from 'node:fs/promises';
+import { openTempExclusive } from '../../utils/exclusive-temp.js';
 import { dirname, basename, join } from 'node:path';
 import { recordPerfWork } from './perf-counters.js';
 
@@ -185,7 +186,8 @@ export async function writeJsonAtomicStreaming(path: string, value: unknown): Pr
   let renamed = false;
 
   try {
-    const fh = await open(tmp, 'w');
+    // Not a plain 'w': the name is predictable, and a link planted there would be written through.
+    const fh = await openTempExclusive(tmp);
     try {
       let buffer = '';
       for (const chunk of emit(value, 0)) {

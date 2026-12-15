@@ -74,7 +74,10 @@ vi.mock('./view-files.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./view-files.js')>()),
   collectSpecMarkdown: vi.fn().mockResolvedValue({ content: '# Spec', bytes: 6, truncated: false }),
   readConfinedFile: vi.fn().mockResolvedValue(Buffer.from('export const value = 1;')),
+  createViewerSourceGate: vi.fn(() => sourceGate),
 }));
+// What the mocked source gate answers; the gate itself is tested in view-files.test.ts.
+const sourceGate = vi.fn(async (_absFile: string) => true);
 
 vi.mock('./viewer-freshness.js', () => ({
   readViewerFreshness: vi.fn().mockResolvedValue({
@@ -554,5 +557,27 @@ describe('view server API guard wiring', () => {
     expect(skeletonResponse.statusCode).toBe(403);
     const { readConfinedFile } = await import('./view-files.js');
     expect(readConfinedFile).not.toHaveBeenCalled();
+  });
+
+  it('/api/skeleton reads a file only when the source gate allows it', async () => {
+    const cfg = await captureViteConfig();
+    const plugin = (cfg.plugins.flat() as Array<{ name?: string; configureServer?: (s: unknown) => void }>)
+      .find((p) => p && p.name === 'openlore-graph-api')!;
+    const routes = new Map<string, (...args: any[]) => unknown>();
+    plugin.configureServer!({ middlewares: { use: (path: unknown, handler: unknown) => {
+      if (typeof path === 'string' && typeof handler === 'function') routes.set(path, handler as (...args: any[]) => unknown);
+    } } });
+    const { readConfinedFile } = await import('./view-files.js');
+
+    sourceGate.mockResolvedValueOnce(false);
+    const refused = { statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
+    await routes.get('/api/skeleton')!({ url: '/?file=.openlore/view.json' }, refused);
+    expect(refused.statusCode).toBe(403);
+    expect(readConfinedFile).not.toHaveBeenCalled();
+
+    const served = { statusCode: 0, setHeader: vi.fn(), end: vi.fn() };
+    await routes.get('/api/skeleton')!({ url: '/?file=src/a.ts' }, served);
+    expect(served.statusCode).toBe(200);
+    expect(sourceGate).toHaveBeenLastCalledWith(expect.stringMatching(/src[\\/]a\.ts$/));
   });
 });

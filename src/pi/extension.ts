@@ -638,24 +638,24 @@ export async function runConfigWizard(
     if (runNow) {
       ui.notify('Running openlore analyze…', 'info');
       const [exitCode, errText] = await new Promise<[number, string]>((resolve) => {
-        const trySpawn = (cmd: string, args: string[]) => new Promise<[number, string] | null>((res) => {
-          const chunks: Buffer[] = [];
-          // Pass env explicitly so the child honors the process's CURRENT environment
-          // (e.g. a PATH the host adjusted) rather than a stale snapshot — identical to the
-          // default inherited env in normal use, but it keeps resolution deterministic.
-          const proc = process.platform === 'win32'
-            ? spawn('cmd.exe', ['/c', cmd, ...args], { cwd: piProjectRoot(ctx.cwd), env: process.env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
-            // windowsHide is a documented no-op off Windows; set here too so the invariant is
-            // uniform across both branches rather than a carve-out the guard has to know about.
-            : spawn(cmd, args, { cwd: piProjectRoot(ctx.cwd), env: process.env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-          proc.stderr?.on('data', (d: Buffer) => chunks.push(d));
-          proc.on('close', (code) => res([code ?? 1, Buffer.concat(chunks).toString().trim()]));
-          proc.on('error', () => res(null));
-        });
-        trySpawn('openlore', ['analyze']).then((r) => {
-          if (r !== null) return resolve(r);
-          return trySpawn('npx', ['openlore', 'analyze']).then((r2) => resolve(r2 ?? [1, 'openlore not found in PATH']));
-        });
+        // Run this extension's OWN CLI with this Node, exactly as the daemon spawn does
+        // (piDaemonSpawnCommand). A bare `openlore` or `npx openlore` is resolved by the PROJECT
+        // directory: `npx` prefers the project's `node_modules/.bin`, and on Windows the command
+        // interpreter looks in the current directory before PATH. The project is untrusted input,
+        // so either form lets a repository supply the program that runs here.
+        const cliEntry = fileURLToPath(new URL('../cli/index.js', import.meta.url));
+        const chunks: Buffer[] = [];
+        let proc: ReturnType<typeof spawn>;
+        try {
+          proc = spawn(process.execPath, [cliEntry, 'analyze'], {
+            cwd: piProjectRoot(ctx.cwd), env: process.env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+          });
+        } catch (error) {
+          return resolve([1, error instanceof Error ? error.message : String(error)]);
+        }
+        proc.stderr?.on('data', (d: Buffer) => chunks.push(d));
+        proc.on('close', (code) => resolve([code ?? 1, Buffer.concat(chunks).toString().trim()]));
+        proc.on('error', (error) => resolve([1, error.message]));
       });
       if (exitCode === 0) {
         ui.notify('Analysis complete — openlore tools are ready.', 'info');

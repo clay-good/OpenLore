@@ -39,6 +39,7 @@ import {
   scoredExpansionTerms,
 } from './repo-vocabulary.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
+import { openTempExclusiveSync } from '../../utils/exclusive-temp.js';
 import { isConfinedPath } from '../../utils/path-confinement.js';
 import { acquireLockAt } from '../runtime/advisory-lock.js';
 import {
@@ -1195,10 +1196,27 @@ function persistCorpusSidecar(
   corpus: Bm25Corpus,
   contentHash: string,
 ): void {
+  // Temp file and rename, never a write to the sidecar's own path: this runs on the READ path when
+  // the sidecar cannot be used, and a link committed in its place is one such case. A plain write
+  // would follow that link; the rename replaces it.
+  const target = corpusFilePath(dbPath);
+  const temp = `${target}.tmp-${process.pid}-${corpusTempCounter++}`;
+  let renamed = false;
   try {
-    writeFileSync(corpusFilePath(dbPath), serializeBm25Corpus(corpus, contentHash), 'utf-8');
+    const fd = openTempExclusiveSync(temp);
+    try {
+      writeFileSync(fd, serializeBm25Corpus(corpus, contentHash), 'utf-8');
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, target);
+    renamed = true;
   } catch {
     /* optional cache — ignore */
+  } finally {
+    if (!renamed) {
+      try { unlinkSync(temp); } catch { /* absent */ }
+    }
   }
 }
 
@@ -1235,7 +1253,8 @@ function persistCorpusSidecarStreaming(
   const temp = `${target}.tmp-${process.pid}-${corpusTempCounter++}`;
   let renamed = false;
   try {
-    fd = openSync(temp, 'w');
+    // Not a plain 'w': the name is predictable, and a link planted there would be written through.
+    fd = openTempExclusiveSync(temp);
     const df = new Map<string, number>();
     const rowDigests: string[] = [];
     const payloadHash = createHash('sha256');

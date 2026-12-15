@@ -30,6 +30,7 @@ import { BufferedPass1FactCache, computeExtractorStamp, type Pass1FactCache, typ
 import { classifySignatureChange, type ChangeClass } from '../../analyzer/public-surface.js';
 import { detectLanguage } from '../../analyzer/language-detection.js';
 import { validateDirectory } from './utils.js';
+import { validateGitRef } from '../../drift/git-diff.js';
 
 const GIT_READ_TIMEOUT_MS = 20_000;
 const MAX_FILES = 20_000;
@@ -205,6 +206,13 @@ export async function handleCertifyMerge(input: CertifyMergeInput): Promise<Reco
   const absDir = await validateDirectory(input.directory);
   if (!input.ours?.trim() || !input.theirs?.trim()) {
     return { tool: 'certify_merge', posture: 'advisory', error: 'certify_merge requires two refs: ours and theirs.' };
+  }
+  // The refs are tool arguments and become git operands (`ls-tree`, `merge-base`, `cat-file`):
+  // one that begins with `-` would be read as an option (mcp-security: Subprocess Argument Safety).
+  try {
+    for (const ref of [input.ours, input.theirs, ...(input.base?.trim() ? [input.base.trim()] : [])]) validateGitRef(ref);
+  } catch (e) {
+    return { tool: 'certify_merge', posture: 'advisory', error: e instanceof Error ? e.message : String(e) };
   }
 
   let base: string;

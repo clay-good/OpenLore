@@ -331,7 +331,8 @@ async function readPartialStampFile(analysisDir: string): Promise<PartialIndexSt
       // A known value, not any short string: `buildPhase` is interpolated into the
       // agent-visible receipt, and an enum cannot carry an escape sequence.
       || typeof parsed.buildPhase !== 'string'
-      || !(parsed.buildPhase in STAGE_PERCENT)
+      // Own keys only: `in` also accepts `constructor` and the other inherited names.
+      || !Object.hasOwn(STAGE_PERCENT, parsed.buildPhase)
       || !Number.isSafeInteger(parsed.filesExtracted)
       || !Number.isSafeInteger(parsed.filesTotal)
       || !Number.isSafeInteger(parsed.filesMapped)

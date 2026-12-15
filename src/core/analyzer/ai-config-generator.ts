@@ -12,9 +12,9 @@
  * Returns the list of paths that were actually created.
  */
 
-import { writeFile, mkdir } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
-import { fileExists } from '../../utils/command-helpers.js';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
 import { resolveWiredPreset, presetToolNames, enablingCommandFor } from '../services/wired-preset.js';
 
 // ============================================================================
@@ -208,10 +208,17 @@ function buildContent(
 // HELPERS
 // ============================================================================
 
-async function writeIfAbsent(filePath: string, content: string): Promise<boolean> {
-  if (await fileExists(filePath)) return false;
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, content, 'utf-8');
+async function writeIfAbsent(rootDir: string, filePath: string, content: string): Promise<boolean> {
+  // `lstat`, not an access check: a dangling link is an entry too, and a write "through" it
+  // creates the link's target, which a repository can point anywhere.
+  try {
+    await lstat(filePath);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  // Confined: a linked parent folder (`.clinerules` -> elsewhere) must not place the file outside.
+  await confinedAtomicWriteFile(rootDir, filePath, content);
   return true;
 }
 
@@ -229,8 +236,10 @@ async function writeIfAbsent(filePath: string, content: string): Promise<boolean
 export interface AiConfigResult {
   /** Relative path from rootDir */
   rel: string;
-  /** true = created now, false = already existed */
+  /** true = created now, false = already existed (or was refused) */
   created: boolean;
+  /** Why the file was not written, when its path goes through a symbolic link. */
+  refused?: string;
 }
 
 export async function generateAiConfigs(options: AiConfigOptions): Promise<AiConfigResult[]> {
@@ -255,8 +264,13 @@ export async function generateAiConfigs(options: AiConfigOptions): Promise<AiCon
     targets.map(async ({ rel, forClaude }) => {
       const absPath = join(rootDir, rel);
       const content = buildContent(analysisDir, projectName, forClaude, mcpSection, slimDigestDelivered);
-      const created = await writeIfAbsent(absPath, content);
-      return { rel, created };
+      try {
+        return { rel, created: await writeIfAbsent(rootDir, absPath, content) };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/^Path (escape|traversal) blocked/.test(message)) throw error;
+        return { rel, created: false, refused: message };
+      }
     })
   );
 }

@@ -300,6 +300,34 @@ describe('tls-scope: scoped opt-out at the real TLS boundary', () => {
     20_000
   );
 
+  // KNOWN GAP, pinned with `it.fails` so the suite says when it closes. The relaxation is the
+  // process-wide NODE_TLS_REJECT_UNAUTHORIZED, so while one surface's scope is open a request on
+  // the OTHER surface that starts in that window is not verified either. operator-tls-trust
+  // (TlsOptOutIsScopedToOneSurfaceWithNoUnionSwitch) requires that it still verifies. Closing the
+  // gap needs per-request TLS options (a dispatcher per surface), which the built-in fetch does
+  // not take from this module today. When that lands this test passes: drop `.fails`.
+  it.fails(
+    'KNOWN GAP: an LLM request that starts while an embedding request is in flight still verifies',
+    async () => {
+      if (!tlsFixture) throw new Error('no TLS fixture: counted as the expected failure');
+      process.env[EMBED_TLS_ENV] = '1';
+
+      let releaseEmbedding!: () => void;
+      const embeddingInFlight = new Promise<void>((resolve) => { releaseEmbedding = resolve; });
+      let llmOutcome: 'verified-and-rejected' | 'accepted-unverified' | undefined;
+      await withRelaxedTls(async () => {
+        // The embedding scope is open. An LLM-surface request starts now, with no LLM opt-out.
+        llmOutcome = await withRelaxedTls(() => fetch(url), llmTlsRelaxed())
+          .then(() => 'accepted-unverified' as const, () => 'verified-and-rejected' as const);
+        releaseEmbedding();
+        await embeddingInFlight;
+      }, embeddingTlsRelaxed());
+
+      expect(llmOutcome).toBe('verified-and-rejected');
+    },
+    20_000
+  );
+
   it.skipIf(!tlsFixture)(
     'the env lever works with no CLI flag in play — the daemon / git-hook case',
     async () => {

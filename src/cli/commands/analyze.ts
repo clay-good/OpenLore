@@ -720,8 +720,8 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
                 });
                 logger.blank();
                 console.log('  Agent config files:');
-                for (const { rel, created } of aiResults) {
-                  const tag = created ? '(created)' : '(already exists)';
+                for (const { rel, created, refused } of aiResults) {
+                  const tag = created ? '(created)' : refused ? '(not written: its path goes through a symbolic link)' : '(already exists)';
                   console.log(`    ├─ ${safe(rel)}  ${tag}`);
                 }
                 logger.blank();
@@ -1111,8 +1111,8 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
         console.log('');
         if (aiConfigsCreated.length > 0) {
           console.log('  Agent config files:');
-          for (const { rel, created } of aiConfigsCreated) {
-            const tag = created ? '(created)' : '(already exists)';
+          for (const { rel, created, refused } of aiConfigsCreated) {
+            const tag = created ? '(created)' : refused ? '(not written: its path goes through a symbolic link)' : '(already exists)';
             console.log(`    ├─ ${safe(rel)}  ${tag}`);
           }
         } else {

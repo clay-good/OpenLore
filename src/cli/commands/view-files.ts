@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
-import { lstat, open, readdir } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { join, relative, resolve, sep } from 'node:path';
 import { safeJoin } from '../../utils/path-confinement.js';
 
 export const MAX_VIEW_SPEC_BYTES = 2 * 1024 * 1024;
@@ -54,6 +54,52 @@ export async function readConfinedFile(
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Directories the viewer never serves a file from: OpenLore's own state, which holds the session
+ * tokens of `view` and `serve`, and git's.
+ */
+const NEVER_SERVED_DIRS = new Set(['.openlore', '.git']);
+
+/**
+ * The check `/api/skeleton` applies before it reads a file. The viewer shows the skeleton of a file
+ * the dependency graph lists, so that is all the route serves:
+ *
+ *  - the file is one the graph at `graphPath` lists (exact path, so a case or short-name variant
+ *    of another file does not match), and
+ *  - its real location is not in a state directory, whatever the request or the graph calls it.
+ *    The names are compared in lower case on the resolved path, because a case-insensitive file
+ *    system opens `.OPENLORE/view.json` too.
+ *
+ * Anything that cannot be checked (no graph, an unreadable path) is refused. The parsed file list
+ * is kept until the graph file changes, so a click does not parse a large graph again.
+ */
+export function createViewerSourceGate(rootPath: string, graphPath: string): (absFile: string) => Promise<boolean> {
+  let cached: { key: string; files: Set<string> } | undefined;
+  const graphFiles = async (): Promise<Set<string>> => {
+    const info = await stat(graphPath);
+    const key = `${info.mtimeMs}:${info.size}`;
+    if (cached?.key !== key) {
+      const graph = JSON.parse(await readFile(graphPath, 'utf8')) as { nodes?: Array<{ file?: { path?: unknown } }> };
+      const files = new Set<string>();
+      for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+        const path = node?.file?.path;
+        if (typeof path === 'string') files.add(resolve(rootPath, path));
+      }
+      cached = { key, files };
+    }
+    return cached.files;
+  };
+  return async (absFile) => {
+    try {
+      const real = relative(await realpath(rootPath), await realpath(absFile));
+      if (real.split(sep).some(part => NEVER_SERVED_DIRS.has(part.toLowerCase()))) return false;
+      return (await graphFiles()).has(resolve(absFile));
+    } catch {
+      return false;
+    }
+  };
 }
 
 /**

@@ -39,7 +39,7 @@ import { resolveEmbedder } from '../../core/analyzer/embedder.js';
 import { getSkeletonContent } from '../../core/analyzer/code-shaper.js';
 import { detectLanguage } from '../../core/analyzer/language-detection.js';
 import { runChatAgent, resolveProviderConfig } from '../../core/services/chat-agent.js';
-import { collectSpecMarkdown, readConfinedFile } from './view-files.js';
+import { collectSpecMarkdown, createViewerSourceGate, readConfinedFile } from './view-files.js';
 import { configuredSpecRoot } from '../../core/services/mcp-handlers/spec-paths.js';
 import { readViewerFreshness, setViewerFreshnessHeaders } from './viewer-freshness.js';
 import { loadViewerToolchain, OptionalFeatureError } from './optional-features.js';
@@ -497,6 +497,9 @@ export const viewCommand = new Command('view')
                 }
               });
 
+              // Source files of the analysis only: never OpenLore's own state (the session
+              // tokens live there), and nothing the graph does not list.
+              const mayServeSource = createViewerSourceGate(rootPath, graphPath);
               devServer.middlewares.use('/api/skeleton', async (req, res) => {
                 try {
                   const url = new URL(req.url ?? '', 'http://localhost');
@@ -510,6 +513,11 @@ export const viewCommand = new Command('view')
                   if (!absFile) {
                     res.statusCode = 403;
                     res.end(JSON.stringify({ error: 'Access denied: path outside project' }));
+                    return;
+                  }
+                  if (!(await mayServeSource(absFile))) {
+                    res.statusCode = 403;
+                    res.end(JSON.stringify({ error: 'Access denied: not a source file of this analysis' }));
                     return;
                   }
                   const source = (await readConfinedFile(rootPath, absFile, MAX_CHAT_BODY_BYTES))
