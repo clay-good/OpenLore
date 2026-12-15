@@ -97,6 +97,12 @@ describe('payload and paths', () => {
     expect(repoPath(root, join(root, 'src/new/file.ts'))).toBe('src/new/file.ts');
     expect(repoPath(root, '/etc/passwd')).toBeUndefined();
     expect(repoPath(root, join(root, '..', 'x.ts'))).toBeUndefined();
+    // An over-long path is outside, and costs nothing: resolving it is one call per segment.
+    const deep = `${'a/'.repeat(1_000)}x.ts`;
+    expect(repoPath(root, join(root, deep))).toBe(deep);
+    const t0 = Date.now();
+    expect(repoPath(root, join(root, `${'a/'.repeat(200_000)}x.ts`))).toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(500);
   });
 
   it('keeps the most severe facts within the budget and counts the rest', () => {

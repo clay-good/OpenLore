@@ -8,11 +8,17 @@ import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { openloreProjectRoot } from '../utils/project-root.js';
 
+/** The longest payload path that is resolved, in characters. */
+const MAX_PAYLOAD_PATH_CHARS = 4096;
+
 /**
  * A payload path as a root-relative path with forward slashes, or `undefined` when it is outside
  * the repository. The file need not exist yet (a `Write` of a new file).
  */
 export function repoPath(root: string, file: string): string | undefined {
+  // No file has a longer path (Linux PATH_MAX). The walk below costs one call per path segment,
+  // and a payload path is untrusted: a 400,000-character path took 65 s.
+  if (file.length > MAX_PAYLOAD_PATH_CHARS) return undefined;
   // A file not written yet resolves through its nearest existing parent.
   const real = (p: string): string => {
     try { return realpathSync(p); } catch {
