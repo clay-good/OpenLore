@@ -93,7 +93,8 @@ architecture checks. See [the tool reference](docs/mcp-tools.md).
 
 21 languages, 13 infrastructure formats, and API contracts (OpenAPI, protobuf, GraphQL) in one
 graph. See [language support](docs/language-support.md), [infrastructure](docs/iac.md), and
-[contracts](docs/contracts.md). Spec frameworks such as OpenSpec are supported; none is required.
+[contracts](docs/contracts.md). Written intent is read where it is: OpenSpec, Spec Kit, BMAD, ADR
+folders, and plain requirements. None is required. See [spec sources](docs/spec-sources.md).
 
 ## Documentation
 

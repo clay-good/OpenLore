@@ -25,7 +25,7 @@ provides:
 
     - name: "speckit.openlore.drift"
       file: "commands/drift.md"
-      description: "Post-implementation spec drift check. Run after tests are green."
+      description: "Post-implementation spec drift check for OpenSpec-format specs. Run after tests are green."
 
 hooks:
   before_implement:
@@ -37,8 +37,8 @@ hooks:
   after_implement:
     command: "speckit.openlore.drift"
     optional: true
-    prompt: "Run openlore drift check to verify implementation matches specs?"
-    description: "Detects gaps between the implementation and existing OpenSpec specifications."
+    prompt: "Run openlore drift check (needs OpenSpec-format specs)?"
+    description: "Detects gaps between the implementation and OpenSpec-format specifications; says not assessed when the project has none."
 
 tags:
   - "static-analysis"

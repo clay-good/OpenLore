@@ -85,7 +85,7 @@ The viewer auto-loads all available data on startup:
 | `/api/skeleton?file=` | Source file on disk | No |
 | `/api/search?q=` | `.openlore/analysis/vector-index/` | No (`--embed`) |
 
-Run `openlore generate` to produce `mapping.json` and the spec files. Once present, the **Spec** tab shows the full requirement body for each selected file.
+The **Spec** tab reads OpenSpec-format specs (written by hand, or by `openlore generate`) and `mapping.json` (`openlore mapping refresh` rebuilds it from the specs). Once present, the tab shows the full requirement body for each selected file.
 
 ### Freshness and file safety
 

@@ -30,8 +30,9 @@ then its callers' expectations (`get_subgraph` with `direction: "upstream"`). Ca
 
 1. **No placeholder assertions.** Every assertion checks a real return value or side effect.
 2. **One test, one scenario.** Name the test after the scenario or the contract statement.
-3. **Tag a test for a spec scenario** on the line above its suite, so OpenLore's spec coverage
-   counts it: `// openlore: {"domain":"<d>","requirement":"<r>","scenario":"<s>"}` (`#` in Python).
+3. **If the repository has an OpenSpec corpus, tag a test for a spec scenario** on the line above
+   its suite, so OpenLore's spec coverage counts it:
+   `// openlore: {"domain":"<d>","requirement":"<r>","scenario":"<s>"}` (`#` in Python).
    Leave the tag out when no spec scenario exists.
 4. **Mock only system boundaries:** the filesystem, network, processes, and clocks. Never the
    function under test or its pure helpers.

@@ -1700,7 +1700,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
     name: 'check_spec_drift',
     label: 'openlore check_spec_drift',
     description: 'Check whether your code changes have drifted from the specs — which changed files are no longer covered by their spec.',
-    guideline: 'After modifying code, or before opening a PR, call openlore_check_spec_drift to see whether the specs are still in sync with what you changed. Requires `openlore generate` to have been run once.',
+    guideline: 'After modifying code, or before opening a PR, call openlore_check_spec_drift to see whether the specs are still in sync with what you changed. With no OpenSpec corpus it answers `no spec source found`.',
     parameters: Type.Object({
       base: Type.Optional(Type.String({ description: 'Git ref to compare against (default: auto-detect main/master).' })),
       domains: Type.Optional(Type.Array(Type.String(), { description: 'Only check these spec domains (default: all).' })),

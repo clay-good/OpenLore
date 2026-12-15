@@ -1,6 +1,6 @@
 # openlore extension for spec-kit
 
-Adds structural risk analysis and spec drift verification to the
+Adds structural risk analysis, and spec drift verification for projects that also keep OpenSpec-format specs, to the
 [spec-kit](https://github.com/github/spec-kit) Spec-Driven Development workflow.
 
 Part of the [openlore agentic workflow pattern](../../docs/agentic-workflows/README.md).
@@ -15,10 +15,10 @@ Part of the [openlore agentic workflow pattern](../../docs/agentic-workflows/REA
 ## When to use it
 
 **Brownfield** (existing codebase): always useful. `orient` surfaces high-risk functions
-before you touch them; `drift` confirms the implementation stays aligned with specs.
+before you touch them, with the matching lines of your Spec Kit specs; `drift` checks
+OpenSpec-format specs when the project has them.
 
 **Greenfield** (new project, no existing code): skip `orient` (nothing to analyse yet).
-`drift` is useful once `openlore generate` has been run at least once.
 
 ## Installation
 
@@ -59,7 +59,7 @@ flowchart TD
         DRIFT["speckit.openlore.drift\ncheck_spec_drift"]
         DRIFT --> E{drift?}
         E -- stale --> FIX["fix spec reference now"]
-        E -- gap/uncovered --> NOTE["note for post-sprint\nopenlore generate"]
+        E -- gap/uncovered --> NOTE["note for post-sprint\nspec update"]
         E -- none --> CLEAN["✅ clean"]
     end
 
@@ -81,19 +81,18 @@ flowchart TD
 /speckit.openlore.drift    → drift check → note any spec updates needed
 ```
 
-## OpenSpec spec baseline
+## What OpenLore reads in a Spec Kit project
 
-`speckit.openlore.orient` uses `search_specs` to surface relevant requirements, and
-`speckit.openlore.drift` uses `check_spec_drift` to verify alignment. Both require
-OpenSpec specs to exist — without them, results are empty or everything shows as uncovered.
+OpenLore reads your Spec Kit files as they are; it needs no OpenSpec folder and no
+`openlore generate` run. The commands ask OpenLore what it found instead of listing folders.
 
-| State | What to do |
-|---|---|
-| No specs yet | Run `openlore generate $PROJECT_ROOT` once before the first sprint |
-| Specs exist | Both commands work as expected |
-| New code not yet spec'd | `drift` will flag it as `uncovered` — run `openlore generate` to update |
+| Command | Reads | With Spec Kit files only |
+|---|---|---|
+| `speckit.openlore.orient` | `orient`, `search_specs` | `specItems` holds the matching `FR-NNN` lines, acceptance scenarios and `tasks.md` items of `specs/<feature>/`, each with file and line |
+| `speckit.openlore.drift` | `check_spec_drift` | Not assessed: drift needs the code anchors that only OpenSpec-format specs have. The command says so and stops |
 
-Both commands detect missing specs automatically and offer to run `openlore generate`.
+`plan.md` is not read. The exact rules and limits are in
+[spec sources](../../docs/spec-sources.md).
 
 ## Risk gate
 

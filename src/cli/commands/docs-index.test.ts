@@ -185,3 +185,33 @@ describe('relative links (change: curate-product-surface / RemovalsNameTheirRepl
     expect(brokenLinks(join(repoRoot, 'README.md'), md)).toEqual(['README.md -> docs/no-such-page.md']);
   });
 });
+
+describe('examples read specs through OpenLore (change: spec-framework-neutrality, task 11.3)', () => {
+  /** A shell listing of the OpenSpec folder: the check that made an example stop without one. */
+  const lsOfSpecFolder = /\bls\b.*openspec\/specs/;
+
+  /** Every file under `dir`, test files left out (they are not shipped). */
+  function exampleFiles(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) return exampleFiles(abs);
+      return entry.name.endsWith('.test.ts') ? [] : [abs];
+    });
+  }
+
+  it('no example lists the spec folder with `ls`', () => {
+    const files = exampleFiles(join(repoRoot, 'examples'));
+    expect(files.length).toBeGreaterThan(20);
+    const hits = files.flatMap(file => readFileSync(file, 'utf8').split('\n')
+      .map((line, i) => (lsOfSpecFolder.test(line) ? `${toRepoPath(file)}:${i + 1}` : ''))
+      .filter(Boolean));
+    expect(hits, `ask OpenLore (orient, search_specs, check_spec_drift) instead:\n${hits.join('\n')}`).toEqual([]);
+  });
+
+  it('the pattern catches the listings the examples used to have', () => {
+    expect(lsOfSpecFolder.test('ls $PROJECT_ROOT/openspec/specs/ 2>/dev/null | wc -l')).toBe(true);
+    expect(lsOfSpecFolder.test("    return execSync('ls openspec/specs/', {")).toBe(true);
+    expect(lsOfSpecFolder.test('reads `openspec/specs/<domain>/spec.md`')).toBe(false);
+    expect(lsOfSpecFolder.test('tools/openspec/specs')).toBe(false);
+  });
+});

@@ -59,6 +59,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 
 | I want to… | Canonical page |
 |------------|----------------|
+| Know which spec files OpenLore reads (OpenSpec, Spec Kit, BMAD, ADR folders, plain requirements, test titles), the limits, and what works with none | **[spec-sources.md](spec-sources.md)** |
 | Integrate OpenSpec into a workflow, and see the spec files OpenLore writes | [OPENSPEC-INTEGRATION.md](OPENSPEC-INTEGRATION.md) |
 | See which requirements link to code (spec link index) | [spec-link-index.md](spec-link-index.md) |
 

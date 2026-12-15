@@ -10,7 +10,7 @@ tools:
 
 Run this command **before** `/speckit.implement` on an existing codebase.
 It identifies the functions affected by the planned tasks, scores their blast radius,
-and surfaces any spec requirements that apply — so you don't discover high-risk
+and surfaces the written requirements that apply — so you don't discover high-risk
 areas mid-implementation.
 
 > **Greenfield projects** (no existing codebase): skip this command.
@@ -30,7 +30,7 @@ If a project directory is provided, use it. Otherwise use the current working di
 
 ## Step 1 — Read tasks.md
 
-Read `.specify/{feature}/tasks.md` to extract the list of planned tasks.
+Read `specs/{feature}/tasks.md` to extract the list of planned tasks.
 Summarise the implementation intent in one sentence — this is the `$TASK_DESCRIPTION`
 passed to orient.
 
@@ -51,25 +51,15 @@ If orient returns `"error": "no cache"`:
 > first (takes ~1 min), then re-run `/speckit.openlore.orient`."
 > Stop here.
 
-## Step 3 — Check spec baseline
+## Step 3 — See which spec sources OpenLore found
 
-Check whether OpenSpec specifications exist for this project:
+Do not list folders. Read the orient result from Step 2:
 
-```bash
-ls $PROJECT_ROOT/openspec/specs/ 2>/dev/null | head -5
-```
-
-**If no specs exist** (`openspec/specs/` is absent or empty):
-> "No OpenSpec specs found. `search_specs` and `check_spec_drift` will return empty
-> results until specs are generated.
->
-> Recommended: run `openlore generate $PROJECT_ROOT` after this sprint to create a
-> spec baseline from the existing code. You only need to do this once — subsequent
-> sprints will have specs to align against.
->
-> Continuing with structural analysis only (orient + impact)."
-
-**If specs exist**: proceed to search_specs below.
+| In the orient result | Meaning |
+|---|---|
+| `specSources.found` includes `spec-kit` | OpenLore read `specs/<feature>/spec.md` and `tasks.md`. `specItems` holds the `FR-NNN` lines, acceptance scenarios and tasks that share a word with the task, each with file and line. |
+| `specDomains` is not empty | The project also has OpenSpec-format specs. |
+| `specSources.found` is empty | No spec source was found. Continue with structural analysis only (orient + impact). This is a normal state. |
 
 ## Step 4 — Check existing requirements
 
@@ -80,11 +70,12 @@ openlore search_specs
   limit: 5
 ```
 
-If relevant requirements are found, list them. Note any constraints that apply to the
-planned implementation.
+Read `specItems` (Spec Kit, BMAD and plain requirement files), `adrItems` (ADR folders) and
+`results` (OpenSpec-format specs). List the requirements that apply and note any constraint on the
+planned implementation. These items are matched by the words of the query; an item is written
+intent with a file and line, not a statement that the code does it.
 
-If `search_specs` returns no results despite specs existing, note it — the planned
-change may be in an area not yet covered by specs.
+If nothing matches, note it — the planned change may be in an area with no written requirement.
 
 ## Step 5 — Impact analysis
 

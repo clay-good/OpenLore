@@ -30,6 +30,7 @@ import {
   HIGH_FILE_SCORE,
 } from './lib/openlore-decision-extractor-helpers.ts';
 import type { FileScore } from './lib/openlore-decision-extractor-helpers.ts';
+import { loadSpecDomains } from './lib/openlore-context-injector-helpers.ts';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -79,17 +80,9 @@ function getActiveDecisions(): any[] {
   return parseJSON<any[]>(run('decisions --list --json')) ?? [];
 }
 
+// The OpenSpec domain names, or [] when the repository has no OpenSpec corpus (a normal state).
 function getSpecDomains(): string[] {
-  try {
-    return execSync('ls openspec/specs/', {
-      encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-      .split('\n')
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
+  return loadSpecDomains().map((d) => d.name);
 }
 
 function isSource(filePath: string): boolean {

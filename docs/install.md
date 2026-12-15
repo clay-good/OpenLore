@@ -177,6 +177,11 @@ non-blocking — see below) and `.git/hooks/post-commit` (its `--no-verify` bypa
 marker-delimited blocks appended to whatever is already there, and `--uninstall` removes exactly
 those blocks.
 
+When it builds the index, install also creates `.openlore/` (configuration and index) and adds one
+line, `.openlore/`, to `.gitignore`. It adds nothing when git already ignores the folder. Install
+creates no spec folder: OpenLore reads the [spec sources](spec-sources.md) a repository already
+has, and works with none.
+
 ## Codex
 
 `openlore install --agent codex` adds the OpenLore MCP server to Codex's `config.toml` and a

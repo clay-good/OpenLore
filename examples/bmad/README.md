@@ -4,25 +4,29 @@ BMAD Method implementation of the [openlore agentic workflow pattern](../../docs
 
 See [docs/agentic-workflows/BMAD.md](../../docs/agentic-workflows/BMAD.md) for the full integration guide.
 
-## OpenSpec spec baseline
+## Specs are optional
 
-`search_specs` and `check_spec_drift` are only useful if specs exist. The Architect agent
-runs `openlore generate` during onboarding — that creates the baseline. Without it,
-`search_specs` returns empty and `check_spec_drift` flags everything as uncovered.
+OpenLore reads BMAD planning files as they are: with `_bmad/` and `_bmad-output/` in the
+repository, `orient` and `search_specs` return the matching PRD requirements, architecture
+decisions and story criteria in `specItems`, each with file and line. No OpenSpec folder and no
+`openlore generate` run is needed. The exact rules and limits are in
+[spec sources](../../docs/spec-sources.md).
 
-| State | What to do |
+`check_spec_drift` is different: it needs the code anchors that only OpenSpec-format specs have.
+
+| State | What happens |
 |---|---|
-| First time on this codebase | Run `openlore analyze && openlore generate` during onboarding (covered in `tasks/onboarding.md`) |
-| Specs exist | `search_specs` and `check_spec_drift` work as expected |
-| Specs missing mid-project | Run `openlore generate $PROJECT_ROOT` — takes a few minutes, only needed once |
+| BMAD files only | `search_specs` serves them in `specItems`; `check_spec_drift` says `no spec source found` and assesses nothing |
+| OpenSpec-format specs exist | `search_specs` results and `check_spec_drift` work on them |
+| You want drift checks | Write OpenSpec-format specs: by hand, with the `openlore-generate` skill, or with `openlore generate` (needs an LLM provider). `tasks/onboarding.md` shows this optional step |
 
-The `implement-story.md` task detects this automatically and tells you what to do.
+The `implement-story.md` task reads these states from the tool answers.
 
 ## Workflow
 
 ```mermaid
 flowchart TD
-    ONBOARD["openlore analyze + generate\n(one-time baseline)"]
+    ONBOARD["openlore analyze\n(generate is optional)"]
 
     subgraph ARCH ["🏛️ Architecture"]
         ONBOARD --> OVERVIEW["get_architecture_overview\nget_refactor_report"]

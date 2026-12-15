@@ -749,8 +749,11 @@ describe('tools/list payload budget (spec-28)', () => {
     // 21,053 B; the wording was kept short first.
     // 21_100 → 20_900: blast_radius cut to 800 characters (change: trim-standing-agent-instructions),
     // measured 20,853 B.
+    // 20_900 → 21_050: orient names `specSources`, and the two spec composites say that the
+    // format is OpenSpec and what they do with no spec (change: spec-framework-neutrality, task
+    // 10.1), measured 21,011 B; the wording was kept short first.
     expect(payloadBytes({})).toBe(payloadBytes({ preset: 'substrate' }));
-    expect(payloadBytes({})).toBeLessThan(20_900);
+    expect(payloadBytes({})).toBeLessThan(21_050);
     expect(payloadBytes({})).toBeLessThan(payloadBytes({ preset: 'full' }));
   });
 
@@ -768,15 +771,17 @@ describe('tools/list payload budget (spec-28)', () => {
   // the full surface (governance reads only, no inventories/specs/coordination), so
   // an out-of-box agent on the default surface still pays only a small prefix.
   it('substrate preset (navigation + spec workflows + governance reads) stays well under the full surface', () => {
-    expect(payloadBytes({ preset: 'substrate' })).toBeLessThan(20_900);
+    expect(payloadBytes({ preset: 'substrate' })).toBeLessThan(21_050);
     expect(payloadBytes({ preset: 'substrate' })).toBeLessThan(payloadBytes({ preset: 'full' }));
     expect(payloadBytes({ preset: 'substrate' })).toBeGreaterThan(payloadBytes({ preset: 'navigation' }));
   });
 
-  it('the two spec composites add less than 1,750 bytes to the default surface', () => {
+  // 1,750 → 1,850: each composite says "OpenSpec-format" and what it does with no spec (change:
+  // spec-framework-neutrality, task 10.1), measured 1,816 B.
+  it('the two spec composites add less than 1,850 bytes to the default surface', () => {
     const substrate = selectActiveTools(TOOL_DEFINITIONS, { preset: 'substrate' });
     const withoutSpecComposites = substrate.filter(t => !SPEC_WORKFLOWS.includes(t.name));
-    expect(toolPayloadBytes(substrate) - toolPayloadBytes(withoutSpecComposites)).toBeLessThan(1_750);
+    expect(toolPayloadBytes(substrate) - toolPayloadBytes(withoutSpecComposites)).toBeLessThan(1_850);
   });
 
   // Lossless-dedup + fix-mcp-argument-contract: every tool documents the same

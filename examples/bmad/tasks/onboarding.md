@@ -92,9 +92,14 @@ Note any clone groups — they indicate debt that will multiply if features are 
 
 ---
 
-## Step 5 — Generate OpenSpec (if no specs exist)
+## Step 5 — Generate OpenSpec-format specs (optional)
 
-If `openspec/` does not exist or has no specs, generate them:
+Skip Steps 5 to 7 if the team does not want OpenSpec-format specs: OpenLore reads the BMAD
+planning files as they are, and every code answer works without specs. Only spec drift and
+spec coverage need them.
+
+If the team wants drift checks and `list_spec_domains` returns `reason: "no-spec-source"`,
+generate the specs (this step needs an LLM provider):
 
 ```bash
 openlore analyze --embed

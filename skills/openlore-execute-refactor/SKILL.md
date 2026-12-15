@@ -194,7 +194,7 @@ Run the full test suite one final time to confirm the refactored state is clean.
 
 ---
 
-## Step 6 (optional — requires openlore generate to have been run)
+## Step 6 (optional — only if the repo has an OpenSpec corpus)
 
 > ⚠️ This step proposes irreversible changes (deletions, renames). Do not apply anything without explicit user confirmation at each sub-step.
 
