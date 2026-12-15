@@ -94,19 +94,18 @@ flowchart TD
 | 40–69 | 🟡 medium | Proceed — protect callers listed in RISK-CONTEXT.md |
 | ≥ 70 | 🔴 high / critical | Stop — use `/gsd:insert-phase` to add a refactor phase first |
 
-## OpenSpec spec baseline
+## Specs are optional
 
-`/gsd:openlore-orient` uses `search_specs` to surface relevant requirements, and
-`/gsd:openlore-drift` uses `check_spec_drift` to verify alignment. Both require
-OpenSpec specs to exist — without them, results are empty or everything shows as uncovered.
+Both commands ask OpenLore what it found instead of listing folders. No spec framework and no
+`openlore generate` run is needed.
 
-| State | What to do |
+| State | What happens |
 |---|---|
-| No specs yet | Run `openlore generate $PROJECT_ROOT` before the first phase — or let `/gsd:openlore-drift` offer to do it |
-| Specs exist | Both commands work as expected |
-| New code not yet spec'd | `drift` flags it as `uncovered` — run `openlore generate` post-milestone |
+| No spec source | `/gsd:openlore-orient` continues with structural analysis only; `/gsd:openlore-drift` says spec drift was not assessed and stops |
+| ADR folders, Spec Kit, BMAD or plain requirement files | `/gsd:openlore-orient` lists the matching text from `search_specs` (`adrItems`, `specItems`); drift is not assessed, because these files have no code anchor |
+| OpenSpec-format specs | Both commands use them: `search_specs` results and `check_spec_drift` |
 
-Both commands detect missing specs automatically and prompt you to generate them.
+The exact rules and limits are in [spec sources](../../docs/spec-sources.md).
 
 ## Relation to `/gsd:map-codebase`
 

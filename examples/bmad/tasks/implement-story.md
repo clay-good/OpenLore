@@ -97,24 +97,7 @@ If both are clean, continue to Step 3 without action.
 
 ## Step 3 — Check the spec
 
-First verify that OpenSpec specs exist for this project:
-
-```bash
-ls $PROJECT_ROOT/openspec/specs/ 2>/dev/null | wc -l
-```
-
-**If 0 specs found:**
-> No OpenSpec specs exist yet for this project. `search_specs` will return empty
-> results and `check_spec_drift` (Step 7) will flag all files as uncovered.
->
-> The Architect agent should have run `openlore generate` during onboarding.
-> If it hasn't been run yet, note it in the Dev Agent Record and proceed with
-> structural analysis only. The spec baseline can be created post-sprint with
-> `openlore generate $PROJECT_ROOT`.
-
-Skip `search_specs` and go to Step 4.
-
-**If specs exist:**
+Do not list folders; ask OpenLore:
 
 ```xml
 <use_mcp_tool>
@@ -128,8 +111,15 @@ Skip `search_specs` and go to Step 4.
 </use_mcp_tool>
 ```
 
-If relevant requirements are found, read the domain spec before writing code.
-Note any constraints that apply to the implementation.
+**If the answer has `reason: "no-spec-source"`:**
+> No spec source was found for this project. Note it in the Dev Agent Record and proceed
+> with structural analysis only. This is a normal state; `check_spec_drift` (Step 7) will
+> say spec drift was not assessed.
+
+**Otherwise**, `specItems` holds the matching BMAD requirements, decisions and story criteria,
+`adrItems` holds ADR folder text, and `results` holds OpenSpec-format specs. Read the matching
+items (each has a file and line) before writing code, and the domain spec when `results` names
+one. Note any constraints that apply to the implementation.
 
 ---
 
@@ -225,8 +215,9 @@ Only run once tests are green.
 
 | Drift type | Resolution |
 |---|---|
-| `uncovered` on new files | Propose `openlore generate` post-sprint |
-| `gap` on existing domain | Run `openlore generate --domains $DOMAIN` |
+| `reason: "no-spec-source"` | Not assessed: the project has no OpenSpec-format specs. Not a failure |
+| `uncovered` on new files | Propose a spec update post-sprint |
+| `gap` on existing domain | Update the spec for `$DOMAIN` |
 | `stale` | Fix the reference |
 | No drift | ✅ |
 

@@ -64,12 +64,14 @@ Call the openlore MCP tool `generate_change_proposal` with:
 }
 ```
 
-This chains `orient` + `search_specs` + `analyze_impact` and writes
-`openspec/changes/$FEATURE_SLUG/proposal.md`.
+This chains `orient` + `search_specs` + `analyze_impact` and writes an OpenSpec-format proposal,
+`openspec/changes/$FEATURE_SLUG/proposal.md` (under `openspecPath` when the config sets one). It
+creates the folder when the repository has none.
 
 Extract:
 - **`$MAX_RISK_SCORE`** — overall risk level
-- **`$REQUIREMENTS_TOUCHED`** — existing requirements this feature overlaps
+- **`$REQUIREMENTS_TOUCHED`** — existing requirements this feature overlaps (none when the
+  repository has no OpenSpec corpus; this is not an error, continue with the risk data)
 - **`$BLOCKING_REFACTORS`** — functions with risk ≥ 70
 
 ### Step 4 — Risk gate
@@ -341,7 +343,7 @@ Patches `## Risk Context` directly. Story is now ready for `openlore-implement-s
 - Do not propose implementation steps — this skill ends at story creation
 - Every AC must be verifiable by a test — reject vague ACs ("should work", "handles errors") and rewrite them before proceeding
 - `## Won't Do` is mandatory in the story — at minimum one item
-- Brownfield: `generate_change_proposal` creates `openspec/changes/$FEATURE_SLUG/proposal.md`
-  on disk. Inform the user at session end:
-  "A proposal file was created at `openspec/changes/$FEATURE_SLUG/proposal.md`.
-  Delete it if this idea is not pursued."
+- Brownfield: `generate_change_proposal` creates the proposal file on disk, and the `openspec/`
+  folder when the repository had none. Inform the user at session end, with the `proposalPath` the
+  tool returned: "A proposal file was created at `<proposalPath>`. Delete it if this idea is not
+  pursued."

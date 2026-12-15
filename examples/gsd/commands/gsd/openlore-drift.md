@@ -37,27 +37,6 @@ and create the baseline. See Step 1.
 
 <process>
 
-<step name="check_spec_baseline">
-Check whether OpenSpec specs exist:
-
-```bash
-ls $PROJECT_ROOT/openspec/specs/ 2>/dev/null | wc -l
-```
-
-**If 0 specs found:**
-> "No OpenSpec specs exist yet. Running drift check now will flag all files as uncovered,
-> which is not actionable.
->
-> Run `openlore generate $PROJECT_ROOT` to create a baseline from the current codebase.
-> This takes a few minutes and only needs to be done once."
-
-Ask: "Run `openlore generate` now? (yes/no)"
-- Yes → run `openlore generate $PROJECT_ROOT`, then proceed
-- No → stop, remind user to run before next drift check
-
-**If specs exist**: proceed.
-</step>
-
 <step name="confirm_tests">
 Ask the user: "Are tests passing for this phase?"
 
@@ -66,10 +45,16 @@ Stop here.
 </step>
 
 <step name="run_drift">
+Do not list folders; the tool says what it found.
+
 ```
 openlore check_spec_drift
   directory: $PROJECT_ROOT
 ```
+
+If the answer has `reason: "no-spec-source"`: spec drift needs OpenSpec-format specs, and this
+project has none. Say "Spec drift not assessed: no OpenSpec-format specs. Nothing is wrong." and
+stop. Do not report zero drift, and do not ask the user to generate specs.
 </step>
 
 <step name="interpret">
@@ -78,7 +63,7 @@ Classify each finding:
 | Type | Meaning | Recommended action |
 |---|---|---|
 | `uncovered` on new files | New code not yet in any spec | Batch for post-milestone spec update |
-| `gap` on existing domain | Spec missing new behaviour | Run `openlore generate --domains $DOMAIN` now or post-milestone |
+| `gap` on existing domain | Spec missing new behaviour | Update the spec for `$DOMAIN` now or post-milestone |
 | `stale` | Spec references deleted/renamed function | Fix reference in spec file |
 | No drift | ✅ Clean | Done |
 </step>
@@ -89,7 +74,7 @@ If drift found:
 > Spec drift detected in {N} domain(s). These do not block shipping but should be addressed.
 >
 > **Now (blocking):** Fix any `stale` references — they indicate broken spec links.
-> **Post-milestone (recommended):** Run `openlore generate` to refresh specs for domains with gaps or uncovered files.
+> **Post-milestone (recommended):** Update the specs of the domains with gaps or uncovered files.
 
 Append a `## Spec Drift` section to `.planning/codebase/RISK-CONTEXT.md` (or create it if absent):
 

@@ -31,9 +31,11 @@ characterization test first. Call `recall` on those functions for facts recorded
 
 ## Step 3 — Check the written intent
 
-When `specDomains` is not empty, read the requirements the story touches. If the story conflicts
-with a requirement, stop and say so. If the repository has no specs, use the story and the tests
-as the contract.
+When `specDomains` is not empty, read the requirements the story touches. Read `adrItems` and
+`specItems` too when `orient` returned them: text found in ADR folders, Spec Kit, BMAD or plain
+requirement files, each with file and line (a `test-intent` item is a test title, not a
+requirement). If the story conflicts with one of these, stop and say so. If the repository has no spec source (`specSources.found` is empty), use the story and the
+tests as the contract.
 
 ## Step 4 — Choose the insertion point
 

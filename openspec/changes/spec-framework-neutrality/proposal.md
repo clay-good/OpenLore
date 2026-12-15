@@ -1,6 +1,6 @@
 # Work with any spec or test workflow, and with none
 
-> Priority: P2 · Partly built (groups 1-5 shipped: #751, #753, #754, #756, #772, #771, #773, #798; groups 6-9, the Spec Kit, BMAD, ADR, plain Markdown and test-title readers, built). Left: groups 10-11
+> Priority: P2 · Partly built (groups 1-5 shipped: #751, #753, #754, #756, #772, #771, #773, #798; groups 6-9, the Spec Kit, BMAD, ADR, plain Markdown and test-title readers, built; groups 10-11, the text, built). Not archived. Left: group 12 in `tasks.md`. In short: in a repository with only Spec Kit, BMAD, ADR or Markdown sources, drift, mapping, coverage and `doctor` say `no spec source found (looked for: openspec)`, not `not assessed: source has no code anchors`; `digest`, `verify` and some error texts still say to run `openlore generate`; `orient` still advises `check_spec_drift` with no OpenSpec corpus; the items of the other sources reach the agent through `orient` and `search_specs` only
 > Reaches the agent through: `orient`, `blast_radius`, `verify_change`, `verify_claim`, and `recall` (no new tool, no new hook)
 > Why it helps the agent: it gets the repo's written intent from where the team keeps it (OpenSpec, Spec Kit, BMAD, ADRs, plain requirements, tests), and an honest "no spec source found" when there is none. OpenLore works the same with no spec framework.
 

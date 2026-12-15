@@ -2,6 +2,8 @@
 
 Drift detection is the core of ongoing spec maintenance. It runs in milliseconds, needs no API key, and works entirely from git diffs and spec file mappings.
 
+Drift reads OpenSpec-format specs only: it needs the code anchor under each requirement, and no other [spec source](spec-sources.md) has one. The specs can be written by hand; `openlore generate` is not required.
+
 > **Drift vs. Decisions**: these address different failure modes. Drift asks *"is this spec's source file coverage still accurate?"* — it fires when a spec-covered file changes without the spec being updated. The [decisions workflow](#what-it-does) asks *"has this architectural choice been reviewed?"* — it gates commits until recorded decisions are approved and written back as new requirements. Syncing a decision appends a requirement but does not update a spec's source file list, so drift can still fire on the same commit. Run both: they catch different things.
 
 ```bash
@@ -90,4 +92,5 @@ A repository with **no spec source** is a supported state, not a check that coul
 exits `0`, reports it with the same sentence `doctor` uses, and `--json` carries
 `reason: "no-spec-source"`, the `lookedFor` source ids, and a `notAssessed` statement beside its
 zeroed counts, so `hasDrift: false` is never read as a proven in-sync verdict. The pre-commit hook
-stays quiet in that state.
+stays quiet in that state. Drift looks for `openspec` only, so a repository that keeps only Spec Kit,
+BMAD or ADR files gets the same answer; see [spec sources](spec-sources.md#features-that-read-openspec-only).

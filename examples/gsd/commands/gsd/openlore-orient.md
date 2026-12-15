@@ -76,25 +76,14 @@ openlore analyze_codebase
 Wait for completion, then proceed.
 </step>
 
-<step name="check_spec_baseline">
-Check whether OpenSpec specifications exist:
+<step name="check_spec_sources">
+Do not list folders. Read `specSources` in the orient result:
 
-```bash
-ls $PROJECT_ROOT/openspec/specs/ 2>/dev/null | head -5
-```
-
-**If no specs exist** (`openspec/specs/` absent or empty):
-> "No OpenSpec specs found for this project. `search_specs` will return empty results
-> and `check_spec_drift` will flag all files as uncovered.
->
-> Recommended: run `openlore generate $PROJECT_ROOT` after this phase to create a spec
-> baseline. You only need to do this once — future phases will benefit from spec alignment.
->
-> Continuing with structural analysis only (orient + impact)."
-
-Skip the search_specs step below and go straight to impact_analysis.
-
-**If specs exist**: proceed to search_specs.
+- `specSources.found` is empty: no spec source was found. Say "No written spec found;
+  continuing with structural analysis only (orient + impact)." This is a normal state. Skip the
+  search_specs step below and go straight to impact_analysis.
+- Otherwise (or when `specSources` is absent, which means an OpenSpec corpus is the only source):
+  proceed to search_specs.
 </step>
 
 <step name="search_specs">
@@ -107,8 +96,9 @@ openlore search_specs
   limit: 5
 ```
 
-List any relevant requirements found. Note constraints that apply to the planned implementation.
-If search returns no results despite specs existing, note it in RISK-CONTEXT.md under
+Read `results` (OpenSpec-format specs), `specItems` (Spec Kit, BMAD and plain requirement files)
+and `adrItems` (ADR folders). List any relevant requirements found. Note constraints that apply to
+the planned implementation. If nothing matches, note it in RISK-CONTEXT.md under
 "Relevant Spec Requirements: none matched — area may not be spec'd yet".
 </step>
 

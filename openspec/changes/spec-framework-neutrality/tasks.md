@@ -223,29 +223,84 @@ builders edit `src/`, `docs/`, `skills/`, `examples/`, `plugin/` later. Lines ar
 
 ## 10. Text: tool descriptions
 
-- [ ] 10.1 Reword in `src/cli/commands/mcp.ts`: `prepare_spec_generation`, `prepare_spec_repair`,
+- [x] 10.1 Reword in `src/cli/commands/mcp.ts`: `prepare_spec_generation`, `prepare_spec_repair`,
   `get_mapping` (drop "llm / heuristic" and "Requires openlore generate"), `check_spec_drift`,
   `list_spec_domains`, `search_specs`, `get_spec`, `generate_change_proposal`, `generate_tests`,
   `get_test_coverage`, `get_handoff_briefing`, `sync_decisions`; names and schemas unchanged. Tests:
   `tool-contract.test.ts`, `doc-claim-sync.test.ts`, `extension.test.ts`. Done when: each says what
   happens with no spec source, or "OpenSpec-format" where it writes that format.
+  Built: the 12 descriptions, each checked against the built tool in a repository with no spec
+  source, one with only `docs/adr`, and one with only Spec Kit files. `search_specs` names
+  `adrItems` and `specItems`; `orient` names `specSources` only (its budget allows no more). Every
+  description is 800 characters or fewer. Measured standing tokens before and after: `navigation`
+  3,745 to 3,755, `substrate` 5,401 to 5,435, `full` 27,761 to 27,844; no token budget is raised.
+  Two byte ceilings in `mcp-presets.test.ts` are raised, each with its reason: the default payload
+  20,900 to 21,050 B and the two spec composites 1,750 to 1,850 B.
 
 ## 11. Text: install, skills, docs, examples
 
-- [ ] 11.1 Install and first-run text: `src/cli/install/index.ts:814-827` (uninstall note),
+- [x] 11.1 Install and first-run text: `src/cli/install/index.ts:814-827` (uninstall note),
   `src/cli/commands/orient.ts:115, 284`; the digest's spec line is `adopt-agent-context-interop` task
   1.2. Coordinate with hook-reliability 8.4, which edits the same block. Test: `install.test.ts`.
   Done when: no install text says a spec folder was created.
-- [ ] 11.2 Skills: make OpenSpec steps conditional ("if the repo has an OpenSpec corpus") in
+  Built: the uninstall note says install creates no `openspec/` folder; the last line of
+  `openlore analyze` (shown by install) is `Index ready.`, not `Ready for generation!`. The two
+  `orient.ts` texts are about `--proposal-only`, which fires only on an OpenSpec propose prompt,
+  so they already name OpenSpec correctly and are unchanged.
+- [x] 11.2 Skills: make OpenSpec steps conditional ("if the repo has an OpenSpec corpus") in
   `skills/{openlore-generate,openlore-repair,openlore-brainstorm,openlore-implement-story,openlore-write-tests}/SKILL.md`.
   Test: `skill-wrapper.test.ts`. Done when: no skill stops or fails when `openspec/` is absent.
-- [ ] 11.3 Examples: `examples/spec-kit/` (`commands/orient.md`, `commands/drift.md`, `README.md`,
+  Built: `openlore-generate` works with no `openspec/` folder and no sibling spec;
+  `openlore-repair` reads `spec-not-found` as a normal state; `openlore-brainstorm` names the
+  proposal path the tool returns; `openlore-implement-story` reads `adrItems` and `specItems`;
+  `openlore-write-tests` tags a test only when there is an OpenSpec corpus. The two plugin copies
+  are byte-identical.
+- [x] 11.3 Examples: `examples/spec-kit/` (`commands/orient.md`, `commands/drift.md`, `README.md`,
   `extension.yml`), `examples/gsd/`, `examples/bmad/`, `examples/opencode/plugins/` read specs through
   OpenLore, not `ls openspec/specs/`. Test: `src/cli/commands/docs-index.test.ts` (add the grep as a
   case). Done when: `grep -rn "ls .*openspec/specs" examples` is empty outside `openspec-cli/`, `openspec-analysis/`.
-- [ ] 11.4 Docs: new `docs/spec-sources.md` (detection table, limits); update `docs/configuration.md`
+  Built: the Spec Kit, GSD and BMAD commands read `specSources`, `specItems` and the
+  `no-spec-source` reason from the tool answers; none tells the user to run `openlore generate`.
+  The grep is a test case with a check that the pattern is not vacuous.
+  Open: no CLI command lists spec domains, so the OpenCode plugins still read `openspec/specs/`
+  from disk (an absent folder gives an empty list, never a failure).
+- [x] 11.4 Docs: new `docs/spec-sources.md` (detection table, limits); update `docs/configuration.md`
   (`openspecPath` optional, `adrPaths`), `docs/install.md` (no folder at first run, the one
   `.gitignore` line), `docs/mcp-tools.md`, `docs/drift-detection.md`, `docs/TROUBLESHOOTING.md:196`,
   `docs/agents/domain.md:14`, `README.md`. `docs/OPENSPEC-INTEGRATION.md` stays (curate-product-surface
   merges `OPENSPEC-FORMAT.md` into it); `plugin/` README only if PR #727 landed. Test:
   `src/doc-claim-sync.test.ts`. Done when: no doc says OpenSpec or `openlore generate` is required.
+  Built: `docs/spec-sources.md` owns the detection table, the limits, the meaning of "no spec
+  source found" and "not assessed", and the list of features that read OpenSpec only; the other
+  pages link to it. `docs/viewer.md`, `examples/mistral-vibe/README.md` and the
+  `openlore-execute-refactor` skill no longer say `openlore generate` is required.
+
+## 12. Left (found while writing groups 10-11; the change stays open)
+
+The stated goal is not fully met, so this change is not archived.
+
+- [ ] 12.1 A source without code anchors is not named in the anchor-only answers. Spec
+  (`architecture` delta, scenario "A source without code anchors is not assessed for drift"): the
+  answer says it was not assessed because the source has no code anchors. Today, in a repository
+  whose only sources are Spec Kit, BMAD, ADR folders or Markdown requirements, these say
+  `no spec source found (looked for: openspec)`: `openlore drift`, `check_spec_drift`, the API
+  drift, `openlore doctor` (`Spec source: none`), `list_spec_domains`, `get_mapping`,
+  `audit_spec_coverage`, `get_test_coverage`, `get_handoff_briefing`, `blast_radius`, and the
+  "Spec index skipped" note of `analyze`. `SPEC_SOURCES_LOOKED_FOR` is `['openspec']`. Done when:
+  each names the sources found and says `not assessed: source has no code anchors`.
+- [ ] 12.2 Text that still says to run `openlore generate` when there is no OpenSpec corpus:
+  `openlore digest` (`digest-generator.ts`, `digest.ts`), `openlore verify` (`verify.ts`),
+  `src/utils/errors.ts`, `src/utils/progress.ts`, `src/utils/shutdown.ts`,
+  `spec-vector-index.ts` (empty spec folder), and the `search_unified` tool description
+  ("a prior openlore generate run"). Done when: none names generation as a requirement.
+- [ ] 12.3 `orient` advice: `nextSteps` and `suggestedTools` name `check_spec_drift` ("verify the
+  code matches the spec") when the repository has no OpenSpec corpus, where the tool answers "not
+  assessed". Done when: the step is given only when there is an OpenSpec corpus.
+- [ ] 12.4 `adrItems` and `specItems` are served by the `orient` and `search_specs` tools and by
+  `openlore orient --json` only. The text output of `openlore orient` and the prompt-hook block do
+  not show them. The proposal also names `blast_radius`, `verify_change` and `recall`; none of
+  them serves these items (`verify_claim` lists a matching ADR as not governing). Decide: serve
+  them there, or correct the proposal line.
+- [ ] 12.5 `generate_tests` with no OpenSpec corpus returns `files: []` and a message, without
+  `reason: "no-spec-source"`. The Pi tool descriptions of the spec tools do not say what happens
+  with no OpenSpec corpus (only the `check_spec_drift` guideline was corrected).

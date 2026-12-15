@@ -25,6 +25,8 @@
 ### Spec sources
 
 OpenLore needs no spec folder. Two keys point it at specs you already keep; both are optional.
+Spec Kit, BMAD, plain requirement files and test titles are found without configuration; what is
+read, and the limits, are in [spec sources](spec-sources.md).
 
 | Key | Type | Meaning |
 |---|---|---|

@@ -192,7 +192,7 @@ export const TOOL_DEFINITIONS = [
     name: 'orient',
     description:
       'Returns, for a natural-language task description, in ONE call: relevant functions, source files, ' +
-      'spec domains that cover them, depth-1 call neighbours, top insertion point candidates, ' +
+      'spec domains that cover them (no OpenSpec corpus: see `specSources`), depth-1 call neighbours, top insertion point candidates, ' +
       'and matching spec sections. Falls back to keyword search if the embedding server is down. ' +
       'Requires "openlore analyze" to have been run at least once.',
     inputSchema: {
@@ -269,7 +269,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'prepare_spec_generation',
-    description: 'Return paged evidence for a host to author an OpenSpec domain. Read-only; no LLM or writes.',
+    description: 'Return paged evidence for a host to author an OpenSpec-format domain spec; works with no spec folder. Read-only; no LLM or writes.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -285,7 +285,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'prepare_spec_repair',
-    description: 'Return paged evidence for a host to repair an OpenSpec domain. Read-only; no LLM or writes.',
+    description: 'Return paged evidence for a host to repair an OpenSpec-format domain spec; no spec for the domain gives `spec-not-found`. Read-only; no LLM or writes.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -484,10 +484,10 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'get_mapping',
     description:
-      'Return the requirement → function mapping produced by openlore generate. ' +
-      'Shows which functions implement which spec requirements, confidence level ' +
-      '(llm / heuristic), and orphan functions not covered by any requirement. ' +
-      'Requires openlore generate to have been run at least once.',
+      'Return the requirement → function links read from the Implementation anchors of ' +
+      'OpenSpec-format specs: the link state and functions of each requirement, and orphan ' +
+      'functions no requirement names. No LLM. With no OpenSpec corpus it returns an error ' +
+      'that names what was looked for, never an empty mapping.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -510,12 +510,11 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'check_spec_drift',
     description:
-      'USE THIS WHEN: you\'ve modified code and want to know if the specs are still aligned, ' +
-      'or when asked "is the code in sync with the spec?", "what changed since the last spec run?". ' +
-      'Compares git-changed files against spec coverage — impossible to replicate by reading files. ' +
+      'Return spec drift for code you changed: git-changed files compared against the ' +
+      'OpenSpec-format specs that cover them. Answers "is the code in sync with the spec?". ' +
       'Distinct from its sibling audit_spec_coverage: check_spec_drift asks whether EXISTING specs still ' +
       'match code you changed (drift), while audit_spec_coverage asks what requirements/code have NO spec at all (coverage gaps). ' +
-      'Requires openlore generate to have been run at least once. No LLM required.',
+      'With no OpenSpec corpus it answers `no spec source found` and assesses nothing. No LLM.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1042,8 +1041,8 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'list_spec_domains',
     description:
-      'List all OpenSpec domains available in this project. ' +
-      'Use this first when you need to discover what domains exist before doing a targeted search_specs call.',
+      'List the OpenSpec-format spec domains of this project, for a targeted search_specs or get_spec call. ' +
+      'With no OpenSpec corpus it returns none, with `reason: "no-spec-source"`; search_specs serves the other spec sources.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1055,11 +1054,13 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'search_specs',
     description:
-      'USE THIS WHEN: asked "which spec covers X?", "what does the spec say about Y?", ' +
-      '"which requirement describes Z?". Searches specs by meaning and returns linked source files. ' +
-      'Use spec-first: check what the spec says before reading or writing code. Use search_code for ' +
-      'implementations; the full-only explain_retrieval_miss tool diagnoses one named miss. ' +
-      'Requires "openlore analyze --embed" or "openlore analyze --reindex-specs".',
+      'Return the spec sections that match a question ("which spec covers X?") with their linked ' +
+      'source files. `results` holds OpenSpec-format specs, from the spec index that "openlore analyze" ' +
+      'builds. Query words found in ADR folders (`adrItems`) and in Spec Kit, ' +
+      'BMAD and Markdown requirement files (`specItems`) come with file and line; test titles join ' +
+      'them when there is no OpenSpec corpus. With no source at all it answers `no spec source found`. ' +
+      'Use search_code for ' +
+      'implementations; the full-only explain_retrieval_miss tool diagnoses one named miss.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1181,10 +1182,9 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'get_spec',
     description:
-      'Return the full content of a spec domain\'s specification file (spec.md) and the ' +
-      'functions that implement it. Use this to read requirements directly when you know the ' +
-      'domain name. Complements search_specs (which searches by meaning) by giving exact ' +
-      'read access to a known domain.',
+      'Return the full spec.md of one OpenSpec-format spec domain and the functions linked to it, ' +
+      'when you know the domain name; search_specs searches instead. ' +
+      'With no spec for that domain it returns an error.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1260,12 +1260,12 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'generate_change_proposal',
     description:
-      'USE THIS WHEN: you have a BMAD story, a feature description, or a spec delta request, ' +
-      'and want to create a structured OpenSpec change proposal before writing any code. ' +
-      'Combines orient + search_specs + analyze_impact to produce a pre-filled ' +
-      '<spec root>/changes/{slug}/proposal.md (spec root = openspecPath, default openspec) — no LLM required. ' +
-      'Output includes affected domains, touched requirements, risk scores, and insertion points. ' +
-      'Run analyze_codebase first; spec index optional (degrades gracefully).',
+      'Write a pre-filled OpenSpec-format change proposal to <spec root>/changes/{slug}/proposal.md ' +
+      '(spec root = openspecPath, default openspec) from a story, a feature description, or a spec ' +
+      'delta request. Combines orient + search_specs + analyze_impact; no LLM. ' +
+      'The proposal lists affected domains, touched requirements, risk scores, and insertion points. ' +
+      'It creates the folder when absent; with no OpenSpec corpus it lists no spec domain. ' +
+      'Run analyze_codebase first.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -1473,14 +1473,13 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'generate_tests',
     description:
-      'Generate spec-driven test files from OpenSpec scenarios. ' +
+      'Generate test files from the scenarios of OpenSpec-format specs; with no OpenSpec corpus it returns no file. ' +
       'Supports vitest, playwright (JS/TS), pytest (Python), gtest and catch2 (C++), ' +
       'junit (Java/Kotlin) and gotest (Go). ' +
       'A THEN clause pattern engine emits real assertions for common patterns ' +
       '(HTTP status codes, property presence, error messages) without any LLM call. ' +
       'Pass useLlm:true to enrich unmatched clauses using mapped function source. ' +
-      'Each generated test is tagged with a parseable openlore: metadata comment ' +
-      'that enables spec coverage tracking via get_test_coverage. ' +
+      'Each generated test carries an openlore: metadata comment that get_test_coverage reads. ' +
       'Defaults to dryRun:true — set dryRun:false to write files to disk.',
     inputSchema: {
       type: 'object',
@@ -1514,11 +1513,12 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'get_test_coverage',
     description:
-      'Report which OpenSpec scenarios have corresponding test coverage. ' +
+      'Report which scenarios of OpenSpec-format specs have a test. ' +
       'Scans test files for // openlore: {JSON} or # openlore: {JSON} metadata tags ' +
       '(added automatically by generate_tests). ' +
       'Returns coverage percentage by domain, a list of uncovered scenarios, ' +
       'and flags domains where spec drift was detected. ' +
+      'With no OpenSpec corpus `coveragePercent` is null (`no-spec-source`), never 0. ' +
       'Use minCoverage to enforce a CI coverage gate.',
     inputSchema: {
       type: 'object',
@@ -2000,13 +2000,14 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'get_handoff_briefing',
     description:
-      'USE THIS WHEN: you take over in-flight work in a fresh context (after compaction, a cleared ' +
-      'session, or another machine) and need the state of the change, not a prose summary. Unlike ' +
+      'Returns the state of an in-flight change for a fresh context (after compaction, a cleared ' +
+      'session, or another machine), not a prose summary. Unlike ' +
       'blast_radius (a pending diff), briefing_since (others\' landed changes) and orient (a new ' +
-      'task), this hands over an in-flight change: the touched symbols (working tree, plus this ' +
-      'session\'s commits when a session ledger is live) with callers, open openspec changes naming ' +
+      'task), it hands over: the touched symbols (working tree, plus this ' +
+      'session\'s commits when a session ledger is live) with callers, open OpenSpec changes naming ' +
       'them with unchecked tasks quoted, reaching tests, in-scope memories and decisions (orphaned ' +
-      'ones withheld), specs that may go stale, uncommitted files, and the index lease. A budget ' +
+      'ones withheld), specs that may go stale, uncommitted files, and the index lease. With no ' +
+      'OpenSpec folder, `specSources` says so and spec drift is not assessed. A budget ' +
       'trims the least central sections first, with omission receipts. A clean tree says nothing is ' +
       'in flight. Reads no transcript.',
     inputSchema: {
@@ -2364,9 +2365,10 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'sync_decisions',
     description:
-      'Write all approved decisions into their target spec.md files. ' +
+      'Write all approved decisions into their target OpenSpec-format spec.md files. ' +
       'Appends new Requirement blocks and Decision sections (append-only, never overwrites). ' +
-      'Creates ADR files in openspec/decisions/ for architectural decisions. ' +
+      'Creates ADR files in <spec root>/decisions/ for architectural decisions. ' +
+      'With no OpenSpec corpus it writes nothing and returns `skipped` with the reason. ' +
       'Pass dryRun=true to preview without writing. ' +
       'Pass id to sync a single decision by ID.',
     inputSchema: {

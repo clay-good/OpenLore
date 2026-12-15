@@ -137,7 +137,7 @@ function buildProposal(
   } else {
     lines.push('## Spec Domains Affected');
     lines.push('');
-    lines.push('> No spec domains found. Run `openlore generate` to create specs from this codebase.');
+    lines.push('> No spec domain matched this change.');
     lines.push('');
   }
 

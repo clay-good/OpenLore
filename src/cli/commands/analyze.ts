@@ -1146,7 +1146,7 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
       console.log(`  Total time: ${formatDuration(totalDuration)}`);
       console.log('');
 
-      logger.success('Ready for generation!');
+      logger.success('Index ready.');
       logger.blank();
       if (!options.embedded) logger.info('Next step', 'Ask about the code: openlore orient "<task>" (spec generation is optional: openlore generate)');
 

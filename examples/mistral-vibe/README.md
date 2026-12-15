@@ -98,9 +98,10 @@ and written by `openlore-debug` (Step 7) when a bug reveals a cross-cutting fail
 
 ## OpenSpec spec baseline
 
-`search_specs` and `check_spec_drift` require specs to exist. Run `/openlore-generate`
-once before using `/openlore-implement-story` for the first time — this creates the
-baseline that makes spec alignment meaningful. Use `/openlore-repair` when an existing
+Specs are optional. `check_spec_drift` checks OpenSpec-format specs only; with none it answers
+`no spec source found` and assesses nothing. `search_specs` also serves text from ADR folders,
+Spec Kit, BMAD and plain requirement files. Run `/openlore-generate` when you want OpenSpec-format
+specs to check drift against. Use `/openlore-repair` when an existing
 domain spec needs additions, corrections, stale-reference reconciliation, or orphan review.
 
 | State | What to do |

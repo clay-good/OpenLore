@@ -13,7 +13,9 @@ package), with one ADR corpus.
   once terms actually get resolved.
 - **ADRs: `openspec/decisions/adr-*.md`** — *not* `docs/adr/`. This repo's ADRs are
   written by OpenLore's own `record_decision` tool and numbered `adr-NNNN-<slug>.md`.
-  Read the ones touching the area you're about to work in.
+  Read the ones touching the area you're about to work in. This is the layout of this
+  repository only: in other repositories OpenLore reads `docs/adr` and `docs/decisions`, and
+  requires no OpenSpec folder (see [spec sources](../spec-sources.md)).
 
 There is no `CONTEXT-MAP.md` and no per-context `src/<context>/docs/adr/` — a lookup
 there is expected to find nothing.

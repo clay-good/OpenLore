@@ -853,9 +853,9 @@ function printSummary(
     }
     logger.info(
       'Also left in place',
-      'Any "openspec/" directory (your specs and changes), and the ".openlore/" line added to '
-      + '.gitignore — both are yours to keep or remove. Neither is touched by uninstall, so '
-      + '`git status` may still show .gitignore as modified.'
+      'The ".openlore/" line added to .gitignore, and your spec files (an "openspec/" directory, '
+      + 'if the repository has one; install creates none) — both are yours to keep or remove. '
+      + 'Neither is touched by uninstall, so `git status` may still show .gitignore as modified.'
     );
   }
 }

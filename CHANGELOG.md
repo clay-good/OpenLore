@@ -61,6 +61,21 @@ command, tool, preset, skill folder, or config key is removed or renamed.
 - `openlore doctor --json --fix` now says on stderr that `--fix` is not applied with `--json`, and
   exits 1. Before, it ignored `--fix` without a message. It still prints the report and changes
   nothing.
+- **The text says OpenSpec is optional.** A new page, `docs/spec-sources.md`, states the six
+  sources OpenLore reads (OpenSpec, Spec Kit, BMAD, ADR folders, plain requirements, test titles),
+  the exact limits, what "no spec source found" means, and the features that still read OpenSpec
+  only. 12 tool descriptions say "OpenSpec-format" and what the tool answers with no OpenSpec
+  corpus; `search_specs` names `adrItems` and `specItems`. No tool name, schema or answer changes.
+  The generate, repair, brainstorm, implement-story and write-tests skills do not stop when there
+  is no `openspec/` folder. The Spec Kit, GSD and BMAD examples ask OpenLore what it found; none
+  lists `openspec/specs/` or tells the user to run `openlore generate`.
+- The last line of `openlore analyze` is `Index ready.` (was `Ready for generation!`). The
+  uninstall note says install creates no `openspec/` folder. A proposal from
+  `generate_change_proposal` with no matching spec domain says so, and no longer says to run
+  `openlore generate`.
+- Known gap, stated in `docs/spec-sources.md`: in a repository whose only sources are Spec Kit,
+  BMAD, ADR or Markdown files, drift, mapping, coverage and `openlore doctor` say
+  `no spec source found (looked for: openspec)`. Read it as "no OpenSpec corpus".
 
 ### Removed
 
