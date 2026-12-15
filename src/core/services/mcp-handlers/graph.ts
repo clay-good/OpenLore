@@ -9,11 +9,15 @@ import { validateDirectory, readCachedContext, diagnoseIndexUnservable, notReady
 import { resolveQualifiedSymbol } from './symbol-query.js';
 export { resolveQualifiedSymbol } from './symbol-query.js';
 import { readDependencyGraphOrPartial } from './artifact-cache.js';
+import { ImportExportParser, readsImportStatements } from '../../analyzer/import-parser.js';
+import { goModuleOfDir, isUnderGoModule, type GoFileFacts, type GoModule } from '../../analyzer/go-source.js';
+import { detectLanguage } from '../../analyzer/language-detection.js';
+import { readFileConfined } from '../../../utils/path-confinement.js';
 import { loadTraversalIndex } from './traversal.js';
 import { resolveFederationScope, findCrossRepoConsumersBatch, findCrossRepoClientCallers } from '../../federation/resolver.js';
 import { extractRoutesFromFile, normalizeUrl, type RouteDefinition, type RouteInventory } from '../../analyzer/http-route-parser.js';
 import type { CachedContext } from './utils.js';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, extname, join, posix } from 'node:path';
 import {
   RISK_SCORE_FAN_IN_WEIGHT,
   RISK_SCORE_FAN_OUT_WEIGHT,
@@ -38,6 +42,7 @@ import {
   HUB_HIGH_FAN_IN_THRESHOLD,
   HUB_HIGH_FAN_OUT_THRESHOLD,
   OPENLORE_DIR,
+  SOURCE_SCAN_MAX_FILE_BYTES,
   OPENLORE_ANALYSIS_SUBDIR,
   ARTIFACT_ROUTE_INVENTORY,
   TRACE_PATH_DEFAULT_MAX_DEPTH,
@@ -1523,6 +1528,57 @@ export async function handleGetGodFunctions(
   return { threshold: fanOutThreshold, count: godFunctions.length, godFunctions };
 }
 
+interface FileDepEdge {
+  source: string;
+  target: string;
+  importedNames: string[];
+  isTypeOnly: boolean;
+  weight: number;
+  isCallEdge?: boolean;
+}
+interface FileDepNode {
+  id: string;
+  file: { path: string; absolutePath: string };
+  go?: GoFileFacts;
+}
+interface FileDepGraph { nodes: FileDepNode[]; edges: FileDepEdge[]; goModules?: GoModule[] }
+
+/** Why the lists for this file can miss a dependency, whatever they hold (issue #961). */
+function importsNotRead(path: string, node: FileDepNode, graph: FileDepGraph): string | undefined {
+  if (!readsImportStatements(path)) {
+    const language = detectLanguage(path);
+    const files = language === 'unknown' ? `${extname(path) || basename(path)} files` : `${language} files`;
+    const fromCalls = graph.edges.some(e => e.isCallEdge && (e.source === node.id || e.target === node.id));
+    return `OpenLore does not read the import statements of ${files}, so a list that is empty or short does not mean there is no import or importer.`
+      + (fromCalls ? ' The files listed come from resolved calls.' : '');
+  }
+  if (extname(path).toLowerCase() !== '.go') return undefined;
+  if (!graph.goModules) return 'This index was built before OpenLore read Go imports. Run "openlore analyze --reanalyze".';
+  if (!node.go) return 'This Go file could not be read when the index was built.';
+  const dir = posix.dirname(path);
+  return goModuleOfDir(graph.goModules, dir === '.' ? '' : dir)
+    ? undefined
+    : 'No go.mod in the indexed folder covers this file, so its imports cannot be matched to files.';
+}
+
+/**
+ * The imports a file declares when none reached a file of the graph, and the ones among them that
+ * name a path of this repository. Undefined when the file declares none or cannot be read.
+ */
+async function declaredImports(
+  absDir: string, path: string, graph: FileDepGraph,
+): Promise<{ declared: string[]; inRepository: string[] } | undefined> {
+  const content = await readFileConfined(absDir, path, SOURCE_SCAN_MAX_FILE_BYTES).catch(() => undefined);
+  if (content === undefined) return undefined;
+  const analysis = new ImportExportParser().parseContent(path, content);
+  if (analysis.imports.length === 0) return undefined;
+  const inRepository = analysis.imports.filter(imp => analysis.go
+    ? graph.goModules?.some(m => isUnderGoModule(imp.source, m))
+    : imp.isRelative);
+  const sources = (list: typeof analysis.imports): string[] => [...new Set(list.map(imp => imp.source))];
+  return { declared: sources(analysis.imports), inRepository: sources(inRepository) };
+}
+
 /**
  * Return the file-level import dependencies for a given file.
  *
@@ -1540,19 +1596,6 @@ export async function handleGetFileDependencies(
   const absDir = await validateDirectory(directory);
   const depGraphPath = join(absDir, '.openlore', 'analysis', 'dependency-graph.json');
 
-  interface DepEdge {
-    source: string;
-    target: string;
-    importedNames: string[];
-    isTypeOnly: boolean;
-    weight: number;
-  }
-  interface DepNode {
-    id: string;
-    file: { path: string; absolutePath: string };
-  }
-  interface DepGraph { nodes: DepNode[]; edges: DepEdge[] }
-
   // One parse per version of the artifact, not one per call: returning a single file's
   // edges used to cost a full parse of a repo-sized dependency graph every invocation.
   // Shares `readDependencyGraphCached` with orient's architecture-rule scan, so the
@@ -1560,7 +1603,7 @@ export async function handleGetFileDependencies(
   // (change: optimize-serving-hot-path-caches)
   // Falls back to a live partial first-run index, so this tool answers from the flushed graph
   // during a first build instead of a dead end (change: refine-first-run-partial-serving).
-  const graph = await readDependencyGraphOrPartial<DepGraph>(dirname(depGraphPath), basename(depGraphPath));
+  const graph = await readDependencyGraphOrPartial<FileDepGraph>(dirname(depGraphPath), basename(depGraphPath));
   if (!graph) {
     return notReadyResult('No dependency graph found. Run "openlore analyze" first.', 'index-absent');
   }
@@ -1598,6 +1641,30 @@ export async function handleGetFileDependencies(
         }))
     : undefined;
 
+  // An empty list says why it is empty (issue #961): "no imports", "only packages", and "not read"
+  // must not look the same.
+  const path = node.file?.path ?? filePath;
+  let importsNotAssessed = importsNotRead(path, node, graph);
+  let declared: string[] | undefined;
+  if (!importsNotAssessed && imports?.length === 0) {
+    const found = await declaredImports(absDir, path, graph);
+    declared = found?.declared;
+    if (found && found.inRepository.length > 0) {
+      importsNotAssessed = `${found.inRepository.length} import(s) name a path of this repository but no file of the index: ${found.inRepository.slice(0, 5).join(', ')}${found.inRepository.length > 5 ? ', …' : ''}.`;
+    }
+  }
+  // A Go import is of a package. A file that declares only methods has importers of its package and
+  // none of its own names, so an empty `importedBy` names them.
+  let packageImportedBy: string[] | undefined;
+  if (importedBy?.length === 0 && node.go) {
+    const siblings = new Set(graph.nodes
+      .filter(n => n.id !== node.id && n.go?.package === node.go?.package && posix.dirname(n.file?.path ?? '') === posix.dirname(path))
+      .map(n => n.id));
+    packageImportedBy = [...new Set(graph.edges
+      .filter(e => siblings.has(e.target) && !siblings.has(e.source) && e.source !== node.id && !e.isCallEdge)
+      .map(e => nodeIdToPath.get(e.source) ?? e.source))].sort();
+  }
+
   return {
     filePath: node.file?.path,
     direction,
@@ -1605,6 +1672,9 @@ export async function handleGetFileDependencies(
     importedByCount: importedBy?.length ?? null,
     imports,
     importedBy,
+    ...(declared ? { declaredImports: declared } : {}),
+    ...(packageImportedBy?.length ? { packageImportedBy } : {}),
+    ...(importsNotAssessed ? { importsNotAssessed } : {}),
   };
 }
 

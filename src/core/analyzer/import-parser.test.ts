@@ -920,7 +920,7 @@ describe('ImportExportParser', () => {
     });
 
     it('should handle unsupported file types', async () => {
-      const filePath = await createFile(tempDir, 'test.go', 'package main');
+      const filePath = await createFile(tempDir, 'test.rb', 'puts 1');
       const analysis = await parser.parseFile(filePath);
 
       expect(analysis.parseErrors).toHaveLength(1);

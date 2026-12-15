@@ -2006,7 +2006,8 @@ export class AnalysisArtifactGenerator {
     // Synthesize file-level dependency edges from the call graph so the viewer
     // shows a meaningful graph. Two cases:
     //  - import-less languages (Swift, C++, C): only when there are no import
-    //    edges at all, matching the original behavior.
+    //    edges at all, matching the original behavior. Go import edges do not
+    //    count: a Go repository with C files would lose every edge of those files.
     //  - JVM languages (Java, Kotlin): always, because they import across
     //    packages but reference same-package classes with no import — the
     //    import-only graph misses most relationships. injectCallGraphEdges
@@ -2014,7 +2015,7 @@ export class AnalysisArtifactGenerator {
     const hasImplicitImportFiles = callGraphFiles.some(f => IMPLICIT_IMPORT_LANGS.has(f.language));
     const hasSamePackageImplicitFiles = callGraphFiles.some(f => SAME_PACKAGE_IMPLICIT_LANGS.has(f.language));
     if (
-      (hasImplicitImportFiles && depGraph.statistics.importEdgeCount === 0) ||
+      (hasImplicitImportFiles && !depGraph.edges.some(e => !e.httpEdge && !/\.go$/i.test(e.source))) ||
       hasSamePackageImplicitFiles
     ) {
       // Dep-graph nodes are keyed by absolute path; the call graph keys files by

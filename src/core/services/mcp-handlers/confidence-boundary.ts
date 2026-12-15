@@ -642,6 +642,13 @@ export const DISCLOSURE_CHANNELS: readonly DisclosureChannel[] = [
     fires: (v) => countOf(v) > 0,
     detail: (v) => `${countOf(v)} item(s) could not be assessed — read \`notAssessed\`; their absence from the findings is not a clean bill.`,
   },
+  // issue #961 — get_file_dependencies says why its lists can miss a file: a language whose import
+  // statements the file graph does not read, or an import of this repository that reached no file.
+  {
+    path: 'importsNotAssessed',
+    fires: (v) => typeof v === 'string' && v.length > 0,
+    detail: (v) => String(v),
+  },
   {
     path: 'boundaries',
     fires: nonEmptyArray,
@@ -776,6 +783,9 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   // behavior (equal normalized hash). It states what was assessed and found neutral, so it is the
   // opposite of a gap; a file that could not be assessed is in `changeGranularity.fallbacks`.
   provenNeutral: 'Counts symbols proven behavior-neutral (comments or layout only): a proven result, not a gap; unassessed files fire `changeGranularity.fallbacks`.',
+  // issue #961 — get_file_dependencies, beside an empty `imports` list.
+  declaredImports: 'The imports a file declares when none of them is a file of the index (packages, the standard library): it says why the list is empty. An import of this repository that reached no file fires `importsNotAssessed`.',
+  packageImportedBy: 'The files that import a Go file\'s package and use no name this file declares: an additional fact beside `importedBy`, not a gap in it.',
   coverage: 'Describes which languages/signals the answer used, not a gap in it.',
   // change: index-committed-build-sources — the folders git opened and the files admitted from
   // them. It says what the corpus HOLDS, not what is missing from it, so it is the opposite of a

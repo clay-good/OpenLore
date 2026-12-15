@@ -346,6 +346,17 @@ interface DepSignals {
    * neighbourhood instead of the whole repository.
    */
   imports: Map<string, string[]>;
+  /**
+   * Go names used from another package, as `path\0name`. A Go use names the file that declares it,
+   * so it is never matched by bare name (issue #961). Null when the index predates Go imports.
+   */
+  goUses: Set<string> | null;
+}
+
+/** Whether an import names this symbol. */
+function isImported(dep: DepSignals | null, n: FunctionNode): boolean {
+  if (dep === null) return false;
+  return dep.names.has(n.name) || (!n.className && dep.goUses?.has(`${n.filePath}\0${n.name}`) === true);
 }
 
 /** Load the cross-file import signals from the dependency graph. */
@@ -354,16 +365,22 @@ async function loadDepSignals(absDir: string): Promise<DepSignals | null> {
     const raw = await readFile(join(absDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DEPENDENCY_GRAPH), 'utf-8');
     const g = JSON.parse(raw) as {
       nodes?: Array<{ id: string; file?: { path?: string } }>;
-      edges?: Array<{ source?: string; target?: string; importedNames?: string[] }>;
+      edges?: Array<{ source?: string; target?: string; importedNames?: string[]; isCallEdge?: boolean }>;
+      goModules?: unknown[];
     };
+    const goUses = g.goModules ? new Set<string>() : null;
     const names = new Set<string>();
     const idToPath = new Map((g.nodes ?? []).map(n => [n.id, n.file?.path ?? '']));
     const files = new Set<string>();
     const imports = new Map<string, string[]>();
     for (const e of g.edges ?? []) {
-      for (const n of e.importedNames ?? []) names.add(n);
       const path = e.target ? idToPath.get(e.target) : undefined;
-      if (path) files.add(path);
+      if (goUses && path?.endsWith('.go') && !e.isCallEdge) {
+        for (const n of e.importedNames ?? []) goUses.add(`${path}\0${n}`);
+      } else {
+        for (const n of e.importedNames ?? []) names.add(n);
+        if (path) files.add(path);
+      }
       const from = e.source ? idToPath.get(e.source) : undefined;
       if (from && path) {
         const list = imports.get(from);
@@ -371,7 +388,7 @@ async function loadDepSignals(absDir: string): Promise<DepSignals | null> {
         else imports.set(from, [path]);
       }
     }
-    return { names, files, imports };
+    return { names, files, imports, goUses };
   } catch {
     return null;
   }
@@ -959,7 +976,6 @@ export async function deadCodeAnalysis(
   // (no opts) preserves the prior non-strict behavior byte-for-byte.
   const strict = opts?.directResolvedOnly === true;
   const dep = await loadDepSignals(absDir);
-  const importedNames = dep?.names ?? null;
   const traversal = await loadTraversalIndex(absDir, cg);
   const handlerRootIds = externallyInvokedHandlerIds(cg, !strict);
   const wiredFiles = opts?.externalWiring ?? (await loadExternalWiring(absDir)).byFile;
@@ -973,7 +989,7 @@ export async function deadCodeAnalysis(
   const isRoot = (n: FunctionNode): boolean =>
     !!n.isTest || handlerRootIds.has(n.id) || routeRoots.rootIds.has(n.id) || conventionRoots.has(n.id) || isMainLike(n) ||
     wiredFiles.has(wiringKey(n.filePath)) ||
-    (importedNames !== null && importedNames.has(n.name));
+    isImported(dep, n);
   const seedIds = codeNodes.filter(isRoot).map(r => r.id).sort();
   const { live, unproven } = moduleLiveness({
     nodes: cg.nodes, edges: cg.edges, seedIds,
@@ -1077,7 +1093,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     conventionRoots.has(n.id) ||
     isMainLike(n) ||
     isWired(n) ||
-    (importedNames !== null && importedNames.has(n.name));
+    isImported(dep, n);
 
   const roots = codeNodes.filter(isRoot);
   const rootIds = [...roots].map(r => r.id).sort();
@@ -1229,7 +1245,9 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
       if (noCaller) reasons.push('no internal caller');
       else reasons.push('reachable only from other candidate-dead code');
       if (importSignal && !importedNames.has(n.name)) reasons.push('not imported by name from any other file');
-      else if (importedNames !== null && !importSignal) {
+      else if (dep?.goUses && n.language === 'Go') {
+        reasons.push('no resolved import of its package uses it by name; a use inside its own package that is not a call is not checked');
+      } else if (importedNames !== null && !importSignal) {
         reasons.push(`imports are not extracted for ${n.language}, so whether another file uses it by name is unknown`);
       }
       if (moduleUsed) reasons.push('but its module IS imported elsewhere (symbol-level usage unresolved — e.g. namespace/default import or external API)');
@@ -1520,7 +1538,7 @@ export async function handleFindDeadCode(input: FindDeadCodeInput): Promise<unkn
     },
     rootKinds: {
       tests: roots.filter(r => r.isTest).length,
-      imported: importedNames !== null ? roots.filter(r => !r.isTest && importedNames.has(r.name)).length : 0,
+      imported: roots.filter(r => !r.isTest && isImported(dep, r)).length,
       // The three contract counts are disjoint by precedence (gRPC → GraphQL → HTTP), the way
       // `deployed` already takes precedence over all of them. `httpHandlers` is the HTTP lane AND
       // the fallback lane: a binding whose contract node carries no readable format tag stays here
