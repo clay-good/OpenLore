@@ -14,7 +14,7 @@ import { callProfileFixture, type CallProfileFixture } from '../../analyzer/fixt
 import { MAX_BREAKS_LISTED, signatureChangesFor } from './call-profile.js';
 
 const roots: string[] = [];
-afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, {

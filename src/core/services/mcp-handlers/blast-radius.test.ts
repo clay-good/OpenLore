@@ -952,7 +952,7 @@ describe('computeBlastRadius: changed parameter lists', () => {
   const made: string[] = [];
   afterEach(async () => {
     const { rm } = await import('node:fs/promises');
-    for (const dir of made.splice(0)) await rm(dir, { recursive: true, force: true });
+    for (const dir of made.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const BEFORE = 'export function validateDirectory(dir: string) {\n  return dir;\n}\n';

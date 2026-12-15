@@ -18,7 +18,7 @@ const roots: string[] = [];
 
 /** Remove every fixture directory made so far. Call from `afterAll`. */
 export function removeCallProfileFixtures(): void {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 export const sha256 = (text: string): string => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
