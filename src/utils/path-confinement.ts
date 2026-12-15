@@ -72,7 +72,9 @@ function canonicalPath(p: string): string {
   const walk = (cur: string): string => {
     if (++hops > MAX_SYMLINK_HOPS) throw tooManyHops(p);
     try {
-      return realpathSync(cur);
+      // Native, as `fs/promises` is: the JS version keeps a Windows short name (`RUNNER~1`) and the
+      // letter case as given, so two names of one folder would look like two folders.
+      return realpathSync.native(cur);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -133,7 +135,7 @@ export function safeJoin(absDir: string, filePath: string): string {
   // the root's.
   let realRoot: string;
   try {
-    realRoot = realpathSync(absDir);
+    realRoot = realpathSync.native(absDir);
   } catch (err) {
     // A root that does not exist is a caller error, not an attack — nothing can be
     // inside it, and an embedding host may legitimately pass one (a path it is about

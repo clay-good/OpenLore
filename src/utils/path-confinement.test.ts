@@ -483,6 +483,16 @@ describe.skipIf(process.platform === 'win32')('write primitives', () => {
     expect(existsSync(join(repo, 'out.txt'))).toBe(false);
   });
 
+  it('treats two names of one folder as one folder (a Windows short name, or another letter case)', async () => {
+    const other = repo.replace(/[^/\\]+$/, name => name.toUpperCase());
+    if (other === repo || !existsSync(other)) return; // a case-sensitive filesystem has one name only
+    await confinedWriteFile(repo, join(other, 'other-name.txt'), 'x');
+    await confinedWriteFile(other, join(await realpath(repo), 'real-name.txt'), 'x');
+    expect(existsSync(join(repo, 'other-name.txt'))).toBe(true);
+    expect(existsSync(join(repo, 'real-name.txt'))).toBe(true);
+    await expect(confinedWriteFile(other, join(victimDir, 'x.txt'), 'x')).rejects.toThrow(/Path escape blocked/);
+  });
+
   it('assertDatabaseConfined refuses a linked database folder outside .openlore too', () => {
     expect(() => assertDatabaseConfined(join(repo, 'dir-link'))).toThrow(/Path escape blocked/);
   });

@@ -21,7 +21,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
 
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -527,7 +527,7 @@ describe('runReviewCli (output + advisory posture)', () => {
     const withSarif = await runReviewCli({ cwd: '/p', base: 'main', format: 'json', sarif: '/tmp/review.sarif' });
     expect(withSarif).toBe(plain);
     expect(outSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('')).toBe(plainOut);
-    const sarifWrite = vi.mocked(writeFile).mock.calls.find(([path]) => path === '/tmp/review.sarif');
+    const sarifWrite = vi.mocked(writeFile).mock.calls.find(([path]) => path === resolve('/tmp/review.sarif'));
     expect(sarifWrite).toBeDefined();
     expect(JSON.parse(String(sarifWrite![1]))).toMatchObject({ version: '2.1.0', runs: [{ tool: { driver: { name: 'openlore' } } }] });
   });
