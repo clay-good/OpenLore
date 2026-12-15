@@ -258,7 +258,7 @@ const MAX_FINDINGS = 2000;
  */
 export const PUSHED_KINDS = [
   // The prompt briefing (prompt-submitted).
-  'briefing-function', 'briefing-files',
+  'briefing-function', 'briefing-files', 'call-profile',
   // Edit facts (before-edit, after-tools).
   'generated-file', 'pending-reference', 'phantom-reference', 'check-weakening', 'background-change', 'edit-loop', 'peer-change',
   // The stop receipt (before-stop).

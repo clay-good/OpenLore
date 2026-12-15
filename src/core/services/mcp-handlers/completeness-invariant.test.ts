@@ -421,6 +421,24 @@ describe('structural guard: a disclosure-shaped response field must be classifie
     ).toEqual([]);
   });
 
+  // change: add-call-site-usage-profile
+  it('the call-profile counts are classified, and a gap in the signature check still flips `complete`', () => {
+    // Per-function qualifiers of one profile: classified as not about the whole answer.
+    for (const field of ['excluded', 'uncountable', 'optionsUncountable', 'unchecked']) {
+      expect(NON_DISCLOSURE_RESPONSE_FIELDS[field], field).toMatch(/^Per-function: /);
+      expect(DISCLOSURE_CHANNELS.some(c => c.path.split('.').includes(field)), field).toBe(false);
+    }
+    // A profile with exclusions, nested in a function entry, does not make the answer incomplete.
+    const answer = {
+      confidenceBoundary: assembleBoundary({}),
+      relevantFunctions: [{ name: 'f', callProfile: { sites: 12, excluded: { 'name-only': 3 }, uncountable: 1 } }],
+    };
+    expect((reconcileCompleteness(answer) as typeof answer).confidenceBoundary.complete).toBe(true);
+    // The check's own gap is a live disclosure, and that one does.
+    const gap = assembleBoundary({ disclosures: ['Parameter-list changes were not assessed for 2 changed function(s) whose file could not be read at both revisions.'] });
+    expect(gap.complete).toBe(false);
+  });
+
   it('the dispatch boundary applies the reconciler to every tool result', async () => {
     // The invariant is worth only as much as its single application point. If
     // `dispatchTool` stops funnelling results through `reconcileCompleteness`, a tool can

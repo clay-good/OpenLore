@@ -813,6 +813,16 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   staleDecisionRef: 'A per-memory signal that one record cites a superseded decision.',
   staleFiles: 'Inner evidence of the memory-anchor findings report, under its own block.',
   unassessedReason: 'Inner prose of the memory-anchor findings report, under its own block.',
+  // change: add-call-site-usage-profile — counts inside ONE function's `callProfile` (orient's
+  // `relevantFunctions[].callProfile`, blast_radius's `signatureChanges[]`). Each says which of
+  // that function's call sites its own counts leave out, beside the counts they qualify; none says
+  // the answer as a whole missed anything. A gap in the check itself (a revision that could not be
+  // read, a parameter list that could not be compared) is a blast_radius caveat, declared through
+  // `assembleBoundary({ disclosures })`.
+  excluded: 'Per-function: the call sites one `callProfile` does not count, by reason, beside the counts they qualify.',
+  uncountable: 'Per-function: call sites in one `callProfile` whose argument count is a lower bound (a spread argument).',
+  optionsUncountable: 'Per-function: call sites in one `callProfile` where an option name could not be listed (an object spread, a computed key).',
+  unchecked: 'Per-function: call sites of one changed signature that were not checked against the new parameter list, beside the ones that were.',
   // Content transforms, not structural gaps.
   redactions: 'Secret redaction changes the text served, not what the structural conclusion covered.',
   federationNote: 'Names an opt-in flag that does not apply to this mode; the mode\'s own answer is unaffected.',

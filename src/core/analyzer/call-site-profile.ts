@@ -45,20 +45,25 @@ export const CALL_PROFILE_LANGUAGES: ReadonlySet<string> = new Set(['TypeScript'
  * `use-compatibility.ts` judge an argument count on. A receiver-inferred or type-inferred edge is
  * strong evidence, and still one inference away from the callee's own name.
  */
-export const PRECISE_CALL_CONFIDENCES: ReadonlySet<CallEdge['confidence']> = new Set(['import', 're_export', 'same_file', 'self_cls']);
+const PRECISE_CALL_CONFIDENCES: ReadonlySet<CallEdge['confidence']> = new Set(['import', 're_export', 'same_file', 'self_cls']);
 
 /** Call sites profiled for one function; sites past it are counted as `past-cap`. */
 export const MAX_PROFILE_SITES = 200;
 /** Files read and parsed in one request, shared by every function it profiles. */
 export const MAX_PROFILE_FILES = 40;
 /** Bytes read in one request. */
-export const MAX_PROFILE_BYTES = 1024 * 1024;
+const MAX_PROFILE_BYTES = 1024 * 1024;
 /** Bytes read for one file: a generated or minified caller must not take the whole budget. */
-export const MAX_PROFILE_FILE_BYTES = 256 * 1024;
+const MAX_PROFILE_FILE_BYTES = 256 * 1024;
+/**
+ * Wall-clock time one request spends reading and parsing. A safety net under the deterministic
+ * caps above, for a loaded machine: past it, the files not yet read are counted as `file-unread`.
+ */
+const MAX_PROFILE_MS = 2_000;
 /** Syntax nodes visited by one walk of one file. */
-export const MAX_WALK_NODES = 100_000;
+const MAX_WALK_NODES = 100_000;
 /** Option names listed in a profile, most frequent first. */
-export const MAX_PROFILE_OPTIONS = 5;
+const MAX_PROFILE_OPTIONS = 5;
 /** Option names read at one call site. */
 const MAX_SITE_OPTIONS = 32;
 /** Example call sites listed in a profile. */
@@ -154,6 +159,7 @@ export interface CallProfileSource {
 export interface CallProfileLimits {
   maxFiles?: number;
   maxBytes?: number;
+  maxMs?: number;
 }
 
 type FileState =
@@ -326,13 +332,15 @@ function callsOnRows(root: Node, rows: readonly number[], python: boolean, scree
     const isCall = python ? type === 'call' : type === 'call_expression' || type === 'new_expression';
     if (isCall && wanted.has(startRow)) {
       const callee = calleeOf(node, python);
-      const args = callee.name !== undefined ? argumentsOf(node, python, screen) : undefined;
-      if (callee.name !== undefined && args) {
+      if (callee.name !== undefined) {
+        // A call whose arguments cannot be read (a tagged template) is still a call of that name
+        // on that line: it is kept, unread, so the line's count is over every such call.
+        const args = argumentsOf(node, python, screen);
         found.push({
           name: callee.name,
           row: startRow,
-          shape: { ...args, resultUse: callee.awaitedCallee ? 'awaited' : use, inTry },
-          broken: broken || node.hasError,
+          shape: { ...(args ?? { options: [], optionsOpen: false }), resultUse: callee.awaitedCallee ? 'awaited' : use, inTry },
+          broken: broken || node.hasError || !args,
         });
       }
     }
@@ -392,7 +400,7 @@ export function pickExamples(shapes: readonly CallSiteShape[]): string[] {
 }
 
 /** Fold the sites that were read into the served profile. */
-export function foldProfile(
+function foldProfile(
   name: string,
   shapes: readonly CallSiteShape[],
   excluded: Partial<Record<ExclusionReason, number>>,
@@ -466,6 +474,9 @@ export class CallProfileSession {
   private ambiguousOpenByName: Map<string, number> | undefined;
   private readonly maxFiles: number;
   private readonly maxBytes: number;
+  private readonly maxMs: number;
+  /** When the first file was read; the time limit runs from there. */
+  private startedAt: number | undefined;
 
   constructor(
     private readonly root: string,
@@ -481,6 +492,8 @@ export class CallProfileSession {
   ) {
     this.maxFiles = Math.min(opts.limits?.maxFiles ?? MAX_PROFILE_FILES, MAX_PROFILE_FILES);
     this.maxBytes = Math.min(opts.limits?.maxBytes ?? MAX_PROFILE_BYTES, MAX_PROFILE_BYTES);
+    // Not clamped: it is a guard on the clock, and a test of the exact counts must not depend on it.
+    this.maxMs = opts.limits?.maxMs ?? MAX_PROFILE_MS;
   }
 
   /** Sites the resolver refused to bind that name `target` as a candidate, or may (a capped list). */
@@ -514,6 +527,8 @@ export class CallProfileSession {
     const indexed = this.source.getFileHash(file);
     if (indexed === null || this.source.isFileStale?.(file) === true) return { ok: false, reason: 'file-changed' };
     if (this.filesRead >= this.maxFiles || this.bytesRead >= this.maxBytes) return { ok: false, reason: 'file-unread' };
+    this.startedAt ??= Date.now();
+    if (Date.now() - this.startedAt > this.maxMs) return { ok: false, reason: 'file-unread' };
     this.filesRead++;
     let content: string;
     try {

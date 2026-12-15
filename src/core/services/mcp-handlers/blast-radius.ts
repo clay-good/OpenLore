@@ -301,6 +301,12 @@ export interface BlastRadiusBriefing {
    */
   changedContracts?: import('../contract/contract-briefing.js').ChangedContractBriefing;
   /**
+   * Changed functions whose parameter list differs from the merge-base, each with how the
+   * repository calls it and the call sites the new list breaks by argument count (change:
+   * add-call-site-usage-profile). Absent when no analyzed function's parameter list changed.
+   */
+  signatureChanges?: import('./call-profile.js').SignatureChange[];
+  /**
    * Env vars the diff stops reading anywhere, each with the infrastructure sites that still set the
    * old name (change: add-iac-code-binding). Absent when the diff removes no env-var read.
    */
@@ -768,6 +774,11 @@ export async function computeBlastRadius(
   const { loadFfiIndex, ffiCrossingForSet } = await import('./ffi-disclosure.js');
   const ffiCrossing = ffiCrossingForSet(await loadFfiIndex(absDir), seeds.filter(s => !narrowed.unchangedSeedIds?.has(s.id)));
   const extraCrossings = [...synthesizedCrossings, ...(dynamicCrossing ? [dynamicCrossing] : []), ...(ffiCrossing ? [ffiCrossing] : [])];
+  // Changed parameter lists, how each function is called, and the call sites the new list breaks
+  // (change: add-call-site-usage-profile). Its own module; a gap in it is a live disclosure.
+  const { signatureChangesFor } = await import('./call-profile.js');
+  const signatures = await signatureChangesFor(absDir, resolvedBaseRef, analyzed.filter(s => !narrowed.unchangedSeedIds?.has(s.id)), ctx);
+  if (signatures.note) caveats.push(signatures.note);
   const confidenceBoundary = assembleBoundary({
     staleness,
     integrity: ctx.integrity,
@@ -863,6 +874,7 @@ export async function computeBlastRadius(
     ...(contracts ? { contracts } : {}),
     ...(changedContracts ? { changedContracts } : {}),
     ownership,
+    ...(signatures.changes.length ? { signatureChanges: signatures.changes } : {}),
     ...(envRenames?.removedReads.length
       ? { envDeclarations: { removedReads: envRenames.removedReads, stillSet: envRenames.stillSet } }
       : {}),

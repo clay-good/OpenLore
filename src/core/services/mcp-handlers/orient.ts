@@ -33,7 +33,7 @@ import { ARTIFACT_RAG_MANIFEST, ARTIFACT_STYLE_FINGERPRINT, OPENSPEC_SPECS_SUBDI
 import { adrNotAssessed, loadAdrFolders, matchAdrRecords } from './adr-items.js';
 import { loadIntentSources, matchSpecItems, specSourcesState } from './spec-items.js';
 import { fitPayloadToBudget } from './budget-fit.js';
-import { LEAN_CALL_PROFILE_LIMITS, openCallProfileSession } from './call-profile.js';
+import { LEAN_CALL_PROFILE_LIMITS, ORIENT_CALL_PROFILE_LIMITS, openCallProfileSession } from './call-profile.js';
 import type { CallProfile } from '../../analyzer/call-site-profile.js';
 import { estimateTokens } from '../llm-service.js';
 import { loadArchitectureRules } from '../../architecture/rules.js';
@@ -591,7 +591,7 @@ export async function handleOrient(
   // ── How each top function is called (change: add-call-site-usage-profile) ──
   // Only the answer's own functions, in rank order, inside one shared read budget; a function with
   // too few resolved call sites costs one index query and no file read. Additive and fail-open.
-  const profiles = openCallProfileSession(absDir, llmCtx, lean ? LEAN_CALL_PROFILE_LIMITS : undefined);
+  const profiles = openCallProfileSession(absDir, llmCtx, lean ? LEAN_CALL_PROFILE_LIMITS : ORIENT_CALL_PROFILE_LIMITS);
   if (profiles) {
     for (let i = 0; i < relevantFunctions.length; i++) {
       try {

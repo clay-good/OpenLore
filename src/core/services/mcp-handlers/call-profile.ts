@@ -18,16 +18,26 @@ import {
 } from '../../analyzer/call-site-profile.js';
 import { parseSignature, type ParsedSignature } from '../../analyzer/public-surface.js';
 import { getRepoPrefix } from '../../drift/git-diff.js';
+import { execFileGit } from '../../../utils/git-exec.js';
+import { gitPathArgs } from '../../../utils/git-args.js';
 import { readFileConfined } from '../../../utils/path-confinement.js';
 import { emittedText } from '../generated-file-guard.js';
 import { diffBaseCommit, readBase } from '../symbol-changed-set.js';
 import type { CachedContext } from './utils.js';
 
 /**
+ * The read budget of one `orient` answer. Parsing is the cost (measured: about 250 ms for 1 MiB of
+ * TypeScript), and a description of how a function is called does not need every caller: the
+ * sites past the budget are counted as not read. The file and byte limits are the ones meant to
+ * bind, so the same index gives the same counts; the clock is a guard for a loaded machine.
+ */
+export const ORIENT_CALL_PROFILE_LIMITS: CallProfileLimits = { maxFiles: 16, maxBytes: 384 * 1024, maxMs: 600 };
+
+/**
  * The read budget on the prompt-submitted path: that moment has seconds in all, and the block it
  * prints has room for a line or two.
  */
-export const LEAN_CALL_PROFILE_LIMITS: CallProfileLimits = { maxFiles: 16, maxBytes: 384 * 1024 };
+export const LEAN_CALL_PROFILE_LIMITS: CallProfileLimits = { maxFiles: 8, maxBytes: 192 * 1024, maxMs: 300 };
 
 /**
  * A profiling session over the cached index, or undefined when the index has no edge store: with
@@ -53,7 +63,7 @@ export function openCallProfileSession(
 }
 
 /** Files whose two revisions are parsed for one briefing. */
-export const MAX_SIGNATURE_FILES = 6;
+const MAX_SIGNATURE_FILES = 6;
 /** Bytes of one revision of one file. */
 const MAX_SIGNATURE_FILE_BYTES = 256 * 1024;
 /** Call sites listed under `breaks`; the total stays exact past it. */
@@ -137,16 +147,46 @@ function listsDiffer(before: FunctionNode, after: FunctionNode, b: ParameterList
   return before.signature === after.signature ? false : undefined;
 }
 
-/** `required`/`total`, when the declaration states the argument count exactly. */
-function exactArity(a: FunctionCallArity | undefined): { required: number; total: number } | undefined {
+/**
+ * `required`/`total`, when the declaration states the argument count a caller must pass.
+ *
+ * A Python decorator can replace the function with one that takes other arguments (an injected
+ * dependency, a CLI command), so a decorated function states no count here. `@staticmethod` and
+ * `@classmethod` keep the list, and the arity already accounts for them.
+ */
+function exactArity(node: FunctionNode, language: string): { required: number; total: number } | undefined {
+  const a = node.callArity;
   if (!a || a.overloaded || a.variadic || a.hasOptionalOrDefault) return undefined;
+  if (language === 'Python') {
+    if (node.signature === undefined) return undefined;
+    const decorators = node.signature.split(/\bdef\b/)[0].match(/@[^\s(]+/g) ?? [];
+    if (decorators.some(d => d !== '@staticmethod' && d !== '@classmethod')) return undefined;
+  }
   return { required: a.required, total: a.total };
+}
+
+/** Whether a call site is in the callee's language: only there does its compiler or runtime hold the count. */
+function sameLanguageSite(file: string, language: string): boolean {
+  return language === 'Python' ? /\.pyi?$/i.test(file)
+    : language === 'TypeScript' ? /\.(?:[cm]?ts|tsx)$/i.test(file)
+    : false;
 }
 
 /** The single declaration of `id` in a one-file graph, or undefined when there is none or several. */
 function declarationOf(graph: SerializedCallGraph, id: string): FunctionNode | undefined {
   const found = graph.nodes.filter(n => n.id === id && !n.isExternal);
   return found.length === 1 ? found[0] : undefined;
+}
+
+/** Whether git holds the object `spec` names. False on any failure. */
+async function gitHas(absDir: string, spec: string): Promise<boolean> {
+  if (spec.startsWith('-')) return false;
+  try {
+    await execFileGit('git', gitPathArgs('cat-file', '-e', spec), { cwd: absDir, timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function graphOf(path: string, content: string, language: string): Promise<SerializedCallGraph | undefined> {
@@ -197,6 +237,9 @@ export async function signatureChangesFor(
     }
     const prefix = (await getRepoPrefix(absDir)) ?? '';
     const commit = await diffBaseCommit(absDir, baseRef);
+    if (!await gitHas(absDir, `${commit}^{commit}`)) {
+      return { changes: [], note: 'Parameter-list changes could not be assessed: the base revision could not be read.' };
+    }
 
     const changes: SignatureChange[] = [];
     let unread = 0;
@@ -204,9 +247,14 @@ export async function signatureChangesFor(
     for (const file of files.slice(0, MAX_SIGNATURE_FILES)) {
       const fileSeeds = byFile.get(file)!;
       const language = fileSeeds[0].language;
-      const baseText = await readBase(absDir, `${commit}:${prefix}${file}`);
-      // No base revision: the file is new, and a new function has no earlier parameter list.
-      if (baseText === undefined) continue;
+      const baseKey = `${commit}:${prefix}${file}`;
+      const baseText = await readBase(absDir, baseKey);
+      if (baseText === undefined) {
+        // Absent at the base: the file is new, and a new function has no earlier parameter list.
+        // Present and not read (too large, a git failure) is a gap, never "new".
+        if (await gitHas(absDir, baseKey)) unread += fileSeeds.length;
+        continue;
+      }
       const headText = await readFileConfined(absDir, file, MAX_SIGNATURE_FILE_BYTES).catch(() => undefined);
       if (headText === undefined || baseText.length > MAX_SIGNATURE_FILE_BYTES) { unread += fileSeeds.length; continue; }
       if (headText === baseText) continue;
@@ -226,18 +274,19 @@ export async function signatureChangesFor(
 
         const { profile, shapes, excluded } = await session.profile({ id: seed.id, name: seed.name }, { readBelowFloor: true });
         const notRead = Object.values(excluded).reduce((n, x) => n + (x ?? 0), 0);
-        const oldArity = exactArity(before.callArity);
-        const newArity = exactArity(after.callArity);
+        const oldArity = exactArity(before, language);
+        const newArity = exactArity(after, language);
         const callers: CallerArityCheck = { breaks: [], fits: 0, unchecked: notRead };
         if (!oldArity || !newArity) {
           callers.unchecked += shapes.length;
-          callers.reason = 'The old or the new declaration states no exact argument count (an overload, a variadic, an optional or defaulted parameter, or JavaScript), so no call site was checked against it.';
+          callers.reason = 'The old or the new declaration states no exact argument count (an overload, a variadic, an optional or defaulted parameter, a Python decorator, or JavaScript), so no call site was checked against it.';
         } else {
           const takes = newArity.required === newArity.total ? `${newArity.total}` : `${newArity.required}-${newArity.total}`;
           const breaks: CallerArityCheck['breaks'] = [];
           for (const s of shapes) {
-            // A spread, or a count the old list did not accept either: nothing is proven about it.
-            if (s.argCount === undefined || s.argCount < oldArity.required || s.argCount > oldArity.total) { callers.unchecked++; continue; }
+            // A spread, a count the old list did not accept either, or a caller in another language
+            // (a JavaScript file may pass a TypeScript function any count): nothing is proven about it.
+            if (s.argCount === undefined || s.argCount < oldArity.required || s.argCount > oldArity.total || !sameLanguageSite(s.file, language)) { callers.unchecked++; continue; }
             if (s.argCount >= newArity.required && s.argCount <= newArity.total) { callers.fits++; continue; }
             breaks.push({ file: s.file, line: s.line, detail: `passes ${s.argCount} argument(s); the new parameter list takes ${takes}` });
           }
@@ -253,7 +302,8 @@ export async function signatureChangesFor(
       changes,
       ...(gaps.length ? { note: `Parameter-list changes were not assessed for ${gaps.join('; ')}.` } : {}),
     };
-  } catch (err) {
-    return { changes: [], note: `Parameter-list changes could not be assessed: ${err instanceof Error ? err.message : String(err)}` };
+  } catch {
+    // The error text may quote a path or source: it is not echoed.
+    return { changes: [], note: 'Parameter-list changes could not be assessed: the comparison failed.' };
   }
 }

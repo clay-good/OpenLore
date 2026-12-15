@@ -7,13 +7,9 @@
  */
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { CallGraphBuilder, serializeCallGraph } from './call-graph.js';
-import type { AmbiguousCallSite, CallEdge, FunctionNode } from './call-graph-types.js';
-import { detectLanguage } from './language-detection.js';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { API_TS, callProfileFixture, removeCallProfileFixtures, tsCaller, type CallProfileFixture as Fixture } from './fixtures/call-profile-fixture.js';
 import { STYLE_EVIDENCE_FLOOR } from './style-fingerprint.js';
 import {
   CALL_PROFILE_LANGUAGES,
@@ -22,65 +18,15 @@ import {
   MAX_PROFILE_FILES,
   MAX_PROFILE_SITES,
   pickExamples,
-  type CallProfileSource,
   type CallSiteShape,
 } from './call-site-profile.js';
 
-const roots: string[] = [];
-afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
-
-const sha = (text: string): string => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
-
-interface Fixture {
-  root: string;
-  nodes: FunctionNode[];
-  edges: CallEdge[];
-  ambiguousSites: AmbiguousCallSite[];
-  hashes: Map<string, string>;
-  source: CallProfileSource & { hashReads: number };
-  id(file: string, name: string): string;
-}
-
-async function fixture(files: Record<string, string>): Promise<Fixture> {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'call-profile-')));
-  roots.push(root);
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
-  const cg = serializeCallGraph(await new CallGraphBuilder().build(
-    Object.entries(files).map(([path, content]) => ({ path, content, language: detectLanguage(path) })),
-  ));
-  const fx: Fixture = {
-    root,
-    nodes: cg.nodes,
-    edges: cg.edges,
-    ambiguousSites: cg.ambiguousSites ?? [],
-    hashes: new Map(Object.entries(files).map(([p, c]) => [p, sha(c)])),
-    source: {
-      hashReads: 0,
-      getCallers: id => fx.edges.filter(e => e.calleeId === id),
-      getNode: id => fx.nodes.find(n => n.id === id),
-      getFileHash: (f) => { fx.source.hashReads++; return fx.hashes.get(f) ?? null; },
-    },
-    id: (file, name) => {
-      const matches = fx.nodes.filter(n => n.filePath === file && n.name === name && !n.isExternal);
-      expect(matches.length, `${file}::${name}`).toBe(1);
-      return matches[0].id;
-    },
-  };
-  return fx;
-}
+afterAll(removeCallProfileFixtures);
+const fixture = callProfileFixture;
 
 const session = (fx: Fixture, opts: ConstructorParameters<typeof CallProfileSession>[2] = {}): CallProfileSession =>
-  new CallProfileSession(fx.root, fx.source, { ambiguousSites: fx.ambiguousSites, ...opts });
-
-/** A caller file: one exported async function per body, each importing `fetchUser`. */
-const tsCaller = (bodies: string[], importPath = '../api.js'): string =>
-  `import { fetchUser } from '${importPath}';\n` +
-  bodies.map((b, i) => `export async function c${i}(id: string, rest: [string]) {\n${b}\n}\n`).join('');
-
-const API_TS = 'export async function fetchUser(id: string, opts?: { timeout?: number; retries?: number }) { return { id, opts }; }\n';
+  // The clock guard is off unless a test sets it: these tests assert exact counts on a loaded machine.
+  new CallProfileSession(fx.root, fx.source, { ambiguousSites: fx.ambiguousSites, ...opts, limits: { maxMs: Infinity, ...opts.limits } });
 
 describe('call-site profile: the count (TypeScript)', () => {
   // 20 call sites, all awaited. Hand counts:
@@ -393,6 +339,38 @@ describe('call-site profile: honest gaps', () => {
     const gone = await session(fx).profile(target);
     expect(gone.shapes).toEqual([]);
     expect(gone.excluded).toEqual({ 'file-unread': 14 });
+  });
+
+  it('a call whose arguments cannot be read hides no other call of its name on the line', async () => {
+    // The index records the tagged template (a call) and not the deep member call. Reading only the
+    // one with an argument list would give its shape to the site the index recorded.
+    const fx = await fixture({
+      'src/api.ts': 'export function tag(a: unknown, b?: unknown) { return [a, b]; }\n',
+      'src/use.ts': "import { tag } from './api.js';\nexport function c(x: { y: { tag(a: number, b: number): void } }) {\n  tag`one`; x.y.tag(1, 2);\n}\n",
+    });
+    const target = { id: fx.id('src/api.ts', 'tag'), name: 'tag' };
+    expect(fx.edges.filter(e => e.calleeId === target.id).map(e => e.line)).toEqual([3]);
+    const { shapes, excluded } = await session(fx).profile(target, { readBelowFloor: true });
+    expect(shapes).toEqual([]);
+    expect(excluded).toEqual({ 'site-not-found': 1 });
+  });
+
+  it('stops reading past the time limit and counts the unread sites', async () => {
+    const files: Record<string, string> = { 'src/api.ts': API_TS };
+    for (let f = 0; f < 14; f++) files[`src/m${String(f).padStart(2, '0')}/use.ts`] = tsCaller(['  await fetchUser(id);']);
+    const fx = await fixture(files);
+    const realNow = Date.now;
+    let clock = 0;
+    // Each look at the clock is 10 ms later: the limit of 25 ms passes after the second file.
+    Date.now = () => (clock += 10);
+    try {
+      const { shapes, excluded } = await session(fx, { limits: { maxMs: 25 } }).profile({ id: fx.id('src/api.ts', 'fetchUser'), name: 'fetchUser' });
+      expect(shapes.length).toBeGreaterThan(0);
+      expect(shapes.length).toBeLessThan(14);
+      expect(shapes.length + (excluded['file-unread'] ?? 0)).toBe(14);
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   it('a call inside a syntax error is not counted', async () => {
