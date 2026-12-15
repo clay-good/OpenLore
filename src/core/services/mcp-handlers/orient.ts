@@ -33,6 +33,8 @@ import { ARTIFACT_RAG_MANIFEST, ARTIFACT_STYLE_FINGERPRINT, OPENSPEC_SPECS_SUBDI
 import { adrNotAssessed, loadAdrFolders, matchAdrRecords } from './adr-items.js';
 import { loadIntentSources, matchSpecItems, specSourcesState } from './spec-items.js';
 import { fitPayloadToBudget } from './budget-fit.js';
+import { LEAN_CALL_PROFILE_LIMITS, openCallProfileSession } from './call-profile.js';
+import type { CallProfile } from '../../analyzer/call-site-profile.js';
 import { estimateTokens } from '../llm-service.js';
 import { loadArchitectureRules } from '../../architecture/rules.js';
 import {
@@ -158,6 +160,12 @@ interface OrientFunction {
   provenance: AnalysisContentProvenance;
   /** Other files holding an exact copy, when collapsed under a token budget (P3). */
   duplicateOf?: string[];
+  /**
+   * How the repository calls this function: observed counts over its resolved call sites, not a
+   * rule (change: add-call-site-usage-profile). Absent below the evidence floor, in a language the
+   * profile does not read, and when a token budget is tight: it is the first thing cut.
+   */
+  callProfile?: CallProfile;
 }
 
 interface CallNeighbour {
@@ -579,6 +587,19 @@ export async function handleOrient(
     };
   };
   const callPaths: OrientCallPath[] = callPathResults.map(toCallPath);
+
+  // ── How each top function is called (change: add-call-site-usage-profile) ──
+  // Only the answer's own functions, in rank order, inside one shared read budget; a function with
+  // too few resolved call sites costs one index query and no file read. Additive and fail-open.
+  const profiles = openCallProfileSession(absDir, llmCtx, lean ? LEAN_CALL_PROFILE_LIMITS : undefined);
+  if (profiles) {
+    for (let i = 0; i < relevantFunctions.length; i++) {
+      try {
+        const { profile } = await profiles.profile({ id: topResults[i].record.id, name: relevantFunctions[i].name });
+        if (profile) relevantFunctions[i].callProfile = profile;
+      } catch { /* never fail orient over a call profile */ }
+    }
+  }
   // Functions ranked past `limit`, each paired with its call path: exact duplicates of an answer function
   // are skipped, and duplicates among themselves collapse onto the first (`duplicateOf`).
   const extraPairs: Array<{ fn: OrientFunction; path: OrientCallPath }> = [];
@@ -1520,9 +1541,27 @@ async function fitOrientToBudget(
     return baseFinal;
   }
 
-  const fit = fitPayloadToBudget(base, tokenBudget, ORIENT_BUDGET_TRIM_ORDER, { relevantFunctions: 1 }, (trimmed, omitted) => {
+  // Call profiles go first, lowest-ranked function first: they describe how a function is called,
+  // which no other section depends on (change: add-call-site-usage-profile).
+  let slim = base as typeof base & { relevantFunctions: OrientFunction[] };
+  let profilesCut = 0;
+  for (let i = slim.relevantFunctions.length - 1; i >= 0; i--) {
+    if (!slim.relevantFunctions[i].callProfile) continue;
+    const relevantFunctions = slim.relevantFunctions.map((f, at) => {
+      if (at !== i) return f;
+      const rest = { ...f };
+      delete rest.callProfile;
+      return rest;
+    });
+    slim = { ...slim, relevantFunctions };
+    profilesCut++;
+    const cut = finish(slim, { omitted: { callProfile: profilesCut } });
+    if (fitsBudget(cut)) return cut;
+  }
+
+  const fit = fitPayloadToBudget(slim, tokenBudget, ORIENT_BUDGET_TRIM_ORDER, { relevantFunctions: 1 }, (trimmed, omitted) => {
     const kept = (trimmed.relevantFunctions as OrientFunction[]).length;
-    const receipt: Record<string, number> = { ...omitted };
+    const receipt: Record<string, number> = { ...(profilesCut > 0 ? { callProfile: profilesCut } : {}), ...omitted };
     const allPaths = (trimmed.callPaths ?? []) as OrientCallPath[];
     // Functions and call paths share positions, so the paths of dropped functions drop with them.
     const callPaths = allPaths.slice(0, kept);
