@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { redactSecrets } from './secret-redaction.js';
 import { safeJoin } from '../../utils/path-confinement.js';
+import { escapeRegExp } from '../../utils/misc.js';
 
 const TELEMETRY_SUBDIR = 'telemetry';
 export const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
@@ -26,10 +27,6 @@ export const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
  *  Exported so readers that must span rotation (e.g. the panic accuracy gate) stay in lockstep. */
 export const MAX_ROTATED_FILES = 5;
 const _createdDirs = new Set<string>();
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function pathPrefixPattern(value: string): string {
   return value.split(/[\\/]+/).map(escapeRegExp).join('[\\\\/]');

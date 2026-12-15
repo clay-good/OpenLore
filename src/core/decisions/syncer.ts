@@ -12,6 +12,7 @@ import { toRepositoryPath } from '../analyzer/file-walker.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import { safeJoin } from '../../utils/path-confinement.js';
 import { logger } from '../../utils/logger.js';
+import { escapeRegExp } from '../../utils/misc.js';
 import { parseSpecHeader } from '../drift/spec-mapper.js';
 import type { PendingDecision, DecisionStore, SpecMap, DecisionScope } from '../../types/index.js';
 import { patchDecision, purgeInactiveDecisions, updateDecisionStore } from './store.js';
@@ -574,10 +575,6 @@ function appendDecisionSection(content: string, decision: PendingDecision): stri
   }
 
   return content.trimEnd() + '\n\n## Decisions\n\n' + entry.trimStart();
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function hasDecisionEntry(content: string, decisionId: string): boolean {

@@ -38,7 +38,7 @@ import {
   type GraphFreshnessView,
 } from './anchor.js';
 
-function analysisDir(rootPath: string): string {
+export function analysisDir(rootPath: string): string {
   return join(rootPath, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
 }
 

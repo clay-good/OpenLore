@@ -39,7 +39,7 @@ export const LAST_SESSION_FILE = 'last-session.json';
  * True when `.openlore`, `session-ledger` and `hook-delivered` under `root` are each absent or a
  * real directory, never a symlink. An absent component is plain: the atomic writer creates it.
  */
-function recordDirIsPlain(root: string): boolean {
+export function recordDirIsPlain(root: string): boolean {
   return plainDirs(root, [OPENLORE_DIR, 'session-ledger', 'hook-delivered']);
 }
 

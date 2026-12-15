@@ -29,7 +29,7 @@
 import { isModuleCaller } from '../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { stat } from 'node:fs/promises';
-import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, MEMORY_NOTES_FILE } from '../../constants.js';
+import { MEMORY_NOTES_FILE } from '../../constants.js';
 import { EdgeStore } from '../services/edge-store.js';
 import type {
   StructuralAnchor,
@@ -37,7 +37,7 @@ import type {
   MemoryStore,
 } from '../../types/index.js';
 import { hashSpan, spanTextOf } from './anchor.js';
-import { nodeSpanText, makeFreshnessView } from './anchor-adapter.js';
+import { nodeSpanText, makeFreshnessView, analysisDir } from './anchor-adapter.js';
 import {
   computeContinuity,
   normalizedBodyHash,
@@ -74,10 +74,6 @@ const EMPTY_SUMMARY: CarryForwardSummary = {
   memoriesUpdated: 0,
   decisionsUpdated: 0,
 };
-
-function analysisDir(rootPath: string): string {
-  return join(rootPath, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
-}
 
 /**
  * Snapshot the minimal old-node view from a persisted graph BEFORE it is rebuilt.

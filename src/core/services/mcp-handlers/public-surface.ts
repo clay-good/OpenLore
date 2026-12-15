@@ -36,6 +36,7 @@ import { CallGraphBuilder, serializeCallGraph, accessorKindOfSignature } from '.
 import type { SerializedCallGraph } from '../../analyzer/call-graph.js';
 import { hashSpan } from '../../decisions/anchor.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
+import { fileAtRef } from '../../../utils/git-blobs.js';
 import {
   computeContinuity,
   normalizedBodyHash,
@@ -1081,19 +1082,6 @@ interface SurfaceFn {
   spanText: string;
   contentHash: string;
   normBodyHash: string;
-}
-
-/** Content of a file at a git ref, or '' when it did not exist there. */
-async function fileAtRef(rootPath: string, ref: string, path: string): Promise<string> {
-  try {
-    const { stdout } = await execFileAsync('git', ['show', `${ref}:${path}`], {
-      cwd: rootPath,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    return stdout;
-  } catch {
-    return '';
-  }
 }
 
 /** The merge-base of `base` and HEAD (so old content is read from the branch point), else `base`. */
