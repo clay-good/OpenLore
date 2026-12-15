@@ -12,8 +12,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { HOOK_MOMENTS } from './hook.js';
+import { hookRunsPath } from '../../core/services/hook-health.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../');
 const CLI = join(REPO_ROOT, 'dist/cli/index.js');
@@ -145,8 +146,9 @@ describe('openlore orient --inject (the prompt-submitted moment)', () => {
       execFileSync('git', ['init', '-q'], { cwd: dir, env: GIT_ENV });
       const r = inject(dir);
       expect({ status: r.status, stdout: r.stdout, stderr: r.stderr }).toEqual({ status: 0, stdout: '', stderr: '' });
-      // No build was started: nothing beyond the config was written into .openlore/.
-      expect(readdirSync(join(dir, '.openlore'))).toEqual(['config.json']);
+      // No build was started: beyond the config, .openlore/ holds only the record of this run.
+      expect(readdirSync(join(dir, '.openlore')).sort()).toEqual(['config.json', 'session-ledger']);
+      expect(readdirSync(join(dir, '.openlore', 'session-ledger'))).toEqual([basename(hookRunsPath(dir))]);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
