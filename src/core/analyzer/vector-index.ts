@@ -205,7 +205,8 @@ function metaFilePath(outputDir: string): string {
   return join(outputDir, META_FILE);
 }
 
-function dbPathFor(outputDir: string): string {
+/** The index directory; throws when a committed `vector-index` symlink leaves `outputDir`. */
+export function dbPathFor(outputDir: string): string {
   const absolute = resolve(outputDir, DB_FOLDER);
   let real: string;
   try {

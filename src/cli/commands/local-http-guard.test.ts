@@ -210,6 +210,14 @@ describe('createApiGuardMiddleware', () => {
     expect(r.nexted).toBe(true);
   });
 
+  it('applies the token rule to a case-variant path, which connect routes to the same handler', () => {
+    for (const path of ['/CHAT', '/Chat/', '/cHaT?x=1']) {
+      const r = runMiddleware(mw, fakeReq({ host: '127.0.0.1:5173' }, path));
+      expect(r.status, path).toBe(401);
+      expect(r.nexted, path).toBe(false);
+    }
+  });
+
   it('401s /chat without the token even on loopback', () => {
     const r = runMiddleware(mw, fakeReq({ host: '127.0.0.1:5173' }, '/chat'));
     expect(r.status).toBe(401);
@@ -316,6 +324,11 @@ describe('readCookie', () => {
     expect(readCookie('openlore_session=xyz', 'openlore_session')).toBe('xyz');
     expect(readCookie('other=1', 'openlore_session')).toBeUndefined();
     expect(readCookie(undefined, 'openlore_session')).toBeUndefined();
+  });
+
+  it('treats a malformed percent-escape as an absent cookie instead of throwing', () => {
+    expect(readCookie('openlore_session=%', 'openlore_session')).toBeUndefined();
+    expect(readCookie('openlore_session=%E0%A4%A', 'openlore_session')).toBeUndefined();
   });
 
   it('does not confuse a cookie whose name merely ends with the target', () => {

@@ -14,7 +14,7 @@
 
 import { Command } from 'commander';
 
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { OPENSPEC_DIR } from '../../constants.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { resolveSpecLinkIndex } from '../../core/generator/spec-link-service.js';
@@ -125,7 +125,7 @@ const refreshCommand = new Command('refresh')
 
     if (resolution.state === 'unavailable') {
       if (opts.json) {
-        await writeStdout(JSON.stringify(resolution, null, 2) + '\n');
+        await writeStdout(jsonOutput(resolution) + '\n');
       } else {
         console.error(`mapping refresh failed: ${resolution.message}`);
         console.error(`  → ${resolution.remediation}`);
@@ -135,7 +135,7 @@ const refreshCommand = new Command('refresh')
     }
 
     if (opts.json) {
-      await writeStdout(JSON.stringify(resolution.index, null, 2) + '\n');
+      await writeStdout(jsonOutput(resolution.index) + '\n');
     } else {
       console.log(renderRefresh(resolution.index, resolution.artifactPath, resolution.source, resolution.cacheReason));
     }

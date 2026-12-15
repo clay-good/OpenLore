@@ -10,7 +10,9 @@ import {
 } from '../../constants.js';
 
 const out: string[] = [];
-vi.mock('../output.js', () => ({ writeStdout: vi.fn(async (text: string) => { out.push(text); }) }));
+vi.mock('../output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../output.js')>()),
+  writeStdout: vi.fn(async (text: string) => { out.push(text); }) }));
 vi.mock('../../core/services/tool-dispatch.js', () => ({ dispatchTool: vi.fn() }));
 
 const { dispatchTool } = await import('../../core/services/tool-dispatch.js');

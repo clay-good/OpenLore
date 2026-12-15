@@ -766,8 +766,15 @@ export const viewCommand = new Command('view')
           port,
           host,
           strictPort: true,
-          // The HMR websocket bypasses the token guard; a local viewer needs no live reload.
+          // A websocket upgrade never passes through connect middleware, so it bypasses the
+          // guard. `hmr: false` alone leaves Vite's upgrade handler attached (it still answers
+          // 101 to any Host or Origin); `ws: false` removes it, and an upgrade request then takes
+          // the guarded HTTP path. A local viewer needs no live reload.
           hmr: false,
+          ws: false,
+          // Vite's own CORS layer runs before the guard and answers a preflight for any
+          // localhost origin. The viewer is same-origin only: the shared guard answers instead.
+          cors: false,
         },
       });
 

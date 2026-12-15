@@ -27,7 +27,7 @@ import {
   type EnforcementPolicy,
 } from '../../core/services/mcp-handlers/enforcement-policy.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 
 export interface ReviewCorpusCliOptions {
   cwd?: string;
@@ -164,7 +164,7 @@ export async function runReviewCorpusCli(options: ReviewCorpusCliOptions = {}): 
       findings,
     };
     await writeStdout(options.json
-      ? JSON.stringify(output, null, 2) + '\n'
+      ? jsonOutput(output) + '\n'
       : renderHuman(output));
     return findings.some((finding) => finding.enforcementClass === 'blocking') ? 1 : 0;
   } catch (error) {

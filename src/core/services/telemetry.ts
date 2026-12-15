@@ -12,15 +12,16 @@
  * to <domain>.1.jsonl and older rotated files shifted (keeps MAX_ROTATED_FILES).
  */
 
-import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { redactSecrets } from './secret-redaction.js';
+import { safeJoin } from '../../utils/path-confinement.js';
 
 const TELEMETRY_SUBDIR = 'telemetry';
-const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
+export const ROTATE_THRESHOLD_BYTES = 50 * 1024 * 1024;  // 50 MB
 /** Number of rotated archive files kept per domain (`<domain>.1.jsonl` … `<domain>.N.jsonl`).
  *  Exported so readers that must span rotation (e.g. the panic accuracy gate) stay in lockstep. */
 export const MAX_ROTATED_FILES = 5;
@@ -166,6 +167,15 @@ function rotateTelemetryFile(filePath: string): void {
   try { renameSync(filePath, `${base}.1.jsonl`); } catch { /* rename failed — continue writing */ }
 }
 
+/** Open a log for append, creating it. Never through a link (`O_NOFOLLOW`), never blocking on a FIFO. */
+function openTelemetryLog(filePath: string): number {
+  return openSync(
+    filePath,
+    fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    0o666,
+  );
+}
+
 /**
  * Emit a telemetry event to .openlore/telemetry/<domain>.jsonl.
  *
@@ -182,13 +192,13 @@ export function emit(
   if (!directory) return;
   try {
     const dir = join(directory, OPENLORE_DIR, TELEMETRY_SUBDIR);
-    if (!_createdDirs.has(dir)) { mkdirSync(dir, { recursive: true }); _createdDirs.add(dir); }
+    if (!_createdDirs.has(dir)) {
+      // A committed symlink at `.openlore/` or `telemetry/` would put the log outside the repository.
+      safeJoin(resolve(directory), join(OPENLORE_DIR, TELEMETRY_SUBDIR));
+      mkdirSync(dir, { recursive: true });
+      _createdDirs.add(dir);
+    }
     const filePath = join(dir, `${domain}.jsonl`);
-    // Rotate before writing if file exceeds threshold
-    try {
-      const { size } = statSync(filePath);
-      if (size >= ROTATE_THRESHOLD_BYTES) rotateTelemetryFile(filePath);
-    } catch { /* file doesn't exist yet */ }
     // Defense in depth: a telemetry payload must never carry a credential to disk
     // (mcp-security: Secret Confinement Across All Output Paths). The identity is
     // redacted with the payload — the agent name comes from an external client.
@@ -203,7 +213,25 @@ export function emit(
     }
     const safe = redactSecrets({ ...getTelemetryIdentity(), ...pathSafePayload });
     const line = JSON.stringify({ ts: new Date().toISOString(), ...safe }) + '\n';
-    appendFileSync(filePath, line, 'utf-8');
+    // One descriptor for the type check, the size and the append: no check-then-use on the path.
+    let fd = openTelemetryLog(filePath);
+    try {
+      let info = fstatSync(fd);
+      // Only into a regular file (a committed FIFO or device is not one).
+      if (!info.isFile()) return;
+      if (info.size >= ROTATE_THRESHOLD_BYTES) {
+        // Rotate, then append to the fresh file through a new descriptor.
+        closeSync(fd);
+        fd = -1;
+        rotateTelemetryFile(filePath);
+        fd = openTelemetryLog(filePath);
+        info = fstatSync(fd);
+        if (!info.isFile()) return;
+      }
+      writeSync(fd, line);
+    } finally {
+      if (fd >= 0) closeSync(fd);
+    }
   } catch {
     // never crash the hot path
   }

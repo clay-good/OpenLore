@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { join, posix, resolve } from 'node:path';
 import { ARTIFACT_ANALYSIS_ORIGIN, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import type { PendingDecision } from '../../types/index.js';
@@ -43,7 +44,8 @@ export async function writeAnalysisContentProvenance(
   analysisDir: string,
   provenance: AnalysisContentProvenance,
 ): Promise<void> {
-  await writeFile(join(analysisDir, ARTIFACT_ANALYSIS_ORIGIN), `${JSON.stringify({ provenance })}\n`, 'utf8');
+  // Temp-and-rename: a committed symlink at the marker is replaced, never written through.
+  await atomicWriteFile(join(analysisDir, ARTIFACT_ANALYSIS_ORIGIN), `${JSON.stringify({ provenance })}\n`);
 }
 
 /** Legacy analyses predate the marker and were locally built, so they remain source-derived. */

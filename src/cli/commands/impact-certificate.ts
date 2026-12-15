@@ -14,7 +14,7 @@
  */
 
 import { Command } from 'commander';
-import { writeStdout, writeStderr } from '../output.js';
+import { writeStdout, writeStderr, jsonOutput } from '../output.js';
 import { logger, configureLogger } from '../../utils/logger.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import type { ImpactCertificate } from '../../core/services/mcp-handlers/impact-certificate.js';
@@ -202,7 +202,7 @@ export async function runImpactCertificateCli(opts: ImpactCertificateCliOptions)
 
   if ('error' in result) {
     const error = toCliVocabulary(String(result.error));
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`impact-certificate: ${error}`);
     // A caller-supplied unresolvable base is a usage error, not infrastructure failure:
     // fail non-zero for a direct invocation so a typo'd ref can't yield a clean-looking
@@ -212,7 +212,7 @@ export async function runImpactCertificateCli(opts: ImpactCertificateCliOptions)
   }
 
   if (opts.json) {
-    await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    await writeStdout(jsonOutput(result) + '\n');
   } else {
     const out = renderHuman(result);
     // writeStderr, not process.stderr: same sanitized report either way (see blast-radius).

@@ -7,7 +7,8 @@ import type { FileSignatureMap } from '../../core/analyzer/signature-extractor.j
 import { VectorIndex, _resetVectorIndexCachesForTesting } from '../../core/analyzer/vector-index.js';
 
 const writes: string[] = [];
-vi.mock('../output.js', () => ({
+vi.mock('../output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../output.js')>()),
   writeStdout: vi.fn(async (value: string) => { writes.push(value); }),
 }));
 

@@ -13,6 +13,7 @@
  */
 
 import { Command } from 'commander';
+import { sanitizeForTerminal } from '../../utils/misc.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { replayBehavioralTrace, type ReplayStep } from '../../core/services/mcp-handlers/panic-replay.js';
 import { jsonOutput } from '../output.js';
@@ -66,7 +67,8 @@ export const panicReplayCommand = new Command('panic-replay')
             L.push(`  ${String(t.i).padStart(3)}  ${t.tool.padEnd(22)} L${t.panicLevel} score=${String(t.panicScore).padStart(3)}  density=${t.density} osc=${t.oscillation} ${t.freshnessState}`);
           }
         }
-        process.stdout.write(L.join('\n') + '\n');
+        // `t.tool` is trace-file text: screen it before it reaches a terminal.
+        process.stdout.write(sanitizeForTerminal(L.join('\n'), { keepNewlines: true }) + '\n');
       }
     } catch (e) {
       process.stderr.write(`panic-replay: ${e instanceof Error ? e.message : String(e)}\n`);

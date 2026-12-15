@@ -21,7 +21,8 @@ vi.mock('../../core/services/config-manager.js', () => ({
 vi.mock('../../utils/stdin.js', () => ({
   readStdin: mocks.stdin,
 }));
-vi.mock('../output.js', () => ({
+vi.mock('../output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../output.js')>()),
   writeStdout: vi.fn(async (value: string) => { mocks.writes.push(value); }),
 }));
 

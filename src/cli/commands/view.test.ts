@@ -442,6 +442,15 @@ describe('view server API guard wiring', () => {
     };
   }
 
+  it('leaves no Vite listener outside the guard: no websocket upgrade, no CORS layer', async () => {
+    // Vite answers a websocket upgrade (101, any Host or Origin) and a CORS preflight before
+    // connect middleware runs, so neither passes the guard unless Vite is told not to serve them.
+    const cfg = (await captureViteConfig()) as unknown as { server: Record<string, unknown> };
+    expect(cfg.server.ws).toBe(false);
+    expect(cfg.server.hmr).toBe(false);
+    expect(cfg.server.cors).toBe(false);
+  });
+
   it('registers the /api guard before any /api/* route', async () => {
     const cfg = await captureViteConfig();
     const plugin = (cfg.plugins.flat() as Array<{ name?: string; configureServer?: (s: unknown) => void }>)

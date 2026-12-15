@@ -42,7 +42,13 @@ export function readCookie(header: string | undefined, name: string): string | u
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() !== name) continue;
-    return decodeURIComponent(part.slice(eq + 1).trim());
+    // A malformed escape (`%`) is an absent cookie, not a throw inside the guard: the throw
+    // became an unauthenticated 500 carrying a stack trace.
+    try {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      return undefined;
+    }
   }
   return undefined;
 }
@@ -389,7 +395,9 @@ export function createApiGuardMiddleware(opts: {
   return (req, res, next) => {
     // Under a connect prefix mount ('/api'), req.url is relative to the mount:
     // a request to /api/chat arrives here as '/chat'.
-    const rel = (req.url ?? '/').split('?')[0].replace(/\/+$/, '') || '/';
+    // Lowercased: connect matches a mount case-insensitively, so `/API/CHAT` reaches the same
+    // handler and must meet the same `requireTokenFor` rule as `/api/chat`.
+    const rel = ((req.url ?? '/').split('?')[0].replace(/\/+$/, '') || '/').toLowerCase();
     const rejection = checkLocalHttpRequest(req, {
       boundHost: opts.boundHost,
       boundPort: opts.boundPort,

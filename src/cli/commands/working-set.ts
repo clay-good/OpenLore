@@ -10,7 +10,7 @@
  */
 
 import { Command } from 'commander';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import {
   type WorkingSetContextReport,
   type WorkingSetFinding,
@@ -93,13 +93,13 @@ export async function runWorkingSetContextCli(opts: WorkingSetContextCliOptions)
     // surface cleanly and exit 0.
     configureLogger({ quiet: false });
     const message = err instanceof Error ? err.message : String(err);
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error: toCliVocabulary(message) }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error: toCliVocabulary(message) }) + '\n');
     else logger.warning(`working-set: ${toCliVocabulary(message)}`);
     return 0;
   }
   configureLogger({ quiet: false });
 
-  if (opts.json) await writeStdout(JSON.stringify(report, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput(report) + '\n');
   else await writeStdout(renderHuman(report) + '\n');
   return 0;
 }

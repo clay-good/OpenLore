@@ -25,7 +25,7 @@ import { isConfinedPath, readFileConfined } from '../../utils/path-confinement.j
 import { readSpecFolderNames } from '../spec-sources/openspec.js';
 import { specRowProse } from './spec-row-text.js';
 import type { Embedder } from './embedding-service.js';
-import { tokenize, buildBm25Corpus, bm25MatchEvidence, bm25Score } from './vector-index.js';
+import { tokenize, buildBm25Corpus, bm25MatchEvidence, bm25Score, dbPathFor } from './vector-index.js';
 import type { MatchEvidence, SearchableFields } from './retrieval-evidence.js';
 import { vectorMatchEvidence } from './retrieval-evidence.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
@@ -72,6 +72,16 @@ export interface SpecSearchResult {
 // ============================================================================
 
 const DB_FOLDER = 'vector-index';
+
+/**
+ * The Lance directory the spec table lives in. The code index shares it and already refuses a
+ * committed `vector-index` symlink that leaves the analysis directory; this is the same check
+ * before a spec-table connect, with the path spelled as the callers key it.
+ */
+function specDbPath(outputDir: string): string {
+  dbPathFor(outputDir);
+  return join(outputDir, DB_FOLDER);
+}
 const TABLE_NAME = 'specs';
 
 /**
@@ -647,7 +657,7 @@ export class SpecVectorIndex {
       throw new Error('No spec sections could be parsed');
     }
 
-    const dbPath = join(outputDir, DB_FOLDER);
+    const dbPath = specDbPath(outputDir);
     const recordsDigest = digestSpecRecords(records);
     const metaState = readSpecMeta(outputDir);
 
@@ -823,7 +833,7 @@ export class SpecVectorIndex {
       throw new Error('No spec index found. Run "openlore analyze" first.');
     }
 
-    const dbPath = join(outputDir, DB_FOLDER);
+    const dbPath = specDbPath(outputDir);
     const db = await connect(dbPath);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const table: any = await db.openTable(TABLE_NAME);
@@ -1093,7 +1103,7 @@ export class SpecVectorIndex {
       let table = existingTable;
       if (!table) {
         const { connect } = await import('@lancedb/lancedb');
-        const db = await connect(join(outputDir, DB_FOLDER));
+        const db = await connect(specDbPath(outputDir));
         table = await db.openTable(TABLE_NAME);
       }
       const dbPath = join(outputDir, DB_FOLDER);

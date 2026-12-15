@@ -6,7 +6,8 @@
  */
 
 import { join, relative, resolve } from 'node:path';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { confinedAtomicWriteFile } from '../utils/path-confinement.js';
 import { readOpenLoreConfig } from '../core/services/config-manager.js';
 import { SpecSnapshotGenerator } from '../core/analyzer/spec-snapshot-generator.js';
 import {
@@ -281,8 +282,8 @@ async function audit(options: AuditApiOptions): Promise<AuditReport> {
   };
 
   if (shouldSave) {
-    await mkdir(analysisDir, { recursive: true });
-    await writeFile(join(analysisDir, ARTIFACT_AUDIT_REPORT), JSON.stringify(report, null, 2));
+    // Confined: a committed symlink at the report (or its directory) is never written through.
+    await confinedAtomicWriteFile(rootPath, join(analysisDir, ARTIFACT_AUDIT_REPORT), JSON.stringify(report, null, 2));
   }
 
   return report;

@@ -15,7 +15,7 @@
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { depthOption } from '../numeric-options.js';
@@ -134,7 +134,7 @@ export async function runEnvImpactCli(opts: EnvImpactCliOptions): Promise<number
 
   if (result && typeof result === 'object' && 'error' in result) {
     const r = result as EnvImpactView;
-    if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput(result) + '\n');
     else {
       logger.warning(`env-impact: ${toCliVocabulary(r.error ?? '')}`);
       if (r.candidates?.length) logger.info('candidates', r.candidates.join(', '));
@@ -143,7 +143,7 @@ export async function runEnvImpactCli(opts: EnvImpactCliOptions): Promise<number
     return 1;
   }
 
-  if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput(result) + '\n');
   else await writeStdout(toCliVocabulary(renderHuman(result as EnvImpactView)) + '\n');
   return 0;
 }

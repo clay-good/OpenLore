@@ -12,12 +12,19 @@
 import { Command } from 'commander';
 import { validatePanicSignal, readPanicTelemetry } from '../../core/services/mcp-handlers/panic-validation.js';
 import type { PanicGateReport } from '../../core/services/mcp-handlers/panic-validation.js';
+import { jsonOutput } from '../output.js';
+import { sanitizeForTerminal } from '../../utils/misc.js';
 
 function pct(r: number | null): string {
   return r === null ? '—' : `${Math.round(r * 100)}%`;
 }
 
-function render(report: PanicGateReport): string {
+/**
+ * The human report. Screened here because the telemetry it prints is a file the repository can
+ * commit: a module, tool or trigger name with ESC, CR or a bidi override would otherwise redraw
+ * the report (a forged verdict line).
+ */
+export function renderGateReport(report: PanicGateReport): string {
   const L: string[] = [];
   const line = (s = '') => L.push(s);
   line('OBSERVE-MODE VALIDATION — panic signal accuracy gate');
@@ -47,7 +54,7 @@ function render(report: PanicGateReport): string {
   line('');
   line('recommendations:');
   for (const r of report.recommendations) line(`  • ${r}`);
-  return L.join('\n');
+  return sanitizeForTerminal(L.join('\n'), { keepNewlines: true });
 }
 
 export const panicValidateCommand = new Command('panic-validate')
@@ -60,7 +67,7 @@ export const panicValidateCommand = new Command('panic-validate')
     try {
       const events = readPanicTelemetry(options.directory);
       const report = validatePanicSignal(events);
-      process.stdout.write(options.json ? JSON.stringify(report, null, 2) + '\n' : render(report) + '\n');
+      process.stdout.write(options.json ? jsonOutput(report) + '\n' : renderGateReport(report) + '\n');
       if (options.strict) {
         // Strict pass = enough data AND no criterion explicitly failing. follow_through is null in
         // pure observe mode (no interventions yet), which is acceptable for the observe→advisory step.

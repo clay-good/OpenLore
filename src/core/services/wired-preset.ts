@@ -122,7 +122,9 @@ export async function resolveUserScopePreset(home = process.env.OPENLORE_HOME ||
 export async function presetToolNames(preset: string): Promise<ReadonlySet<string> | null> {
   if (preset === FULL_PRESET) return null;
   const { TOOL_PRESETS } = await import('../../cli/commands/mcp.js');
-  return TOOL_PRESETS[preset] ?? new Set<string>();
+  // Own keys only: the name comes from a committed `.mcp.json`, and `constructor` or `toString`
+  // would otherwise resolve to an Object.prototype member that is not a Set.
+  return Object.hasOwn(TOOL_PRESETS, preset) ? TOOL_PRESETS[preset] : new Set<string>();
 }
 
 /**
@@ -137,7 +139,7 @@ export async function presetToolNames(preset: string): Promise<ReadonlySet<strin
  */
 export async function enablingCommandFor(tool: string, currentPreset?: string): Promise<string> {
   const { TOOL_PRESETS } = await import('../../cli/commands/mcp.js');
-  const current = currentPreset ? (TOOL_PRESETS[currentPreset] ?? new Set<string>()) : new Set<string>();
+  const current = currentPreset && Object.hasOwn(TOOL_PRESETS, currentPreset) ? TOOL_PRESETS[currentPreset] : new Set<string>();
 
   const candidates = Object.entries(TOOL_PRESETS)
     .filter(([, tools]) => tools.has(tool))

@@ -8,7 +8,7 @@
 import { Command } from 'commander';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
 import { join, resolve } from 'node:path';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { formatDuration } from '../../utils/command-helpers.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_AUDIT_REPORT } from '../../constants.js';
 import { openloreAudit } from '../../api/audit.js';
@@ -136,7 +136,7 @@ export const auditCommand = new Command('audit')
       });
 
       if (opts.json) {
-        await writeStdout(JSON.stringify(report, null, 2) + '\n');
+        await writeStdout(jsonOutput(report) + '\n');
         return;
       }
 

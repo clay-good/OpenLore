@@ -7,7 +7,7 @@
 
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { renderHandoff } from '../../core/services/mcp-handlers/handoff.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
@@ -32,11 +32,11 @@ export async function runHandoffCli(opts: HandoffCliOptions): Promise<number> {
   }
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`handoff: ${safe(error)}`);
     return 1;
   }
-  if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput(result) + '\n');
   // Repository text is sanitized line by line (the sanitizer also removes line breaks).
   else await writeStdout(renderHandoff(result as Record<string, unknown>).split('\n').map(l => safe(l)).join('\n') + '\n');
   return 0;

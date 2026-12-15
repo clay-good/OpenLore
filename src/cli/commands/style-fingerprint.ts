@@ -11,7 +11,7 @@
 
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { IDIOM_KEYS, type LanguageProfile, type IdiomSignal } from '../../core/analyzer/style-fingerprint.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
@@ -91,12 +91,12 @@ export async function runStyleFingerprintCli(opts: StyleFingerprintCliOptions): 
 
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`style-fingerprint: ${error}`);
     return 1;
   }
 
-  if (opts.json) await writeStdout(JSON.stringify(result, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput(result) + '\n');
   else await writeStdout(renderHuman(result as RepoResult) + '\n');
   return 0;
 }

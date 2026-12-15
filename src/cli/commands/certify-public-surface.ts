@@ -12,7 +12,7 @@
 
 import { Command } from 'commander';
 import { logger, configureLogger } from '../../utils/logger.js';
-import { writeStdout } from '../output.js';
+import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import {
   isAcceptableFinding,
@@ -212,7 +212,7 @@ export interface CertifyPublicSurfaceCliOptions {
 }
 
 async function refuse(opts: CertifyPublicSurfaceCliOptions, error: string): Promise<number> {
-  if (opts.json) await writeStdout(JSON.stringify({ status: 'refused', error }, null, 2) + '\n');
+  if (opts.json) await writeStdout(jsonOutput({ status: 'refused', error }) + '\n');
   else logger.warning(`certify-public-surface: ${oneLine(error)}`);
   return 1;
 }
@@ -255,7 +255,7 @@ export async function runCertifyPublicSurfaceCli(opts: CertifyPublicSurfaceCliOp
 
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'unavailable', error }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'unavailable', error }) + '\n');
     else logger.warning(`certify-public-surface: ${error}`);
     return 1;
   }
@@ -263,7 +263,7 @@ export async function runCertifyPublicSurfaceCli(opts: CertifyPublicSurfaceCliOp
   if (opts.accept) return acceptFindings(cwd, opts, result as DiffResult, decision);
 
   if (opts.json) {
-    await writeStdout(JSON.stringify(result, null, 2) + '\n');
+    await writeStdout(jsonOutput(result) + '\n');
   } else {
     const r = result as SurfaceResult | DiffResult;
     await writeStdout((r.mode === 'diff' ? renderDiff(r as DiffResult) : renderSurface(r as SurfaceResult)) + '\n');
@@ -282,7 +282,7 @@ async function acceptFindings(cwd: string, opts: CertifyPublicSurfaceCliOptions,
   const acceptable = (r.findings ?? []).filter(isAcceptableFinding);
   if (acceptable.length === 0) {
     const message = 'no unaccepted breaking finding in this diff; nothing to accept';
-    if (opts.json) await writeStdout(JSON.stringify({ status: 'nothing-to-accept', message }, null, 2) + '\n');
+    if (opts.json) await writeStdout(jsonOutput({ status: 'nothing-to-accept', message }) + '\n');
     else await writeStdout(`\n${message}\n\n`);
     return 0;
   }
@@ -293,7 +293,7 @@ async function acceptFindings(cwd: string, opts: CertifyPublicSurfaceCliOptions,
     return refuse(opts, `could not write the baseline: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (opts.json) {
-    await writeStdout(JSON.stringify({ status: 'accepted', ...written }, null, 2) + '\n');
+    await writeStdout(jsonOutput({ status: 'accepted', ...written }) + '\n');
   } else {
     const lines = ['', `✍️  Accepted ${written.added.length} breaking finding(s)${written.replaced.length ? `, re-accepted ${written.replaced.length}` : ''} in ${written.path}`];
     for (const entry of written.added) lines.push(`   • ${entry.code}  ${entry.subject}`);
