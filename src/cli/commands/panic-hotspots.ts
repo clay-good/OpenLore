@@ -9,7 +9,7 @@
  */
 
 import { Command } from 'commander';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { confinedAtomicWriteFileSync } from '../../utils/path-confinement.js';
 import { OPENLORE_DIR } from '../../constants.js';
@@ -17,6 +17,7 @@ import { computeBehavioralHotspots } from '../../core/services/mcp-handlers/beha
 import type { LeaseHotspotEvent, BehavioralHotspotReport } from '../../core/services/mcp-handlers/behavioral-hotspots.js';
 import { jsonOutput } from '../output.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 const ARTIFACT_REL = join(OPENLORE_DIR, 'analysis', 'behavioral-hotspots.json');
 
@@ -24,7 +25,10 @@ function readLeaseEvents(directory: string): LeaseHotspotEvent[] {
   const path = join(directory, OPENLORE_DIR, 'telemetry', 'epistemic-lease.jsonl');
   if (!existsSync(path)) return [];
   const out: LeaseHotspotEvent[] = [];
-  for (const line of readFileSync(path, 'utf-8').split('\n')) {
+  let text: string;
+  // The log grows with use, so its limit is above the one for a config file.
+  try { text = readRegularFileSync(path, { maxBytes: 256 * 1024 * 1024 }); } catch { return []; }
+  for (const line of text.split('\n')) {
     const t = line.trim();
     if (!t) continue;
     try { out.push(JSON.parse(t) as LeaseHotspotEvent); } catch { /* skip malformed */ }

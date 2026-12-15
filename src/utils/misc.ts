@@ -207,3 +207,13 @@ export function parseJSON<T>(text: string, fallback: T): T {
     return fallback;
   }
 }
+
+/**
+ * `path` without its trailing slashes. Not `/\/+$/`: on a run of slashes the text does not end
+ * with, that pattern retries the run from every start, and a repository writes its own config.
+ */
+export function trimTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end--;
+  return path.slice(0, end);
+}

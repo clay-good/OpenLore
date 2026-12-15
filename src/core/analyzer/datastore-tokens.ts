@@ -32,6 +32,23 @@ export interface LexResult {
   match: Int32Array;
   /** The token cap was reached: the stream is a prefix of the file. */
   truncated: boolean;
+  /** Steps a scan of this file may still take: see {@link spend}. */
+  steps: number;
+}
+
+/**
+ * Steps allowed for each token. A scan looks ahead from a token (a call chain, an argument list),
+ * so text written for it can make every token look at all the others. The budget is a multiple of
+ * the file's own size: ordinary code uses about one step a token, and no text costs more than that.
+ */
+const STEPS_PER_TOKEN = 20;
+
+/** The scan used its steps: what it found so far is a prefix. */
+export class ScanLimitError extends Error {}
+
+/** Count `n` steps of look-ahead against the file's budget; throws {@link ScanLimitError} past it. */
+export function spend(lexed: LexResult, n: number): void {
+  if ((lexed.steps -= n) < 0) throw new ScanLimitError('scan step budget reached');
 }
 
 /** Tokens kept per file. A 4 MB file of one-character tokens would otherwise hold millions. */
@@ -235,7 +252,7 @@ export function lex(src: string, lang: LexLang, maxTokens = MAX_TOKENS_PER_FILE)
       if (top !== undefined && toks[top].t === want) { open.pop(); match[top] = k; match[k] = top; }
     }
   }
-  return { toks, match, truncated };
+  return { toks, match, truncated, steps: (toks.length + 1_000) * STEPS_PER_TOKEN };
 }
 
 /** True when token `i` is punctuation `ch`. */
@@ -265,13 +282,16 @@ export function splitArgs(lexed: LexResult, open: number): Array<[number, number
   if (close === undefined || close < 0) return undefined;
   const out: Array<[number, number]> = [];
   let from = open + 1;
+  let steps = 1;
   for (let k = open + 1; k < close; k++) {
+    steps++;
     const t = lexed.toks[k];
     if (t.k !== 'p') continue;
     if (t.t === '(' || t.t === '[' || t.t === '{') { const m = lexed.match[k]; if (m > k) k = m; continue; }
     if (t.t === ',') { if (k > from) out.push([from, k]); from = k + 1; }
   }
   if (close > from) out.push([from, close]);
+  spend(lexed, steps);
   return out;
 }
 

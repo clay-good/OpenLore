@@ -20,6 +20,7 @@ import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
 import { formatGuardedHookCommand, formatPlatformCommand, isOpenloreCliEntryPath, resolveOpenloreCommand, windowsCommandHazard } from '../../../utils/platform-command.js';
 import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import { isGuardedWriteFailure, withGuardedConfigWrite } from '../guarded-config-write.js';
+import { readRegularFile } from '../../../utils/regular-file.js';
 
 const MD_FILE = 'CLAUDE.md';
 const SETTINGS_PATH = '.claude/settings.json';
@@ -1029,7 +1030,7 @@ export const claudeCodeAdapter: Adapter = {
 
     // Strip mcpServers.openlore from .mcp.json; delete the file if it was ours.
     try {
-      const rawMcp = await readFile(mcpPath, 'utf8');
+      const rawMcp = await readRegularFile(mcpPath);
       const parsedMcp = JSON.parse(rawMcp) as Record<string, unknown>;
       // `next`/`removed` are reassigned below; `refused` is not.
       const managed = removeManaged(parsedMcp);

@@ -29,6 +29,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+// The guarded reader of project files gives what the mocked `readFile` gives.
+vi.mock('../../utils/regular-file.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/regular-file.js')>();
+  const { readFile } = await import('node:fs/promises');
+  return { ...actual, readRegularFile: (path: string) => readFile(path, 'utf8') };
+});
+
 // Settings and config files are read through the FIFO-safe reader (not fs/promises): "absent"
 // too, so the suite stays independent of the repository's and the machine's own settings.
 vi.mock('../../core/services/hook-session.js', async (importOriginal) => {

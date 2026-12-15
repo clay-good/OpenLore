@@ -6,13 +6,14 @@
  * 1 MB. Local only: nothing here is sent anywhere. Recording never throws and never changes what a
  * hook prints.
  */
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 import { LOOP_MOMENTS, deliveredDir, handBackOutcome, isStatement, plainDirs, type LoopMoment } from './hook-session.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { confinedMkdirSync, confinedOpenSync } from '../../utils/path-confinement.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 export type HookOutcome = 'ok' | 'error' | 'overrun';
 const HOOK_OUTCOMES: readonly HookOutcome[] = ['ok', 'error', 'overrun'];
@@ -72,6 +73,8 @@ const MAX_READ_BYTES = 2 * MAX_BYTES;
 const MAX_LINE_CHARS = 2048;
 /** No hook runs longer: its harness stops it first. */
 const MAX_RUN_MS = 24 * 3600 * 1000;
+/** How far a run's time may be ahead of this machine's clock. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
 
 export function hookRunsPath(root: string): string {
@@ -133,6 +136,8 @@ function parseRun(line: string): HookRun | undefined {
     const r = JSON.parse(line) as Record<string, unknown> | null;
     if (!r || typeof r !== 'object') return undefined;
     if (typeof r.t !== 'string' || r.t.length > 40 || !Number.isFinite(Date.parse(r.t))) return undefined;
+    // No run ends in the future: such a line would count as recent until that date comes.
+    if (Date.parse(r.t) > Date.now() + CLOCK_SKEW_MS) return undefined;
     const moment = LOOP_MOMENTS.find(m => m === r.moment);
     const outcome = HOOK_OUTCOMES.find(o => o === r.outcome);
     if (!moment || !outcome) return undefined;
@@ -223,15 +228,9 @@ export async function readFindingOutcomes(root: string, now = Date.now()): Promi
   const findings = new Map<string, { state?: string; handedBackAt?: string }>();
   for (const n of names) {
     try {
-      // One descriptor for the age check and the read: no check-then-use on the path.
-      const fd = openSync(join(dir, n), 'r');
-      let text: string;
-      try {
-        if (now - fstatSync(fd).mtimeMs > WINDOW_MS) continue;
-        text = readFileSync(fd, 'utf8');
-      } finally {
-        closeSync(fd);
-      }
+      const path = join(dir, n);
+      if (now - statSync(path).mtimeMs > WINDOW_MS) continue;
+      const text = readRegularFileSync(path);
       const rec = JSON.parse(text) as { findings?: Record<string, { state?: unknown; code?: unknown; handedBackAt?: unknown }> };
       for (const [identity, f] of Object.entries(rec.findings ?? {})) {
         if (!/^[0-9a-f]{64}$/.test(identity) || !f || typeof f !== 'object') continue;

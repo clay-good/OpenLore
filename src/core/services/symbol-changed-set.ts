@@ -35,8 +35,9 @@
  */
 
 import { isModuleCaller } from '../analyzer/call-graph-types.js';
-import { escapeRegExp, sanitizeForTerminal } from '../../utils/misc.js';
+import { escapeRegExp } from '../../utils/misc.js';
 import type { ChangedFile } from '../../types/index.js';
+import { emittedText } from './generated-file-guard.js';
 import type { FunctionNode, SerializedCallGraph } from '../analyzer/call-graph.js';
 import { extractFileWithContentHashes } from '../analyzer/call-graph.js';
 import type { FileExtractResult } from '../analyzer/call-graph-types.js';
@@ -895,9 +896,9 @@ export function granularityReceipt(
 /** Longest symbol id printed. A string-named method can be as long as its file. */
 const PRINTED_NAME_MAX = 200;
 
-/** A symbol id made safe to print: no terminal escape or control character, bounded length. */
+/** A symbol id made safe to serve: no terminal escape, control character or instruction text, bounded length. */
 function printableName(id: string): string {
-  const clean = sanitizeForTerminal(id.length > PRINTED_NAME_MAX * 4 ? id.slice(0, PRINTED_NAME_MAX * 4) : id);
+  const clean = emittedText(id.length > PRINTED_NAME_MAX * 4 ? id.slice(0, PRINTED_NAME_MAX * 4) : id);
   return clean.length > PRINTED_NAME_MAX ? `${clean.slice(0, PRINTED_NAME_MAX - 1)}…` : clean;
 }
 

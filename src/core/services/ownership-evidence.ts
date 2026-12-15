@@ -97,9 +97,15 @@ export function buildOwnership(codeowners: Codeowners, input: OwnershipInput, bu
   const resolved = new Map<string, OwnerResolution>();
   const resolve = (file: string): OwnerResolution => {
     let r = resolved.get(file);
-    if (!r) { r = resolveOwners(codeowners, file, budget); resolved.set(file, r); }
+    if (!r) {
+      r = resolveOwners(codeowners, file, budget);
+      // Each owner of each file is counted below, so a rule with very many owners is work too.
+      if (r.kind === 'owned' && (budget.left -= r.owners.length) < 0) r = { kind: 'not-assessed', reason: 'the matching work limit was reached' };
+      resolved.set(file, r);
+    }
     return r;
   };
+  const served = new Map<string, string>();
 
   // Owners are one account whatever the case of the handle; the first spelling in the file is shown.
   const byOwner = new Map<string, { owner: string; changedFiles: number; affectedCallerFiles: number }>();
@@ -114,7 +120,8 @@ export function buildOwnership(codeowners: Codeowners, input: OwnershipInput, bu
     if (field === 'changedFiles' && r.kind === 'declared-unowned') declaredUnowned++;
     if (r.kind !== 'owned') return;
     for (const raw of r.owners) {
-      const owner = servedOwner(raw);
+      let owner = served.get(raw);
+      if (owner === undefined) { owner = servedOwner(raw); served.set(raw, owner); }
       const key = owner.toLowerCase();
       const entry = byOwner.get(key) ?? { owner, changedFiles: 0, affectedCallerFiles: 0 };
       entry[field]++;

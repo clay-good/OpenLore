@@ -258,13 +258,28 @@ function isDroppedComment(type: string, text: () => string): boolean {
 }
 
 /**
+ * A comment whose text can hold code that runs. A grammar ends a line comment at a line feed, and
+ * a compiler may end it sooner: at a lone carriage return (Python, Java), at another Unicode line
+ * break, at a Java `\\u000a` escape, which is read before comments are. C has the opposite: a
+ * backslash at the end of a line (also written `??/`, also before spaces) joins the next line to
+ * it, which continues a line comment and can end a block comment. Such a comment is hashed, so it
+ * is a change.
+ */
+const LINE_BREAK_IN_COMMENT = /\r(?!\n)|[\v\f\u0085\u2028\u2029]|\\u|\?\?\/|\\[ \t]*\r?(?:\n|$)/;
+
+/**
  * A comment the symbol content hash leaves out. Stricter than {@link isDroppedComment}: it also
  * keeps {@link TOOL_READ_COMMENT}, the language's own {@link LANGUAGE_KEPT_COMMENT}, and every
  * comment of a file for which `keepAll` is set.
  */
 function isNeutralComment(type: string, text: () => string, language: string, keepAll: boolean): boolean {
   if (keepAll || !isDroppedComment(type, text)) return false;
-  const body = text().trimStart();
+  const full = text();
+  // The carriage return of a CRLF line ending is the last character of a line comment.
+  if (LINE_BREAK_IN_COMMENT.test(full.endsWith('\r') ? full.slice(0, -1) : full)) return false;
+  const body = full.trimStart();
+  // PHP ends a line comment at `?>`, also where the grammar does not see it.
+  if (language === 'PHP' && !body.startsWith('/*') && body.includes('?>')) return false;
   return !LANGUAGE_KEPT_COMMENT[language]?.test(body) && !TOOL_READ_COMMENT.some(rule => rule.test(body));
 }
 

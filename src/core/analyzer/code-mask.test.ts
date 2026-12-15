@@ -181,3 +181,27 @@ describe('round-4 regressions', () => {
     expect(invariant(src, 'js')).toContain("import x from './real';");
   });
 });
+
+describe('maskNonCode — text written to make it look ahead again and again', () => {
+  const timed = (src: string): string => {
+    const t = performance.now();
+    const masked = invariant(src, 'js');
+    expect(performance.now() - t).toBeLessThan(8_000);
+    return masked;
+  };
+
+  it('60 nested open templates on one line do not double the work at each level', () => {
+    timed(`const a = ${'`${'.repeat(60)}\n`);
+  });
+
+  it('a long line of escaped quotes is not read to its end from each quote', () => {
+    const masked = timed(`${"\\'".repeat(400_000)}\nimport { a } from './kept';\nconst s = 'dropped';\n`);
+    // The rest of the file is still masked by the ordinary rule.
+    expect(masked).toContain("import { a } from './kept';");
+    expect(masked).not.toContain('dropped');
+  });
+
+  it('many open templates in one large file', () => {
+    timed('x = `${ {\n'.repeat(40_000));
+  });
+});

@@ -15,12 +15,13 @@
  * by the caller via the node table.
  */
 
-import { stat, readdir, readFile, access } from 'node:fs/promises';
+import { stat, readdir, access } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
 import { PREFLIGHT_SKIP_DIRECTORIES } from '../../utils/skip-directories.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 
 export interface DiffResult {
@@ -175,7 +176,7 @@ export async function readGraphFingerprint(repoRoot: string): Promise<{
 } | null> {
   const path = join(repoRoot, OPENLORE_DIR, 'analysis', 'fingerprint.json');
   try {
-    const raw = await readFile(path, 'utf8');
+    const raw = await readRegularFile(path);
     const parsed = JSON.parse(raw) as { computedAt?: string; fileCount?: number };
     return {
       computedAt: parsed.computedAt ?? null,

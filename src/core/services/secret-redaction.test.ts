@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  detectSelfIdentifyingSecrets,
   redactLocalPaths,
   redactSecretText,
   redactSecretTextWithKnownValues,
@@ -155,5 +156,30 @@ describe('gaps closed by the red-team pass', () => {
       expect(redactSecretText(url).value).not.toContain('S3cr3tPw');
       expect(redactSecretText(url).redactions.count).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('private-key blocks', () => {
+  const begin = '-----BEGIN PRIVATE KEY-----';
+  const end = '-----END PRIVATE KEY-----';
+
+  it('a text of BEGIN lines is read in linear time', () => {
+    const text = begin.repeat(40_000);
+    const started = Date.now();
+    redactSecretText(text);
+    detectSelfIdentifyingSecrets(text);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('the text of a key that was cut is redacted, with or without a key after it', () => {
+    const cut = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC';
+    for (const text of [`a ${begin}\n${cut}\n${cut}\n${begin}\nWHOLEKEY\n${end} z`, `a ${begin}\n${cut}\n${cut}`, `{"key":"${begin}\\n${cut}\\n${cut}"}`]) {
+      expect(redactSecretText(text).value).not.toMatch(/MIIE|WHOLEKEY/);
+    }
+  });
+
+  it('code that names a key header keeps its text', () => {
+    const code = "if (t.includes('-----BEGIN RSA PRIVATE KEY-----')) return rsa(t);\nif (t.includes('-----BEGIN EC PRIVATE KEY-----')) return ec(t);\n";
+    expect(redactSecretText(code).value).toBe(code);
   });
 });

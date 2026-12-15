@@ -1,5 +1,6 @@
 import { FilePolicyResolver } from '../configuration/policy.js';
 import type { FilePolicies } from '../configuration/types.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 /**
  * FileWalker Service
  *
@@ -763,7 +764,7 @@ async function submoduleSubtreeMissing(root: string, files: ReadonlySet<string>)
   try {
     const found = await stat(join(root, '.gitmodules'));
     if (!found.isFile() || found.size > 256 * 1024) return false;
-    text = await readFile(join(root, '.gitmodules'), 'utf8');
+    text = await readRegularFile(join(root, '.gitmodules'));
   } catch {
     return false;
   }
@@ -1036,7 +1037,7 @@ async function loadIgnorePatterns(rootPath: string): Promise<Ignore> {
   // Load .gitignore
   try {
     const gitignorePath = join(rootPath, '.gitignore');
-    const gitignoreContent = await readFile(gitignorePath, 'utf-8');
+    const gitignoreContent = await readRegularFile(gitignorePath);
     ig.add(gitignoreContent);
   } catch {
     // .gitignore not found, continue without it
@@ -1045,7 +1046,7 @@ async function loadIgnorePatterns(rootPath: string): Promise<Ignore> {
   // Load .openlore-ignore (optional)
   try {
     const openloreIgnorePath = join(rootPath, '.openlore-ignore');
-    const openloreIgnoreContent = await readFile(openloreIgnorePath, 'utf-8');
+    const openloreIgnoreContent = await readRegularFile(openloreIgnorePath);
     ig.add(openloreIgnoreContent);
   } catch {
     // .openlore-ignore not found, continue without it
@@ -1070,7 +1071,7 @@ function loadGeneratedFilePatterns(): Ignore {
 async function loadIgnoreFile(rootPath: string, name: string): Promise<Ignore> {
   const ig = ignore();
   try {
-    ig.add(await readFile(join(rootPath, name), 'utf-8'));
+    ig.add(await readRegularFile(join(rootPath, name)));
   } catch {
     // Optional ignore file.
   }
@@ -1082,7 +1083,7 @@ async function loadRepositoryIgnorePatterns(rootPath: string): Promise<Ignore> {
   const ig = ignore();
   for (const name of ['.gitignore', '.openlore-ignore']) {
     try {
-      ig.add(await readFile(join(rootPath, name), 'utf-8'));
+      ig.add(await readRegularFile(join(rootPath, name)));
     } catch {
       // Optional ignore file.
     }
@@ -1723,7 +1724,7 @@ export class FileWalker {
     relativeDirPath: string,
   ): Promise<NestedIgnore | null> {
     try {
-      const content = await readFile(join(dirPath, '.gitignore'), 'utf-8');
+      const content = await readRegularFile(join(dirPath, '.gitignore'));
       const ig = ignore();
       ig.add(content);
       return { baseDir: toRepositoryPath(relativeDirPath), ig };

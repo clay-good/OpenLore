@@ -318,3 +318,11 @@ describe.skipIf(process.platform === 'win32')('a hostile repository cannot redir
     }
   });
 });
+
+it('a run dated in the future is not counted: a committed record could not be outlived', async () => {
+  const root = fresh();
+  await recordHookRun(root, { moment: 'after-tools', ms: 1, outcome: 'ok', shown: 0 });
+  const forged = { t: '2099-01-01T00:00:00.000Z', moment: 'before-stop', ms: 1, outcome: 'ok', shown: 0 };
+  writeFileSync(hookRunsPath(root), `${JSON.stringify(forged)}\n`, { flag: 'a' });
+  expect(readHookRuns(root).map(r => r.moment)).toEqual(['after-tools']);
+});

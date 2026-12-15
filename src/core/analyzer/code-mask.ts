@@ -14,8 +14,9 @@
  * rest. Every character offset and line break is preserved, so the scanners' reported positions
  * still refer to the original text.
  *
- * It is one pass with no regex over the content, and every lookahead is bounded by a constant, so a
- * hostile file cannot make it quadratic.
+ * It is one pass with no regex over the content. A look-ahead that fails is done again from a later
+ * character, so all look-aheads of one file share a budget ({@link LOOKAHEAD_CHARS}): a hostile file
+ * cannot make them quadratic, or exponential in the nesting of its templates.
  *
  * Deliberately NOT a parser: it recognizes comments, strings, template literals, and regex
  * literals, which is what it takes to tell code from text. JSX is not parsed; the rule that a
@@ -35,6 +36,14 @@ const MAX_REGEX_LITERAL = 1_024;
 /** How deep template interpolation is followed before the simple "next backtick" rule is used. */
 const MAX_TEMPLATE_DEPTH = 16;
 
+/**
+ * Characters one file may look ahead over in templates and unclosed strings. Ordinary files use a
+ * small part of it. Past it, a template ends at the next backtick and a string is at most
+ * {@link MAX_REGEX_LITERAL} characters long.
+ */
+const LOOKAHEAD_CHARS = 5_000_000;
+interface Lookahead { left: number }
+
 /** Keywords after which a `/` can only begin a regex literal, never divide. */
 const REGEX_AFTER_KEYWORD = /(?<![.\w$])(?:return|typeof|case|in|of|new|delete|void|yield|do|else|instanceof|throw|await)$/;
 
@@ -49,10 +58,11 @@ function opensRegex(tail: string): boolean {
 }
 
 /** Index just past a single-line quoted string opening at `start`; `start + 1` when it never closes. */
-function skipQuoted(content: string, start: number): number {
+function skipQuoted(content: string, start: number, ahead: Lookahead): number {
   const quote = content[start];
   let i = start + 1;
-  while (i < content.length) {
+  while (i < content.length && ahead.left > 0) {
+    ahead.left--;
     const c = content[i];
     if (c === '\\') { i += 2; continue; }
     if (c === '\n') return start + 1; // unterminated on its line: not a string at all
@@ -67,15 +77,17 @@ function skipQuoted(content: string, start: number): number {
  * followed, so a template nested inside `${…}` is consumed as part of the outer one rather than
  * ending it early — the shape that would otherwise leak a fixture's body as code.
  */
-function skipTemplate(content: string, start: number, depth = 0): number {
+function skipTemplate(content: string, start: number, ahead: Lookahead, depth = 0): number {
   const scan = (followInterpolations: boolean): number => {
     let i = start + 1;
     while (i < content.length) {
+      // Out of budget: unwind. The outermost template is then read once more by the simple rule.
+      if (ahead.left-- <= 0 && (followInterpolations || depth > 0)) return content.length;
       const c = content[i];
       if (c === '\\') { i += 2; continue; }
       if (c === '`') return i + 1;
       if (followInterpolations && c === '$' && content[i + 1] === '{' && depth < MAX_TEMPLATE_DEPTH) {
-        i = skipInterpolation(content, i + 2, depth + 1);
+        i = skipInterpolation(content, i + 2, ahead, depth + 1);
         continue;
       }
       i++;
@@ -83,6 +95,7 @@ function skipTemplate(content: string, start: number, depth = 0): number {
     return content.length;
   };
   const end = scan(true);
+  if (ahead.left <= 0) return depth > 0 ? content.length : scan(false);
   // A brace inside a regex or a string the interpolation scan does not model (`${s.replace(/[{]/g,'')}`)
   // never balances, and the scan then runs to the end of the file. Falling back to the simple
   // "ends at the next backtick" rule keeps the rest of the file readable as code.
@@ -90,14 +103,15 @@ function skipTemplate(content: string, start: number, depth = 0): number {
 }
 
 /** Index just past the `}` that closes an interpolation whose body starts at `start`. */
-function skipInterpolation(content: string, start: number, depth: number): number {
+function skipInterpolation(content: string, start: number, ahead: Lookahead, depth: number): number {
   let i = start;
   let braces = 1;
   while (i < content.length && braces > 0) {
+    if (ahead.left-- <= 0) return content.length;
     const c = content[i];
     if (c === '\\') { i += 2; continue; }
-    if (c === '`') { i = skipTemplate(content, i, depth); continue; }
-    if (c === '"' || c === "'") { i = skipQuoted(content, i); continue; }
+    if (c === '`') { i = skipTemplate(content, i, ahead, depth); continue; }
+    if (c === '"' || c === "'") { i = skipQuoted(content, i, ahead); continue; }
     if (c === '{') braces++;
     else if (c === '}') braces--;
     i++;
@@ -123,6 +137,7 @@ export function maskNonCode(content: string, flavor: MaskFlavor): string {
   };
 
   const length = content.length;
+  const ahead: Lookahead = { left: LOOKAHEAD_CHARS };
   let i = 0;
   while (i < length) {
     const ch = content[i];
@@ -165,7 +180,7 @@ export function maskNonCode(content: string, flavor: MaskFlavor): string {
     if (flavor === 'js' && ch === '`') {
       // The body is text, interpolations included: a reference the mask hides is a reference not
       // reported, which is the safe direction.
-      const end = skipTemplate(content, i);
+      const end = skipTemplate(content, i, ahead);
       const closed = end <= length && content[end - 1] === '`';
       emitCode('`');
       blank(content.slice(i + 1, closed ? end - 1 : end));
@@ -214,7 +229,9 @@ export function maskNonCode(content: string, flavor: MaskFlavor): string {
     if (ch === '"' || ch === "'") {
       let j = i + 1;
       let closed = false;
-      while (j < length) {
+      // Only a scan that finds no close is repeated, so only that one is charged.
+      const limit = ahead.left > 0 ? length : Math.min(length, i + MAX_REGEX_LITERAL);
+      while (j < limit) {
         const c = content[j];
         if (c === '\\') { j += 2; continue; }
         if (c === '\n') break; // unterminated on its line: not a string (JSX prose, an odd comment)
@@ -231,6 +248,7 @@ export function maskNonCode(content: string, flavor: MaskFlavor): string {
         i = j + 1;
         continue;
       }
+      ahead.left -= j - i;
       // Unterminated: the quote is prose, so keep it as code and move on by one character.
     }
 

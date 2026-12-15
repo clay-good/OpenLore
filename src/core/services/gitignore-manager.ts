@@ -4,11 +4,11 @@
  * Handles adding entries to .gitignore
  */
 
-import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { confinedWriteFile, safeJoin } from '../../utils/path-confinement.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import { execFileGit } from '../../utils/git-exec.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 /**
  * The repository's .gitignore, refused when a symlink there leads outside the repository
@@ -30,7 +30,7 @@ export async function gitignoreExists(rootPath: string): Promise<boolean> {
  */
 export async function readGitignore(rootPath: string): Promise<string | null> {
   try {
-    return await readFile(gitignorePathOf(rootPath), 'utf-8');
+    return await readRegularFile(gitignorePathOf(rootPath));
   } catch {
     return null;
   }

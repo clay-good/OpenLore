@@ -20,7 +20,7 @@ import { structuralMarkdownLines } from '../generator/openspec-compat.js';
 import { normalizeAdrPath } from '../services/config-schema.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource } from './types.js';
-import { NOT_FOLLOWED, ReadRefusal, compareText, folderUnchanged, listFolder, openFolder, readParsed, resolveRoot } from './bounded-reader.js';
+import { NOT_FOLLOWED, ReadBudget, ReadRefusal, boundNotRead, compareText, folderUnchanged, listFolder, openFolder, readParsed, resolveRoot } from './bounded-reader.js';
 import { atxHeading, cut } from './markdown-shapes.js';
 
 /** The folders read without configuration. */
@@ -35,6 +35,10 @@ export const ADR_LIMITS = {
   files: 1_000,
   /** Bytes of one ADR file. */
   fileBytes: 256 * 1024,
+  /** Bytes of all ADR files read in one call. */
+  totalBytes: 16 * 1024 * 1024,
+  /** Wall-clock milliseconds for one call. */
+  ms: 2_000,
   titleChars: 200,
   statusChars: 120,
   decisionChars: 400,
@@ -149,9 +153,7 @@ export async function readAdrFolders(root: string, config: OpenLoreConfig | null
   const realRoot = await resolveRoot(root);
   if (realRoot === null) return result;
 
-  let read = 0;
-  let over = 0;
-  let firstOver: string | undefined;
+  const budget = new ReadBudget({ files: ADR_LIMITS.files, bytes: ADR_LIMITS.totalBytes, ms: ADR_LIMITS.ms }, 'ADR files');
   const seen = new Set<string>();
   for (const configured of candidates.folders) {
     const listing = await listAdrFolder(realRoot, configured);
@@ -166,12 +168,12 @@ export async function readAdrFolders(root: string, config: OpenLoreConfig | null
     const notRead = [...listing.notRead];
     for (const name of listing.files) {
       const file = `${rel}/${name}`;
-      if (read >= ADR_LIMITS.files) { over++; firstOver ??= file; continue; }
-      read++;
+      if (!budget.admit(file)) continue;
       try {
         // A record with a `mention` is for one symbol and is not kept; the plain record is.
         const mention = options.mention;
         const parsed = await readParsed(dir, name, ADR_LIMITS.fileBytes, text => parseAdr(text, file, mention), mention ? null : { parser: 'adr', file, weight: recordWeight });
+        budget.spend(parsed.bytes);
         records.push(parsed.value);
       } catch (error) {
         notRead.push({ file, reason: error instanceof ReadRefusal ? error.message : 'could not be read' });
@@ -184,9 +186,7 @@ export async function readAdrFolders(root: string, config: OpenLoreConfig | null
     result.records.push(...records);
     result.notRead.push(...notRead.sort((a, b) => compareText(a.file, b.file)));
   }
-  if (firstOver !== undefined) {
-    result.notRead.push({ file: firstOver, reason: `more than ${ADR_LIMITS.files} ADR files: ${over} not read, from this one on` });
-  }
+  result.notRead = boundNotRead([...result.notRead, ...budget.notRead()]);
   return result;
 }
 

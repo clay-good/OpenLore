@@ -1024,6 +1024,10 @@ describe('proof and action on every finding (change: reframe-governance-as-agent
     expect(quoted).toContain("(next action: fix the path; action: fix; proof: src/a.ts: import x from './y';)");
     const already = renderReceipt('after-tools', [{ key: 'b', severity: 'error', text: "import x from './y'; does not resolve", action: 'fix', proof: { path: 'src/a.ts', lineText: "import x from './y';" } }])!;
     expect(already).toContain('(action: fix; proof: src/a.ts)');
+    // Redacted before it is cut: half a key is not recognized as one.
+    const token = `ghp_${'A1b2C3d4E5f6G7h8'.repeat(3)}`;
+    const cut = renderReceipt('after-tools', [{ key: 'k', severity: 'error', text: 't', action: 'fix', proof: { path: 'src/a.ts', lineText: `${'x'.repeat(60)} ${token}` } }])!;
+    expect(cut).not.toContain('ghp_');
     const receiptOnly = renderReceipt('before-stop', [{ key: 'c', severity: 'warning', text: 't', action: 'decide', proof: { discriminator: 'verify_change:blast_radius' } }])!;
     expect(receiptOnly).toContain('- t (action: decide)');
   });

@@ -61,8 +61,14 @@ function isAuditField(name: string): boolean {
 // HELPERS
 // ============================================================================
 
-function lineOfIndex(source: string, index: number): number {
-  return source.slice(0, index).split('\n').length;
+/** 1-based line of an index. The indexes of one counter must not go down: each newline is counted once. */
+function lineCounter(source: string): (index: number) => number {
+  let line = 1;
+  let from = 0;
+  return (index) => {
+    for (let at = source.indexOf('\n', from); at !== -1 && at < index; at = source.indexOf('\n', from)) { line++; from = at + 1; }
+    return line;
+  };
 }
 
 // ============================================================================
@@ -82,11 +88,12 @@ function parsePrisma(source: string, rel: string, keepAudit = false): SchemaTabl
   const tables: SchemaTable[] = [];
   const modelRe = new RegExp(PRISMA_MODEL_RE.source, PRISMA_MODEL_RE.flags);
   let m: RegExpExecArray | null;
+  const lineOf = lineCounter(source);
 
   while ((m = modelRe.exec(source)) !== null) {
     const name = m[1];
     const body = m[2];
-    const line = lineOfIndex(source, m.index);
+    const line = lineOf(m.index);
     const fields: SchemaField[] = [];
 
     for (const rawLine of body.split('\n')) {
@@ -123,10 +130,11 @@ function parseTypeOrm(source: string, rel: string, keepAudit = false): SchemaTab
   const tables: SchemaTable[] = [];
   const entityRe = new RegExp(TYPEORM_ENTITY_RE.source, TYPEORM_ENTITY_RE.flags);
   let em: RegExpExecArray | null;
+  const lineOf = lineCounter(source);
 
   while ((em = entityRe.exec(source)) !== null) {
     const name = em[1];
-    const line = lineOfIndex(source, em.index);
+    const line = lineOf(em.index);
     const fields: SchemaField[] = [];
 
     // Extract class body starting from the match
@@ -166,12 +174,13 @@ function parseDrizzle(source: string, rel: string, keepAudit = false): SchemaTab
   const tables: SchemaTable[] = [];
   const tableRe = new RegExp(DRIZZLE_TABLE_RE.source, DRIZZLE_TABLE_RE.flags);
   let m: RegExpExecArray | null;
+  const lineOf = lineCounter(source);
 
   while ((m = tableRe.exec(source)) !== null) {
     // Prefer the table name literal (m[2]) over the variable name (m[1])
     const name = m[2] || m[1] || 'unknown';
     const body = m[3];
-    const line = lineOfIndex(source, m.index);
+    const line = lineOf(m.index);
     const fields: SchemaField[] = [];
 
     for (const rawLine of body.split('\n')) {
@@ -207,10 +216,11 @@ function parseSqlAlchemy(source: string, rel: string, keepAudit = false): Schema
   const tables: SchemaTable[] = [];
   const classRe = new RegExp(SQLALCHEMY_MODEL_RE.source, SQLALCHEMY_MODEL_RE.flags);
   let cm: RegExpExecArray | null;
+  const lineOf = lineCounter(source);
 
   while ((cm = classRe.exec(source)) !== null) {
     const name = cm[1];
-    const line = lineOfIndex(source, cm.index);
+    const line = lineOf(cm.index);
     const fields: SchemaField[] = [];
 
     // Capture up to next class or end of file
@@ -270,7 +280,7 @@ function parseJpaEntity(source: string, rel: string, keepAudit = false): SchemaT
 
   const name = classMatch[1];
   const tableMatch = source.match(JPA_TABLE_RE);
-  const line = lineOfIndex(source, classMatch.index ?? 0);
+  const line = lineCounter(source)(classMatch.index ?? 0);
 
   const lines = source.split('\n');
   const startLine = source.slice(0, classMatch.index ?? 0).split('\n').length - 1;

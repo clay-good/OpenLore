@@ -34,6 +34,7 @@ import {
 import { detectLanguage, isDockerfilePath } from '../analyzer/language-detection.js';
 import { OPENLORE_DIR } from '../../constants.js';
 import { emittedText } from './generated-file-guard.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 /** Where ledgers live, under `.openlore/`. */
 export const SESSION_LEDGER_DIR = 'session-ledger';
@@ -331,7 +332,7 @@ export function recordAgentEdit(root: string, file: string, at = Date.now()): vo
 /** Agent edits since `since` (fail-open: an unreadable log is empty). */
 function readAgentEdits(root: string, since: number): Array<{ file: string; at: number }> {
   try {
-    const text = readFileSync(join(ledgerDir(root), AGENT_EDITS_FILE), 'utf-8');
+    const text = readRegularFileSync(join(ledgerDir(root), AGENT_EDITS_FILE));
     const out: Array<{ file: string; at: number }> = [];
     for (const line of text.split('\n')) {
       if (!line) continue;
@@ -871,7 +872,7 @@ export function readLiveLedger(root: string, now = Date.now()): { ledger: Ledger
   for (const n of names) {
     try {
       const path = join(ledgerDir(root), n);
-      const snap = validSnapshot(JSON.parse(readFileSync(path, 'utf-8')), root, Number(n.slice(0, -5)), now);
+      const snap = validSnapshot(JSON.parse(readRegularFileSync(path)), root, Number(n.slice(0, -5)), now);
       if (snap && alive(snap.pid)) live.push(snap);
     } catch { /* a torn or foreign file is not a session */ }
   }

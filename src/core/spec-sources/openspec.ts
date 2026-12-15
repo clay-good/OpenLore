@@ -6,13 +6,14 @@
  * an OpenSpec corpus. A bare `specs/` or `docs/specs` counts as OpenSpec only when a spec in it has a
  * `### Requirement:` heading: the same layout is Spec Kit's.
  */
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { OPENSPEC_DIR } from '../../constants.js';
 import { structuralMarkdownLines } from '../generator/openspec-compat.js';
 import { isConfinedPath } from '../../utils/path-confinement.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource } from './types.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 export interface SpecDomainEntry {
   /** The domain directory name. */
@@ -126,7 +127,7 @@ export async function detectOpenSpecRoot(rootPath: string): Promise<DetectedOpen
 
 async function someFile(files: string[], test: (text: string) => boolean): Promise<boolean> {
   for (const f of files) {
-    try { if (test(await readFile(f, 'utf-8'))) return true; } catch { /* unreadable: not evidence */ }
+    try { if (test(await readRegularFile(f))) return true; } catch { /* unreadable: not evidence */ }
   }
   return false;
 }
@@ -144,7 +145,7 @@ export const openspecSource: SpecSource = {
       try {
         const entries = await readSpecDomainEntries(specsDir);
         for (const e of entries) {
-          try { await readFile(e.specPath, 'utf-8'); return [`${configured === '.' ? '' : `${configured}/`}specs`]; } catch { /* no spec.md */ }
+          try { await readRegularFile(e.specPath); return [`${configured === '.' ? '' : `${configured}/`}specs`]; } catch { /* no spec.md */ }
         }
       } catch { /* absent */ }
       return [];
@@ -162,7 +163,7 @@ export const openspecSource: SpecSource = {
     for (const e of entries) {
       if (!isConfinedPath(root, e.specPath)) continue;
       let content: string;
-      try { content = await readFile(e.specPath, 'utf-8'); } catch { continue; }
+      try { content = await readRegularFile(e.specPath); } catch { continue; }
       items.push(...parseOpenSpecItems(content, relative(root, e.specPath).replaceAll('\\', '/'), e.domain));
     }
     return items.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);

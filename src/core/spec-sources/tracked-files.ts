@@ -47,6 +47,8 @@ export class TrackedReader {
     const slash = file.lastIndexOf('/');
     const rel = slash === -1 ? '' : file.slice(0, slash);
     const name = file.slice(slash + 1);
+    // First: opening a folder costs time too, so nothing is opened once the budget has cut.
+    if (!this.budget.admit(file)) return null;
     let folder: FolderState;
     if (rel === '') folder = { state: 'open', rel: '', dir: this.realRoot };
     else {
@@ -55,7 +57,6 @@ export class TrackedReader {
     }
     // A tracked file whose folder is not on disk was deleted from the work tree: nothing to read.
     if (folder.state !== 'open') return null;
-    if (!this.budget.admit(file)) return null;
     try {
       const parsed = await readParsed(folder.dir, name, this.fileBytes, parse, { parser, file, weight });
       this.budget.spend(parsed.bytes);

@@ -11,8 +11,8 @@
  * definition.
  */
 
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 export type PackageEcosystem = 'npm' | 'pypi' | 'cargo' | 'go';
 
@@ -59,7 +59,7 @@ export function parseNpmManifest(text: string): ExternalPackage[] {
 
 async function parseNpm(rootDir: string): Promise<ExternalPackage[]> {
   try {
-    return parseNpmManifest(await readFile(join(rootDir, 'package.json'), 'utf-8'));
+    return parseNpmManifest(await readRegularFile(join(rootDir, 'package.json')));
   } catch { return []; }
 }
 
@@ -163,7 +163,7 @@ export function parsePyprojectManifest(raw: string): ExternalPackage[] {
 
 async function parsePyproject(rootDir: string): Promise<ExternalPackage[]> {
   try {
-    return parsePyprojectManifest(await readFile(join(rootDir, 'pyproject.toml'), 'utf-8'));
+    return parsePyprojectManifest(await readRegularFile(join(rootDir, 'pyproject.toml')));
   } catch { return []; }
 }
 
@@ -188,7 +188,7 @@ async function parseRequirements(rootDir: string): Promise<ExternalPackage[]> {
   const out: ExternalPackage[] = [];
   for (const candidate of REQUIREMENTS_CANDIDATES) {
     try {
-      out.push(...parseRequirementsManifest(await readFile(join(rootDir, candidate), 'utf-8')));
+      out.push(...parseRequirementsManifest(await readRegularFile(join(rootDir, candidate))));
     } catch { /* file absent */ }
   }
   return out;
@@ -222,7 +222,7 @@ export function parseCargoManifest(raw: string): ExternalPackage[] {
 
 async function parseCargo(rootDir: string): Promise<ExternalPackage[]> {
   try {
-    return parseCargoManifest(await readFile(join(rootDir, 'Cargo.toml'), 'utf-8'));
+    return parseCargoManifest(await readRegularFile(join(rootDir, 'Cargo.toml')));
   } catch { return []; }
 }
 
@@ -249,7 +249,7 @@ export function parseGoModManifest(raw: string): ExternalPackage[] {
 
 async function parseGoMod(rootDir: string): Promise<ExternalPackage[]> {
   try {
-    return parseGoModManifest(await readFile(join(rootDir, 'go.mod'), 'utf-8'));
+    return parseGoModManifest(await readRegularFile(join(rootDir, 'go.mod')));
   } catch { return []; }
 }
 

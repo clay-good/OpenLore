@@ -14,6 +14,7 @@ import {
   REPO_CONTENT_PROVENANCE,
 } from '../../constants.js';
 import { resolveOpenspecDir } from '../../utils/openspec-dir.js';
+import { trimTrailingSlashes } from '../../utils/misc.js';
 import type { LLMContext, RepoStructure } from '../analyzer/artifact-generator.js';
 import type { DependencyGraphResult } from '../analyzer/dependency-graph.js';
 import { isDocumentationFile } from '../analyzer/domain-naming.js';
@@ -742,7 +743,7 @@ async function specValidationDisclosure(root: string, specRoot: string): Promise
 }
 
 function normalizeSpecRoot(specRoot: string): string {
-  const normalized = specRoot.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  const normalized = trimTrailingSlashes(specRoot.replaceAll('\\', '/').replace(/^\.\//, ''));
   return normalized || '.';
 }
 

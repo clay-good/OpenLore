@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { safeJoin } from '../../utils/path-confinement.js';
 import { reviewedContentProvenanceBatch } from '../services/served-content.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 /** Where a rule came from — an author's config file, or a recorded decision (spec-16). */
 export type RuleSource = 'config' | 'decision';
@@ -526,7 +527,7 @@ export async function loadArchitectureRules(
 
   // Config file (opt-in).
   try {
-    const raw = await readFile(join(absDir, OPENLORE_DIR, ARCHITECTURE_CONFIG_FILE), 'utf-8');
+    const raw = await readRegularFile(join(absDir, OPENLORE_DIR, ARCHITECTURE_CONFIG_FILE));
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);

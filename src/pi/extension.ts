@@ -1,4 +1,5 @@
 import { configureOpenLore, configurationRoot, reviewConfigurationOnIdle, type ConfigurationRequest } from '../api/configuration.js';
+import { readRegularFileSync } from '../utils/regular-file.js';
 /**
  * openlore Pi extension — src/pi/extension.ts
  *
@@ -2396,7 +2397,7 @@ const HANDOFF_WAIT_MS = 2_000;
 /** Whether `hooks.after-compact` is off in this directory's `.openlore/config.json` (no child at all). */
 function handoffDisabled(cwd: string): boolean {
   try {
-    const cfg = JSON.parse(readFileSync(join(cwd, OPENLORE_DIR, 'config.json'), 'utf8')) as { hooks?: Record<string, unknown> };
+    const cfg = JSON.parse(readRegularFileSync(join(cwd, OPENLORE_DIR, 'config.json'))) as { hooks?: Record<string, unknown> };
     return cfg?.hooks?.['after-compact'] === false;
   } catch { return false; }
 }

@@ -17,6 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { FULL_PRESET, FULL_PRESET_ALIAS, LEAN_DEFAULT_PRESET } from '../../constants.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 /**
  * MCP registration files the install adapters write, in resolution order. The
@@ -78,7 +79,7 @@ export async function resolveWiredPreset(rootDir: string): Promise<WiredPreset> 
   for (const rel of WIRED_PRESET_SOURCES) {
     let raw: string;
     try {
-      raw = await readFile(join(rootDir, rel), 'utf-8');
+      raw = await readRegularFile(join(rootDir, rel));
     } catch {
       continue;  // not wired for this surface
     }

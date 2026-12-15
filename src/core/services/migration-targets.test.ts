@@ -40,6 +40,14 @@ describe('modelTargets', () => {
     expect(res.targets.map(t => `${t.kind} ${t.column}`)).toEqual(['type-changed total', 'narrowed note']);
   });
 
+  it('compares a schema of very many models in linear time, each with its own line', () => {
+    const schema = (extra: string) => Array.from({ length: 2_000 }, (_, i) => `model M${i} {\n  id Int\n${i === 1_500 ? extra : ''}}\n`).join('');
+    const t = performance.now();
+    const res = modelTargets(schema('  total Int\n'), schema(''), 's.prisma', never);
+    expect(performance.now() - t).toBeLessThan(5_000);
+    expect(res.targets).toEqual([expect.objectContaining({ kind: 'dropped', table: 'M1500', column: 'total', line: 4_501 })]);
+  });
+
   it('names a removed model, unless it moved to another file', () => {
     const base = prisma('  a Int\n');
     const head = 'model Other {\n  id Int @id\n  subtotal Int\n}\n';
@@ -410,6 +418,14 @@ describe('degraded inputs', () => {
     expect(res.datastoreAccess!.functions).toEqual([expect.objectContaining({ file: 'src/billing/many.ts', sitesTotal: 2000 })]);
     expect(res.datastoreAccess!.functions![0].sites).toHaveLength(20);
     rmSync(join(dir, 'src/billing/many.ts'));
+  }, 120_000);
+
+  it('a changed schema past the limit of the reader is disclosed', async () => {
+    write(dir, 'prisma/huge.prisma', Array.from({ length: 2_001 }, (_, i) => `model H${i} {\n  id Int @id\n}\n`).join(''));
+    const { readCachedContext } = await import('./mcp-handlers/utils.js');
+    const res = await checkDatastoreChange(dir, 'HEAD', [], (await readCachedContext(dir))!.callGraph!, []);
+    rmSync(join(dir, 'prisma/huge.prisma'));
+    expect(res.datastoreNotAssessed!.limits!.join(' ')).toContain('1 changed model file is past a limit of this reader, so some models or fields were not compared (prisma/huge.prisma)');
   }, 120_000);
 
   it('a base ref that looks like an option is never passed to git', async () => {

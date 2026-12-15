@@ -193,20 +193,30 @@ const TS_FUNCTION_BOUNDARY = new Set([
 const PY_FUNCTION_BOUNDARY = new Set(['function_definition', 'lambda', 'class_definition']);
 const ASSIGN_RIGHT = new Set(['assignment_expression', 'augmented_assignment_expression', 'assignment', 'augmented_assignment']);
 
-/** How the value of `child` is used, given its parent and how the parent's own value is used. */
-function useOfChild(parent: Node, parentUse: ResultUse, child: Node, python: boolean): ResultUse {
+/** The field of `parent` whose value the parent passes on: read once per parent, as the binding scans its children for it. */
+function valueField(parent: Node): Node | null {
+  const t = parent.type;
+  const field = t === 'arrow_function' ? 'body' : t === 'variable_declarator' || t === 'named_expression' ? 'value' : ASSIGN_RIGHT.has(t) ? 'right' : undefined;
+  return field === undefined ? null : parent.childForFieldName(field);
+}
+
+/**
+ * How the value of `child` is used, given its parent, the parent's {@link valueField}, and how the
+ * parent's own value is used.
+ */
+function useOfChild(parent: Node, value: Node | null, parentUse: ResultUse, child: Node, python: boolean): ResultUse {
   const t = parent.type;
   if (t === 'parenthesized_expression' || (!python && TS_TRANSPARENT.has(t))) return parentUse;
   if (t === 'await_expression' || t === 'await') return 'awaited';
   if (t === 'return_statement') return 'returned';
   if (t === 'expression_statement') return 'discarded';
   if (t === 'arrow_function') {
-    return child.type !== 'statement_block' && sameNode(parent.childForFieldName('body'), child) ? 'returned' : 'other';
+    return child.type !== 'statement_block' && sameNode(value, child) ? 'returned' : 'other';
   }
   if (t === 'variable_declarator' || t === 'named_expression') {
-    return sameNode(parent.childForFieldName('value'), child) ? 'assigned' : 'other';
+    return sameNode(value, child) ? 'assigned' : 'other';
   }
-  if (ASSIGN_RIGHT.has(t)) return sameNode(parent.childForFieldName('right'), child) ? 'assigned' : 'other';
+  if (ASSIGN_RIGHT.has(t)) return sameNode(value, child) ? 'assigned' : 'other';
   return 'other';
 }
 
@@ -303,9 +313,9 @@ interface FoundCall {
 /**
  * Every call that starts on one of `rows` (0-based, sorted), found in ONE top-down walk that
  * carries each node's context down with it. No `.parent` read: the binding re-walks from the root
- * for each one. Returns undefined when the walk passed {@link MAX_WALK_NODES}.
+ * for each one. Returns undefined when the walk passed {@link MAX_WALK_NODES} or `expired` says so.
  */
-function callsOnRows(root: Node, rows: readonly number[], python: boolean, screen: Screen): FoundCall[] | undefined {
+function callsOnRows(root: Node, rows: readonly number[], python: boolean, screen: Screen, expired: () => boolean): FoundCall[] | undefined {
   const wanted = new Set(rows);
   /** True when some wanted row lies in [start, end]. */
   const spansWanted = (start: number, end: number): boolean => {
@@ -326,7 +336,7 @@ function callsOnRows(root: Node, rows: readonly number[], python: boolean, scree
   let visited = 0;
   while (stack.length) {
     const { node, use, inTry, broken } = stack.pop()!;
-    if (++visited > MAX_WALK_NODES) return undefined;
+    if (++visited > MAX_WALK_NODES || (visited % 256 === 0 && expired())) return undefined;
     const type = node.type;
     const startRow = node.startPosition.row;
     const isCall = python ? type === 'call' : type === 'call_expression' || type === 'new_expression';
@@ -347,11 +357,12 @@ function callsOnRows(root: Node, rows: readonly number[], python: boolean, scree
     const isBoundary = boundary.has(type);
     const tryBody = type === 'try_statement' ? node.childForFieldName('body') : null;
     const childBroken = broken || node.isError;
+    const value = valueField(node);
     for (const child of readNamedChildren(node)) {
       if (!spansWanted(child.startPosition.row, child.endPosition.row)) continue;
       stack.push({
         node: child,
-        use: isBoundary && type !== 'arrow_function' ? 'other' : useOfChild(node, use, child, python),
+        use: isBoundary && type !== 'arrow_function' ? 'other' : useOfChild(node, value, use, child, python),
         inTry: tryBody && sameNode(tryBody, child) ? true : isBoundary ? false : inTry,
         broken: childBroken,
       });
@@ -522,13 +533,18 @@ export class CallProfileSession {
     return state;
   }
 
+  /** Whether the time limit has passed since the first file was read. */
+  private expired(): boolean {
+    return this.startedAt !== undefined && Date.now() - this.startedAt > this.maxMs;
+  }
+
   private async readFile(file: string, language: string): Promise<FileState> {
     // No hash, no shape: nothing says the index's lines and bindings still describe this file.
     const indexed = this.source.getFileHash(file);
     if (indexed === null || this.source.isFileStale?.(file) === true) return { ok: false, reason: 'file-changed' };
     if (this.filesRead >= this.maxFiles || this.bytesRead >= this.maxBytes) return { ok: false, reason: 'file-unread' };
     this.startedAt ??= Date.now();
-    if (Date.now() - this.startedAt > this.maxMs) return { ok: false, reason: 'file-unread' };
+    if (this.expired()) return { ok: false, reason: 'file-unread' };
     this.filesRead++;
     let content: string;
     try {
@@ -596,8 +612,8 @@ export class CallProfileSession {
       if (!state.ok) { exclude(state.reason, fileSites.length); continue; }
       const python = state.language === 'Python';
       const rows = [...new Set(fileSites.map(s => s.line - 1))].sort((a, b) => a - b);
-      const calls = callsOnRows(state.root, rows, python, this.opts.screen ?? (t => t));
-      if (!calls) { exclude('parse-failed', fileSites.length); continue; }
+      const calls = callsOnRows(state.root, rows, python, this.opts.screen ?? (t => t), () => this.expired());
+      if (!calls) { exclude(this.expired() ? 'file-unread' : 'parse-failed', fileSites.length); continue; }
       // A site is counted only when the calls of its name that start on its line are exactly as
       // many as the index recorded there: then each recorded site is one of them, whichever.
       const key = (row: number, name: string): string => `${row}\0${name}`;

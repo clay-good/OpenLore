@@ -34,7 +34,7 @@
 import { Command } from 'commander';
 import { sanitizeForTerminal, screenJsonText } from '../../utils/misc.js';
 import { redactSecretString } from '../../core/services/secret-redaction.js';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { readStdin, takePreReadStdin } from '../../utils/stdin.js';
 import { repoPath } from '../hook-target.js';
@@ -46,6 +46,7 @@ import { recordStopNotices } from '../../core/services/stop-notices.js';
 import { HOOK_MOMENTS, armWait, claimFirstTouch, findingIdentity, markBriefed, markFixed, markHandedBack, markOpen, markPushed, hasOpenFindings, markSettledAtStop, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasHandedBack, wasShown, writeSession, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 import { HAND_BACK_NOTE, STOP_MARGIN_MS, afterEditFindings, beforeEditFindings, briefingFindings, logOriginFindings, repoPrefix, stopFindings, withinMs, type PendingSource, type StatedFinding } from '../../core/services/loop-findings.js';
 import type { PendingEdit } from '../../core/services/pending-edits.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 export { HOOK_MOMENTS, repoPath, type HookMoment };
 // The findings, their actions and their proof are decided in the shared core (change:
@@ -87,12 +88,21 @@ export function hasProof(item: HookItem): boolean {
   return !!(item.proof && (item.proof.path || item.proof.lineText !== undefined || item.proof.discriminator));
 }
 
+/** Longest line redacted for a proof; only its first 80 characters are printed. */
+const MAX_PROOF_CHARS = 4_096;
+
+/** A proof line as printed. Redacted before it is cut: a key cut in two is not recognized any more. */
+function shortProof(line: string): string {
+  const clean = redactSecretString(line.slice(0, MAX_PROOF_CHARS));
+  return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+}
+
 /** The proof as printed: the file, and the cited line when the text does not already quote it. */
 function proofLabel(item: HookItem): string | undefined {
   const p = item.proof;
   if (!p?.path) return undefined;
   const line = p.lineText?.trim();
-  return line && !item.text.includes(line) ? `proof: ${p.path}: ${redactSecretString(line.length > 80 ? `${line.slice(0, 79)}…` : line)}` : `proof: ${p.path}`;
+  return line && !item.text.includes(line) ? `proof: ${p.path}: ${shortProof(line)}` : `proof: ${p.path}`;
 }
 
 export interface HookPayload {
@@ -364,7 +374,7 @@ async function afterCompact(root: string, timeoutMs: number, report: HookRunRepo
 /** Whether task-scoped context injection is turned off (`contextInjection.mode: "off"`). */
 function injectionOff(root: string): boolean {
   try {
-    const cfg = JSON.parse(readFileSync(join(root, OPENLORE_DIR, 'config.json'), 'utf-8')) as { contextInjection?: { mode?: string } };
+    const cfg = JSON.parse(readRegularFileSync(join(root, OPENLORE_DIR, 'config.json'))) as { contextInjection?: { mode?: string } };
     return cfg?.contextInjection?.mode === 'off';
   } catch { return false; }
 }

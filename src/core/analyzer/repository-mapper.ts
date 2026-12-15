@@ -1,4 +1,5 @@
 import type { FilePolicies } from '../configuration/types.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 /**
  * Repository Mapper
  *
@@ -6,7 +7,6 @@ import type { FilePolicies } from '../configuration/types.js';
  * of the repository that guides all subsequent analysis.
  */
 
-import { readFile } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import {
   DEFAULT_MAX_FILES,
@@ -586,7 +586,7 @@ export class RepositoryMapper {
    */
   private async loadPackageJson(): Promise<void> {
     try {
-      const content = await readFile(join(this.rootPath, 'package.json'), 'utf-8');
+      const content = await readRegularFile(join(this.rootPath, 'package.json'));
       this.packageJson = JSON.parse(content);
     } catch {
       this.packageJson = null;

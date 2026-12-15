@@ -28,7 +28,7 @@ import { readBlobsAtRef, readBlobsPerFile } from '../../utils/git-blobs.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_DATASTORE_ACCESS, ARTIFACT_SCHEMA_INVENTORY, SOURCE_SCAN_MAX_FILE_BYTES } from '../../constants.js';
 import { mapFilesBounded } from '../analyzer/bounded-file-scan.js';
 import { parseSchemaSource, type SchemaTable } from '../analyzer/schema-extractor.js';
-import { idAt, isP, lex, type Tok } from '../analyzer/datastore-tokens.js';
+import { idAt, isP, lex, type LexResult, type Tok } from '../analyzer/datastore-tokens.js';
 import {
   bindEntities,
   buildEntityLookup,
@@ -236,11 +236,22 @@ interface Target {
 
 const targetKey = (t: { kind: string; table: string; column?: string }): string => `${t.kind}\0${lower(t.table)}\0${lower(t.column)}`;
 
-/** The tokens of one entity's declaration body in `text`, or of the whole file when it cannot be located. */
-function bodyTokens(text: string, ext: string, e: DatastoreEntity): Tok[] {
-  const lx = lex(text, ext === '.py' ? 'py' : ext === '.java' ? 'java' : ext === '.prisma' ? 'prisma' : 'js');
-  const { toks, match } = lx;
-  for (let k = 0; k < toks.length; k++) {
+/** Where a declaration of each entity may start, by the name it is written with. Found in one pass over the file. */
+function declarationStarts({ toks }: LexResult): Map<string, number[]> {
+  const starts = new Map<string, number[]>();
+  for (let k = 0; k + 1 < toks.length; k++) {
+    const word = idAt(toks, k);
+    const name = word === 'model' || word === 'class' ? idAt(toks, k + 1) : isP(toks, k, '(') && toks[k + 1].k === 'str' ? toks[k + 1].t : undefined;
+    if (name === undefined) continue;
+    const list = starts.get(name);
+    if (list) list.push(k); else starts.set(name, [k]);
+  }
+  return starts;
+}
+
+/** The tokens of one entity's declaration body, or of the whole file when it cannot be located. */
+function bodyTokens({ toks, match }: LexResult, starts: ReadonlyMap<string, number[]>, e: DatastoreEntity): readonly Tok[] {
+  for (const k of starts.get((e.orm === 'prisma' || e.orm === 'drizzle' ? e.name : e.ident) ?? '') ?? []) {
     let open = -1;
     if (e.orm === 'prisma' && idAt(toks, k) === 'model' && idAt(toks, k + 1) === e.name) open = k + 2;
     else if ((e.orm === 'typeorm' || e.orm === 'jpa') && idAt(toks, k) === 'class' && idAt(toks, k + 1) === e.ident) {
@@ -280,25 +291,40 @@ export function modelTargets(base: string, head: string | undefined, file: strin
   if (beforeTables.length === 0) return { targets: out, notProven };
   const before = bindEntities(base, ext, file);
   const after = head === undefined ? [] : bindEntities(head, ext, file);
+  // The head revision is read once, not once per model.
+  const headTokens = head === undefined ? undefined : lex(head, ext === '.py' ? 'py' : ext === '.java' ? 'java' : ext === '.prisma' ? 'prisma' : 'js');
+  const starts = headTokens ? declarationStarts(headTokens) : new Map<string, number[]>();
+  const identifiers = (toks: readonly Tok[]): Set<string> => new Set(toks.filter(t => t.k === 'id').map(t => t.t));
+  const headIdentifiers = identifiers(headTokens?.toks ?? []);
+  const keyOf = (e: { orm: string }, name: string | undefined): string => `${e.orm}\0${name ?? ''}`;
+  const firstBy = <T>(items: readonly T[], key: (item: T) => string): Map<string, T> => {
+    const map = new Map<string, T>();
+    for (const item of items) if (!map.has(key(item))) map.set(key(item), item);
+    return map;
+  };
+  const afterByIdent = firstBy(after, e => keyOf(e, e.ident));
+  const beforeTable = firstBy(beforeTables, t => keyOf(t, t.name));
+  const afterTable = firstBy(afterTables, t => keyOf(t, t.name));
   for (const b of before) {
     if (!b.ident) continue;
     const common = { via: 'orm-model' as const, file, orm: b.orm, ident: b.ident };
-    const a = after.find(e => e.orm === b.orm && e.ident === b.ident);
+    const a = afterByIdent.get(keyOf(b, b.ident));
     if (!a) {
       if (movedTo(b)) continue;
-      if (head !== undefined && lex(head, ext === '.py' ? 'py' : ext === '.java' ? 'java' : ext === '.prisma' ? 'prisma' : 'js').toks.some(t => t.k === 'id' && t.t === (b.orm === 'prisma' ? b.name : b.ident))) { notProven++; continue; }
+      if (headIdentifiers.has(b.orm === 'prisma' ? b.name : b.ident)) { notProven++; continue; }
       out.push({ kind: 'dropped', table: b.name, ...common });
       continue;
     }
-    const bt = beforeTables.find(t => t.name === b.name && t.orm === b.orm);
-    const at = afterTables.find(t => t.name === a.name && t.orm === a.orm);
-    const body = bodyTokens(head!, ext, a);
+    const bt = beforeTable.get(keyOf(b, b.name));
+    const fieldsNow = firstBy(afterTable.get(keyOf(a, a.name))?.fields ?? [], f => f.name);
+    let body: Set<string> | undefined;
     for (const f of bt?.fields ?? []) {
       if (!isPlainName(f.name)) continue;
-      const now = at?.fields.find(x => x.name === f.name);
+      const now = fieldsNow.get(f.name);
       const where = { table: a.name, column: f.name, line: a.line, ...common };
       if (!now) {
-        if (body.some(t => t.k === 'id' && t.t === f.name)) { notProven++; continue; }
+        body ??= identifiers(bodyTokens(headTokens!, starts, a));
+        if (body.has(f.name)) { notProven++; continue; }
         out.push({ kind: 'dropped', ...where });
       } else if (now.type.split(' ').join('') !== f.type.split(' ').join('')) out.push({ kind: 'type-changed', ...where });
       else if (f.nullable && !now.nullable) out.push({ kind: 'narrowed', ...where });
@@ -546,9 +572,11 @@ export async function checkDatastoreChange(
   const headText = new Map<string, string | undefined>();
   for (const e of changed) headText.set(e.rel, e.status === 'deleted' ? undefined : await read(e.rel));
   const headEntities: DatastoreEntity[] = [];
+  /** Changed model files past a limit of the reader, at either revision. */
+  const cappedModels = new Set<string>();
   for (const e of changed) {
     const head = headText.get(e.rel);
-    if (SCHEMA_EXT.has(e.ext) && head !== undefined) headEntities.push(...bindEntities(head, e.ext, e.rel));
+    if (SCHEMA_EXT.has(e.ext) && head !== undefined) headEntities.push(...bindEntities(head, e.ext, e.rel, () => cappedModels.add(e.rel)));
   }
   // The base side is read only for a migration and for a file that holds, or held, a model.
   const modelFiles = new Set([...index.entities, ...headEntities].map(e => e.file));
@@ -567,8 +595,9 @@ export async function checkDatastoreChange(
   const baseEntities: DatastoreEntity[] = [];
   for (const e of needBase) {
     const base = SCHEMA_EXT.has(e.ext) ? baseOf(e) : undefined;
-    if (base !== undefined) baseEntities.push(...bindEntities(base, e.ext, e.rel));
+    if (base !== undefined) baseEntities.push(...bindEntities(base, e.ext, e.rel, () => cappedModels.add(e.rel)));
   }
+  if (cappedModels.size > 0) limits.push(`${cappedModels.size} changed model file${cappedModels.size === 1 ? ' is' : 's are'} past a limit of this reader, so some models or fields were not compared (${[...cappedModels].sort().slice(0, 5).map(emittedText).join(', ')}).`);
   // A site in code that was not updated yet still names a removed model or field: resolve against both.
   // A model is the same model across the two revisions when its code identifier is.
   const sameModel = (a: DatastoreEntity, b: DatastoreEntity): boolean => a.orm === b.orm && a.file === b.file && a.ident !== undefined && a.ident === b.ident;

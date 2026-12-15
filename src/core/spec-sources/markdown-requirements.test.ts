@@ -331,3 +331,13 @@ describe('Markdown requirements: untrusted content', () => {
     expect(parseMarkdownRequirements(inert, 'x.md').map(i => i.text)).toEqual(['The a MUST $(rm -rf /).', 'The b MUST <script>alert(1)</script>.', 'The c MUST \u001b[31mred.']);
   });
 });
+
+describe('hostile text stays linear', () => {
+  it('a block of quotation marks that never close', () => {
+    // Two lines of the longest length that is read: the blocks of a 1 MB README.
+    const line = '“'.repeat(7_999);
+    const t = performance.now();
+    parseMarkdownRequirements(`The key words "MUST" are to be interpreted as described in RFC 2119.\n\n${`${line}\n${line}\n\n`.repeat(21)}`, 'README.md');
+    expect(performance.now() - t).toBeLessThan(6_000);
+  });
+});

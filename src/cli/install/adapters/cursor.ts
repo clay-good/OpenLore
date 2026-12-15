@@ -15,6 +15,7 @@ import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
 import { resolveOpenloreCommand } from '../../../utils/platform-command.js';
 import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
+import { readRegularFile } from '../../../utils/regular-file.js';
 
 const RULES_FILE = '.cursorrules';
 const MDC_FILE = '.cursor/rules/openlore.mdc';
@@ -133,7 +134,7 @@ export const cursorAdapter: Adapter = {
     let mcpExisting: Record<string, unknown> = {};
     let mcpHad = true;
     try {
-      const parsed = JSON.parse(await readFile(mcpPath, 'utf8'));
+      const parsed = JSON.parse(await readRegularFile(mcpPath));
       mcpExisting =
         parsed && typeof parsed === 'object' && !Array.isArray(parsed)
           ? (parsed as Record<string, unknown>)
@@ -200,7 +201,7 @@ export const cursorAdapter: Adapter = {
 
     // Strip our MCP entry from .cursor/mcp.json.
     try {
-      const parsed = JSON.parse(await readFile(mcpPath, 'utf8')) as Record<string, unknown>;
+      const parsed = JSON.parse(await readRegularFile(mcpPath)) as Record<string, unknown>;
       const { next, removed } = removeManaged(parsed);
       if (removed) {
         const isEmpty = Object.keys(next).length === 0;
