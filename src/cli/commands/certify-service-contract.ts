@@ -8,7 +8,7 @@
  */
 
 import { Command } from 'commander';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
@@ -104,17 +104,14 @@ export function renderServiceContract(result: Record<string, unknown>): string {
 
 export async function runCertifyServiceContractCli(opts: CertifyServiceContractCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('certify_service_contract', {
+    result = await withQuietLogger(() => dispatchTool('certify_service_contract', {
       directory: cwd, baseRef: opts.base, maxResults: opts.max, allowBaseFallback: opts.allowBaseFallback,
       federation: opts.federation, federationRepos: opts.federationRepos,
-    }, cwd);
+    }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);

@@ -15,7 +15,7 @@
 
 import { Command } from 'commander';
 import { writeStdout, writeStderr, jsonOutput } from '../output.js';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import type { ImpactCertificate } from '../../core/services/mcp-handlers/impact-certificate.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
@@ -183,21 +183,18 @@ export async function runImpactCertificateCli(opts: ImpactCertificateCliOptions)
   // falls back (disclosed) rather than erroring. A direct invocation stays fatal on
   // an unresolvable base (fix-cli-conclusion-honesty) unless --allow-base-fallback.
   const allowBaseFallback = opts.allowBaseFallback || opts.hook === true;
-  configureLogger({ quiet: true });
   let result: ImpactCertificate | { error: string; baseUnresolved?: boolean };
   try {
-    result = await dispatchTool('change_impact_certificate', {
+    result = await withQuietLogger(() => dispatchTool('change_impact_certificate', {
       directory: cwd,
       baseRef: opts.base,
       change: opts.change,
       persist,
       allowBaseFallback,
-    }, cwd) as ImpactCertificate | { error: string; baseUnresolved?: boolean };
+    }, cwd)) as ImpactCertificate | { error: string; baseUnresolved?: boolean };
   } catch (err) {
     // Final advisory safety net: a throw must NEVER block a commit.
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   if ('error' in result) {

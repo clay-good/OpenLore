@@ -39,7 +39,8 @@ vi.mock('node:child_process', () => ({
   }),
 }));
 
-vi.mock('../config-manager.js', () => ({
+vi.mock('../config-manager.js', async (importOriginal) => ({
+  openLoreConfigUnavailableMessage: (await importOriginal<typeof import('../config-manager.js')>()).openLoreConfigUnavailableMessage,
   readOpenLoreConfig: vi.fn(async () => null),
 }));
 

@@ -293,7 +293,7 @@ export async function validateDirectoryImpl(directory: string, maxDepth?: number
   }
   // A committed `.openlore` (or analysis/runtime) symlink must not point a reader at another index.
   assertRepoStateDirsConfined(absDir);
-  logger.success(`Successfully validated directory: ${absDir}`);
+  logger.debug(`Successfully validated directory: ${absDir}`);
   return absDir;
 }
 

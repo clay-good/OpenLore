@@ -6,7 +6,7 @@
  */
 
 import { Command } from 'commander';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { renderHandoff } from '../../core/services/mcp-handlers/handoff.js';
@@ -21,14 +21,11 @@ export interface HandoffCliOptions {
 
 export async function runHandoffCli(opts: HandoffCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('get_handoff_briefing', { directory: cwd, tokenBudget: opts.budget }, cwd);
+    result = await withQuietLogger(() => dispatchTool('get_handoff_briefing', { directory: cwd, tokenBudget: opts.budget }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
   if (result && typeof result === 'object' && 'error' in result) {
     const error = toCliVocabulary((result as { error: string }).error);

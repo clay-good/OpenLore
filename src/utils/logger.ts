@@ -52,6 +52,18 @@ export function withLoggerOptions<T>(options: Partial<LoggerOptions>, callback: 
 }
 
 /**
+ * Run a CLI step with the logger quiet in its async call chain only: like the global `-q`,
+ * errors still reach stderr. The global options are not changed.
+ */
+export function withQuietLogger<T>(callback: () => T): T {
+  const inherited = loggerOptionsStorage.getStore();
+  return loggerOptionsStorage.run({
+    options: { ...inherited?.options, quiet: true },
+    muteAll: inherited?.muteAll === true,
+  }, callback);
+}
+
+/**
  * Semantic prefixes for each log level.
  * Emoji variants are used in interactive TTY sessions; plain ASCII in CI/pipes.
  */

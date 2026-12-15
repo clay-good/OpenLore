@@ -14,7 +14,7 @@
 
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { Command } from 'commander';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
@@ -118,18 +118,15 @@ export interface EnvImpactCliOptions {
 
 export async function runEnvImpactCli(opts: EnvImpactCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('analyze_env_impact', {
+    result = await withQuietLogger(() => dispatchTool('analyze_env_impact', {
       directory: cwd,
       name: opts.name,
       maxDepth: opts.maxDepth,
-    }, cwd);
+    }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   if (result && typeof result === 'object' && 'error' in result) {

@@ -1422,6 +1422,12 @@ Checks performed:
       // Strip the internal `remediation` field so the --json contract is
       // byte-compatible with pre-`--fix` output (bare doctor stays read-only).
       console.log(jsonOutput(checks.map(({ remediation: _r, ...c }) => c)));
+      // Same exit code as the human report; diagnostics go to stderr so stdout stays one JSON document.
+      if (checks.some(c => c.status === 'fail')) process.exitCode = 1;
+      if (options.fix) {
+        logger.error("--fix is not applied with --json: nothing was changed. Run 'openlore doctor --fix' without --json.");
+        process.exitCode = 1;
+      }
       return;
     }
 

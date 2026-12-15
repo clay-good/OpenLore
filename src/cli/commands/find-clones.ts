@@ -11,7 +11,7 @@
  */
 
 import { Command } from 'commander';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
@@ -85,20 +85,17 @@ export interface FindClonesCliOptions {
 
 export async function runFindClonesCli(opts: FindClonesCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('find_clones', {
+    result = await withQuietLogger(() => dispatchTool('find_clones', {
       directory: cwd,
       symbol: opts.symbol,
       snippet: opts.snippet,
       minSimilarity: opts.min,
       maxResults: opts.max,
-    }, cwd);
+    }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   if (result && typeof result === 'object' && 'error' in result) {

@@ -13,7 +13,7 @@
  */
 
 import { Command } from 'commander';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
@@ -129,18 +129,15 @@ export interface ErrorPropagationCliOptions {
 
 export async function runErrorPropagationCli(opts: ErrorPropagationCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('analyze_error_propagation', {
+    result = await withQuietLogger(() => dispatchTool('analyze_error_propagation', {
       directory: cwd,
       symbol: opts.symbol,
       maxDepth: opts.maxDepth,
-    }, cwd);
+    }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   if (result && typeof result === 'object' && 'error' in result) {

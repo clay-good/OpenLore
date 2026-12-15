@@ -11,7 +11,7 @@
 
 import { Command } from 'commander';
 import { isChangedSetCaveat } from '../../core/services/symbol-changed-set.js';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { positiveIntegerOption } from '../numeric-options.js';
@@ -152,19 +152,16 @@ export interface BriefingSinceCliOptions {
 export async function runBriefingSinceCli(opts: BriefingSinceCliOptions): Promise<number> {
   const cwd = opts.cwd ?? process.cwd();
 
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
-    result = await dispatchTool('briefing_since', {
+    result = await withQuietLogger(() => dispatchTool('briefing_since', {
       directory: cwd,
       baseRef: opts.base,
       filePattern: opts.filePattern,
       maxResults: opts.max,
-    }, cwd);
+    }, cwd));
   } catch (err) {
     result = { error: err instanceof Error ? err.message : String(err) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   if (result && typeof result === 'object' && 'error' in result) {

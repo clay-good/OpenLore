@@ -110,9 +110,16 @@ describe('validateDirectory logging', () => {
     expect(debugSpy).toHaveBeenCalledWith(`Resolved directory path: ${tmpDir}`);
   });
 
-  it('logs success message on successful validation', async () => {
+  it('logs the successful validation at debug level, never as a success line', async () => {
     await validateDirectory(tmpDir);
-    expect(successSpy).toHaveBeenCalledWith(`Successfully validated directory: ${tmpDir}`);
+    expect(debugSpy).toHaveBeenCalledWith(`Successfully validated directory: ${tmpDir}`);
+    expect(successSpy).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing to stdout on a successful validation in the default (non-verbose) mode', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await validateDirectory(tmpDir);
+    expect(logSpy.mock.calls.map(c => String(c[0])).join('\n')).not.toContain('Successfully validated directory');
   });
 
   it('logs warning message on invalid input', async () => {

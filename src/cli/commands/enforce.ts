@@ -30,7 +30,7 @@ import { join, relative, resolve } from 'node:path';
 import { Command } from 'commander';
 import { OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { gitPathArgs } from '../../utils/git-args.js';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { writeStdout, writeStderr, jsonOutput } from '../output.js';
 import { writeSarifLog } from '../../core/services/sarif.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
@@ -771,11 +771,10 @@ export async function runEnforceCli(opts: EnforceCliOptions): Promise<number> {
   if (opts.installHook) { await installEnforcementHook(cwd); return typeof process.exitCode === 'number' ? process.exitCode : 0; }
   if (opts.uninstallHook) { await uninstallEnforcementHook(cwd); return 0; }
 
-  configureLogger({ quiet: true });
   let config: OpenLoreConfig | null = null;
   let configReadError: string | null = null;
   try {
-    config = await readOpenLoreConfigStrict(cwd);
+    config = await withQuietLogger(() => readOpenLoreConfigStrict(cwd));
   } catch (error) {
     configReadError = error instanceof Error ? error.message : String(error);
   }
@@ -785,7 +784,7 @@ export async function runEnforceCli(opts: EnforceCliOptions): Promise<number> {
 
   let collected: Awaited<ReturnType<typeof collectGovernanceFindings>>;
   try {
-    collected = await collectGovernanceFindings(cwd, config, policy, opts.base);
+    collected = await withQuietLogger(() => collectGovernanceFindings(cwd, config, policy, opts.base));
   } catch (err) {
     // Final advisory safety net: a throw must NEVER block a commit.
     collected = {
@@ -794,8 +793,6 @@ export async function runEnforceCli(opts: EnforceCliOptions): Promise<number> {
       assessedCodes: new Set(),
       failedCodes: new Set(Object.keys(policy)),
     };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   const classified = classifyFindings(collected.findings, policy);
