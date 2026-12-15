@@ -41,7 +41,7 @@ import { repoPath } from '../hook-target.js';
 import { withLoggerOptions } from '../../utils/logger.js';
 import { ARTIFACT_SLIM_DIGEST, OPENLORE_DIR } from '../../constants.js';
 import { openloreProjectRoot } from '../../utils/project-root.js';
-import { errorReason, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
+import { errorReason, hookHarness, recordHookRun, type HookOutcome } from '../../core/services/hook-health.js';
 import { recordStopNotices } from '../../core/services/stop-notices.js';
 import { HOOK_MOMENTS, armWait, claimFirstTouch, findingIdentity, markBriefed, markFixed, markHandedBack, markOpen, markPushed, hasOpenFindings, markSettledAtStop, markShown, markUsed, momentDisabled, oldestUnusedSymbolLine, readSession, rearmWaits, releaseAwaitedEdits, testsStated, wasBriefed, wasHandedBack, wasShown, writeSession, type HookMoment, type PushedKind, type PushedRefs, type SessionRecord } from '../../core/services/hook-session.js';
 import { HAND_BACK_NOTE, STOP_MARGIN_MS, afterEditFindings, beforeEditFindings, briefingFindings, logOriginFindings, repoPrefix, stopFindings, withinMs, type PendingSource, type StatedFinding } from '../../core/services/loop-findings.js';
@@ -566,8 +566,10 @@ async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: 
   // The user-scope wiring stands down where the repository wires this moment itself: one receipt,
   // and one hook-health record, per event (change: user-scope-loop-hooks).
   if (opts.userScope) {
+    // Set before the check loads: a failure to load it is this hook's own run, and is recorded.
+    report.root = root;
     const { repoWiresStep } = await import('../install/hook-wiring-health.js');
-    if (repoWiresStep([process.env.CLAUDE_PROJECT_DIR, root, start], `hook ${moment}`)) return silent;
+    if (repoWiresStep([process.env.CLAUDE_PROJECT_DIR, root, start], `hook ${moment}`)) { report.root = undefined; return silent; }
   }
   report.root = root;
   if (momentDisabled(root, moment)) return silent;
@@ -887,6 +889,6 @@ additionalContext. Prints nothing when there is nothing new; always exits 0. Tur
     // Codex expects JSON from a Stop hook that exits 0; an empty object says nothing.
     else if (options.harness === 'codex' && moment === 'before-stop') write('{}\n');
     // Whole-process time, as the p95 targets are; after the output, so it never delays the agent.
-    if (report?.root) await recordHookRun(report.root, { moment, ms: process.uptime() * 1000, outcome: report.outcome, shown: report.shown, ...(report.reason ? { reason: report.reason } : {}) });
+    if (report?.root) await recordHookRun(report.root, { moment, ms: process.uptime() * 1000, outcome: report.outcome, shown: report.shown, harness: hookHarness(options.harness), ...(report.reason ? { reason: report.reason } : {}) });
     process.exit(0);
   });

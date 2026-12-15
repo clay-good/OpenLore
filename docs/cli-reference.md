@@ -422,6 +422,7 @@ Checks performed:
 | Disk space | Warns < 500 MB, fails < 200 MB |
 | Install health | Warns when more than one `openlore` install is on PATH, or when the user-scope MCP entry (`~/.claude.json`) names a launcher that no longer exists; `--fix` re-wires the launcher |
 | Plugin wiring | Warns when the Claude Code plugin and the wiring from `openlore install` are both present (hooks or an MCP entry), and names `openlore install --uninstall`; reports "not assessed" when `~/.claude/plugins/installed_plugins.json` cannot be read |
+| Hook state | Per client (Claude Code, Codex), each installed hook moment as seen to run or not seen, from the hook run record. Warns when a client has hooks installed and none was seen to run, and when a Codex hook command changed with no run seen since: Codex must then review the hook again. Installed is never reported as working. Absent when no hook is installed, or the directory is not an OpenLore project (a hook records nothing there) |
 | Analysis corpus size | Fails when the files `analyze` would index exceed the 1 GB fingerprint budget, and names the largest paths to add to `analysis.excludePatterns` |
 
 Run `openlore doctor` whenever setup instructions aren't working — it tells you exactly what to fix and how.

@@ -24,6 +24,7 @@ import { digestPointerLine } from '../../core/analyzer/ai-config-generator.js';
 import { LOOP_MOMENTS, readEvidenceYield, type EvidenceYield } from '../../core/services/hook-session.js';
 import { formatBuildProgress, readBuildProgress, type BuildProgress } from '../../core/services/build-progress.js';
 import { readFindingOutcomes, readHookHealth, type FindingOutcomes, type MomentHealth } from '../../core/services/hook-health.js';
+import { momentOfStep } from '../../core/services/hook-state.js';
 import { readStopNotices, type StopNoticeRecord } from '../../core/services/stop-notices.js';
 import { logger } from '../../utils/logger.js';
 import { palette } from '../../utils/colors.js';
@@ -289,8 +290,8 @@ export function collectHookMoments(rootPath: string, home: string = process.env.
   // project-local), so the two never disagree about what is wired.
   const wired = new Set<string>();
   for (const step of wiredOpenloreSteps(claudeSettingsFiles(rootPath, home))) {
-    if (step === 'orient --inject') wired.add('prompt-submitted');
-    else if (step.startsWith('hook ')) wired.add(step.slice('hook '.length));
+    const moment = momentOfStep(step);
+    if (moment) wired.add(moment);
   }
   let cfg: { hooks?: Record<string, unknown>; contextInjection?: { mode?: unknown } } = {};
   try {

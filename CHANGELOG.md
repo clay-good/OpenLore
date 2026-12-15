@@ -53,6 +53,15 @@ command, tool, preset, skill folder, or config key is removed or renamed.
   advisory finding `migration-target-still-used` with the functions, files, lines and tests that
   still use it. SQL text in strings and dynamic names are not followed: they are counted in
   `datastoreNotAssessed`. See [datastore access](docs/cross-domain-impact.md#code-and-the-datastore).
+- **`openlore doctor` separates an installed hook from a running one.** A new `Hook state` check
+  lists, per client, each installed hook moment as seen to run or not seen. The hook run record now
+  names the client of each run (`claude-code`, `codex`, `pi`). When an upgrade rewrote a Codex hook
+  command and no run was seen since, the check says Codex must review the hook again. OpenLore
+  never trusts a hook for you.
+- **A generated client support table** in `docs/install.md` (`npm run docs:client-support`). Each
+  client and moment is `live` (a saved run of the real client shows the model received the text),
+  `replayed` (a test with the documented payload) or `not supported`. A test fails when the table
+  or the README claim differs from the generated one.
 
 ### Changed
 
@@ -113,6 +122,11 @@ command, tool, preset, skill folder, or config key is removed or renamed.
   answers with no OpenSpec corpus.
 - `openlore digest`, `openlore verify`, the empty-spec-folder note and the `search_unified`
   description no longer say to run `openlore generate`.
+- **The README no longer says a client "gets" a moment without proof.** No saved live run is in
+  the repository yet, so no client and moment is listed as supported: Claude Code, Codex and Pi
+  are listed as replay-tested. This is a change of claim, not of behavior.
+- The hook run record is read with every field checked, at most its last 2 MB, and never through a
+  link. A line with an unknown moment is dropped, so `openlore status` no longer shows one.
 
 ### Removed
 

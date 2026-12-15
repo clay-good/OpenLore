@@ -10,16 +10,34 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, 
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
-import { LOOP_MOMENTS, deliveredDir, handBackOutcome, isStatement, plainDirs } from './hook-session.js';
+import { LOOP_MOMENTS, deliveredDir, handBackOutcome, isStatement, plainDirs, type LoopMoment } from './hook-session.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 
 export type HookOutcome = 'ok' | 'error' | 'overrun';
+const HOOK_OUTCOMES: readonly HookOutcome[] = ['ok', 'error', 'overrun'];
+
+/** The clients whose hooks name themselves in the run record (change: serve-every-client-from-one-core, task 4.2). */
+export const HOOK_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
+export type HookHarness = typeof HOOK_HARNESSES[number];
+/** Each client's name as printed. */
+export const HARNESS_NAME: Record<HookHarness, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
 /**
- * One recorded run: time, moment, whole-process milliseconds, outcome, findings shown, and for an
- * `error`, what failed: without it a failed run cannot be diagnosed afterwards.
+ * The client that ran this hook process. Codex and Pi say so (`--harness`). Claude Code's wired
+ * commands carry no flag: it is named by `CLAUDE_PROJECT_DIR`, which Claude Code sets for the hook
+ * commands it runs. A flag naming no known client, or neither sign: not known, and never guessed.
  */
-export interface HookRun { t: string; moment: string; ms: number; outcome: HookOutcome; shown: number; reason?: string }
+export function hookHarness(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): HookHarness | undefined {
+  if (flag !== undefined) return HOOK_HARNESSES.find(h => h === flag);
+  return env.CLAUDE_PROJECT_DIR ? 'claude-code' : undefined;
+}
+
+/**
+ * One recorded run: time, moment, whole-process milliseconds, outcome, findings shown, the client
+ * that ran it when known, and for an `error`, what failed: without it a failed run cannot be
+ * diagnosed afterwards.
+ */
+export interface HookRun { t: string; moment: LoopMoment; ms: number; outcome: HookOutcome; shown: number; harness?: HookHarness; reason?: string }
 
 /** Longest `reason` kept in a record. */
 const MAX_REASON_CHARS = 160;
@@ -47,6 +65,12 @@ export interface MomentHealth {
 }
 
 const MAX_BYTES = 1024 * 1024;
+/** The most of the record ever read: its end. A peer can grow the file; no reader follows it. */
+const MAX_READ_BYTES = 2 * MAX_BYTES;
+/** A longer line was not written by {@link recordHookRun}. */
+const MAX_LINE_CHARS = 2048;
+/** No hook runs longer: its harness stops it first. */
+const MAX_RUN_MS = 24 * 3600 * 1000;
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
 
 export function hookRunsPath(root: string): string {
@@ -54,7 +78,7 @@ export function hookRunsPath(root: string): string {
 }
 
 /** Append one run. Never throws: a record that cannot be written changes nothing. */
-export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?: string }): Promise<void> {
+export async function recordHookRun(root: string, run: Omit<HookRun, 't' | 'moment'> & { moment: string; t?: string }): Promise<void> {
   try {
     // Never the first writer of `.openlore/`: a repository without one gets no record.
     if (!existsSync(join(root, OPENLORE_DIR))) return;
@@ -63,7 +87,7 @@ export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?
     const path = hookRunsPath(root);
     mkdirSync(join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
     const reason = run.outcome === 'error' && run.reason ? boundedReason(run.reason) : undefined;
-    const line = JSON.stringify({ t: run.t ?? new Date().toISOString(), moment: run.moment, ms: Math.round(run.ms), outcome: run.outcome, shown: run.shown, ...(reason ? { reason } : {}) });
+    const line = JSON.stringify({ t: run.t ?? new Date().toISOString(), moment: run.moment, ms: Math.round(run.ms), outcome: run.outcome, shown: run.shown, ...(run.harness && HOOK_HARNESSES.includes(run.harness) ? { harness: run.harness } : {}), ...(reason ? { reason } : {}) });
     // One descriptor for the append, the size, and the read: no check-then-use on the path.
     // Never through a link, and only into a regular file (a committed FIFO or device is not one).
     const fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o644);
@@ -72,33 +96,80 @@ export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?
       if (!fstatSync(fd).isFile()) return;
       writeSync(fd, `${line}\n`);
       const size = fstatSync(fd).size;
-      if (size > MAX_BYTES) {
-        const buf = Buffer.alloc(size);
-        readSync(fd, buf, 0, size, 0);
-        text = buf.toString('utf8');
-      }
+      if (size > MAX_BYTES) text = tailText(fd, size);
     } finally {
       closeSync(fd);
     }
     if (text !== undefined) {
-      const lines = text.split('\n').filter(Boolean);
-      await atomicWriteFile(path, `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`);
+      // A line longer than any this code writes is a peer's, and is not carried over.
+      const lines = text.split('\n').filter(l => l && l.length <= MAX_LINE_CHARS);
+      const kept = lines.slice(Math.floor(lines.length / 2));
+      // This run's own line is lost when a peer left the record without a final newline.
+      if (!kept.includes(line)) kept.push(line);
+      await atomicWriteFile(path, `${kept.join('\n')}\n`);
     }
   } catch { /* health is best-effort */ }
 }
 
+/**
+ * The end of the open record, as whole lines: at most {@link MAX_READ_BYTES}. A file cut short
+ * loses the line the cut fell in.
+ */
+function tailText(fd: number, size: number): string {
+  const length = Math.min(size, MAX_READ_BYTES);
+  const buf = Buffer.alloc(length);
+  const text = buf.subarray(0, readSync(fd, buf, 0, length, size - length)).toString('utf8');
+  return size > length ? text.slice(text.indexOf('\n') + 1) : text;
+}
+
+/**
+ * One line of the record, or undefined. Other sessions and peers write this file, so every field is
+ * checked: its type, its length, and for a name, that it is one this version knows.
+ */
 function parseRun(line: string): HookRun | undefined {
+  if (line.length > MAX_LINE_CHARS) return undefined;
   try {
-    const r = JSON.parse(line) as Record<string, unknown>;
-    if (typeof r.t !== 'string' || typeof r.moment !== 'string' || typeof r.ms !== 'number') return undefined;
-    if (r.outcome !== 'ok' && r.outcome !== 'error' && r.outcome !== 'overrun') return undefined;
+    const r = JSON.parse(line) as Record<string, unknown> | null;
+    if (!r || typeof r !== 'object') return undefined;
+    if (typeof r.t !== 'string' || r.t.length > 40 || !Number.isFinite(Date.parse(r.t))) return undefined;
+    const moment = LOOP_MOMENTS.find(m => m === r.moment);
+    const outcome = HOOK_OUTCOMES.find(o => o === r.outcome);
+    if (!moment || !outcome) return undefined;
+    if (typeof r.ms !== 'number' || !(r.ms >= 0 && r.ms <= MAX_RUN_MS)) return undefined;
+    const harness = HOOK_HARNESSES.find(h => h === r.harness);
     return {
-      t: r.t, moment: r.moment, ms: r.ms, outcome: r.outcome, shown: typeof r.shown === 'number' ? r.shown : 0,
+      t: r.t, moment, ms: r.ms, outcome, shown: typeof r.shown === 'number' && Number.isInteger(r.shown) && r.shown >= 0 && r.shown <= 10_000 ? r.shown : 0,
+      ...(harness ? { harness } : {}),
       ...(typeof r.reason === 'string' && r.reason ? { reason: boundedReason(r.reason) } : {}),
     };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Every readable run in the record, oldest first. One descriptor for the kind check, the size and
+ * the read; never through a link, and only a regular file. Empty when there is no record.
+ */
+export function readHookRuns(root: string): HookRun[] {
+  let fd: number;
+  try { fd = openSync(hookRunsPath(root), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); } catch { return []; }
+  let text: string;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return [];
+    text = tailText(fd, stat.size);
+  } catch {
+    return [];
+  } finally {
+    closeSync(fd);
+  }
+  const runs: HookRun[] = [];
+  for (const line of text.split('\n')) {
+    const r = line.trim() ? parseRun(line.trim()) : undefined;
+    if (r) runs.push(r);
+  }
+  return runs;
 }
 
 function p95(xs: number[]): number {
@@ -108,19 +179,14 @@ function p95(xs: number[]): number {
 
 /** Per moment, over the last 7 days: runs, last run, p95, errors, overruns, findings shown. */
 export function readHookHealth(root: string, now = Date.now()): MomentHealth[] {
-  let text: string;
-  try { text = readFileSync(hookRunsPath(root), 'utf8'); } catch { return []; }
-  const byMoment = new Map<string, HookRun[]>();
-  for (const line of text.split('\n')) {
-    const r = line.trim() ? parseRun(line) : undefined;
-    if (!r) continue;
-    const at = Date.parse(r.t);
-    if (!Number.isFinite(at) || now - at > WINDOW_MS) continue;
-    byMoment.set(r.moment, [...(byMoment.get(r.moment) ?? []), r]);
+  const byMoment = new Map<LoopMoment, HookRun[]>();
+  for (const r of readHookRuns(root)) {
+    if (now - Date.parse(r.t) > WINDOW_MS) continue;
+    const runs = byMoment.get(r.moment);
+    if (runs) runs.push(r); else byMoment.set(r.moment, [r]);
   }
-  const order = (m: string) => { const i = (LOOP_MOMENTS as readonly string[]).indexOf(m); return i < 0 ? LOOP_MOMENTS.length : i; };
   return [...byMoment.entries()]
-    .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
+    .sort(([a], [b]) => LOOP_MOMENTS.indexOf(a) - LOOP_MOMENTS.indexOf(b))
     .map(([moment, runs]) => {
       const failed = runs.filter(r => r.outcome === 'error' && r.reason).sort((a, b) => a.t.localeCompare(b.t)).at(-1);
       return {

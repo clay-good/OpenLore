@@ -1,6 +1,9 @@
-import { readFile, rm } from 'node:fs/promises';
+import { open, readFile, rm } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
+import { HOOK_MOMENTS } from '../../../core/services/hook-session.js';
+import { recordCodexHookCommands, type InstalledHook } from '../../../core/services/hook-state.js';
 import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
 import { formatPlatformCommand, resolveOpenloreCommand } from '../../../utils/platform-command.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
@@ -27,9 +30,50 @@ const LOOP_HOOKS: ReadonlyArray<{ event: string; moment: string; matcher?: strin
   { event: 'Stop', moment: 'before-stop', timeout: 90 },
   { event: 'SessionStart', moment: 'after-compact', matcher: 'compact', timeout: 60 },
 ];
-const LOOP_COMMAND = /\bhook (?:before-edit|after-tools|before-stop|after-compact) --harness codex$/;
+const LOOP_COMMAND = /\bhook (before-edit|after-tools|before-stop|after-compact) --harness codex$/;
 
 const isLoopHook = (h: unknown) => typeof asObject(h)?.command === 'string' && LOOP_COMMAND.test(asObject(h)!.command as string);
+
+/** The agent-loop hooks a `.codex/hooks.json` document holds, one per moment (the last one wins). */
+function loopHooksIn(doc: Record<string, unknown>): InstalledHook[] {
+  const byMoment = new Map<string, string>();
+  for (const groups of Object.values(asObject(doc.hooks) ?? {})) {
+    for (const g of Array.isArray(groups) ? groups : []) {
+      const hooks = asObject(g)?.hooks;
+      for (const h of Array.isArray(hooks) ? hooks : []) {
+        const command = asObject(h)?.command;
+        const moment = typeof command === 'string' ? LOOP_COMMAND.exec(command)?.[1] : undefined;
+        if (moment) byMoment.set(moment, command as string);
+      }
+    }
+  }
+  return HOOK_MOMENTS.flatMap(moment => (byMoment.has(moment) ? [{ moment, command: byMoment.get(moment)! }] : []));
+}
+
+/** The largest `.codex/hooks.json` read for its hook state. */
+const MAX_HOOKS_BYTES = 1024 * 1024;
+
+/**
+ * The agent-loop hooks installed in this repository's `.codex/hooks.json`, and when that file last
+ * changed, for `openlore doctor`. Null when the file is absent, is not a regular file, is too large,
+ * or is not a JSON object. Read-only: one descriptor for the kind check, the size and the read.
+ */
+export async function readCodexLoopHooks(root: string): Promise<{ hooks: InstalledHook[]; mtimeMs: number } | null> {
+  let handle;
+  try { handle = await open(safeJoin(root, HOOKS_REL), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)); } catch { return null; }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_HOOKS_BYTES) return null;
+    // Exactly the bytes the size check saw: a file that grows afterwards is not followed.
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(stat.size), 0, stat.size, 0);
+    const doc = asObject(JSON.parse(buffer.subarray(0, bytesRead).toString('utf8')));
+    return doc ? { hooks: loopHooksIn(doc), mtimeMs: stat.mtimeMs } : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
 
 /**
  * A hooks.json event list without OpenLore's loop hooks: each managed hook is dropped, and a group
@@ -356,6 +400,9 @@ async function applyLoopHooks(ctx: ApplyContext, changes: PlannedChange[], warni
     return;
   }
   const hooks: Record<string, unknown> = { ...(asObject(doc.hooks) ?? {}) };
+  // The commands before this install, so a command that replaces another one is recorded as changed.
+  const before = new Map(loopHooksIn(doc).map(h => [h.moment as string, h.command]));
+  const wired: InstalledHook[] = [];
   // Every event, not only today's: a moment an earlier version wired elsewhere is removed too.
   let removedAny = false;
   for (const [event, current] of Object.entries(hooks)) {
@@ -382,6 +429,8 @@ async function applyLoopHooks(ctx: ApplyContext, changes: PlannedChange[], warni
         continue;
       }
       kept.push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout }] });
+      const known = HOOK_MOMENTS.find(m => m === moment);
+      if (known) wired.push({ moment: known, command });
     }
     if (kept.length) hooks[event] = kept;
     else delete hooks[event];
@@ -393,11 +442,16 @@ async function applyLoopHooks(ctx: ApplyContext, changes: PlannedChange[], warni
   const serialized = Object.keys(next).length ? JSON.stringify(next, null, 2) + '\n' : '';
   // The file held only OpenLore's loop hooks: it goes, as it came.
   if (remove && !serialized) {
-    if (!ctx.dryRun) await rm(hooksPath, { force: true });
+    if (!ctx.dryRun) {
+      await rm(hooksPath, { force: true });
+      await recordCodexHookCommands(ctx.root, [], before);
+    }
     changes.push({ path: hooksPath, kind: 'delete', summary: `${HOOKS_REL} — removed OpenLore agent-loop hooks` });
     return;
   }
   await writeManagedText(ctx, hooksPath, raw, serialized, `${HOOKS_REL} — ${remove ? 'removed OpenLore agent-loop hooks' : 'Codex agent-loop hooks (review/trust in Codex)'}`, changes);
+  // For `openlore doctor`: a command that replaced another one needs Codex's review again.
+  if (!ctx.dryRun) await recordCodexHookCommands(ctx.root, wired, before);
 }
 
 /** Remove only the managed proposal hook (TOML block and hooks.json entry) from `ctx.root`. */
