@@ -1,5 +1,7 @@
+import { dirname } from 'node:path';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
 import { OPENLORE_DIR } from '../../constants.js';
+import { outputWriteRoot } from '../../utils/path-confinement.js';
 
 
 export type SourceTreeState = 'clean' | 'dirty' | 'unknown';
@@ -98,7 +100,7 @@ export async function refreshPublishedSourceState(
     if (record.commit === state.commit && record.sourceTreeState === state.treeState) {
       return { refreshed: false, commit: state.commit, treeState: state.treeState };
     }
-    await atomicWriteFile(fingerprintPath, JSON.stringify({
+    await atomicWriteFile(outputWriteRoot(dirname(fingerprintPath)), fingerprintPath, JSON.stringify({
       ...record,
       commit: state.commit,
       sourceTreeState: state.treeState,

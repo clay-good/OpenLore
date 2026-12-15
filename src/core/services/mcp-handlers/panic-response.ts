@@ -9,10 +9,12 @@
  * Hook consumer: `openlore panic-check` reads this file before every agent tool call.
  */
 
-import { readFileSync, existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, closeSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../../constants.js';
-import { confinedAtomicWriteFileSync, safeJoin } from '../../../utils/path-confinement.js';
+import {
+  confinedAtomicWriteFileSync, confinedOpenSync, confinedUnlinkSync, safeJoin,
+} from '../../../utils/path-confinement.js';
 import {
   PANIC_UP_THRESHOLD,
   PANIC_DOWN_THRESHOLD,
@@ -280,11 +282,11 @@ function withPanicStateLock<T>(directory: string, fn: () => T, fallback: T, maxA
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let fd: number;
     try {
-      fd = openSync(lockPath, 'wx'); // atomic create-exclusive
+      fd = confinedOpenSync(directory, lockPath, 'wx'); // atomic create-exclusive
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return fallback; // e.g. missing dir → fail open
       try {
-        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) { try { unlinkSync(lockPath); } catch { /* raced */ } }
+        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) { try { confinedUnlinkSync(directory, lockPath); } catch { /* raced */ } }
       } catch { /* lock vanished between open and stat — retry immediately */ }
       sleepSyncMs(3 + (attempt & 7));
       continue;
@@ -295,7 +297,7 @@ function withPanicStateLock<T>(directory: string, fn: () => T, fallback: T, maxA
       return fallback; // fn must never throw out of the lock — fail open
     } finally {
       try { closeSync(fd); } catch { /* ignore */ }
-      try { unlinkSync(lockPath); } catch { /* ignore */ }
+      try { confinedUnlinkSync(directory, lockPath); } catch { /* ignore */ }
     }
   }
   return fallback; // contended past the attempt budget → fail open

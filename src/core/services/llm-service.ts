@@ -5,16 +5,18 @@
  * retry logic, token management, and cost tracking.
  */
 
-import { mkdir, readdir, stat, unlink, realpath, open } from 'node:fs/promises';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, stat, realpath, open } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
 import { redactSecretsWithReport, redactSecretTextWithKnownValues } from './secret-redaction.js';
 import { protectPrompt } from '../../utils/prompt-boundary.js';
 import { LLM_TLS_ENV, announceInsecureTls, envTlsOptOut, withRelaxedTls } from './tls-scope.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedOpen, confinedUnlink, confinedWriteFileSync, makeTempDirSync, outputWriteRoot,
+  removeTempDirSync, safeJoin,
+} from '../../utils/path-confinement.js';
 import { acquireLockAt, isLockHeld } from '../runtime/advisory-lock.js';
 import {
   CLAUDE_MAX_CONTEXT_TOKENS,
@@ -130,7 +132,7 @@ export async function pruneLlmLogs(
     if (!oldest) break;
     try {
       await assertDirectory();
-      await unlink(join(logDir, oldest.name));
+      await confinedUnlink(logDir, join(logDir, oldest.name));
       await assertDirectory();
       totalBytes -= oldest.size;
     } catch (error) {
@@ -187,11 +189,11 @@ function redactProviderDetail(text: string, heldCredential?: string): string {
 }
 
 function withIsolatedCliCwd<T>(run: (cwd: string) => T): T {
-  const cwd = mkdtempSync(join(tmpdir(), 'openlore-llm-'));
+  const cwd = makeTempDirSync('openlore-llm-');
   try {
     return run(cwd);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    removeTempDirSync(cwd);
   }
 }
 
@@ -1470,7 +1472,7 @@ export class GeminiCLIProvider implements LLMProvider {
     try {
       raw = withIsolatedCliCwd((cwd) => {
         const policyPath = join(cwd, 'deny-all-tools.toml');
-        writeFileSync(policyPath, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
+        confinedWriteFileSync(cwd, policyPath, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
         const args = [
           '-p', sanitizeCliPrompt(fullPrompt),
           '--output-format', 'json',
@@ -2270,7 +2272,7 @@ export class LLMService {
     if (this.options.logRoot) {
       safeJoin(resolve(this.options.logRoot), configuredLogDir);
     }
-    await mkdir(configuredLogDir, { recursive: true, mode: 0o700 });
+    await confinedMkdir(this.options.logRoot ? resolve(this.options.logRoot) : outputWriteRoot(configuredLogDir), configuredLogDir, { recursive: true, mode: 0o700 });
     const logDir = await realpath(configuredLogDir);
     if (this.options.logRoot) {
       safeJoin(await realpath(resolve(this.options.logRoot)), logDir);
@@ -2323,7 +2325,7 @@ export class LLMService {
           // The random final path is exclusively created. A crash may expose a
           // partial artifact, but it remains an exact-owned file already reserved
           // inside both retention bounds and will be handled by the next prune.
-          handle = await open(candidate, 'wx', 0o600);
+          handle = await confinedOpen(logDir, candidate, 'wx', 0o600);
           const created = await handle.stat();
           createdIdentity = { dev: created.dev, ino: created.ino };
           await handle.writeFile(content);
@@ -2339,7 +2341,7 @@ export class LLMService {
             const current = await stat(candidate).catch(() => null);
             if (current?.dev === createdIdentity.dev && current.ino === createdIdentity.ino) {
               await assertLogDirectory();
-              await unlink(candidate).catch(() => {});
+              await confinedUnlink(logDir, candidate).catch(() => {});
             }
           }
           throw error;

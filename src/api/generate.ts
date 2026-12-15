@@ -6,7 +6,6 @@
  */
 
 import { join, relative, resolve } from 'node:path';
-import { rm } from 'node:fs/promises';
 import { readJsonFile } from '../utils/command-helpers.js';
 import {
   readOpenLoreConfig,
@@ -48,7 +47,7 @@ import {
 } from '../constants.js';
 import { resolveTrustedApiBase, resolveTrustedCompatBase, resolveTrustedSslVerify, rejectRepoConfiguredTlsOptOut } from '../core/services/repo-config-trust.js';
 import { resolveOpenspecDir } from '../utils/openspec-dir.js';
-import { safeJoin } from '../utils/path-confinement.js';
+import { confinedRm, safeJoin } from '../utils/path-confinement.js';
 import { normalizeDomainName } from '../core/generator/openspec-compat.js';
 import { withLoggerOptions } from '../utils/logger.js';
 import { errors, isOpenLoreError } from '../utils/errors.js';
@@ -256,7 +255,7 @@ async function generateCore(options: GenerateApiOptions): Promise<GenerateResult
   progress(onProgress, 'Creating LLM service', 'complete', `${effectiveProvider}/${effectiveModel}`);
 
   if (options.force) {
-    await rm(safeJoin(rootPath, join(OPENLORE_DIR, OPENLORE_GENERATION_SUBDIR)), {
+    await confinedRm(rootPath, safeJoin(rootPath, join(OPENLORE_DIR, OPENLORE_GENERATION_SUBDIR)), {
       recursive: true,
       force: true,
     });

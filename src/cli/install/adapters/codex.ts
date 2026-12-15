@@ -1,7 +1,7 @@
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedRm, safeJoin } from '../../../utils/path-confinement.js';
 import { formatPlatformCommand, resolveOpenloreCommand } from '../../../utils/platform-command.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
 
@@ -393,7 +393,7 @@ async function applyLoopHooks(ctx: ApplyContext, changes: PlannedChange[], warni
   const serialized = Object.keys(next).length ? JSON.stringify(next, null, 2) + '\n' : '';
   // The file held only OpenLore's loop hooks: it goes, as it came.
   if (remove && !serialized) {
-    if (!ctx.dryRun) await rm(hooksPath, { force: true });
+    if (!ctx.dryRun) await confinedRm(ctx.root, hooksPath, { force: true });
     changes.push({ path: hooksPath, kind: 'delete', summary: `${HOOKS_REL} — removed OpenLore agent-loop hooks` });
     return;
   }

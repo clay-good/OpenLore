@@ -16,7 +16,7 @@ import {
   readCurrentGeneration,
 } from '../../runtime/analysis-generation.js';
 import { isAnalysisLockHeld } from '../../runtime/advisory-lock.js';
-import { runtimeDirOf } from '../../runtime/analysis-ownership.js';
+import { runtimeDirOf, runtimeWriteRoot } from '../../runtime/analysis-ownership.js';
 import { atomicWriteFile } from '../../decisions/atomic-store.js';
 import { readAttestation, reconcile, type IndexIntegrity } from '../../analyzer/index-attestation.js';
 import { recordGraphDigest } from './traversal.js';
@@ -199,7 +199,7 @@ async function readSourceVerification(analysisDir: string, artifactMtimeMs: numb
 /** Record whether the analysis whose artifact has this mtime matched its source just now. */
 async function recordVerifiedCurrent(analysisDir: string, artifactMtimeMs: number, current: boolean): Promise<void> {
   const marker = JSON.stringify({ artifactMtimeMs, verifiedAtMs: Date.now(), current });
-  await atomicWriteFile(join(runtimeDirOf(analysisDir), FRESHNESS_VERIFIED_FILE), marker).catch(() => {});
+  await atomicWriteFile(runtimeWriteRoot(analysisDir), join(runtimeDirOf(analysisDir), FRESHNESS_VERIFIED_FILE), marker).catch(() => {});
 }
 
 /** One content check per analysis at a time: concurrent cold reads share it. */

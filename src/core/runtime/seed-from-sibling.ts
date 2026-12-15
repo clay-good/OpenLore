@@ -21,7 +21,7 @@
  */
 
 import { constants, type Dirent } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -41,7 +41,10 @@ import {
   readCurrentGeneration,
   type GenerationManifest,
 } from './analysis-generation.js';
-import { isProcessAlive, readAnalysisOwner, runtimeDirOf } from './analysis-ownership.js';
+import { isProcessAlive, readAnalysisOwner, runtimeDirOf, runtimeWriteRoot } from './analysis-ownership.js';
+import {
+  confinedCopyFile, confinedMkdir, confinedOpen, confinedRename, confinedRm, confinedRmdir,
+} from '../../utils/path-confinement.js';
 
 /** Analysis files a seed carries beside the manifest's own artifact list, when present. */
 const SEED_SIDE_FILES = [
@@ -220,7 +223,7 @@ async function sweepAbandonedStaging(openloreDir: string): Promise<void> {
   for (const entry of entries) {
     const pid = entry.name.startsWith(STAGING_PREFIX) ? Number.parseInt(entry.name.slice(STAGING_PREFIX.length), 10) : NaN;
     if (!entry.isDirectory() || Number.isNaN(pid) || isProcessAlive(pid)) continue;
-    await rm(join(openloreDir, entry.name), { recursive: true, force: true }).catch(() => {});
+    await confinedRm(dirname(openloreDir), join(openloreDir, entry.name), { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -235,7 +238,7 @@ async function seedFrom(sourceRoot: string, targetRoot: string): Promise<string>
 
   const openloreDir = dirname(join(targetRoot, OPENLORE_ANALYSIS_REL_PATH));
   const targetAnalysis = join(targetRoot, OPENLORE_ANALYSIS_REL_PATH);
-  await mkdir(openloreDir).catch(error => {
+  await confinedMkdir(targetRoot, openloreDir).catch(error => {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   });
   if (!await isRealDirectory(openloreDir)) refuse('.openlore is not a directory');
@@ -244,14 +247,14 @@ async function seedFrom(sourceRoot: string, targetRoot: string): Promise<string>
   // exclusive, so a file that appears there anyway fails the copy instead of being followed.
   // The writer's pid is in the name, so a copy killed before its cleanup can be swept.
   const stagingDir = join(openloreDir, `${STAGING_PREFIX}${process.pid}-${randomUUID()}`);
-  await mkdir(stagingDir);
+  await confinedMkdir(targetRoot, stagingDir);
   try {
     for (const entry of before) {
       const destination = join(stagingDir, entry.rel);
-      await mkdir(dirname(destination), { recursive: true });
+      await confinedMkdir(targetRoot, dirname(destination), { recursive: true });
       // Copy-on-write where the file system supports it (APFS, Btrfs, XFS, ReFS); a plain
       // copy elsewhere.
-      await copyFile(join(sourceAnalysis, entry.rel), destination, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      await confinedCopyFile(targetRoot, join(sourceAnalysis, entry.rel), destination, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
     }
     // A source that changed during the copy may have been copied as a mixture: refuse it.
     for (const entry of before) {
@@ -268,17 +271,17 @@ async function seedFrom(sourceRoot: string, targetRoot: string): Promise<string>
     // Publish. Only an absent or empty analysis directory is replaced; anything else means
     // another writer got here first.
     try {
-      await rmdir(targetAnalysis);
+      await confinedRmdir(targetRoot, targetAnalysis);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') refuse('this checkout already has analysis files');
     }
     try {
-      await rename(stagingDir, targetAnalysis);
+      await confinedRename(targetRoot, stagingDir, targetAnalysis);
     } catch {
       refuse('another writer created the index first');
     }
   } finally {
-    await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    await confinedRm(targetRoot, stagingDir, { recursive: true, force: true }).catch(() => {});
   }
   await writeSeededMarker(targetAnalysis, manifest.generationId);
   return manifest.generationId;
@@ -288,9 +291,10 @@ async function seedFrom(sourceRoot: string, targetRoot: string): Promise<string>
 async function writeSeededMarker(analysisDir: string, generationId: string): Promise<void> {
   const runtimeDir = runtimeDirOf(analysisDir);
   try {
-    await mkdir(runtimeDir, { recursive: true });
+    await confinedMkdir(runtimeWriteRoot(analysisDir), runtimeDir, { recursive: true });
     if (!await isRealDirectory(runtimeDir)) return;
-    const handle = await open(
+    const handle = await confinedOpen(
+      runtimeWriteRoot(analysisDir),
       join(runtimeDir, SEEDED_GENERATION_FILE),
       constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0),
     );

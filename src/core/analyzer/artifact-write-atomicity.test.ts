@@ -83,7 +83,7 @@ describe('harden-artifact-write-atomicity: every artifact writer adopts the shar
     const src = read(WATCHER);
     const persist = src.slice(src.indexOf('private async persistContext'));
     const body = persist.slice(0, persist.indexOf('\n  }'));
-    expect(body).toMatch(/atomicWriteFile\(this\.contextPath/);
+    expect(body).toMatch(/atomicWriteFile\(outputWriteRoot\(this\.outputPath\), this\.contextPath/);
     expect(body).not.toMatch(/withAnalysisLock|acquireAnalysisLock/);
   });
 

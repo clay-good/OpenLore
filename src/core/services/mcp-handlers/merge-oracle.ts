@@ -27,11 +27,11 @@
  */
 
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileGit } from '../../../utils/git-exec.js';
 import { gitPathArgs } from '../../../utils/git-args.js';
+import { confinedRm, confinedWriteFile, makeTempDir } from '../../../utils/path-confinement.js';
 
 export type TextualMergeVerdict = 'textual-conflict' | 'clean-automerge' | 'not-assessed';
 
@@ -542,11 +542,11 @@ async function simulate(startPath: string, tipA: string, tipB: string, deadline:
     return { verdict: 'not-assessed', detail: 'the repository has replace refs or grafts, which change history the simulation cannot see' };
   }
 
-  const scratch = await mkdtemp(join(scratchParent, 'openlore-merge-'));
+  const scratch = await makeTempDir('openlore-merge-', { root: scratchParent, dir: scratchParent });
   try {
     const env = scratchEnv();
     await execFileGit('git', ['init', '--quiet', '--bare', '--template=', `--object-format=${objectFormat}`, scratch], { env, timeout: spawnTimeout(deadline) });
-    await writeFile(join(scratch, 'objects', 'info', 'alternates'), `${objectsDir}\n`);
+    await confinedWriteFile(scratch, join(scratch, 'objects', 'info', 'alternates'), `${objectsDir}\n`);
     const changedPaths: string[] = [];
     const attributeDetail = await mergeAttributeBlocker(repoPath, bases[0], tipA, tipB, deadline, changedPaths, scratch);
     if (attributeDetail) return { verdict: 'not-assessed', detail: attributeDetail };
@@ -623,6 +623,6 @@ async function simulate(startPath: string, tipA: string, tipB: string, deadline:
       conflictedFileCount: files.length,
     };
   } finally {
-    await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => { /* leftover temp dir only */ });
+    await confinedRm(scratchParent, scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => { /* leftover temp dir only */ });
   }
 }

@@ -868,9 +868,9 @@ describe('analyze command', () => {
     });
 
     function fingerprint(): { hash: string; commit: string | null; sourceTreeState: 'clean' | 'dirty' | 'unknown' } {
-      const call = atomicWriteMock.mock.calls.find(c => String(c[0]).endsWith(ARTIFACT_FINGERPRINT));
+      const call = atomicWriteMock.mock.calls.find(c => String(c[1]).endsWith(ARTIFACT_FINGERPRINT));
       expect(call, 'fingerprint.json was written').toBeDefined();
-      return JSON.parse(String((call as unknown[])[1]));
+      return JSON.parse(String((call as unknown[])[2]));
     }
 
     it('records the full HEAD commit when analyzing a git repo', async () => {

@@ -24,9 +24,10 @@ function servedRelPath(fromDir: string, target: string): string {
   return relative(fromDir, target).split(sep).join('/');
 }
 import { spawnGitSync } from '../../../utils/git-exec.js';
-import { mkdtempSync, readFileSync, rmSync, openSync, closeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { readFileConfined, readFileConfinedWithStat } from '../../../utils/path-confinement.js';
+import { readFileSync, closeSync } from 'node:fs';
+import {
+  confinedOpenSync, makeTempDirSync, readFileConfined, readFileConfinedWithStat, removeTempDirSync,
+} from '../../../utils/path-confinement.js';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../../utils/bounded-artifact-read.js';
 
 /**
@@ -1712,11 +1713,11 @@ function runGit(args: string[], cwd: string): Promise<string> {
   // token (mcp-security: Subprocess Argument Safety — no shell-string calls).
   return new Promise((resolve, reject) => {
     const PATH = (process.env.PATH ?? '') + ':/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin';
-    const tmp = mkdtempSync(join(tmpdir(), 'sg-git-'));
+    const tmp = makeTempDirSync('sg-git-');
     const outPath = join(tmp, 'o');
     const errPath = join(tmp, 'e');
-    const outFd = openSync(outPath, 'w');
-    const errFd = openSync(errPath, 'w');
+    const outFd = confinedOpenSync(tmp, outPath, 'w');
+    const errFd = confinedOpenSync(tmp, errPath, 'w');
     let r: ReturnType<typeof spawnGitSync>;
     try {
       r = spawnGitSync('git', args, {
@@ -1732,7 +1733,7 @@ function runGit(args: string[], cwd: string): Promise<string> {
     let stderr = '';
     try { stdout = readFileSync(outPath, 'utf8'); } catch { /* no output */ }
     try { stderr = readFileSync(errPath, 'utf8'); } catch { /* no output */ }
-    rmSync(tmp, { recursive: true, force: true });
+    removeTempDirSync(tmp);
     if (r.error) { reject(r.error); return; }
     if ((r.status ?? 1) !== 0) { reject(new Error(stderr || `git exit ${r.status}`)); return; }
     resolve(stdout);

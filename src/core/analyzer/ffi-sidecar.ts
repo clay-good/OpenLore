@@ -10,6 +10,7 @@ import { ARTIFACT_FFI_BINDINGS } from '../../constants.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { buildFfiReport, parseFfiReport, type FileFfiFacts } from './ffi-bindings.js';
+import { outputWriteRoot } from '../../utils/path-confinement.js';
 
 /** The binding facts by file, and whether the index has a binding file at all. Never throws. */
 export async function loadFfiSidecar(outputPath: string): Promise<{ facts: Map<string, FileFfiFacts>; present: boolean; text: string | null }> {
@@ -30,7 +31,7 @@ export async function saveFfiSidecar(outputPath: string, facts: ReadonlyMap<stri
   const text = JSON.stringify(buildFfiReport(facts));
   if (text === previous) return text;
   try {
-    await atomicWriteFile(join(outputPath, ARTIFACT_FFI_BINDINGS), text);
+    await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_FFI_BINDINGS), text);
     return text;
   } catch {
     return previous ?? null;

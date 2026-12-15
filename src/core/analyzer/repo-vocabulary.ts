@@ -7,21 +7,13 @@
  * closed to ordinary keyword retrieval.
  */
 
-import {
-  constants,
-  closeSync,
-  existsSync,
-  fstatSync,
-  openSync,
-  readSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { constants, closeSync, existsSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { TOKENIZER_VERSION, tokenize } from './bm25-tokenizer.js';
+import { confinedRmSync, outputWriteRoot } from '../../utils/path-confinement.js';
 
 export const REPO_VOCABULARY_SCHEMA_VERSION = 1;
 export const REPO_VOCABULARY_FILE = 'repo-vocabulary.json';
@@ -456,13 +448,13 @@ export function mineRepositoryVocabulary(
 }
 
 export async function persistRepositoryVocabulary(dbPath: string, vocabulary: RepositoryVocabulary): Promise<void> {
-  await atomicWriteFile(vocabularyPath(dbPath), JSON.stringify(vocabulary) + '\n');
+  await atomicWriteFile(outputWriteRoot(dbPath), vocabularyPath(dbPath), JSON.stringify(vocabulary) + '\n');
 }
 
 export function invalidateRepositoryVocabulary(dbPath: string, strict = false): void {
   vocabularyCache.delete(dirname(dbPath));
   try {
-    rmSync(vocabularyPath(dbPath), { force: true });
+    confinedRmSync(outputWriteRoot(dbPath), vocabularyPath(dbPath), { force: true });
     if (strict && existsSync(vocabularyPath(dbPath))) {
       throw new Error('Repository vocabulary sidecar still exists after invalidation');
     }

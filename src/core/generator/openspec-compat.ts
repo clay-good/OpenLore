@@ -5,13 +5,14 @@
  * Handles config.yaml integration, validation, and context injection.
  */
 
-import { readFile, writeFile, mkdir, access, readdir } from 'node:fs/promises';
+import { readFile, access, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml, parseDocument } from 'yaml';
 import { YAML_QUIET } from '../analyzer/yaml-diagnostics.js';
 import logger from '../../utils/logger.js';
 import { OPENSPEC_DIR, OPENSPEC_CONFIG_FILENAME } from '../../constants.js';
 import type { ProjectSurveyResult } from './spec-pipeline.js';
+import { confinedMkdir, confinedWriteFile, outputWriteRoot } from '../../utils/path-confinement.js';
 
 /**
  * Top-level `config.yaml` keys OpenSpec (the host) owns. Their presence marks the
@@ -541,10 +542,12 @@ export class OpenSpecValidator {
 export class OpenSpecConfigManager {
   private configPath: string;
   private openspecRoot: string;
+  private writeRoot: string;
 
   constructor(projectRoot: string, openspecRoot?: string) {
     this.openspecRoot = openspecRoot ? resolve(openspecRoot) : join(projectRoot, OPENSPEC_DIR);
     this.configPath = join(this.openspecRoot, OPENSPEC_CONFIG_FILENAME);
+    this.writeRoot = outputWriteRoot(this.openspecRoot, projectRoot);
   }
 
   /**
@@ -587,9 +590,9 @@ export class OpenSpecConfigManager {
    * Write config.yaml, preserving user content
    */
   async writeConfig(config: OpenSpecConfig): Promise<void> {
-    await mkdir(this.openspecRoot, { recursive: true });
+    await confinedMkdir(this.writeRoot, this.openspecRoot, { recursive: true });
     const content = stringifyYaml(config, { lineWidth: 100 });
-    await writeFile(this.configPath, content, 'utf-8');
+    await confinedWriteFile(this.writeRoot, this.configPath, content);
     logger.success(`Updated ${this.configPath}`);
   }
 
@@ -652,8 +655,8 @@ export class OpenSpecConfigManager {
           );
         }
 
-        await mkdir(this.openspecRoot, { recursive: true });
-        await writeFile(this.configPath, next, 'utf-8');
+        await confinedMkdir(this.writeRoot, this.openspecRoot, { recursive: true });
+        await confinedWriteFile(this.writeRoot, this.configPath, next);
         logger.success(`Updated ${this.configPath}`);
         return verified.toJSON() as OpenSpecConfig;
       }
@@ -673,8 +676,8 @@ export class OpenSpecConfigManager {
         );
       }
 
-      await mkdir(this.openspecRoot, { recursive: true });
-      await writeFile(this.configPath, doc.toString(), 'utf-8');
+      await confinedMkdir(this.writeRoot, this.openspecRoot, { recursive: true });
+      await confinedWriteFile(this.writeRoot, this.configPath, doc.toString());
       logger.success(`Updated ${this.configPath}`);
       return doc.toJSON() as OpenSpecConfig;
     }

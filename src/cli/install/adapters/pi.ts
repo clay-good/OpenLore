@@ -11,9 +11,9 @@
  * flag on `openlore setup --tools pi`.
  */
 
-import { readFile, mkdir, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, relative } from 'node:path';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import {
   PI_EXTENSION_REL,
   PI_EXTENSION_LEGACY_REL,
@@ -62,7 +62,7 @@ async function planLegacyRemoval(
     kind: 'delete',
     summary: `${PI_EXTENSION_LEGACY_REL} removed (superseded by the .js extension)`,
   });
-  if (!ctx.dryRun) await unlink(legacy);
+  if (!ctx.dryRun) await confinedUnlink(ctx.root, legacy);
 }
 
 export const piAdapter: Adapter = {
@@ -146,7 +146,7 @@ export const piAdapter: Adapter = {
     });
 
     if (!ctx.dryRun) {
-      await mkdir(dirname(dest), { recursive: true });
+      await confinedMkdir(ctx.root, dirname(dest), { recursive: true });
       await confinedAtomicWriteFile(ctx.root, safeJoin(ctx.root, relative(ctx.root, dest)), expected, {
         preserveMode: true,
       });
@@ -173,7 +173,7 @@ export const piAdapter: Adapter = {
         changes.push({ path: dest, kind: 'noop', summary: `${PI_EXTENSION_REL} left in place` });
       } else {
         changes.push({ path: dest, kind: 'delete', summary: `${PI_EXTENSION_REL} removed` });
-        if (!ctx.dryRun) await unlink(dest);
+        if (!ctx.dryRun) await confinedUnlink(ctx.root, dest);
       }
     }
 
@@ -181,7 +181,7 @@ export const piAdapter: Adapter = {
     if (legacyContent !== null) {
       if (looksLikeOpenLoreExtension(legacyContent) || ctx.force) {
         changes.push({ path: legacy, kind: 'delete', summary: `${PI_EXTENSION_LEGACY_REL} removed` });
-        if (!ctx.dryRun) await unlink(legacy);
+        if (!ctx.dryRun) await confinedUnlink(ctx.root, legacy);
       } else {
         warnings.push(
           `pi: ${PI_EXTENSION_LEGACY_REL} is not an OpenLore-managed file — left in place. ` +

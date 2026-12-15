@@ -20,12 +20,12 @@
  */
 
 import { isModuleCaller } from './call-graph-types.js';
-import { lstat, readdir, readFile, unlink } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { ARTIFACT_DEPENDENCY_GRAPH, ARTIFACT_SLIM_DIGEST, OPENLORE_ANALYSIS_REL_PATH } from '../../constants.js';
 import { resolveOpenspecDir } from '../../utils/openspec-dir.js';
-import { confinedAtomicWriteFile } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedUnlink, outputWriteRoot } from '../../utils/path-confinement.js';
 import { frameServedContent } from '../services/served-content.js';
 import type { LLMContext, RepoStructure } from './artifact-generator.js';
 import { collectExternalWiring } from './entry-point-adapters.js';
@@ -343,7 +343,7 @@ function callGraphLanguages(cg: NonNullable<LLMContext['callGraph']>): string[] 
 /** Remove `path` when it is a regular file (never follows or removes a symlink). Never throws. */
 async function removeRegularFile(path: string): Promise<void> {
   try {
-    if ((await lstat(path)).isFile()) await unlink(path);
+    if ((await lstat(path)).isFile()) await confinedUnlink(outputWriteRoot(dirname(path)), path);
   } catch { /* absent or not removable: nothing to serve stale */ }
 }
 

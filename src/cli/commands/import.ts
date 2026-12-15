@@ -20,10 +20,9 @@
 
 import { Command } from 'commander';
 import { existsSync } from 'node:fs';
-import { readFile, mkdtemp, open, readdir, rm } from 'node:fs/promises';
-import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { readFile, open, readdir } from 'node:fs/promises';
+import { confinedRm, makeTempDir, outputWriteRoot, readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { basename, resolve, join, sep } from 'node:path';
-import { tmpdir } from 'node:os';
 import { logger } from '../../utils/logger.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import {
@@ -368,7 +367,7 @@ async function refreshCaughtUpIdentity(rootPath: string, analysisDir: string): P
   }
   const state = await captureSourceState(rootPath);
   const hash = await computeProjectFingerprint(rootPath, { configuration: fingerprintConfig, protectedExcludePatterns });
-  await atomicWriteFile(join(analysisDir, ARTIFACT_FINGERPRINT), JSON.stringify({
+  await atomicWriteFile(outputWriteRoot(analysisDir), join(analysisDir, ARTIFACT_FINGERPRINT), JSON.stringify({
     hash,
     commit: state.commit,
     sourceTreeState: state.treeState,
@@ -724,7 +723,7 @@ async function runImportWithEffectiveConfig(artifact: string, opts: ImportOption
   // to a rebuild (spec: "any validation failure degrades to a local rebuild") — never a crash.
   // The rebuild runs AFTER staging cleanup (outside this try) so it is never nested/double-run.
   const sourceCommit = bundle.manifest.sourceCommit;
-  const staging = await mkdtemp(join(tmpdir(), 'openlore-import-'));
+  const staging = await makeTempDir('openlore-import-');
   let rebuildReason: string | null = null;
   let deltaReport: Awaited<ReturnType<McpWatcher['applyRepositoryDelta']>> | null = null;
   try {
@@ -826,8 +825,8 @@ async function runImportWithEffectiveConfig(artifact: string, opts: ImportOption
                 searchBuilt = await buildKeywordSearchIndex(projectRoot, analysisDir);
               } catch (err) {
                 searchBuilt = false;
-                await rm(join(analysisDir, 'vector-index'), { recursive: true, force: true });
-                await rm(join(analysisDir, 'vector-index-meta.json'), { force: true });
+                await confinedRm(projectRoot, join(analysisDir, 'vector-index'), { recursive: true, force: true });
+                await confinedRm(projectRoot, join(analysisDir, 'vector-index-meta.json'), { force: true });
                 logger.debug(`import: keyword search index not built (${err instanceof Error ? err.message : String(err)})`);
               }
               try {

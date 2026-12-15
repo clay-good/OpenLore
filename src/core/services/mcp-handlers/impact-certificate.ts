@@ -27,7 +27,7 @@
  * problem degrades to a finding or a caveat, and the certificate is advisory.
  */
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable, safeJoin } from './utils.js';
 import {
@@ -54,6 +54,7 @@ import type {
   CoveringSurfaceSeverity,
   ImpactCertificateConfig,
 } from '../../../types/index.js';
+import { confinedMkdirSync, confinedWriteFileSync } from '../../../utils/path-confinement.js';
 
 
 /** Where persisted certificates live in a repo (so the health check can re-fire them). */
@@ -692,8 +693,8 @@ function certFileName(change: string): string {
 export function persistCertificate(absDir: string, cert: ImpactCertificate): void {
   // Confined, file included: `writeFileSync` follows a symlink planted at the directory or the file.
   const path = safeJoin(absDir, join(OPENLORE_DIR, CERT_SUBDIR, certFileName(cert.change)));
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(cert, null, 2), 'utf-8');
+  confinedMkdirSync(absDir, dirname(path), { recursive: true });
+  confinedWriteFileSync(absDir, path, JSON.stringify(cert, null, 2));
 }
 
 export interface CertificateLeaseStatus {

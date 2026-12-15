@@ -128,7 +128,7 @@ export async function installEnforcementHook(rootPath: string): Promise<void> {
   }
   const hookContent = renderHookContent(renderTrustedHookCommand(launcher, ['enforce', '--hook']));
   let alreadyInstalled = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing?.includes(HOOK_MARKER)) {
       alreadyInstalled = true;
       const refreshed = existing.replace(/# openlore-enforcement-hook[\s\S]*?# end-openlore-enforcement-hook/, hookContent.trimEnd());
@@ -158,7 +158,7 @@ export async function uninstallEnforcementHook(rootPath: string): Promise<void> 
   const { hookPath } = target;
   let hookFound = false;
   let blockFound = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     hookFound = true;
     const cleaned = existing.replace(

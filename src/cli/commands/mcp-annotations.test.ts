@@ -21,6 +21,14 @@ const DISPATCH = resolve(ROOT, 'src/core/services/tool-dispatch.ts');
 const WRITE_PRIMITIVE = /^(__promisify__|Worker|writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|mkdtemp|mkdtempSync|rename|renameSync|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|copyFile|copyFileSync|cp|cpSync|symlink|symlinkSync|link|linkSync|truncate|truncateSync|chmod|chmodSync|utimes|utimesSync|createWriteStream|spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)$/;
 const PRIMITIVE_MODULE = /node_modules[\\/]@types[\\/]node[\\/](fs|fs[\\/]promises|child_process|worker_threads)\.d\.ts$/;
 
+/**
+ * The confined write primitives (`utils/path-confinement.ts`), the only functions that reach the Node
+ * ones for a file. A call to one is a write by its CALLER: the trace visits each function once, so
+ * following it inside would attribute every later caller's write to the first.
+ */
+const CONFINED_PRIMITIVE = /^(confined(WriteFile|AppendFile|Open|Mkdir|Rm|Rmdir|Unlink|Rename|Link|CopyFile|CopyTree|Utimes)(Sync)?|(make|remove)TempDir(Sync)?|writeDescriptorSync)$/;
+const CONFINED_MODULE = /[\\/]src[\\/]utils[\\/]path-confinement\.ts$/;
+
 /** Shared write helpers: a write inside one is attributed to the function that called it. */
 const WRITE_HELPERS = new Set(['atomicWriteFile', 'confinedAtomicWriteFile', 'confinedAtomicWriteFileBody', 'confinedAtomicWriteFileSync', 'renameWithContentionRetry', 'casUpdate', 'writeJsonAtomicStreaming']);
 
@@ -31,6 +39,7 @@ const WRITE_HELPERS = new Set(['atomicWriteFile', 'confinedAtomicWriteFile', 'co
 const READ_ONLY_TOOL_MAY_WRITE: Record<string, string> = {
   // Paths every tool shares: opt-in telemetry, and recovery of an already-corrupt store or index.
   'emit@src/core/services/telemetry.ts': 'opt-in telemetry (OPENLORE_TELEMETRY=1)',
+  'openTelemetryLog@src/core/services/telemetry.ts': 'opens the opt-in telemetry log',
   'rotateTelemetryFile@src/core/services/telemetry.ts': 'opt-in telemetry rotation',
   'quarantineCorrupt@src/core/decisions/atomic-store.ts': 'moves an already-corrupt store aside',
   'quarantineCorruptSync@src/core/decisions/atomic-store.ts': 'moves an already-corrupt index aside',
@@ -118,9 +127,10 @@ function traceWrites(): ToolReach[] {
       ? fn as Fn : undefined;
   };
   const isWritePrimitive = (declaration: ts.Declaration | undefined) => {
-    if (!declaration || !PRIMITIVE_MODULE.test(declaration.getSourceFile().fileName)) return false;
+    if (!declaration) return false;
+    const file = declaration.getSourceFile().fileName;
     const name = (declaration as { name?: ts.Node }).name?.getText() ?? '';
-    return WRITE_PRIMITIVE.test(name);
+    return (PRIMITIVE_MODULE.test(file) && WRITE_PRIMITIVE.test(name)) || (CONFINED_MODULE.test(file) && CONFINED_PRIMITIVE.test(name));
   };
 
   const reach = (starts: Fn[]): Map<string, string[]> => {
@@ -141,7 +151,7 @@ function traceWrites(): ToolReach[] {
               writes.set(keyOf(owner), chain);
             }
           }
-          const next = functionOf(callee);
+          const next = isWritePrimitive(callee) ? undefined : functionOf(callee);
           if (next && !parent.has(next)) { parent.set(next, fn); queue.push(next); }
         }
         ts.forEachChild(node, visit);

@@ -136,7 +136,7 @@ describe('finalizeGeneration', () => {
     expect(writeFile).toHaveBeenCalledWith(
       join(OPENSPEC_ROOT, 'rag-manifest.json'),
       expect.any(String),
-      'utf-8',
+      expect.anything(),
     );
     expect(SpecSnapshotGenerator).toHaveBeenCalledWith(ROOT, 'openspec');
   });

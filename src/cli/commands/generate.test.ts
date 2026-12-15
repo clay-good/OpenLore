@@ -490,12 +490,12 @@ describe('generate preview modes', () => {
 
   it('redirects every paid-preview write into a captured throwaway workspace and removes it', () => {
     const source = readFileSync(fileURLToPath(new URL('./generate.ts', import.meta.url)), 'utf-8');
-    expect(source).toContain("mkdtemp(join(tmpdir(), 'openlore-preview-'))");
+    expect(source).toContain("makeTempDir('openlore-preview-')");
     expect(source).toContain('opts.outputDir = previewRoot;');
     expect(source).toContain('? join(previewRoot, OPENLORE_DIR, OPENLORE_LOGS_SUBDIR)');
     expect(source).toContain('snapshotRootPath: previewRoot ?? rootPath');
     // Cleanup runs in a finally, so a provider failure cannot leak the workspace.
-    expect(source).toMatch(/finally \{[\s\S]*if \(previewRoot\)[\s\S]*rm\(previewRoot/);
+    expect(source).toMatch(/finally \{[\s\S]*if \(previewRoot\)[\s\S]*removeTempDir\(previewRoot/);
   });
 
   it('reports a new spec as an addition', async () => {

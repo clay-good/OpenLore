@@ -21,7 +21,6 @@
  * a misleading empty briefing. Decision: 4f3efb11.
  */
 
-import { writeFile } from 'node:fs/promises';
 import { isChangedSetCaveat } from '../../core/services/symbol-changed-set.js';
 import { Command } from 'commander';
 import { gitPathArgs } from '../../utils/git-args.js';
@@ -40,6 +39,7 @@ import { ENFORCEMENT_BASELINE_REL_PATH, OPENLORE_CONFIG_REL_PATH } from '../../c
 import type { GovernanceFinding } from '../../core/services/mcp-handlers/enforcement-policy.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
+import { confinedWriteFile, operatorFileWriteRoot } from '../../utils/path-confinement.js';
 
 /** Hidden HTML marker the GitHub Action greps for to find-and-update its single
  * sticky comment (create once, update in place, never duplicate). MUST be the first
@@ -744,7 +744,7 @@ export async function runReviewCli(opts: ReviewCliOptions): Promise<number> {
     // Never throw (advisory contract): if the path is unwritable, say so on stderr and
     // fall back to stdout so the briefing is not lost. Diagnostics stay off stdout.
     try {
-      await writeFile(opts.out, rendered, 'utf-8');
+      await confinedWriteFile(operatorFileWriteRoot(process.cwd(), opts.out), opts.out, rendered);
       await writeStderr(`[ok] Wrote review briefing to ${opts.out}\n`);
     } catch (err) {
       // Both interpolations are path-shaped (the --out path, and an fs error message

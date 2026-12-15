@@ -48,7 +48,7 @@ async function withTasks<T>(root: string, fn: (tasks: QueuedTask[]) => { tasks: 
     } catch { /* none yet, or unreadable: start over (a queue of hints, not records) */ }
     const now = Date.now();
     const { tasks: next, out } = fn(tasks.filter(t => now - t.at <= TASK_TTL_MS && t.at <= now + 60_000));
-    await atomicWriteFile(path, JSON.stringify(next.slice(-MAX_TASKS)));
+    await atomicWriteFile(root, path, JSON.stringify(next.slice(-MAX_TASKS)));
     return out;
   });
 }

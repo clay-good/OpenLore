@@ -61,7 +61,7 @@ export async function installPostCommitHook(rootPath: string): Promise<void> {
   const hookContent = renderHookContent(renderTrustedHookCommand(launcher, ['refresh-stories']));
   let alreadyInstalled = false;
   let appended = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing?.includes(HOOK_MARKER)) { alreadyInstalled = true; const refreshed = existing.replace(/# openlore-refresh-hook[\s\S]*?# end-openlore-refresh-hook/, hookContent.trimEnd()); return refreshed === existing ? null : refreshed; }
     appended = existing !== null;
     return insertHookBlock(existing, hookContent);
@@ -90,7 +90,7 @@ export async function uninstallPostCommitHook(rootPath: string): Promise<void> {
   let found = false;
   let blockFound = false;
   let deleted = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     found = true;
     if (!existing.includes(HOOK_MARKER)) return null;

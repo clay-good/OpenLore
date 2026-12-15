@@ -6,7 +6,7 @@ import type { FilePolicies } from '../configuration/types.js';
  * of the repository that guides all subsequent analysis.
  */
 
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import {
   DEFAULT_MAX_FILES,
@@ -27,6 +27,7 @@ import { SignificanceScorer, type ScoringConfig } from './significance-scorer.js
 import { classifyDomainFile, deriveDomainOwnershipFromPath, DOMAIN_NOISE_DIRS } from './domain-naming.js';
 import { isEntirelyOpenLoreManaged } from '../../utils/openlore-managed-file.js';
 import { readSourceCapped } from './bounded-file-scan.js';
+import { confinedMkdir, confinedWriteFile, outputWriteRoot } from '../../utils/path-confinement.js';
 
 // ============================================================================
 // TYPES
@@ -915,16 +916,16 @@ export class RepositoryMapper {
    */
   async writeOutput(map: RepositoryMap): Promise<void> {
     // Ensure output directory exists
-    await mkdir(this.options.outputDir!, { recursive: true });
+    await confinedMkdir(outputWriteRoot(this.options.outputDir!), this.options.outputDir!, { recursive: true });
 
     // Write JSON map
     const mapPath = join(this.options.outputDir!, ARTIFACT_REPOSITORY_MAP);
-    await writeFile(mapPath, JSON.stringify(map, null, 2), 'utf-8');
+    await confinedWriteFile(outputWriteRoot(this.options.outputDir!), mapPath, JSON.stringify(map, null, 2));
 
     // Write summary markdown
     const summaryPath = join(this.options.outputDir!, 'SUMMARY.md');
     const summary = this.generateSummaryMarkdown(map);
-    await writeFile(summaryPath, summary, 'utf-8');
+    await confinedWriteFile(outputWriteRoot(this.options.outputDir!), summaryPath, summary);
   }
 
   /**

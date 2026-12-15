@@ -55,7 +55,7 @@ import { extractDatastoreAccess } from './datastore-access.js';
 import { captureSourceState, reconcileSourceStates } from './source-state.js';
 import { extractUIComponents } from './ui-component-extractor.js';
 import { writeJsonAtomicStreaming } from './json-stream.js';
-import { isConfinedPath } from '../../utils/path-confinement.js';
+import { isConfinedPath, outputWriteRoot } from '../../utils/path-confinement.js';
 import { confinedOpenspecRel } from '../../utils/openspec-dir.js';
 import { EdgeStore } from '../services/edge-store.js';
 import { detectWorkspaceShards, resolveWorkspaceShardSelection, type WorkspaceShardReport } from './workspace-shards.js';
@@ -487,11 +487,11 @@ export async function runAnalysisCore(
       acquireLock: false,
     });
     await writeFullShardReceipt(outputPath, workspaceShards, rootPath);
-    await writeJsonAtomicStreaming(join(outputPath, ARTIFACT_DEPENDENCY_GRAPH), depGraph);
+    await writeJsonAtomicStreaming(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_DEPENDENCY_GRAPH), depGraph);
     // Whether this run wrote the skipped-source disclosure, so a later cache hit can tell a
     // record that was lost from one that was never needed.
     const wroteSkippedSource = existsSync(join(outputPath, ARTIFACT_SKIPPED_SOURCE));
-    await atomicWriteFile(join(outputPath, ARTIFACT_FINGERPRINT), JSON.stringify({
+    await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, ARTIFACT_FINGERPRINT), JSON.stringify({
       hash: fingerprintHash,
       skippedSource: wroteSkippedSource,
       commit: sourceState.commit,

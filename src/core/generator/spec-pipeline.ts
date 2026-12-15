@@ -5,7 +5,7 @@
  * in OpenSpec format from code analysis.
  */
 
-import { readFile, mkdir, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
@@ -29,7 +29,7 @@ import { runStage6 } from './stages/stage6-adr.js';
 import { buildDomainEvidence } from './domain-evidence.js';
 import { resolveDomainSelection } from './domain-evidence.js';
 import { normalizeDomainName } from './openspec-compat.js';
-import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { confinedMkdir, outputWriteRoot, readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { writeOutputFileConfined } from '../../utils/confined-output.js';
 import { PROMPTS } from './prompts.js';
 import { SUBSPEC_SCHEMA } from './schemas.js';
@@ -140,7 +140,7 @@ export class SpecGenerationPipeline implements PipelineContext {
 
     // Ensure output directory exists
     if (this.options.saveIntermediate) {
-      await mkdir(this.options.outputDir, { recursive: true });
+      await confinedMkdir(outputWriteRoot(this.options.outputDir, this.options.rootPath), this.options.outputDir, { recursive: true });
     }
 
     const totalStages = this.options.generateADRs ? 6 : 5;

@@ -5,8 +5,8 @@
  * just a one-liner.
  */
 
-import { readFile, unlink } from 'node:fs/promises';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { readFile } from 'node:fs/promises';
+import { confinedAtomicWriteFile, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import {
   upsertBlock,
   extractBlock,
@@ -132,7 +132,7 @@ export async function uninstallMarkdownBlock(
   // Trim whitespace-only artifacts to decide if the file is now "empty".
   const stripped = removed.trim();
   if (stripped.length === 0 && deleteIfBlockOnly) {
-    if (!ctx.dryRun) await unlink(filePath);
+    if (!ctx.dryRun) await confinedUnlink(ctx.root, filePath);
     return {
       changes: [{ path: filePath, kind: 'delete', summary: `remove ${fileName} (was OpenLore-only)` }],
       warnings: [],

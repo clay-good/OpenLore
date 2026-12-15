@@ -29,12 +29,13 @@
  * in-memory and the overflowed path frame each row identically and drain it through the same
  * parser, so `cfg_overlay` is byte-identical whichever path a build takes.
  */
-import { writeSync, closeSync, unlinkSync } from 'node:fs';
-import { open, readdir, unlink } from 'node:fs/promises';
+import { writeSync, closeSync } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
 import { openTempExclusiveSync } from '../../utils/exclusive-temp.js';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { FunctionCfg } from './cfg.js';
+import { confinedUnlink, confinedUnlinkSync, outputWriteRoot } from '../../utils/path-confinement.js';
 
 /** One persisted overlay row, with its CFG already in the exact form the table stores. */
 export interface CfgSpillRow {
@@ -181,7 +182,7 @@ export class CfgSpill {
     let fd: number;
     try {
       // Not a plain 'w': the name is the process id, and a link planted there would be written through.
-      fd = openTempExclusiveSync(this.path);
+      fd = openTempExclusiveSync(outputWriteRoot(dirname(this.path)), this.path);
     } catch {
       this.latchFailed();
       return;
@@ -220,7 +221,7 @@ export class CfgSpill {
       this.fd = undefined;
     }
     if (this.fileCreated) {
-      try { unlinkSync(this.path); } catch { /* already gone */ }
+      try { confinedUnlinkSync(outputWriteRoot(dirname(this.path)), this.path); } catch { /* already gone */ }
       this.fileCreated = false;
     }
   }
@@ -288,7 +289,7 @@ export class CfgSpill {
       this.fd = undefined;
     }
     if (this.fileCreated) {
-      await unlink(this.path).catch(() => { /* already gone */ });
+      await confinedUnlink(outputWriteRoot(dirname(this.path)), this.path).catch(() => { /* already gone */ });
     }
   }
 }
@@ -317,7 +318,7 @@ export async function sweepLeakedCfgSpills(outputDir: string): Promise<void> {
       } else if (pid === process.pid) {
         continue;
       }
-      await unlink(join(outputDir, name)).catch(() => { /* raced with another sweep */ });
+      await confinedUnlink(outputWriteRoot(outputDir), join(outputDir, name)).catch(() => { /* raced with another sweep */ });
     }
   } catch {
     /* unreadable output dir — nothing to sweep */

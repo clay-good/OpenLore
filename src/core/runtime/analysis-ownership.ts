@@ -22,8 +22,9 @@
  * enter an artifact digest.
  */
 
-import { statSync, unlinkSync } from 'node:fs';
-import { open, mkdir, unlink } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { confinedMkdir, confinedOpen, confinedUnlink, confinedUnlinkSync, outputWriteRoot } from '../../utils/path-confinement.js';
 import { readArtifactBytesBounded } from '../../utils/bounded-artifact-read.js';
 import { renameWithContentionRetry } from '../decisions/atomic-store.js';
 import { dirname, join } from 'node:path';
@@ -101,6 +102,14 @@ export function runtimeDirOf(analysisDir: string): string {
   return join(dirname(analysisDir), RUNTIME_SUBDIR);
 }
 
+/**
+ * The write root for {@link runtimeDirOf}: the folder around it. The operator names the analysis
+ * directory, never this sibling, so a repository could have committed it as a link.
+ */
+export function runtimeWriteRoot(analysisDir: string): string {
+  return outputWriteRoot(dirname(analysisDir));
+}
+
 export function progressPathOf(analysisDir: string): string {
   return join(runtimeDirOf(analysisDir), PROGRESS_FILE);
 }
@@ -155,14 +164,15 @@ export function isOwnershipStale(mtimeMs: number, contents: string, repository: 
 
 /** Atomically publish the progress sidecar (write-temp-then-rename). */
 async function writeProgress(progressPath: string, progress: AnalysisProgress): Promise<void> {
-  await mkdir(dirname(progressPath), { recursive: true });
+  const root = outputWriteRoot(dirname(dirname(progressPath))); // as `runtimeWriteRoot`
+  await confinedMkdir(root, dirname(progressPath), { recursive: true });
   const tmp = `${progressPath}.${process.pid}.${randomUUID()}.tmp`;
   let renamed = false;
   try {
     // Exclusive creation refuses a planted symlink instead of following it. The
     // random name makes pre-planting impractical; mode 0600 keeps transient runtime
     // details private even under a permissive umask.
-    const handle = await open(tmp, 'wx', 0o600);
+    const handle = await confinedOpen(root, tmp, 'wx', 0o600);
     try {
       await handle.writeFile(JSON.stringify(progress, null, 2), 'utf8');
       await handle.sync();
@@ -173,10 +183,10 @@ async function writeProgress(progressPath: string, progress: AnalysisProgress): 
     // descriptor on the destination blocks the replace, and this sidecar is republished on every
     // stage update: 100 concurrent updates raised `EPERM: operation not permitted, rename` there,
     // which is precisely the "no temp-file collisions or torn lock JSON" promise this write makes.
-    await renameWithContentionRetry(tmp, progressPath);
+    await renameWithContentionRetry(root, tmp, progressPath);
     renamed = true;
   } finally {
-    if (!renamed) await unlink(tmp).catch(() => {});
+    if (!renamed) await confinedUnlink(root, tmp).catch(() => {});
   }
 }
 
@@ -269,6 +279,7 @@ export async function acquireAnalysisOwnership(
 ): Promise<AnalysisOwnership> {
   const runtimeDir = runtimeDirOf(analysisDir);
   const progressPath = progressPathOf(analysisDir);
+  const writeRoot = runtimeWriteRoot(analysisDir);
   const startedAt = new Date().toISOString();
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? PROGRESS_INTERVAL_MS;
   let stage = options.stage ?? 'starting';
@@ -279,6 +290,7 @@ export async function acquireAnalysisOwnership(
   } satisfies AnalysisOwnerPayload);
 
   const result = await acquireLockAt(runtimeDir, OWNERSHIP_LOCK_FILE, {
+    root: writeRoot,
     payload: payloadOf,
     isStale: (mtimeMs, contents) => isOwnershipStale(mtimeMs, contents, repository),
     onContended: options.wait ? 'wait' : 'report',
@@ -429,9 +441,9 @@ export async function acquireAnalysisOwnership(
       // Same rule as the async release: abstain only when the path positively
       // names another file; unknown identity still cleans up our own lock.
       const current = statSync(lockPath).ino;
-      if (!(typeof current === 'number' && handle.inode >= 0 && current !== handle.inode)) unlinkSync(lockPath);
+      if (!(typeof current === 'number' && handle.inode >= 0 && current !== handle.inode)) confinedUnlinkSync(writeRoot, lockPath);
     } catch { /* already gone */ }
-    try { unlinkSync(progressPath); } catch { /* already gone */ }
+    try { confinedUnlinkSync(writeRoot, progressPath); } catch { /* already gone */ }
   };
 
   const release = async (): Promise<void> => {
@@ -443,7 +455,7 @@ export async function acquireAnalysisOwnership(
     // that had passed the flag check and was mid-write.
     await stopWatchdog();
     await handle.release();
-    await unlink(progressPath).catch(() => {});
+    await confinedUnlink(writeRoot, progressPath).catch(() => {});
   };
 
   // Signals must release ownership, or a Ctrl-C leaves the repository locked

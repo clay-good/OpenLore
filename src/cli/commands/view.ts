@@ -7,14 +7,14 @@
 
 import { Command } from 'commander';
 import { llmTlsRelaxed, withRelaxedTls } from '../../core/services/tls-scope.js';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { fileExists } from '../../utils/command-helpers.js';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../../utils/logger.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedUnlink, safeJoin } from '../../utils/path-confinement.js';
 import { isLoopbackHost } from '../../utils/loopback.js';
 import {
   MAX_QUERY_LENGTH,
@@ -834,7 +834,7 @@ export const viewCommand = new Command('view')
       const shutdown = async (): Promise<void> => {
         if (shuttingDown) return;
         shuttingDown = true;
-        await unlink(descriptorPath).catch(() => {});
+        await confinedUnlink(rootPath, descriptorPath).catch(() => {});
         await server.close().catch(() => {});
         process.exit(0);
       };

@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, stat, symlink, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   atomicWriteFile,
@@ -70,7 +70,7 @@ function note(id: string): AnchoredMemory {
 describe('atomicWriteFile', () => {
   it('writes content and leaves no temp file behind', async () => {
     const path = join(root, 'sub', 'data.json');
-    await atomicWriteFile(path, '{"ok":true}');
+    await atomicWriteFile(dirname(path), path, '{"ok":true}');
     expect(JSON.parse(await readFile(path, 'utf-8'))).toEqual({ ok: true });
     const entries = await readdir(join(root, 'sub'));
     expect(entries.filter((e) => e.includes('.tmp'))).toHaveLength(0);
@@ -78,8 +78,8 @@ describe('atomicWriteFile', () => {
 
   it('replaces existing content atomically (prior content fully overwritten)', async () => {
     const path = join(root, 'data.json');
-    await atomicWriteFile(path, 'first');
-    await atomicWriteFile(path, 'second');
+    await atomicWriteFile(dirname(path), path, 'first');
+    await atomicWriteFile(dirname(path), path, 'second');
     expect(await readFile(path, 'utf-8')).toBe('second');
   });
 
@@ -90,7 +90,7 @@ describe('atomicWriteFile', () => {
   it.skipIf(process.platform === 'win32')('preserves an existing file mode across atomic replacement', async () => {
     const path = join(root, 'shared.json');
     await writeFile(path, 'first', { mode: 0o644 });
-    await atomicWriteFile(path, 'second');
+    await atomicWriteFile(dirname(path), path, 'second');
     expect((await stat(path)).mode & 0o777).toBe(0o644);
   });
 
@@ -100,7 +100,7 @@ describe('atomicWriteFile', () => {
     // file untouched — never a torn in-place write. Reproduce that state: commit
     // v1, then leave a torn temp file exactly where a crashed writer would.
     const path = join(root, 'store.json');
-    await atomicWriteFile(path, JSON.stringify({ committed: true }));
+    await atomicWriteFile(dirname(path), path, JSON.stringify({ committed: true }));
     const tornTemp = join(root, `.store.json.tmp-${process.pid}`);
     await writeFile(tornTemp, '{ partial torn write that never renamed', 'utf-8');
 
@@ -109,7 +109,7 @@ describe('atomicWriteFile', () => {
 
     // A subsequent successful write still produces clean committed content and
     // overwrites/ignores the orphaned temp.
-    await atomicWriteFile(path, JSON.stringify({ committed: false }));
+    await atomicWriteFile(dirname(path), path, JSON.stringify({ committed: false }));
     expect(JSON.parse(await readFile(path, 'utf-8'))).toEqual({ committed: false });
   });
 });
@@ -127,9 +127,9 @@ describe('casUpdate', () => {
   const serialize = (s: Store) => JSON.stringify(s);
 
   it('bumps sequence by exactly one per committed write', async () => {
-    const a = await casUpdate<Store>({ storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, 'a'] }) });
+    const a = await casUpdate<Store>({ root: dirname(path()), storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, 'a'] }) });
     expect(a.sequence).toBe(1);
-    const b = await casUpdate<Store>({ storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, 'b'] }) });
+    const b = await casUpdate<Store>({ root: dirname(path()), storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, 'b'] }) });
     expect(b.sequence).toBe(2);
     expect(b.items).toEqual(['a', 'b']);
   });
@@ -138,7 +138,7 @@ describe('casUpdate', () => {
     // A competing writer has already committed {items:['other'], sequence:1} to disk.
     await writeFile(path(), serialize({ items: ['other'], sequence: 1 }));
     const result = await casUpdate<Store>({
-      storePath: path(),
+      root: dirname(path()), storePath: path(),
       load,
       serialize,
       mutate: (s) => ({ ...s, items: [...s.items, 'mine'] }),
@@ -153,7 +153,7 @@ describe('casUpdate', () => {
     const N = 100;
     await concurrentWrites(
       Array.from({ length: N }, (_, i) =>
-        casUpdate<Store>({ storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, `w${i}`] }) }),
+        casUpdate<Store>({ root: dirname(path()), storePath: path(), load, serialize, mutate: (s) => ({ ...s, items: [...s.items, `w${i}`] }) }),
       ),
     );
     const final = await load();
@@ -163,7 +163,7 @@ describe('casUpdate', () => {
 
   it('continues queued writes after one mutation throws and admits a later batch', async () => {
     const operations = Array.from({ length: 20 }, (_, i) => casUpdate<Store>({
-      storePath: path(), load, serialize,
+      root: dirname(path()), storePath: path(), load, serialize,
       mutate: s => {
         if (i === 5) throw new Error('rejected mutation');
         return { ...s, items: [...s.items, `w${i}`] };
@@ -175,7 +175,7 @@ describe('casUpdate', () => {
       { status: 'rejected', reason: expect.objectContaining({ message: 'rejected mutation' }) },
     ]);
     expect((await load()).items).toEqual(Array.from({ length: 20 }, (_, i) => `w${i}`).filter(item => item !== 'w5'));
-    const later = await casUpdate<Store>({ storePath: path(), load, serialize, mutate: s => ({ ...s, items: [...s.items, 'later'] }) });
+    const later = await casUpdate<Store>({ root: dirname(path()), storePath: path(), load, serialize, mutate: s => ({ ...s, items: [...s.items, 'later'] }) });
     expect(later.sequence).toBe(20);
     expect(later.items.at(-1)).toBe('later');
     expect((await readdir(root)).filter(name => name.includes('.lock'))).toEqual([]);
@@ -188,18 +188,18 @@ describe('casUpdate', () => {
     const blocked = new Promise<void>(resolve => { resume = resolve; });
     let secondLoaded = false;
     const first = casUpdate<Store>({
-      storePath: path(), serialize, mutate: s => ({ ...s, items: ['first'] }),
+      root: dirname(path()), storePath: path(), serialize, mutate: s => ({ ...s, items: ['first'] }),
       load: async () => { entered(); await blocked; return load(); },
     });
     const second = casUpdate<Store>({
-      storePath: path(), serialize, mutate: s => ({ ...s, items: [...s.items, 'second'] }),
+      root: dirname(path()), storePath: path(), serialize, mutate: s => ({ ...s, items: [...s.items, 'second'] }),
       load: async () => { secondLoaded = true; return load(); },
     });
     writers.push(first, second);
     try {
       await loading;
       const other = await casUpdate<Store>({
-        storePath: join(root, 'other.json'), serialize,
+        root, storePath: join(root, 'other.json'), serialize,
         load: async () => ({ items: [], sequence: 0 }), mutate: s => ({ ...s, items: ['other'] }),
       });
       expect(other.items).toEqual(['other']);
@@ -224,7 +224,7 @@ describe('casUpdate', () => {
           catch (err) { if (err.code === 'ENOENT') return { items: [], sequence: 0 }; throw err; }
         };
         const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => casUpdate({
-          storePath, load, serialize: JSON.stringify,
+          root: ${JSON.stringify(dirname(storePath))}, storePath, load, serialize: JSON.stringify,
           mutate: s => ({ ...s, items: [...s.items, ${worker} + ':' + i] }),
         })));
         if (results.some(result => result.status === 'rejected')) throw new Error(JSON.stringify(results));
@@ -250,7 +250,7 @@ describe('casUpdate', () => {
     await utimes(lockPath, old, old);
 
     const result = await casUpdate<Store>({
-      storePath: path(),
+      root: dirname(path()), storePath: path(),
       load,
       serialize,
       mutate: (s) => ({ ...s, items: [...s.items, 'after-steal'] }),
@@ -268,7 +268,7 @@ describe('casUpdate', () => {
 
     let mutated = false;
     const pending = casUpdate<Store>({
-      storePath: path(),
+      root: dirname(path()), storePath: path(),
       load,
       serialize,
       mutate: (s) => {
@@ -292,7 +292,7 @@ describe('quarantineCorrupt', () => {
   it('moves the file aside to a deterministic .corrupt-<n> path (no timestamp)', async () => {
     const path = join(root, 'notes.json');
     await writeFile(path, 'garbage', 'utf-8');
-    const dest = await quarantineCorrupt(path, 'test');
+    const dest = await quarantineCorrupt(dirname(path), path, 'test');
     expect(dest).toBe(`${path}.corrupt-0`);
     expect(await readFile(dest!, 'utf-8')).toBe('garbage');
   });
@@ -301,7 +301,7 @@ describe('quarantineCorrupt', () => {
     const path = join(root, 'notes.json');
     await writeFile(`${path}.corrupt-0`, 'old', 'utf-8');
     await writeFile(path, 'garbage', 'utf-8');
-    const dest = await quarantineCorrupt(path, 'test');
+    const dest = await quarantineCorrupt(dirname(path), path, 'test');
     expect(dest).toBe(`${path}.corrupt-1`);
   });
 
@@ -309,7 +309,7 @@ describe('quarantineCorrupt', () => {
     const path = join(root, 'notes.json');
     await writeFile(`${path}.corrupt-0`, 'PRIOR', 'utf-8');
     await writeFile(path, 'NEW garbage', 'utf-8');
-    const dest = await quarantineCorrupt(path, 'test');
+    const dest = await quarantineCorrupt(dirname(path), path, 'test');
     expect(dest).toBe(`${path}.corrupt-1`);
     // The earlier quarantine's bytes are intact — not clobbered.
     expect(await readFile(`${path}.corrupt-0`, 'utf-8')).toBe('PRIOR');
@@ -320,8 +320,8 @@ describe('quarantineCorrupt', () => {
     const path = join(root, 'notes.json');
     await writeFile(path, 'ONLY COPY', 'utf-8');
     const [a, b] = await Promise.all([
-      quarantineCorrupt(path, 'racer-a'),
-      quarantineCorrupt(path, 'racer-b'),
+      quarantineCorrupt(dirname(path), path, 'racer-a'),
+      quarantineCorrupt(dirname(path), path, 'racer-b'),
     ]);
     // Exactly one claim succeeds; the other sees the file already moved (null).
     const winners = [a, b].filter((d): d is string => d !== null);

@@ -6,8 +6,8 @@
  * to produce spec-snapshot.json.
  */
 
-import { readFile, stat, readdir, writeFile } from 'node:fs/promises';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { readFile, stat, readdir } from 'node:fs/promises';
+import { confinedWriteFile, safeJoin } from '../../utils/path-confinement.js';
 import { join, relative, resolve } from 'node:path';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import {
@@ -228,7 +228,8 @@ export class SpecSnapshotGenerator {
     if (options.persist ?? true) {
       // Confined: a committed symlink at the snapshot (or its directory) that leaves the
       // repository is refused, not written through.
-      await writeFile(
+      await confinedWriteFile(
+        this.rootPath,
         safeJoin(resolve(this.rootPath), join(OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_SPEC_SNAPSHOT)),
         JSON.stringify(snapshot, null, 2),
       );

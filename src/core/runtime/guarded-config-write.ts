@@ -17,11 +17,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdir, lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { acquireLockAt, isLockHeld } from './advisory-lock.js';
-import { recoverConfinedAtomicWriteFile } from '../../utils/path-confinement.js';
+import { confinedMkdir, recoverConfinedAtomicWriteFile, UnconfinedWrite } from '../../utils/path-confinement.js';
+
+const PRIVATE_RUNTIME_DIR = new UnconfinedWrite('the private runtime directory in the user home, or the one the operator set; each component is verified below');
 
 const SETTINGS_RUNTIME_OVERRIDE = 'OPENLORE_SETTINGS_RUNTIME_DIR';
 
@@ -38,7 +40,7 @@ export async function verifiedSettingsCoordinationDir(): Promise<string> {
   if (override) {
     const requested = resolve(override);
     try {
-      await mkdir(requested, { mode: 0o700 });
+      await confinedMkdir(PRIVATE_RUNTIME_DIR, requested, { mode: 0o700 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
@@ -60,7 +62,7 @@ export async function verifiedSettingsCoordinationDir(): Promise<string> {
   for (const segment of ['.openlore', 'runtime', 'settings-writes']) {
     current = join(current, segment);
     try {
-      await mkdir(current, { mode: 0o700 });
+      await confinedMkdir(PRIVATE_RUNTIME_DIR, current, { mode: 0o700 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }

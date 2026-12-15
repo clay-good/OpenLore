@@ -10,10 +10,10 @@
  *
  * Reporting is a no-op when no sink is open (MCP, tests, the library API), and never throws.
  */
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
-import { confinedAtomicWriteFileSync } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFileSync, confinedRmSync } from '../../utils/path-confinement.js';
 
 export interface BuildProgress {
   phase: string;
@@ -57,7 +57,7 @@ export function openBuildProgress(root: string): () => void {
   write(true);
   return () => {
     sink = undefined;
-    try { rmSync(buildProgressPath(root), { force: true }); } catch { /* gone already */ }
+    try { confinedRmSync(root, buildProgressPath(root), { force: true }); } catch { /* gone already */ }
   };
 }
 

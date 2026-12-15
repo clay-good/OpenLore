@@ -64,7 +64,7 @@ export async function installBlastRadiusHook(rootPath: string): Promise<void> {
   if (!launcher) { logger.error('Cannot pin an OpenLore installation outside this repository. Install OpenLore globally and retry.'); process.exitCode = 1; return; }
   const hookContent = renderHookContent(renderTrustedHookCommand(launcher, ['blast-radius', '--hook']));
   let alreadyInstalled = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing?.includes(HOOK_MARKER)) { alreadyInstalled = true; const refreshed = existing.replace(/# openlore-blast-radius-hook[\s\S]*?# end-openlore-blast-radius-hook/, hookContent.trimEnd()); return refreshed === existing ? null : refreshed; }
     return insertHookBlock(existing, hookContent);
   });
@@ -90,7 +90,7 @@ export async function uninstallBlastRadiusHook(rootPath: string): Promise<void> 
   const { hookPath } = target;
   let found = false;
   let blockFound = false;
-  const result = await updateHookFile(hookPath, (existing) => {
+  const result = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     found = true;
     const cleaned = existing.replace(

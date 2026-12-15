@@ -140,6 +140,7 @@ src/
 - **Constants:** All magic numbers and path strings belong in `src/constants.ts`. Never hardcode `.openlore`, `openspec`, subdirectory names, or numeric thresholds inline.
 - **API vs CLI:** The `src/api/` layer must never call `process.exit()` or write to stdout/stderr directly — it only throws errors. The `src/cli/` layer handles all user-facing output.
 - **File existence:** Use the async `fileExists()` from `src/utils/command-helpers.ts` instead of `fs.existsSync()` in async contexts.
+- **File writes:** Import the `confined*` functions from `src/utils/path-confinement.ts` and pass the repository root. Never import a mutating `node:fs` function elsewhere: a repository can commit a symbolic link at any path, and `confined-write-guard.test.ts` fails.
 - **Error classes:** Use the `errors.*` factory functions in `src/utils/errors.ts` for typed, user-facing errors.
 
 ## Writing Tests

@@ -20,7 +20,7 @@
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { OPENLORE_DIR } from '../../constants.js';
 import {
@@ -28,6 +28,7 @@ import {
   type PlatformCommand,
   type PlatformCommandRuntime,
 } from '../../utils/platform-command.js';
+import { confinedMkdirSync, confinedWriteFileSync, UnconfinedWrite } from '../../utils/path-confinement.js';
 
 /** Published package name on npm. */
 export const PACKAGE_NAME = 'openlore';
@@ -157,10 +158,12 @@ function readCache(file: string): UpdateCache | null {
   return null;
 }
 
+const USER_CACHE = new UnconfinedWrite('the update cache in the user home');
+
 function writeCache(file: string, cache: UpdateCache): void {
   try {
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, JSON.stringify(cache), 'utf8');
+    confinedMkdirSync(USER_CACHE, join(file, '..'), { recursive: true });
+    confinedWriteFileSync(USER_CACHE, file, JSON.stringify(cache));
   } catch {
     /* a non-writable home must never break a command */
   }

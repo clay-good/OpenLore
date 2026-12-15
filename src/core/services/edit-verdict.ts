@@ -19,7 +19,7 @@ import type { CallEdge, FunctionNode, SerializedCallGraph } from '../analyzer/ca
 import type { GovernanceFinding } from './mcp-handlers/enforcement-policy.js';
 import type { EdgeStore } from './edge-store.js';
 import { isTestFile } from '../analyzer/test-file.js';
-import { readFileConfined } from '../../utils/path-confinement.js';
+import { outputWriteRoot, readFileConfined } from '../../utils/path-confinement.js';
 
 export const EDIT_VERDICT_ARTIFACT = 'edit-verdicts.json';
 const EDIT_VERDICT_VERSION = 1;
@@ -263,7 +263,7 @@ export async function writeEditVerdictStore(
       entriesEvicted: evictedCount, evictedFiles: [], bytesBounded: true,
     } };
   }
-  await atomicWriteFile(join(outputPath, EDIT_VERDICT_ARTIFACT), serialize(store));
+  await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, EDIT_VERDICT_ARTIFACT), serialize(store));
 }
 
 /** Size-bounded, shape-validated artifact read. Never quarantines or mutates. */

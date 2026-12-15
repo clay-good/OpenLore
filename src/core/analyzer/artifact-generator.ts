@@ -5,7 +5,7 @@
  * that will be consumed by the LLM generation phase and optionally by humans.
  */
 
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join, basename, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
@@ -81,6 +81,7 @@ function escapeMarkdownInline(value: string): string {
 export { isTestFile } from './test-file.js';
 import { isTestFile } from './test-file.js';
 import { describePass1Cache, type BufferedPass1FactCache } from './pass1-fact-cache.js';
+import { confinedMkdir, confinedRm, outputWriteRoot } from '../../utils/path-confinement.js';
 
 /**
  * Deterministically shuffle `items`, seeded from a hash of the sorted string keys.
@@ -583,7 +584,7 @@ export class AnalysisArtifactGenerator {
     const artifacts = persistence.precomputed ?? await this.generate(repoMap, depGraph, enrichment);
 
     // Ensure output directory exists
-    await mkdir(this.options.outputDir, { recursive: true });
+    await confinedMkdir(outputWriteRoot(this.options.outputDir), this.options.outputDir, { recursive: true });
 
     // The artifact-write critical section runs under the analysis lock so a concurrent
     // writer of the same directory — a watcher's persist, or the watcher's own self-heal
@@ -608,6 +609,7 @@ export class AnalysisArtifactGenerator {
       // `json-stream.ts`).
       const contextPath = join(this.options.outputDir, ARTIFACT_LLM_CONTEXT);
       await writeJsonAtomicStreaming(
+        outputWriteRoot(this.options.outputDir),
         contextPath,
         { ...artifacts.llmContext, cfgs: undefined }
       );
@@ -615,14 +617,17 @@ export class AnalysisArtifactGenerator {
       // Save each artifact
       const saves: Promise<void>[] = [
         atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_REPO_STRUCTURE),
           JSON.stringify(artifacts.repoStructure, null, 2)
         ),
         atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, 'SUMMARY.md'),
           artifacts.summaryMarkdown
         ),
         atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, 'dependencies.mermaid'),
           artifacts.dependencyDiagram
         ),
@@ -630,6 +635,7 @@ export class AnalysisArtifactGenerator {
 
       if (enrichment?.schemas) {
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_SCHEMA_INVENTORY),
           JSON.stringify(enrichment.schemas, null, 2)
         ));
@@ -637,6 +643,7 @@ export class AnalysisArtifactGenerator {
 
       if (enrichment?.uiComponents) {
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_UI_INVENTORY),
           JSON.stringify(enrichment.uiComponents, null, 2)
         ));
@@ -644,6 +651,7 @@ export class AnalysisArtifactGenerator {
 
       if (enrichment?.routeInventory) {
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_ROUTE_INVENTORY),
           JSON.stringify(enrichment.routeInventory, null, 2)
         ));
@@ -652,6 +660,7 @@ export class AnalysisArtifactGenerator {
       if (enrichment?.middleware) {
         const { ARTIFACT_MIDDLEWARE_INVENTORY } = await import('../../constants.js');
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_MIDDLEWARE_INVENTORY),
           JSON.stringify(enrichment.middleware, null, 2)
         ));
@@ -660,6 +669,7 @@ export class AnalysisArtifactGenerator {
       if (enrichment?.envVars) {
         const { ARTIFACT_ENV_INVENTORY } = await import('../../constants.js');
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_ENV_INVENTORY),
           JSON.stringify(enrichment.envVars, null, 2)
         ));
@@ -668,6 +678,7 @@ export class AnalysisArtifactGenerator {
       if (enrichment?.datastoreAccess) {
         const { ARTIFACT_DATASTORE_ACCESS } = await import('../../constants.js');
         saves.push(atomicWriteFile(
+          outputWriteRoot(this.options.outputDir),
           join(this.options.outputDir, ARTIFACT_DATASTORE_ACCESS),
           JSON.stringify(enrichment.datastoreAccess)
         ));
@@ -681,6 +692,7 @@ export class AnalysisArtifactGenerator {
       if (artifacts.styleFingerprint) {
         saves.push(
           atomicWriteFile(
+            outputWriteRoot(this.options.outputDir),
             join(this.options.outputDir, ARTIFACT_STYLE_FINGERPRINT),
             JSON.stringify(artifacts.styleFingerprint, null, 2)
           ).catch(() => {})
@@ -699,13 +711,14 @@ export class AnalysisArtifactGenerator {
       if (artifacts.parseHealth) {
         saves.push(
           atomicWriteFile(
+            outputWriteRoot(this.options.outputDir),
             join(this.options.outputDir, ARTIFACT_PARSE_HEALTH),
             JSON.stringify(artifacts.parseHealth, null, 2)
           ).catch(() => {})
         );
       } else {
         saves.push(
-          rm(join(this.options.outputDir, ARTIFACT_PARSE_HEALTH), { force: true }).catch(() => {})
+          confinedRm(outputWriteRoot(this.options.outputDir), join(this.options.outputDir, ARTIFACT_PARSE_HEALTH), { force: true }).catch(() => {})
         );
       }
 
@@ -716,6 +729,7 @@ export class AnalysisArtifactGenerator {
       if (artifacts.skippedSource) {
         saves.push(
           atomicWriteFile(
+            outputWriteRoot(this.options.outputDir),
             join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE),
             JSON.stringify(artifacts.skippedSource),
           ).catch(() => {})
@@ -726,7 +740,7 @@ export class AnalysisArtifactGenerator {
           // left by a crashed run, or by a user who made one — is EISDIR for a plain `rm`, so the
           // stale disclosure would never be cleared and the reader would keep refusing to read
           // it, permanently answering "the record could not be read" for this repository.
-          rm(join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE), { force: true, recursive: true })
+          confinedRm(outputWriteRoot(this.options.outputDir), join(this.options.outputDir, ARTIFACT_SKIPPED_SOURCE), { force: true, recursive: true })
             .catch(() => {})
         );
       }
@@ -738,13 +752,14 @@ export class AnalysisArtifactGenerator {
       if (artifacts.dynamicBoundary) {
         saves.push(
           atomicWriteFile(
+            outputWriteRoot(this.options.outputDir),
             join(this.options.outputDir, ARTIFACT_DYNAMIC_BOUNDARY),
             JSON.stringify(artifacts.dynamicBoundary, null, 2)
           ).catch(() => {})
         );
       } else {
         saves.push(
-          rm(join(this.options.outputDir, ARTIFACT_DYNAMIC_BOUNDARY), { force: true }).catch(() => {})
+          confinedRm(outputWriteRoot(this.options.outputDir), join(this.options.outputDir, ARTIFACT_DYNAMIC_BOUNDARY), { force: true }).catch(() => {})
         );
       }
 
@@ -754,20 +769,21 @@ export class AnalysisArtifactGenerator {
       if (artifacts.logTemplates) {
         saves.push(
           atomicWriteFile(
+            outputWriteRoot(this.options.outputDir),
             join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES),
             JSON.stringify(artifacts.logTemplates),
           ).catch(() => {})
         );
       } else {
         saves.push(
-          rm(join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES), { force: true }).catch(() => {})
+          confinedRm(outputWriteRoot(this.options.outputDir), join(this.options.outputDir, ARTIFACT_LOG_TEMPLATES), { force: true }).catch(() => {})
         );
       }
 
       // Cross-language bindings (change: add-ffi-boundary-edges) — fail-soft like the sidecars above.
       // Written even when empty: an absent file means an index built before it, and the incremental
       // writers then join nothing rather than against a partial binding set.
-      saves.push(atomicWriteFile(join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), JSON.stringify(artifacts.ffiBindings ?? buildFfiReport(undefined))).catch(() => {}));
+      saves.push(atomicWriteFile(outputWriteRoot(this.options.outputDir), join(this.options.outputDir, ARTIFACT_FFI_BINDINGS), JSON.stringify(artifacts.ffiBindings ?? buildFfiReport(undefined))).catch(() => {}));
 
       // Precomputed reachability structure (change: optimize-reachability-precompute):
       // SCC condensation + CSR adjacency, so the reachability tools traverse a lookup
@@ -2019,6 +2035,7 @@ export class AnalysisArtifactGenerator {
     // Save duplicates
     try {
       await atomicWriteFile(
+        outputWriteRoot(this.options.outputDir),
         join(this.options.outputDir, 'duplicates.json'),
         JSON.stringify(duplicates, null, 2)
       );
@@ -2040,6 +2057,7 @@ export class AnalysisArtifactGenerator {
     // Save refactor priorities
     try {
       await atomicWriteFile(
+        outputWriteRoot(this.options.outputDir),
         join(this.options.outputDir, ARTIFACT_REFACTOR_PRIORITIES),
         JSON.stringify(refactorReport, null, 2)
       );

@@ -36,7 +36,7 @@ export async function loadDecisionStore(rootPath: string, opts: { readOnly?: boo
   }
   const corrupt = async (reason: string): Promise<DecisionStore> => {
     if (opts.readOnly) throw new Error(`decision store is unreadable (${reason})`);
-    await quarantineCorrupt(path, reason);
+    await quarantineCorrupt(rootPath, path, reason);
     return emptyStore();
   };
   let raw: string;
@@ -147,7 +147,7 @@ export async function saveDecisionStore(rootPath: string, store: DecisionStore):
     updatedAt: new Date().toISOString(),
     sequence: (store.sequence ?? 0) + 1,
   };
-  await atomicWriteFile(decisionsPath(rootPath), JSON.stringify(updated, null, 2) + '\n', 0o600);
+  await atomicWriteFile(rootPath, decisionsPath(rootPath), JSON.stringify(updated, null, 2) + '\n', 0o600);
 }
 
 /**
@@ -172,6 +172,7 @@ export async function updateDecisionStore(
   // the snapshot the committed result was derived from.
   let winningBefore: DecisionStore | undefined;
   const committed = await casUpdate<DecisionStore>({
+    root: rootPath,
     storePath: decisionsPath(rootPath),
     load: () => loadDecisionStore(rootPath),
     mutate: (current) => {

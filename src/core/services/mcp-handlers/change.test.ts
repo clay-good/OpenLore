@@ -310,7 +310,7 @@ As a user I want payments to retry automatically.
     await handleAnnotateStory('/proj', STORY_PATH, 'Add retry');
     // safeJoin resolves against the project dir, so the write target is the
     // OS-native resolved path (identical to STORY_PATH on POSIX).
-    expect(mockFs.writeFile).toHaveBeenCalledWith(resolve('/proj', STORY_PATH), expect.any(String), 'utf8');
+    expect(mockFs.writeFile).toHaveBeenCalledWith(resolve('/proj', STORY_PATH), expect.any(String), expect.anything());
   });
 
   it('inserts ## Risk Context before ## Tasks when section absent', async () => {

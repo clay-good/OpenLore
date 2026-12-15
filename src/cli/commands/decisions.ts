@@ -11,10 +11,10 @@
 import { Command, Option } from 'commander';
 import { DECISIONS_KEPT_LOCALLY, NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR } from '../../core/spec-sources/state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { confinedAtomicWriteFile, safeJoin } from '../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedRm, confinedWriteFile, safeJoin } from '../../utils/path-confinement.js';
 
 import { logger } from '../../utils/logger.js';
 import { resolveTrustedApiBase, resolveTrustedSslVerify } from '../../core/services/repo-config-trust.js';
@@ -170,7 +170,7 @@ async function removeAgentInstructions(rootPath: string, filePath: string): Prom
   const cleaned = content.replace(AGENT_INSTRUCTIONS_RE, '').trim();
   // Nothing but our block was there: remove the file rather than leave a 1-byte stub.
   if (!cleaned) {
-    await rm(filePath, { force: true });
+    await confinedRm(rootPath, filePath, { force: true });
     return;
   }
   await confinedAtomicWriteFile(rootPath, filePath, cleaned + '\n', { preserveMode: true });
@@ -315,7 +315,7 @@ export async function runPostCommitDecisionCheck(rootPath: string): Promise<void
   const sentinel = await resolveGitPath(rootPath, 'OPENLORE_GATE_RAN')
     ?? join(rootPath, '.git', 'OPENLORE_GATE_RAN');
   if (await fileExists(sentinel)) {
-    await rm(sentinel, { force: true });
+    await confinedRm(rootPath, sentinel, { force: true });
     return;
   }
   logger.warning('openlore: pre-commit gate was bypassed (--no-verify). Architectural decisions were not reviewed for this commit. Run: openlore decisions --consolidate --gate');
@@ -383,7 +383,7 @@ export async function installPreCommitHook(
 
   let preAlreadyInstalled = false;
   let appendedPre = false;
-  const preResult = await updateHookFile(hookPath, (existing) => {
+  const preResult = await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing?.includes(HOOK_MARKER)) {
       const refreshed = existing.replace(
         /# openlore-decisions-hook[\s\S]*?# end-openlore-decisions-hook/,
@@ -418,7 +418,7 @@ export async function installPreCommitHook(
     // The gate itself IS installed; only its bypass detector is not.
     return true;
   }
-  const postResult = await updateHookFile(postCommitPath, (existing) => {
+  const postResult = await updateHookFile(rootPath, postCommitPath, (existing) => {
     if (existing?.includes(POST_COMMIT_HOOK_MARKER)) return null;
     return insertHookBlock(existing, POST_COMMIT_HOOK_CONTENT);
   });
@@ -437,7 +437,7 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
   let preFound = false;
   let preBlockFound = false;
   let preDeleted = false;
-  const preResult = preRefusal ? null : await updateHookFile(hookPath, (existing) => {
+  const preResult = preRefusal ? null : await updateHookFile(rootPath, hookPath, (existing) => {
     if (existing === null) return null;
     preFound = true;
     if (!existing.includes(HOOK_MARKER)) return null;
@@ -472,7 +472,7 @@ export async function uninstallPreCommitHook(rootPath: string): Promise<void> {
   const { hookPath: postCommitPath } = postTarget;
   let postRemoved = false;
   let postDeleted = false;
-  const postResult = postRefusal ? null : await updateHookFile(postCommitPath, (existing) => {
+  const postResult = postRefusal ? null : await updateHookFile(rootPath, postCommitPath, (existing) => {
     if (!existing?.includes(POST_COMMIT_HOOK_MARKER)) return null;
     postRemoved = true;
     const cleaned = existing
@@ -532,7 +532,7 @@ export async function uninstallClaudeHook(rootPath: string): Promise<void> {
     if (filtered.length === hooks.length) return;
     if (filtered.length === 0) delete settings.hooks!.PostToolUse;
     else settings.hooks!.PostToolUse = filtered;
-    await writeFile(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf-8');
+    await confinedWriteFile(rootPath, settingsPath, JSON.stringify(settings, null, 2) + '\n');
     logger.success('Claude Code PostToolUse hook removed from .claude/settings.json');
   } catch { /* settings corrupt — skip */ }
 }

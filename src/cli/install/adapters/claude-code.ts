@@ -10,7 +10,7 @@
  * server never loaded; `apply` now migrates that stale entry away.
  */
 
-import { mkdir, lstat, readFile, unlink } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { applyMarkdownBlock, uninstallMarkdownBlock, hasManagedBlock } from './markdown-block.js';
 import { mergeEntries, readMeta, removeManaged, isHandEdited, editJsonPreservingFormat, honoredManagedPaths, type JsonPathEdit } from '../json-managed.js';
@@ -18,7 +18,7 @@ import { previewCreate, previewDiff } from '../diff.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
 import { LEAN_DEFAULT_PRESET } from '../../../constants.js';
 import { formatGuardedHookCommand, formatPlatformCommand, isOpenloreCliEntryPath, resolveOpenloreCommand, windowsCommandHazard } from '../../../utils/platform-command.js';
-import { confinedAtomicWriteFile, safeJoin } from '../../../utils/path-confinement.js';
+import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import { isGuardedWriteFailure, withGuardedConfigWrite } from '../guarded-config-write.js';
 
 const MD_FILE = 'CLAUDE.md';
@@ -179,7 +179,7 @@ async function publishManagedFile(
   data: string,
   observedRaw: string | null,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  await mkdir(dirname(path), { recursive: true, ...(ctx.scope === 'user' ? { mode: 0o700 } : {}) });
+  await confinedMkdir(ctx.root, dirname(path), { recursive: true, ...(ctx.scope === 'user' ? { mode: 0o700 } : {}) });
   const options = writeOptionsFor(ctx);
   if (ctx.scope !== 'user') {
     await confinedAtomicWriteFile(ctx.root, path, data, options);
@@ -1064,7 +1064,7 @@ export const claudeCodeAdapter: Adapter = {
       }
       if (removed) {
         if (Object.keys(next).length === 0 && layout.mayDeleteMcpFile) {
-          if (!ctx.dryRun) await unlink(mcpPath);
+          if (!ctx.dryRun) await confinedUnlink(ctx.root, mcpPath);
           md.changes.push({
             path: mcpPath,
             kind: 'delete',
@@ -1146,7 +1146,7 @@ export const claudeCodeAdapter: Adapter = {
     // If file is now empty (only had our entries), delete it.
     const isEmpty = Object.keys(next).length === 0 && layout.mayDeleteSettingsFile;
     if (isEmpty) {
-      if (!ctx.dryRun) await unlink(settingsPath);
+      if (!ctx.dryRun) await confinedUnlink(ctx.root, settingsPath);
       md.changes.push({
         path: settingsPath,
         kind: 'delete',
@@ -1217,7 +1217,7 @@ async function stripPermission(
       ? layout.mayDeleteSettingsFile
       : true;
     if (Object.keys(parsedLocal).length === 0 && mayDeletePermissionFile) {
-      if (!ctx.dryRun) await unlink(localPath);
+      if (!ctx.dryRun) await confinedUnlink(ctx.root, localPath);
       md.changes.push({
         path: localPath,
         kind: 'delete',

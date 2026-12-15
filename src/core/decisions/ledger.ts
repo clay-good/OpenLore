@@ -18,14 +18,14 @@
  * entries are never rewritten or deleted.
  */
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { join, resolve } from 'node:path';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR } from '../../constants.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import type { DecisionStatus, DecisionStore } from '../../types/index.js';
 import { logger } from '../../utils/logger.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedAppendFile, confinedMkdir, safeJoin } from '../../utils/path-confinement.js';
 
 // Path is built locally (not via store.ts) to keep this module dependency-free
 // of the store, which imports the ledger — no import cycle.
@@ -103,9 +103,9 @@ export async function appendLedgerEntries(rootPath: string, entries: LedgerEntry
   if (entries.length === 0) return;
   try {
     const path = ledgerPath(rootPath);
-    await mkdir(ledgerDir(rootPath), { recursive: true });
+    await confinedMkdir(rootPath, ledgerDir(rootPath), { recursive: true });
     const lines = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
-    await appendFile(path, lines, 'utf-8');
+    await confinedAppendFile(rootPath, path, lines);
   } catch (err) {
     logger.error(`Decision ledger append failed (trail line lost): ${(err as Error).message}`);
   }

@@ -17,11 +17,11 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { readdirSync, statSync, lstatSync, unlinkSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
-import { join, relative, isAbsolute } from 'node:path';
+import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
-import { readFileConfined } from '../../utils/path-confinement.js';
+import { confinedUnlinkSync, isConfinedPath, readFileConfined } from '../../utils/path-confinement.js';
 import { OPENLORE_DIR } from '../../constants.js';
 
 /** How long a token resolves. */
@@ -61,11 +61,16 @@ const tokensDir = async (root: string) => {
 /**
  * The same directory for reading: a check never creates anything. Canonical, so the strict confined
  * read (which refuses a symbolic-link path component) accepts it where the temp or home path is an
- * alias (macOS /var → /private/var, a Windows 8.3 short name).
+ * alias (macOS /var → /private/var, a Windows 8.3 short name). Undefined when there is none, or when
+ * a link leads out of this root: tokens another worktree or a planted folder holds were not served here.
  */
-const tokensDirForRead = async (root: string) => {
-  const dir = join(root, OPENLORE_DIR, 'session-ledger', 'tokens');
-  return realpath(dir).catch(() => dir);
+const tokensDirForRead = async (root: string): Promise<string | undefined> => {
+  try {
+    const dir = await realpath(join(root, OPENLORE_DIR, 'session-ledger', 'tokens'));
+    return isConfinedPath(await realpath(root), dir) ? dir : undefined;
+  } catch {
+    return undefined;
+  }
 };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 20);
 const fileTextHash = (file: string, text: string) => sha(NORMALIZED.test(file) ? text.replace(/\s+/g, ' ').trim() : text);
@@ -120,20 +125,25 @@ export async function issueLeaseToken(root: string, items: readonly ServedItem[]
     if (!entries.length) return undefined;
     const token = `lt_${randomBytes(10).toString('hex')}`;
     const dir = await tokensDir(root);
-    await atomicWriteFile(join(dir, `${token}.json`), JSON.stringify({ version: 1, createdAt: new Date().toISOString(), entries, ...(notCovered.length ? { notCovered } : {}) } satisfies LeaseRecord));
-    prune(dir);
+    await atomicWriteFile(root, join(dir, `${token}.json`), JSON.stringify({ version: 1, createdAt: new Date().toISOString(), entries, ...(notCovered.length ? { notCovered } : {}) } satisfies LeaseRecord));
+    prune(root, dir);
     return token;
   } catch {
     return undefined;
   }
 }
 
-/** Drop expired tokens and keep at most {@link MAX_TOKENS} (newest kept). */
-function prune(dir: string): void {
+/**
+ * Drop expired tokens and keep at most {@link MAX_TOKENS} (newest kept). Only files this module
+ * names are candidates: any other file that sits in the folder is not ours to delete.
+ */
+function prune(root: string, dir: string): void {
   try {
-    const files = readdirSync(dir).filter(n => n.endsWith('.json')).map(n => ({ n, t: statSync(join(dir, n)).mtimeMs }));
+    const files = readdirSync(dir).filter(n => TOKEN_FILE_RE.test(n)).flatMap(n => {
+      try { const st = lstatSync(join(dir, n)); return st.isFile() ? [{ n, t: st.mtimeMs }] : []; } catch { return []; /* raced */ }
+    });
     const cutoff = Date.now() - LEASE_TTL_MS;
-    files.sort((a, b) => b.t - a.t).forEach((f, i) => { if (f.t < cutoff || i >= MAX_TOKENS) { try { unlinkSync(join(dir, f.n)); } catch { /* raced */ } } });
+    files.sort((a, b) => b.t - a.t).forEach((f, i) => { if (f.t < cutoff || i >= MAX_TOKENS) { try { confinedUnlinkSync(root, join(dir, f.n)); } catch { /* raced */ } } });
   } catch { /* best effort */ }
 }
 
@@ -169,10 +179,7 @@ export const leaseTextHash = sha;
  */
 export async function recentServedFunctions(root: string, windowMs: number, now = Date.now()): Promise<RecentServed[]> {
   const dir = await tokensDirForRead(root);
-  // Only this root's own token directory: a symbolic link to another worktree's is not "served here".
-  const top = await realpath(root).catch(() => root);
-  const rel = relative(top, dir);
-  if (rel.startsWith('..') || isAbsolute(rel)) return [];
+  if (dir === undefined) return [];
   const recent = (t: number) => t <= now + CLOCK_SKEW_MS && now - t <= windowMs; // a future time never counts as recent
   let names: string[];
   try { names = readdirSync(dir).filter(n => TOKEN_FILE_RE.test(n)); } catch { return []; }
@@ -203,7 +210,9 @@ export async function checkLease(root: string, token: string): Promise<LeaseChec
   if (!TOKEN_RE.test(token)) return { status: 'unknown', reason: `"${token.slice(0, 40)}" is not a lease token (expected lt_ followed by 20 hex characters).` };
   let rec: LeaseRecord;
   try {
-    rec = JSON.parse(await readFileConfined(await tokensDirForRead(root), `${token}.json`, 512 * 1024, true)) as LeaseRecord;
+    const dir = await tokensDirForRead(root);
+    if (dir === undefined) throw new Error('no token directory');
+    rec = JSON.parse(await readFileConfined(dir, `${token}.json`, 512 * 1024, true)) as LeaseRecord;
   } catch {
     return { status: 'unknown', reason: `No lease ${token} is recorded in this clone: it was issued elsewhere, has been pruned, or is mistyped.` };
   }

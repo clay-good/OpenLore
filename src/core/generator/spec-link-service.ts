@@ -357,7 +357,7 @@ export async function resolveSpecLinkIndex(options: ResolveLinkIndexOptions): Pr
 /** Persist the index as `mapping.json`. */
 export async function writeSpecLinkIndex(rootPath: string, index: SpecLinkIndex): Promise<string> {
   const outPath = mappingArtifactPath(rootPath);
-  await atomicWriteFile(outPath, JSON.stringify(index, null, 2));
+  await atomicWriteFile(rootPath, outPath, JSON.stringify(index, null, 2));
   return outPath;
 }
 

@@ -12,6 +12,7 @@ import {
   type FileStamp,
   type RepoChangeSnapshot,
 } from './provenance-request.js';
+import { outputWriteRoot } from '../../utils/path-confinement.js';
 
 /** Factual origin labels for content OpenLore serves to an agent or reviewer. */
 export const SERVED_CONTENT_PROVENANCES = [
@@ -45,7 +46,7 @@ export async function writeAnalysisContentProvenance(
   provenance: AnalysisContentProvenance,
 ): Promise<void> {
   // Temp-and-rename: a committed symlink at the marker is replaced, never written through.
-  await atomicWriteFile(join(analysisDir, ARTIFACT_ANALYSIS_ORIGIN), `${JSON.stringify({ provenance })}\n`);
+  await atomicWriteFile(outputWriteRoot(analysisDir), join(analysisDir, ARTIFACT_ANALYSIS_ORIGIN), `${JSON.stringify({ provenance })}\n`);
 }
 
 /** Legacy analyses predate the marker and were locally built, so they remain source-derived. */

@@ -12,12 +12,14 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { access, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, lstat, open, readFile, realpath, stat } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileExists } from '../utils/command-helpers.js';
 import { sanitizeForTerminal } from '../utils/misc.js';
-import { isConfinedPath } from '../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedRename, confinedRm, confinedWriteFile, isConfinedPath,
+} from '../utils/path-confinement.js';
 import { trustedGitCommonDir } from '../utils/trusted-git-dir.js';
 import { stableHomebrewPath } from '../utils/platform-command.js';
 import { execFileGit as execFileAsync } from '../utils/git-exec.js';
@@ -122,7 +124,7 @@ async function effectiveHooksDirectory(rootPath: string): Promise<{
  *
  * Where Git looks for hooks when `core.hooksPath` is unset. NOT a confinement base on
  * its own: a checkout's `.git` pointer file and a `commondir` file can redirect it to
- * another repository or any directory. `isHookWriteTargetConfined` uses
+ * another repository or any directory. `hookWriteRoot` uses
  * `trustedGitCommonDir`, which checks git's back-links first.
  */
 async function gitCommonDirectory(rootPath: string): Promise<string | null> {
@@ -148,7 +150,7 @@ async function gitCommonDirectory(rootPath: string): Promise<string | null> {
  * `.slice(0, -1)` per separator would only trade the quadratic for a copying one
  * (CodeQL js/polynomial-redos, alert 608).
  *
- * The value reaching here is attacker-authored, for the reason `isHookWriteTargetConfined`
+ * The value reaching here is attacker-authored, for the reason `hookWriteRoot`
  * gives. Today's single caller happens to bound it anyway — `resolveGitHookTarget` stats
  * the directory first, and a path past the platform's limit returns `ENAMETOOLONG` before
  * this function is reached, which caps the input at `PATH_MAX`. That gate belongs to the
@@ -163,7 +165,8 @@ export function isNullDevice(path: string): boolean {
 }
 
 /**
- * Is `hooksDir` somewhere OpenLore may publish an EXECUTABLE file?
+ * The directory that confines hook writes to `hooksDir`, or null when OpenLore may not publish an
+ * EXECUTABLE file there.
  *
  * `core.hooksPath` is read out of the checked-out repository's own config, and a
  * repository delivered as an archive can ship `.git/config` along with it — so the
@@ -174,18 +177,18 @@ export function isNullDevice(path: string): boolean {
  * spawns from OBEYING `core.hooksPath`; this site READS it to choose a write
  * target, so it needs its own check.
  */
-async function isHookWriteTargetConfined(rootPath: string, hooksDir: string): Promise<boolean> {
+async function hookWriteRoot(rootPath: string, hooksDir: string): Promise<string | null> {
   // `core.hooksPath=/dev/null` (`NUL` on Windows) is the documented way to turn hooks
   // OFF, and it is the one out-of-repository value that can never receive an
   // executable file — `updateHookFile` refuses it as "not a regular file". Treating it
   // as an escape would report a deliberate disable as an attack.
-  if (isNullDevice(hooksDir)) return true;
-  if (isConfinedPath(rootPath, hooksDir)) return true;
+  if (isNullDevice(hooksDir)) return rootPath;
+  if (isConfinedPath(rootPath, hooksDir)) return rootPath;
   // Not `gitCommonDirectory`: the checkout's `.git` pointer file and `commondir` can name another
   // repository's git dir, or any directory, so the common dir counts as a base only when git's own
   // back-links prove it belongs to this checkout.
   const commonDir = await trustedGitCommonDir(rootPath);
-  return commonDir !== null && isConfinedPath(commonDir, hooksDir);
+  return commonDir !== null && isConfinedPath(commonDir, hooksDir) ? commonDir : null;
 }
 
 export async function resolveGitPath(rootPath: string, name: string): Promise<string | null> {
@@ -239,7 +242,7 @@ export async function resolveGitHookTarget(
   // `disabled` branch below returns the configured path unchanged, so a committed
   // `core.hooksPath = ~/.profile` would otherwise reach `updateHookFile` past this
   // check (GHSA-mrjc-3vg8-4c9g). Callers that write MUST refuse `unconfined`.
-  if (!(await isHookWriteTargetConfined(rootPath, resolved.path))) {
+  if ((await hookWriteRoot(rootPath, resolved.path)) === null) {
     return {
       effectiveHooksDir: resolved.path,
       hookPath: resolved.path,
@@ -332,13 +335,14 @@ function errorCode(error: unknown): string | undefined {
 }
 
 async function reclaimStaleLock(
+  writeRoot: string,
   lockPath: string,
   ownerPath: string,
   observedToken: string,
 ): Promise<boolean> {
   const reaperPath = `${lockPath}.reaper`;
   try {
-    await mkdir(reaperPath);
+    await confinedMkdir(writeRoot, reaperPath);
   } catch {
     return false;
   }
@@ -357,13 +361,13 @@ async function reclaimStaleLock(
     }
 
     const stalePath = `${lockPath}.stale-${randomUUID()}`;
-    await rename(lockPath, stalePath);
-    await rm(stalePath, { recursive: true, force: true });
+    await confinedRename(writeRoot, lockPath, stalePath);
+    await confinedRm(writeRoot, stalePath, { recursive: true, force: true });
     return true;
   } catch {
     return false;
   } finally {
-    await rm(reaperPath, { recursive: true, force: true }).catch(() => {});
+    await confinedRm(writeRoot, reaperPath, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -427,12 +431,19 @@ export function insertHookBlock(
 
 /** Serialize cross-process hook edits and publish each rewrite with one atomic rename. */
 export async function updateHookFile(
+  rootPath: string,
   hookPath: string,
   update: (existing: string | null) => string | null | undefined,
 ): Promise<HookFileUpdateResult> {
   const parent = dirname(hookPath);
+  // Checked here as well as in `resolveGitHookTarget`: a caller that forgets to refuse an
+  // `unconfined` target (GHSA-mrjc-3vg8-4c9g) must not be able to write one.
+  const writeRoot = await hookWriteRoot(rootPath, parent);
+  if (writeRoot === null) {
+    return { status: 'unavailable', reason: `the hook directory ${displayHookPath(parent)} is outside this repository` };
+  }
   try {
-    await mkdir(parent, { recursive: true });
+    await confinedMkdir(writeRoot, parent, { recursive: true });
   } catch (error) {
     return { status: 'unavailable', reason: `cannot create the hook directory (${error instanceof Error ? error.message : String(error)})` };
   }
@@ -444,18 +455,18 @@ export async function updateHookFile(
   for (let attempt = 0; attempt < 200; attempt++) {
     let createdLock = false;
     try {
-      await mkdir(lockPath);
+      await confinedMkdir(writeRoot, lockPath);
       createdLock = true;
-      await writeFile(ownerPath, JSON.stringify({
+      await confinedWriteFile(writeRoot, ownerPath, JSON.stringify({
         pid: process.pid,
         token: lockToken,
         createdAt: new Date().toISOString(),
-      }), 'utf-8');
+      }));
       locked = true;
       break;
     } catch (error) {
       if (createdLock) {
-        await rm(lockPath, { recursive: true, force: true }).catch(() => {});
+        await confinedRm(writeRoot, lockPath, { recursive: true, force: true }).catch(() => {});
         return { status: 'unavailable', reason: `cannot publish hook-lock ownership (${error instanceof Error ? error.message : String(error)})` };
       }
       if (errorCode(error) !== 'EEXIST') {
@@ -468,7 +479,7 @@ export async function updateHookFile(
             process.kill(owner.pid, 0);
           } catch (probeError) {
             if (errorCode(probeError) === 'ESRCH') {
-              if (await reclaimStaleLock(lockPath, ownerPath, owner.token)) continue;
+              if (await reclaimStaleLock(writeRoot, lockPath, ownerPath, owner.token)) continue;
             }
           }
         }
@@ -509,7 +520,7 @@ export async function updateHookFile(
     if (next === null || next === existing) return { status: 'unchanged' };
     if (next === undefined) {
       if (existing === null) return { status: 'unchanged' };
-      await rm(hookPath);
+      await confinedRm(writeRoot, hookPath);
       return { status: 'updated' };
     }
     // MODE PROMOTION. Every caller's update APPENDS to what it read, and this write
@@ -534,16 +545,16 @@ export async function updateHookFile(
         reason: 'the existing hook is not executable and OpenLore did not write it, so publishing it back as executable (0755) would make Git start running code it ignores today — review that file, then remove it or make it executable yourself and re-run',
       };
     }
-    await writeFile(tempPath, next, { encoding: 'utf-8', mode: 0o755, flag: 'wx' });
-    await rename(tempPath, hookPath);
+    await confinedWriteFile(writeRoot, tempPath, next, { mode: 0o755, flag: 'wx' });
+    await confinedRename(writeRoot, tempPath, hookPath);
     return { status: 'updated' };
   } catch (error) {
     return { status: 'unavailable', reason: `cannot update the hook (${error instanceof Error ? error.message : String(error)})` };
   } finally {
-    await rm(tempPath, { force: true }).catch(() => {});
+    await confinedRm(writeRoot, tempPath, { force: true }).catch(() => {});
     try {
       const owner = JSON.parse(await readFile(ownerPath, 'utf-8')) as { token?: unknown };
-      if (owner.token === lockToken) await rm(lockPath, { recursive: true, force: true });
+      if (owner.token === lockToken) await confinedRm(writeRoot, lockPath, { recursive: true, force: true });
     } catch { /* never remove a lock whose ownership cannot be proven */ }
   }
 }

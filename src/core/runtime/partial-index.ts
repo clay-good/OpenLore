@@ -32,7 +32,6 @@
  * owns it completes, and a reader ignores one whose owner is gone.
  */
 
-import { rm, mkdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { writeJsonAtomicStreaming } from '../analyzer/json-stream.js';
@@ -41,11 +40,13 @@ import {
   readCurrentGeneration,
   artifactMatchesGeneration,
 } from './analysis-generation.js';
-import { isProcessAlive, runtimeDirOf } from './analysis-ownership.js';
+import { isProcessAlive, runtimeDirOf, runtimeWriteRoot } from './analysis-ownership.js';
 // The bounded, symlink-refusing, regular-files-only read every `.openlore/` reader in this repo
 // is required to use. A leaf module, so nothing here reaches across a layer boundary for it.
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
-import { isConfinedPath, realPathOrNearestExisting } from '../../utils/path-confinement.js';
+import {
+  confinedMkdir, confinedRm, isConfinedPath, realPathOrNearestExisting,
+} from '../../utils/path-confinement.js';
 
 /** Directory name, under the runtime directory, that holds the partial index. */
 export const PARTIAL_INDEX_SUBDIR = 'partial-analysis';
@@ -249,16 +250,16 @@ export async function flushPartialIndex(
   const dir = confinedPartialIndexDir(analysisDir);
   if (dir === null) return false;
   try {
-    await mkdir(dir, { recursive: true });
-    await atomicWriteFile(join(dir, 'repo-structure.json'), JSON.stringify(flush.repoStructure, null, 2));
-    await atomicWriteFile(join(dir, 'llm-context.json'), JSON.stringify(flush.llmContext, null, 2));
+    await confinedMkdir(runtimeWriteRoot(analysisDir), dir, { recursive: true });
+    await atomicWriteFile(runtimeWriteRoot(analysisDir), join(dir, 'repo-structure.json'), JSON.stringify(flush.repoStructure, null, 2));
+    await atomicWriteFile(runtimeWriteRoot(analysisDir), join(dir, 'llm-context.json'), JSON.stringify(flush.llmContext, null, 2));
     // Streamed, not `JSON.stringify`d: the dependency graph of a large repository is exactly
     // the artifact that hits V8's 536,870,888-character string ceiling, and this flush happens
     // during the build's memory peak. The real publish path streams it for the same reason.
-    await writeJsonAtomicStreaming(join(dir, 'dependency-graph.json'), flush.dependencyGraph);
+    await writeJsonAtomicStreaming(runtimeWriteRoot(analysisDir), join(dir, 'dependency-graph.json'), flush.dependencyGraph);
     const published = await publishGeneration(dir, [...PARTIAL_REQUIRED_ARTIFACTS]);
     if (!published) return false;
-    await atomicWriteFile(join(dir, PARTIAL_STAMP_FILE), JSON.stringify(flush.stamp, null, 2));
+    await atomicWriteFile(runtimeWriteRoot(analysisDir), join(dir, PARTIAL_STAMP_FILE), JSON.stringify(flush.stamp, null, 2));
     return true;
   } catch {
     // A partial index that cannot be written simply does not exist; the caller keeps building
@@ -289,7 +290,7 @@ export async function refreshPartialIndexStamp(
       partial: true,
       updatedAt: new Date().toISOString(),
     };
-    await atomicWriteFile(partialStampPathOf(analysisDir), JSON.stringify(next, null, 2));
+    await atomicWriteFile(runtimeWriteRoot(analysisDir), partialStampPathOf(analysisDir), JSON.stringify(next, null, 2));
   } catch {
     // Same fail-soft contract as the flush itself.
   }
@@ -429,7 +430,7 @@ export async function clearPartialIndex(analysisDir: string): Promise<void> {
   const dir = confinedPartialIndexDir(analysisDir);
   if (dir === null) return;
   try {
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await confinedRm(runtimeWriteRoot(analysisDir), dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   } catch {
     // Best effort. A surviving directory is superseded by the published analysis on every read
     // path that checks for one, and its stamp ages out on its own.

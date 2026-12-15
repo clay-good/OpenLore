@@ -6,12 +6,13 @@
  * 1 MB. Local only: nothing here is sent anywhere. Recording never throws and never changes what a
  * hook prints.
  */
-import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
 import { LOOP_MOMENTS, deliveredDir, handBackOutcome, isStatement, plainDirs } from './hook-session.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
+import { confinedMkdirSync, confinedOpenSync } from '../../utils/path-confinement.js';
 
 export type HookOutcome = 'ok' | 'error' | 'overrun';
 
@@ -61,12 +62,12 @@ export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?
     // A committed symlink at `.openlore/` or `session-ledger/` would put the record outside the repository.
     if (!plainDirs(root, [OPENLORE_DIR, 'session-ledger'])) return;
     const path = hookRunsPath(root);
-    mkdirSync(join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
+    confinedMkdirSync(root, join(root, OPENLORE_DIR, 'session-ledger'), { recursive: true });
     const reason = run.outcome === 'error' && run.reason ? boundedReason(run.reason) : undefined;
     const line = JSON.stringify({ t: run.t ?? new Date().toISOString(), moment: run.moment, ms: Math.round(run.ms), outcome: run.outcome, shown: run.shown, ...(reason ? { reason } : {}) });
     // One descriptor for the append, the size, and the read: no check-then-use on the path.
     // Never through a link, and only into a regular file (a committed FIFO or device is not one).
-    const fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o644);
+    const fd = confinedOpenSync(root, path, fsConstants.O_RDWR | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0), 0o644);
     let text: string | undefined;
     try {
       if (!fstatSync(fd).isFile()) return;
@@ -82,7 +83,7 @@ export async function recordHookRun(root: string, run: Omit<HookRun, 't'> & { t?
     }
     if (text !== undefined) {
       const lines = text.split('\n').filter(Boolean);
-      await atomicWriteFile(path, `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`);
+      await atomicWriteFile(root, path, `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`);
     }
   } catch { /* health is best-effort */ }
 }

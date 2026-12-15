@@ -7,7 +7,7 @@
  * Enables refactoring workflows: dead code detection, naming normalization.
  */
 
-import { writeFile, readFile, mkdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
@@ -23,6 +23,7 @@ import {
 import type { PipelineResult } from './spec-pipeline.js';
 import type { DependencyGraphResult } from '../analyzer/dependency-graph.js';
 import type { SearchResult } from '../analyzer/vector-index.js';
+import { confinedMkdir, confinedWriteFile } from '../../utils/path-confinement.js';
 
 // ============================================================================
 // TYPES
@@ -338,8 +339,8 @@ export class MappingGenerator {
 
   private async write(artifact: MappingArtifact): Promise<void> {
     const outPath = join(this.artifactRootPath, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, ARTIFACT_MAPPING);
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, JSON.stringify(artifact, null, 2), 'utf-8');
+    await confinedMkdir(this.artifactRootPath, dirname(outPath), { recursive: true });
+    await confinedWriteFile(this.artifactRootPath, outPath, JSON.stringify(artifact, null, 2));
   }
 
   /** Load an existing mapping artifact */

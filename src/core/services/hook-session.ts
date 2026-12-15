@@ -6,11 +6,12 @@
  * already been told, and the commit it started from.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { PROVEN_NEUTRAL_CHECK } from './mcp-handlers/check-coverage.js';
+import { confinedMkdirSync, confinedOpenSync, confinedUnlinkSync } from '../../utils/path-confinement.js';
 
 /** The moments `openlore hook <moment>` serves. */
 export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
@@ -702,7 +703,7 @@ function pruneOldRecords(root: string): void {
     for (const n of readdirSync(deliveredDir(root))) {
       // Only the records this module writes are pruned, never another file that sits there.
       if (!RECORD_NAME.test(n)) continue;
-      try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) unlinkSync(join(deliveredDir(root), n)); } catch { /* raced */ }
+      try { if (lstatSync(join(deliveredDir(root), n)).mtimeMs < cutoff) confinedUnlinkSync(root, join(deliveredDir(root), n)); } catch { /* raced */ }
     }
   } catch { /* no directory yet, or not readable: nothing to prune */ }
 }
@@ -722,7 +723,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
   // The harness runs hooks in parallel (a batch of reads): the read-merge-write is serialized per
   // record, or a writer drops what a sibling wrote between its read and its rename. Bounded: past
   // the wait it writes anyway (best-effort dedupe, as before).
-  const release = await takeRecordLock(join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
+  const release = await takeRecordLock(root, join(deliveredDir(root), `.${deliveredPath(root, sessionId).slice(-29, -5)}.lock`));
   // A sibling held the lock for the whole budget. Writing now would drop what it merged, so this
   // hook drops its own update instead and says nothing it has not already said.
   if (release === null) { pruneOldRecords(root); return; }
@@ -757,7 +758,7 @@ export async function writeSession(root: string, sessionId: string | undefined, 
     // Briefed files: the union, in first-briefed order (the older record's first).
     const briefed = [...new Set([...(now.briefed ?? []), ...(rec.briefed ?? [])])].slice(-MAX_BRIEFED);
     const tested = [...new Set([...(now.testsStated ?? []), ...(rec.testsStated ?? [])])].slice(-MAX_BRIEFED);
-    await atomicWriteFile(deliveredPath(root, sessionId), JSON.stringify({
+    await atomicWriteFile(root, deliveredPath(root, sessionId), JSON.stringify({
       startHead: now.startHead ?? rec.startHead, keys, findings: Object.fromEntries(kept),
       ...(pushedKept.length ? { pushed: Object.fromEntries(pushedKept) } : {}),
       startedAt: now.startedAt ?? rec.startedAt ?? new Date().toISOString(),
@@ -884,7 +885,7 @@ async function writeLastSession(root: string, sessionId: string, head: string | 
   const before = readLastSessionFile(root);
   const prior = before ? (before.last.session === session ? before.prior : before.last) : undefined;
   const last: SessionMark = { session, ...(head ? { head } : {}), ...(ledgerBytes !== undefined ? { ledgerBytes } : {}), ...(ledgerId ? { ledgerId } : {}) };
-  await atomicWriteFile(join(deliveredDir(root), LAST_SESSION_FILE), JSON.stringify({ last, ...(prior ? { prior } : {}) }));
+  await atomicWriteFile(root, join(deliveredDir(root), LAST_SESSION_FILE), JSON.stringify({ last, ...(prior ? { prior } : {}) }));
 }
 
 /**
@@ -945,17 +946,17 @@ const RECORD_LOCK_STALE_MS = 15_000;
  * A lock that cannot be CREATED at all (a read-only or missing directory) still yields a working
  * no-op release, because there is no sibling to race in that case either.
  */
-async function takeRecordLock(path: string): Promise<(() => void) | null> {
+async function takeRecordLock(root: string, path: string): Promise<(() => void) | null> {
   const deadline = Date.now() + RECORD_LOCK_WAIT_MS;
-  try { mkdirSync(dirname(path), { recursive: true }); } catch { return () => undefined; }
+  try { confinedMkdirSync(root, dirname(path), { recursive: true }); } catch { return () => undefined; }
   for (;;) {
     try {
-      const fd = openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+      const fd = confinedOpenSync(root, path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
       closeSync(fd);
       const mine = statSync(path).mtimeMs;
       return () => {
         // Only our own lock: one a waiter took over as stale is not removed.
-        try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ }
+        try { if (statSync(path).mtimeMs === mine) confinedUnlinkSync(root, path); } catch { /* gone */ }
       };
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? '';
@@ -968,7 +969,7 @@ async function takeRecordLock(path: string): Promise<(() => void) | null> {
       // this is the one that must not write: see this function's note on lost updates.
       if (Date.now() >= deadline) return null;
       try {
-        if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { unlinkSync(path); continue; }
+        if (Date.now() - lstatSync(path).mtimeMs > RECORD_LOCK_STALE_MS) { confinedUnlinkSync(root, path); continue; }
       } catch { /* gone or delete pending: wait, then try again */ }
       await new Promise(r => setTimeout(r, 5)); // a few ms: the holder's write is that short
     }
@@ -988,17 +989,17 @@ export function claimFirstTouch(root: string, sessionId: string, file: string): 
   if (!recordDirIsPlain(root)) return () => undefined;
   const id = deliveredPath(root, sessionId).slice(-29, -5);
   const path = join(deliveredDir(root), `.${id}.${createHash('sha256').update(file).digest('hex').slice(0, 16)}.claim`);
-  try { mkdirSync(deliveredDir(root), { recursive: true }); } catch { return () => undefined; }
+  try { confinedMkdirSync(root, deliveredDir(root), { recursive: true }); } catch { return () => undefined; }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      closeSync(openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
+      closeSync(confinedOpenSync(root, path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0), 0o600));
       const mine = statSync(path).mtimeMs;
-      return () => { try { if (statSync(path).mtimeMs === mine) unlinkSync(path); } catch { /* gone */ } };
+      return () => { try { if (statSync(path).mtimeMs === mine) confinedUnlinkSync(root, path); } catch { /* gone */ } };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return () => undefined;
       try {
         if (Date.now() - lstatSync(path).mtimeMs <= CLAIM_STALE_MS) return undefined;
-        unlinkSync(path);
+        confinedUnlinkSync(root, path);
       } catch { /* raced: try once more */ }
     }
   }

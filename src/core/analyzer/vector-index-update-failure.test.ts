@@ -56,7 +56,7 @@ describe('VectorIndex update failure persistence', () => {
     });
     table.delete.mockReset().mockResolvedValue(undefined);
     table.add.mockReset();
-    atomicWrite.mockReset().mockImplementation((path: string, data: string) => writeFile(path, data));
+    atomicWrite.mockReset().mockImplementation((_root: string, path: string, data: string) => writeFile(path, data));
     _resetVectorIndexCachesForTesting();
   });
 

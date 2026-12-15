@@ -15,10 +15,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { FINDING_CODE_REGISTRY, type ClassifiedFinding } from './mcp-handlers/enforcement-policy.js';
 import { enforcementFindingIdentity } from './mcp-handlers/enforcement-baseline.js';
+import { confinedWriteFile, operatorFileWriteRoot } from '../../utils/path-confinement.js';
 
 export const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 
@@ -154,7 +154,7 @@ export async function currentGraphFingerprint(cwd: string): Promise<string | und
 export async function writeSarifLog(path: string, cwd: string, findings: readonly ClassifiedFinding[], caveats: readonly string[]): Promise<string | undefined> {
   try {
     const log = buildSarifLog({ findings, toolVersion: openloreVersion(), graphFingerprint: await currentGraphFingerprint(cwd), caveats });
-    await writeFile(path, JSON.stringify(log, null, 2) + '\n', 'utf-8');
+    await confinedWriteFile(operatorFileWriteRoot(cwd, path), path, JSON.stringify(log, null, 2) + '\n');
     return undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);

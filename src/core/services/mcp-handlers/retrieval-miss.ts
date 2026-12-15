@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { statSync } from 'node:fs';
 import { readOpenLoreConfig } from '../config-manager.js';
 import { resolveEmbedder } from '../../analyzer/embedder.js';
+import { connectIndexDb } from '../../analyzer/lance-db.js';
 import {
   VectorIndex,
   searchableFieldsForFunctionRow,
@@ -48,8 +49,7 @@ async function readIndexRows(
   tableName: 'functions' | 'specs',
   predicate: string,
 ): Promise<IndexedRow[]> {
-  const { connect } = await import('@lancedb/lancedb');
-  const db = await connect(join(outputDir, 'vector-index'));
+  const db = await connectIndexDb(join(outputDir, 'vector-index'));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const table: any = await db.openTable(tableName);
   return await table.query().where(predicate).toArray() as IndexedRow[];

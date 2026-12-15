@@ -11,7 +11,7 @@
  * and stops a build that cannot succeed from being restarted on every prompt.
  */
 
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { AUTO_INIT_DEGRADED_FILE_CEILING, OPENLORE_ANALYSIS_REL_PATH } from '../../constants.js';
@@ -28,7 +28,10 @@ import {
   type RepairReason,
 } from './cold-start-bootstrap.js';
 import { childEnvWithoutScopedTlsRelaxation } from './tls-scope.js';
-import { assertRepoStateDirsConfined } from '../../utils/path-confinement.js';
+import {
+  assertRepoStateDirsConfined, confinedMkdirSync, confinedOpenSync, confinedUnlinkSync, confinedUtimesSync,
+  confinedWriteFileSync,
+} from '../../utils/path-confinement.js';
 
 /** A finished attempt is not repeated inside this window, whatever its outcome. */
 export const ONE_SHOT_BUILD_COOLDOWN_MS = 2 * 60_000;
@@ -41,16 +44,16 @@ const ATTEMPT_STAMP_FILE = 'auto-build-attempt';
 const STAMP_CLAIM_STALE_MS = 10_000;
 
 /** Exclusive claim on replacing an expired stamp, or false when a peer holds it. */
-function claimStampReplacement(claimPath: string, now: number): boolean {
+function claimStampReplacement(root: string, claimPath: string, now: number): boolean {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      closeSync(openSync(claimPath, 'wx'));
+      closeSync(confinedOpenSync(root, claimPath, 'wx'));
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const claim = readState(claimPath);
       if (claim && now - claim.mtimeMs < STAMP_CLAIM_STALE_MS) return false;
-      try { unlinkSync(claimPath); } catch { /* a peer broke it first */ }
+      try { confinedUnlinkSync(root, claimPath); } catch { /* a peer broke it first */ }
     }
   }
   return false;
@@ -148,23 +151,23 @@ export function startDetachedIndexBuild(
   const claimPath = `${stampPath}.claim`;
   let claimed = false;
   try {
-    mkdirSync(runtimeDir, { recursive: true });
+    confinedMkdirSync(directory, runtimeDir, { recursive: true });
     if (stamp) {
       // Replace the expired stamp under a claim: without it, a peer that read the same
       // expired stamp could delete the fresh one this call creates, and both would spawn.
-      if (!claimStampReplacement(claimPath, (opts.now ?? Date.now)())) return { state: 'running' };
+      if (!claimStampReplacement(directory, claimPath, (opts.now ?? Date.now)())) return { state: 'running' };
       claimed = true;
       const current = readState(stampPath);
       if (current && current.mtimeMs !== stamp.mtimeMs) return { state: 'running' };
-      if (current) unlinkSync(stampPath);
+      if (current) confinedUnlinkSync(directory, stampPath);
     }
     // Exclusive create: of several hook calls racing here, one claims the attempt.
-    closeSync(openSync(stampPath, 'wx'));
+    closeSync(confinedOpenSync(directory, stampPath, 'wx'));
   } catch (error) {
     return { state: (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'running' : 'unavailable' };
   } finally {
     if (claimed) {
-      try { unlinkSync(claimPath); } catch { /* already gone */ }
+      try { confinedUnlinkSync(directory, claimPath); } catch { /* already gone */ }
     }
   }
   try {
@@ -185,7 +188,7 @@ export function startDetachedIndexBuild(
     );
     child.once('error', () => { /* fail-soft: the stamp's cooldown bounds the retry */ });
     child.unref();
-    if (child.pid !== undefined) writeFileSync(stampPath, `${child.pid}\n`);
+    if (child.pid !== undefined) confinedWriteFileSync(directory, stampPath, `${child.pid}\n`);
     return { state: 'started' };
   } catch {
     return { state: 'unavailable' };
@@ -224,7 +227,7 @@ export async function runBackgroundIndexBuild(
     const stampPath = join(runtimeDirOf(join(directory, OPENLORE_ANALYSIS_REL_PATH)), ATTEMPT_STAMP_FILE);
     try {
       const at = new Date();
-      utimesSync(stampPath, at, at);
+      confinedUtimesSync(directory, stampPath, at, at);
     } catch {
       // No stamp (the build was started another way): nothing to refresh.
     }

@@ -38,7 +38,7 @@ import { setActiveToolSurface } from '../../core/services/mcp-handlers/active-su
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
-import { access, unlink } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger } from '../../utils/logger.js';
 import { OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR, FULL_PRESET, FULL_PRESET_ALIAS, LEAN_DEFAULT_PRESET } from '../../constants.js';
@@ -74,6 +74,7 @@ import {
   type ServeDescriptor,
   type ServeHealth,
 } from './serve-descriptor.js';
+import { confinedUnlink } from '../../utils/path-confinement.js';
 
 /**
  * Debounce before a full call-graph re-analyze after edits settle. Longer than
@@ -372,7 +373,7 @@ async function stopDaemon(root: string): Promise<boolean> {
       process.exitCode = 1;
       return false;
     }
-    await unlink(path).catch(() => {});
+    await confinedUnlink(root, path).catch(() => {});
     logger.warning(`Removed stale incompatible ${SERVE_FILE}.`);
     return true;
   }
@@ -401,7 +402,7 @@ async function stopDaemon(root: string): Promise<boolean> {
   }
   const probe = await probeDaemon(desc, root);
   if (!probe.alive) {
-    await unlink(path).catch(() => {});
+    await confinedUnlink(root, path).catch(() => {});
     logger.warning(`No live daemon at ${desc.host}:${desc.port}; removed stale ${SERVE_FILE}.`);
     return true;
   }
@@ -601,7 +602,7 @@ async function runServe(options: ServeCliOptions): Promise<ServeOutcome> {
     if (await incompatibleServeDescriptorIsLive(announcedDescriptor.descriptor, root)) {
       return refused('incompatible-daemon-announced', 'A legacy or incompatible OpenLore daemon is already announced for this repository. Stop it with the matching OpenLore version before starting this release.');
     }
-    await unlink(serveFilePath(root)).catch(() => {});
+    await confinedUnlink(root, serveFilePath(root)).catch(() => {});
   }
   let existing = await readDescriptor(root);
   const generatedToken = token;
@@ -1190,7 +1191,7 @@ async function runServe(options: ServeCliOptions): Promise<ServeOutcome> {
       const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()));
       await serverClosed;
       releaseContextCache(root);
-      await unlink(serveFilePath(root)).catch(() => {});
+      await confinedUnlink(root, serveFilePath(root)).catch(() => {});
       if (!startupLockReleased) {
         await lockResult.release()
           .then(() => { startupLockReleased = true; })

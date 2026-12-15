@@ -23,11 +23,14 @@
 
 import { createHash } from 'node:crypto';
 import { isShortenedSignature } from '../analyzer/call-graph-extract.js';
-import { readdirSync, readFileSync, unlinkSync, appendFileSync, mkdirSync, openSync, fstatSync, closeSync, realpathSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, fstatSync, closeSync, realpathSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import {
+  confinedMkdirSync, confinedOpenSync, confinedUnlinkSync, confinedWriteFileSync, safeJoin,
+  writeDescriptorSync,
+} from '../../utils/path-confinement.js';
 import { detectLanguage, isDockerfilePath } from '../analyzer/language-detection.js';
 import { OPENLORE_DIR } from '../../constants.js';
 import { emittedText } from './generated-file-guard.js';
@@ -300,8 +303,8 @@ function ledgerDir(root: string): string {
 /** Create the ledger directory with its own `.gitignore`: session files are never committed. */
 export function ensureLedgerDir(root: string): string {
   const dir = ledgerDir(root);
-  mkdirSync(dir, { recursive: true });
-  try { writeFileSync(join(dir, '.gitignore'), '*\n', { flag: 'wx' }); } catch { /* already there */ }
+  confinedMkdirSync(root, dir, { recursive: true });
+  try { confinedWriteFileSync(root, join(dir, '.gitignore'), '*\n', { flag: 'wx' }); } catch { /* already there */ }
   return dir;
 }
 
@@ -311,17 +314,17 @@ export function recordAgentEdit(root: string, file: string, at = Date.now()): vo
     // `safeJoin` on the file too: `openSync(…, 'a+')` would follow a symlink planted at the log itself.
     const path = safeJoin(ensureLedgerDir(root), AGENT_EDITS_FILE);
     // One descriptor for the append, the size check and the read, so they see the same file.
-    const fd = openSync(path, 'a+');
+    const fd = confinedOpenSync(root, path, 'a+');
     let keep: string | undefined;
     try {
-      appendFileSync(fd, JSON.stringify({ file, at }) + '\n');
+      writeDescriptorSync(fd, JSON.stringify({ file, at }) + '\n');
       if (fstatSync(fd).size > AGENT_EDITS_MAX_BYTES) {
         keep = readFileSync(fd, 'utf-8').split('\n').filter(Boolean).slice(-AGENT_EDITS_KEEP).join('\n') + '\n';
       }
     } finally {
       closeSync(fd);
     }
-    if (keep !== undefined) void atomicWriteFile(path, keep).catch(() => {});
+    if (keep !== undefined) void atomicWriteFile(root, path, keep).catch(() => {});
   } catch { /* the ledger is advisory: a failed write only withholds attribution */ }
 }
 
@@ -740,9 +743,9 @@ export class SessionLedger {
     if (this.disposed) return;
     try {
       const path = join(ensureLedgerDir(this.root), `${process.pid}.json`);
-      await atomicWriteFile(path, JSON.stringify(this.snapshot(), null, 2) + '\n');
+      await atomicWriteFile(this.root, path, JSON.stringify(this.snapshot(), null, 2) + '\n');
       // Disposed while writing: the session is over, so its file must not outlive it.
-      if (this.disposed) { try { unlinkSync(path); } catch { /* gone */ } }
+      if (this.disposed) { try { confinedUnlinkSync(this.root, path); } catch { /* gone */ } }
     } catch { /* advisory */ }
   }
 
@@ -750,7 +753,7 @@ export class SessionLedger {
   dispose(): void {
     this.disposed = true;
     if (this.writeTimer) clearTimeout(this.writeTimer);
-    try { unlinkSync(join(ledgerDir(this.root), `${process.pid}.json`)); } catch { /* already gone */ }
+    try { confinedUnlinkSync(this.root, join(ledgerDir(this.root), `${process.pid}.json`)); } catch { /* already gone */ }
   }
 }
 

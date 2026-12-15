@@ -1,4 +1,3 @@
-import { writeFile } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { ARTIFACT_RAG_MANIFEST } from '../../constants.js';
 import type { DependencyGraphResult } from '../analyzer/dependency-graph.js';
@@ -6,7 +5,7 @@ import { SpecSnapshotGenerator } from '../analyzer/spec-snapshot-generator.js';
 import type { GeneratedSpec } from '../generator/openspec-format-generator.js';
 import { RagManifestGenerator } from '../generator/rag-manifest-generator.js';
 import { resolveSpecLinkIndex } from '../generator/spec-link-service.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedWriteFile, outputWriteRoot, safeJoin } from '../../utils/path-confinement.js';
 export { resolveGenerationProvider } from './llm-provider-resolution.js';
 export type { ProviderName } from './llm-provider-resolution.js';
 export { detectOpenSpecPackageVersion, OPENLORE_PACKAGE_VERSION } from './package-versions.js';
@@ -58,10 +57,10 @@ export async function finalizeGeneration(options: GenerationFinalizationOptions)
   } else {
     try {
       const manifest = new RagManifestGenerator().generate(metadataSpecs, depGraph);
-      await writeFile(
+      await confinedWriteFile(
+        outputWriteRoot(openspecRoot, rootPath),
         safeJoin(openspecRoot, ARTIFACT_RAG_MANIFEST),
         JSON.stringify(manifest, null, 2),
-        'utf-8',
       );
       onProgress?.('rag-manifest', 'complete', `${manifest.domains.length} domains`);
     } catch (error) {

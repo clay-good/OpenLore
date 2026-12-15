@@ -30,9 +30,9 @@ import type { StructuralAnchor } from '../../../types/index.js';
 import type { EndReason, LifecycleSubject, LifecycleUnknown } from '../footprint-board.js';
 import { validateDirectory, safeJoin } from './utils.js';
 import { OPENLORE_DIR } from '../../../constants.js';
-import { mkdir, rm, realpath, lstat } from 'node:fs/promises';
+import { realpath, lstat } from 'node:fs/promises';
 import { dirname, join, relative, isAbsolute } from 'node:path';
-import { readFileConfined } from '../../../utils/path-confinement.js';
+import { confinedMkdir, confinedRm, readFileConfined } from '../../../utils/path-confinement.js';
 import { atomicWriteFile, withCommitLock } from '../../decisions/atomic-store.js';
 
 /** The coordination verdicts whose currency the fleet tracks. */
@@ -265,7 +265,7 @@ function fitRecords(records: VerificationRecord[]): string {
 export async function recordVerification(absDir: string, record: VerificationRecord, opts: { now?: number } = {}): Promise<void> {
   const dir = await sharedRecordsDir(absDir);
   const path = dir ? join(dir, RECORDS_FILE) : safeJoin(absDir, LEGACY_RECORDS_REL);
-  await mkdir(dirname(path), { recursive: true });
+  await confinedMkdir(dir ?? absDir, dirname(path), { recursive: true });
   const worktree = dir ? await realpath(absDir).catch(() => absDir) : undefined;
   const { isLocalBranch } = await import('../footprint-board.js');
   const branchWasLocalRef = (await isLocalBranch(absDir, record.branch)) === true;
@@ -285,7 +285,7 @@ export async function recordVerification(absDir: string, record: VerificationRec
       ...(branchWasLocalRef ? { branchWasLocalRef } : {}),
       ...(worktree ? { worktree } : {}),
     });
-    await atomicWriteFile(path, fitRecords(next));
+    await atomicWriteFile(dir ?? absDir, path, fitRecords(next));
     // Folded into the shared file: the legacy copy (this tool's own artifact) is retired only when
     // every record in it was read and carried over, and it is a regular file inside this directory.
     if (dir && legacy.state === 'read' && legacy.complete) {
@@ -293,7 +293,7 @@ export async function recordVerification(absDir: string, record: VerificationRec
       const realLegacy = await realpath(legacyPath).catch(() => null);
       const top = await realpath(absDir).catch(() => absDir);
       const rel = realLegacy ? relative(top, realLegacy) : '..';
-      if (!rel.startsWith('..') && !isAbsolute(rel) && (await lstat(legacyPath)).isFile()) await rm(legacyPath, { force: true }).catch(() => {});
+      if (!rel.startsWith('..') && !isAbsolute(rel) && (await lstat(legacyPath)).isFile()) await confinedRm(absDir, legacyPath, { force: true }).catch(() => {});
     }
   });
 }

@@ -26,8 +26,9 @@
 
 import { existsSync } from 'node:fs';
 import { getHeapStatistics } from 'node:v8';
-import { readdir, rm, rename, stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { connectIndexDb } from './lance-db.js';
 import { quietNativeLoggingOnce } from './lance-logging.js';
 import { noteUpdateAndMaybeCompact } from './index-compaction.js';
 import {
@@ -39,6 +40,7 @@ import {
 } from './vector-index.js';
 import type { MatchEvidence } from './retrieval-evidence.js';
 import { compareVocabularyRank, expandVocabularyQuery, scoredExpansionTerms } from './repo-vocabulary.js';
+import { confinedRename, confinedRm, outputWriteRoot } from '../../utils/path-confinement.js';
 
 // ============================================================================
 // TYPES
@@ -227,7 +229,7 @@ export class TextLineIndex {
             /* no such process: the owner is gone */
           }
         }
-        await rm(join(outputDir, name), { recursive: true, force: true }).catch(() => {});
+        await confinedRm(outputWriteRoot(outputDir), join(outputDir, name), { recursive: true, force: true }).catch(() => {});
       }
     } catch {
       /* unreadable output dir — nothing to sweep */
@@ -244,8 +246,7 @@ export class TextLineIndex {
     if (!TextLineIndex.exists(outputDir)) return false;
     try {
       quietNativeLoggingOnce();
-      const { connect } = await import('@lancedb/lancedb');
-      const db = await connect(join(outputDir, DB_FOLDER));
+      const db = await connectIndexDb(join(outputDir, DB_FOLDER));
       const table = await db.openTable(TABLE_NAME);
       const escaped = filePath.replace(/'/g, "''");
       const rows = await table.query().where(`\`filePath\` = '${escaped}'`).limit(1).toArray();
@@ -292,14 +293,13 @@ export class TextLineIndex {
     // filesystem to be atomic. The pid keeps two concurrent builds from sharing a staging area.
     const stagePath = join(outputDir, `${STAGING_PREFIX}${process.pid}`);
     quietNativeLoggingOnce();
-    const { connect } = await import('@lancedb/lancedb');
 
     let batch: TextLineRecord[] = [];
     let total = 0;
     let indexedFiles = 0;
 
     try {
-      const stageDb = await connect(stagePath);
+      const stageDb = await connectIndexDb(stagePath);
       let table: Awaited<ReturnType<typeof stageDb.createTable>> | null = null;
 
       const flush = async (): Promise<void> => {
@@ -332,8 +332,8 @@ export class TextLineIndex {
       if (total === 0) {
         // Nothing to index: remove any previous index rather than leaving a stale one, and leave
         // no empty table behind where the old code left none.
-        await rm(stagePath, { recursive: true, force: true });
-        await rm(dbPath, { recursive: true, force: true });
+        await confinedRm(outputWriteRoot(outputDir), stagePath, { recursive: true, force: true });
+        await confinedRm(outputWriteRoot(outputDir), dbPath, { recursive: true, force: true });
         _bm25Cache.delete(dbPath);
         _streamStats.delete(dbPath);
         return { lines: 0, files: 0 };
@@ -341,13 +341,13 @@ export class TextLineIndex {
 
       // Swap. The previous index is removed only once the replacement is complete on disk, so a
       // failure anywhere above leaves it exactly as it was.
-      await rm(dbPath, { recursive: true, force: true });
-      await rename(stagePath, dbPath);
+      await confinedRm(outputWriteRoot(outputDir), dbPath, { recursive: true, force: true });
+      await confinedRename(outputWriteRoot(outputDir), stagePath, dbPath);
       _bm25Cache.delete(dbPath);
       _streamStats.delete(dbPath);
       return { lines: total, files: indexedFiles };
     } catch (err) {
-      await rm(stagePath, { recursive: true, force: true }).catch(() => { /* best effort */ });
+      await confinedRm(outputWriteRoot(outputDir), stagePath, { recursive: true, force: true }).catch(() => { /* best effort */ });
       throw err;
     }
   }
@@ -366,8 +366,7 @@ export class TextLineIndex {
 
     const dbPath = join(outputDir, DB_FOLDER);
     quietNativeLoggingOnce();
-    const { connect } = await import('@lancedb/lancedb');
-    const db = await connect(dbPath);
+    const db = await connectIndexDb(dbPath);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let table: any;
     try {
@@ -423,8 +422,7 @@ export class TextLineIndex {
     let cached = _bm25Cache.get(dbPath);
     if (!cached) {
       quietNativeLoggingOnce();
-      const { connect } = await import('@lancedb/lancedb');
-      const db = await connect(dbPath);
+      const db = await connectIndexDb(dbPath);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       let table: any;
       try {

@@ -12,7 +12,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { FULL_PRESET, OPENLORE_DIR } from '../../constants.js';
 import {
@@ -24,7 +24,7 @@ import {
   type ServeDescriptor,
 } from '../../cli/commands/serve-descriptor.js';
 import { OPENLORE_TOKEN_HEADER } from '../../cli/commands/local-http-guard.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedMkdirSync, confinedOpenSync, safeJoin } from '../../utils/path-confinement.js';
 
 /** A resolved, reachable daemon. */
 export interface ServeEndpoint {
@@ -140,8 +140,8 @@ export async function ensureServeDaemon(
     const isWin = process.platform === 'win32';
     if (isWin) {
       const openloreDir = safeJoin(directory, OPENLORE_DIR);
-      mkdirSync(openloreDir, { recursive: true });
-      logFd = openSync(safeJoin(directory, join(OPENLORE_DIR, 'serve.log')), 'a');
+      confinedMkdirSync(directory, openloreDir, { recursive: true });
+      logFd = confinedOpenSync(directory, safeJoin(directory, join(OPENLORE_DIR, 'serve.log')), 'a');
     }
     const child = spawn(
       process.execPath,

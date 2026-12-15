@@ -4,7 +4,7 @@
  * Each case plants the link, runs the real writer, and checks the outside target is untouched.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { persistCertificate, type ImpactCertificate } from './mcp-handlers/impact-certificate.js';
@@ -442,5 +442,108 @@ describe.skipIf(process.platform === 'win32')('fixed-name artifacts and state di
     expect(await readFile(bundleVictim, 'utf-8')).toBe(VICTIM);
 
     expect(error).toHaveBeenCalledWith(expect.stringMatching(/Path escape blocked/));
+  });
+});
+
+/**
+ * GHSA-jvvr-72fh-89gc, and the writers found when every write moved to the confined module. The
+ * reported one deletes: the pruner unlinked every old `.json` file in the folder it was led to.
+ */
+describe.skipIf(process.platform === 'win32')('writers found by the confined-module migration', () => {
+  const served = [{ file: 'a.md' }];
+  const tokens = (root: string) => join(root, '.openlore', SESSION_LEDGER_DIR, 'tokens');
+  /** Old enough for the pruner. */
+  const age = async (path: string) => { const old = new Date(Date.now() - 30 * 24 * 3600 * 1000); await utimes(path, old, old); };
+
+  it('lease tokens: a linked token folder receives no token and loses no file', async () => {
+    const { issueLeaseToken } = await import('./lease-tokens.js');
+    const { root, outside } = await setup();
+    await writeFile(join(root, 'a.md'), '# a\n');
+    // One victim with any name, and one with the name a token has.
+    const names = ['package.json', 'lt_00000000000000000000.json'];
+    for (const n of names) { await writeFile(join(outside, n), VICTIM); await age(join(outside, n)); }
+    await mkdir(join(root, '.openlore', SESSION_LEDGER_DIR));
+    await symlink(outside, tokens(root));
+
+    expect(await issueLeaseToken(root, served)).toBeUndefined();
+
+    expect((await readdir(outside)).sort()).toEqual([...names].sort());
+  });
+
+  it('lease tokens: the pruner deletes its own expired tokens only, and never through a file link', async () => {
+    const { issueLeaseToken } = await import('./lease-tokens.js');
+    const { root, outside } = await setup();
+    await writeFile(join(root, 'a.md'), '# a\n');
+    const victim = join(outside, 'target');
+    await writeFile(victim, VICTIM);
+    await age(victim);
+    await mkdir(tokens(root), { recursive: true });
+    const expired = 'lt_11111111111111111111.json';
+    for (const n of [expired, 'committed.json']) { await writeFile(join(tokens(root), n), '{}'); await age(join(tokens(root), n)); }
+    await symlink(victim, join(tokens(root), 'lt_22222222222222222222.json'));
+
+    const token = await issueLeaseToken(root, served);
+
+    expect(token).toMatch(/^lt_/);
+    const left = await readdir(tokens(root));
+    expect(left).toContain(`${token}.json`);
+    expect(left).toContain('committed.json');
+    expect(left).not.toContain(expired);
+    expect(await readFile(victim, 'utf-8')).toBe(VICTIM);
+  });
+
+  it('configuration: .openlore/config.json is not written through a link', async () => {
+    const { writeOpenLoreConfig } = await import('./config-manager.js');
+    const { root, outside } = await setup();
+    await symlink(join(outside, 'created'), join(root, '.openlore', 'config.json'));
+    await expect(writeOpenLoreConfig(root, getDefaultConfig('nodejs'))).rejects.toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('manifest emit: a linked .well-known folder is not written through', async () => {
+    const { runManifestEmit } = await import('../../cli/manifest/emit.js');
+    const { root, outside } = await setup();
+    await writeFile(join(root, 'a.ts'), 'export function a() { return 1; }\n');
+    await handleAnalyzeCodebase(root, true);
+    await symlink(outside, join(root, '.well-known'));
+    await expect(runManifestEmit({ projectRoot: root })).rejects.toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('code vector index: no table file is written through a link inside the index folder', async () => {
+    const { VectorIndex } = await import('../analyzer/vector-index.js');
+    const { root, outside } = await setup();
+    const analysisDir = join(root, '.openlore', 'analysis');
+    const node = {
+      id: 'src/a.ts::f', name: 'f', filePath: 'src/a.ts', language: 'TypeScript',
+      isAsync: false, startIndex: 0, endIndex: 10, fanIn: 0, fanOut: 0,
+    } as never;
+    await mkdir(join(analysisDir, 'vector-index', 'functions.lance'), { recursive: true });
+    await symlink(outside, join(analysisDir, 'vector-index', 'functions.lance', 'data'));
+    await VectorIndex.build(analysisDir, [node], [], new Set(), new Set(), null).catch(() => undefined);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  it('analysis ownership: a linked runtime folder beside a custom output directory is refused', async () => {
+    const { acquireAnalysisOwnership } = await import('../runtime/analysis-ownership.js');
+    const { root, outside } = await setup();
+    await symlink(outside, join(root, 'runtime')); // the sibling of `analyze --output out`
+    await expect(acquireAnalysisOwnership(root, join(root, 'out'))).rejects.toThrow(/Path escape blocked/);
+    expect(await readdir(outside)).toEqual([]);
+
+    // Without the link, a custom output directory still works.
+    const plain = await setup();
+    const owner = await acquireAnalysisOwnership(plain.root, join(plain.root, 'out'));
+    expect(await readdir(join(plain.root, 'runtime'))).not.toEqual([]);
+    if (owner.state !== 'owned') throw new Error(`unexpected state ${owner.state}`);
+    await owner.release();
+  });
+
+  it('git hooks: the hook writer itself refuses a folder outside the repository', async () => {
+    const { updateHookFile } = await import('../../cli/git-hooks.js');
+    const { root, outside } = await setup();
+    const result = await updateHookFile(root, join(outside, 'pre-commit'), () => '#!/bin/sh\n');
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(await readdir(outside)).toEqual([]);
   });
 });

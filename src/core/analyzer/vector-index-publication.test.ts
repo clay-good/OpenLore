@@ -10,9 +10,9 @@ vi.mock('../decisions/atomic-store.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../decisions/atomic-store.js')>();
   return {
     ...actual,
-    atomicWriteFile: async (path: string, data: string) => {
+    atomicWriteFile: async (root: string, path: string, data: string) => {
       if (path.endsWith('vector-index-meta.json')) await beforeMetaWrite.run?.();
-      return actual.atomicWriteFile(path, data);
+      return actual.atomicWriteFile(root, path, data);
     },
   };
 });

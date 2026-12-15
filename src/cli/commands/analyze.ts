@@ -20,13 +20,13 @@ import {
   INVENTORY_ITEMS_SHOWN,
 } from '../../utils/capped-list.js';
 import { lstatSync } from 'node:fs';
-import { mkdir, readFile, realpath, stat, open as openFile } from 'node:fs/promises';
+import { readFile, realpath, stat, open as openFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { logger } from '../../utils/logger.js';
 import { openBuildProgress, reportBuildPhase, reportFileDone } from '../../core/services/build-progress.js';
 import { setPass1ProgressListener } from '../../core/analyzer/extraction-pool.js';
 import { fileExists, formatDuration, formatAge, getAnalysisAge } from '../../utils/command-helpers.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { confinedMkdir, outputWriteRoot, safeJoin } from '../../utils/path-confinement.js';
 import { EdgeStore } from '../../core/services/edge-store.js';
 import { ARTIFACT_CALL_GRAPH_DB } from '../../constants.js';
 
@@ -577,7 +577,7 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
         const outputPath = opts.output === `${OPENLORE_ANALYSIS_REL_PATH}/`
           ? safeJoin(rootPath, opts.output)
           : resolve(rootPath, opts.output);
-        await mkdir(outputPath, { recursive: true });
+        await confinedMkdir(outputWriteRoot(outputPath, rootPath), outputPath, { recursive: true });
         await buildSpecIndex({
           rootPath,
           outputPath,
@@ -747,7 +747,7 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
       // PHASE 3: RUN ANALYSIS
       // ========================================================================
       // Ensure output directory exists
-      await mkdir(outputPath, { recursive: true });
+      await confinedMkdir(outputWriteRoot(outputPath, rootPath), outputPath, { recursive: true });
 
       // Repository-scoped single flight. A second analysis — from any frontend —
       // must not duplicate the work already under way; it either reports the live

@@ -5,7 +5,7 @@
  * the specs to predict code behavior and comparing against actual files.
  */
 
-import { readFile, mkdir, access, readdir } from 'node:fs/promises';
+import { readFile, access, readdir } from 'node:fs/promises';
 import { join, basename, relative, sep } from 'node:path';
 import logger from '../../utils/logger.js';
 import { VERIFICATION_PREDICTION_MAX_TOKENS } from '../../constants.js';
@@ -15,6 +15,7 @@ import { ImportExportParser } from '../analyzer/import-parser.js';
 import { protectPrompt } from '../../utils/prompt-boundary.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { writeOutputFileConfined } from '../../utils/confined-output.js';
+import { confinedMkdir, outputWriteRoot } from '../../utils/path-confinement.js';
 
 // ============================================================================
 // TYPES
@@ -1324,7 +1325,7 @@ Respond in JSON:
    * Save verification report
    */
   private async saveReport(report: VerificationReport): Promise<void> {
-    await mkdir(this.options.outputDir, { recursive: true });
+    await confinedMkdir(outputWriteRoot(this.options.outputDir, this.options.rootPath), this.options.outputDir, { recursive: true });
 
     // Save JSON report
     const jsonPath = join(this.options.outputDir, 'report.json');

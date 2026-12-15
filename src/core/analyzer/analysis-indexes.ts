@@ -1,7 +1,6 @@
 import { FilePolicyResolver } from '../configuration/policy.js';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { findNestedSpecFiles } from '../spec-sources/openspec.js';
-import { tmpdir } from 'node:os';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -14,7 +13,7 @@ import {
 import type { OpenLoreConfig } from '../../types/index.js';
 import { fileExists } from '../../utils/command-helpers.js';
 import { resolveOpenspecDir } from '../../utils/openspec-dir.js';
-import { safeJoin } from '../../utils/path-confinement.js';
+import { makeTempDir, outputWriteRoot, removeTempDir, safeJoin } from '../../utils/path-confinement.js';
 import { mapFilesBounded, readSourceCapped } from './bounded-file-scan.js';
 import type { LLMContext } from './artifact-generator.js';
 import type { Embedder } from './embedding-service.js';
@@ -28,7 +27,7 @@ import {
 } from './embedder.js';
 import { readCurrentGeneration, REQUIRED_ANALYSIS_ARTIFACTS } from '../runtime/analysis-generation.js';
 import { acquireLockAt, isLockHeld } from '../runtime/advisory-lock.js';
-import { acquireAnalysisOwnership, isProcessAlive, runtimeDirOf } from '../runtime/analysis-ownership.js';
+import { acquireAnalysisOwnership, isProcessAlive, runtimeDirOf, runtimeWriteRoot } from '../runtime/analysis-ownership.js';
 import { mergeAnalysisPatterns } from './analysis-core.js';
 import { FileWalker } from './file-walker.js';
 import { SpecVectorIndex } from './spec-vector-index.js';
@@ -494,7 +493,7 @@ async function buildAnalysisIndexesUnlocked(options: BuildAnalysisIndexesOptions
     // Written even when the build degraded: the receipt is the record of what this index
     // IS, and a failure nobody records is one every later surface has to guess at. Reuse
     // is gated separately, on `degraded` being empty.
-    await atomicWriteFile(join(options.outputPath, INDEX_GENERATION_FILE), JSON.stringify({
+    await atomicWriteFile(outputWriteRoot(options.outputPath), join(options.outputPath, INDEX_GENERATION_FILE), JSON.stringify({
       generationId: options.generationId,
       configurationHash: indexConfigurationHash(options),
       result,
@@ -525,7 +524,7 @@ export async function recordIndexEmbedFailure(
   try {
     const receipt = (await readReceipt(outputPath)) ?? {};
     receipt.embedFailure = { at: failure.at ?? new Date().toISOString(), reason: failure.reason, ...(failure.endpoint ? { endpoint: failure.endpoint } : {}) };
-    await atomicWriteFile(join(outputPath, INDEX_GENERATION_FILE), JSON.stringify(receipt));
+    await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, INDEX_GENERATION_FILE), JSON.stringify(receipt));
   } catch { /* best-effort: never fail the caller over a disclosure */ }
 }
 
@@ -535,7 +534,7 @@ export async function clearIndexEmbedFailure(outputPath: string): Promise<void> 
     const receipt = await readReceipt(outputPath);
     if (!receipt?.embedFailure) return;
     delete receipt.embedFailure;
-    await atomicWriteFile(join(outputPath, INDEX_GENERATION_FILE), JSON.stringify(receipt));
+    await atomicWriteFile(outputWriteRoot(outputPath), join(outputPath, INDEX_GENERATION_FILE), JSON.stringify(receipt));
   } catch { /* best-effort */ }
 }
 
@@ -573,6 +572,7 @@ export async function buildBackgroundLocalVectors(
   // corpus for minutes. A claim held by a live pass makes the others stand down; a dead one's
   // is reclaimed.
   const claim = await acquireLockAt(runtimeDirOf(outputPath), BACKGROUND_VECTORS_CLAIM, {
+    root: runtimeWriteRoot(outputPath),
     onContended: 'report',
     isStale: (_mtimeMs, contents) => !isProcessAlive(Number.parseInt(contents, 10)),
   });
@@ -628,7 +628,7 @@ async function buildClaimedLocalVectors(
   };
   const policyConfig = await import('../services/config-manager.js').then(m => m.readOpenLoreConfig(rootPath));
   const embeddingPolicy = policyConfig?.filePolicies ? new FilePolicyResolver(policyConfig.filePolicies) : undefined;
-  const scratch = await mkdtemp(join(tmpdir(), 'openlore-vectors-'));
+  const scratch = await makeTempDir('openlore-vectors-');
   try {
     await VectorIndex.build(scratch, nodes, signatures, hubs, entries, recorder, fileContents, false, vocabularyExpansion, graph?.edges, undefined, embeddingPolicy);
     // The write, and the generation check it depends on, happen while this process owns the
@@ -646,7 +646,7 @@ async function buildClaimedLocalVectors(
       await ownership.release();
     }
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await removeTempDir(scratch);
   }
 }
 

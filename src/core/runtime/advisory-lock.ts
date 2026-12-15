@@ -52,9 +52,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, open, rename, stat, unlink, mkdir, type FileHandle } from 'node:fs/promises';
-import { join } from 'node:path';
+import { open, stat, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
+import { confinedLink, confinedMkdir, confinedOpen, confinedRename, confinedUnlink, outputWriteRoot, type WriteRoot } from '../../utils/path-confinement.js';
 
 const DECISIONS_LOCK_FILE = '.consolidate.lock';
 const ANALYSIS_LOCK_FILE = '.artifacts.lock';
@@ -97,6 +98,8 @@ export type LockContention =
   | 'report';
 
 export interface LockPolicy {
+  /** The directory the lock folder may not leave. Default: {@link outputWriteRoot} of the folder. */
+  root?: WriteRoot;
   /** Bytes written into the lock file. Default: `<pid> <ISO timestamp>`. */
   payload?: () => string;
   /**
@@ -223,6 +226,9 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw new DOMException('Lock acquisition was aborted', 'AbortError');
 }
 
+// A lock lives in a state directory, so its path names the repository these may not leave.
+const writeRootOf = (path: string): string => outputWriteRoot(dirname(path));
+
 function decisionsDir(rootPath: string): string {
   return join(rootPath, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR);
 }
@@ -282,19 +288,19 @@ function isStrandedGate(gate: { ino: number; mtimeMs: number; pid: number | null
 async function linkExclusive(path: string, payload: string): Promise<boolean> {
   const candidate = `${path}.${process.pid}.${randomUUID()}.candidate`;
   try {
-    const handle = await open(candidate, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    const handle = await confinedOpen(writeRootOf(candidate), candidate, 'wx', 0o600);
     try {
       await handle.writeFile(payload);
     } finally {
       await handle.close();
     }
-    await link(candidate, path);
+    await confinedLink(writeRootOf(path), candidate, path);
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw err;
   } finally {
-    await unlink(candidate).catch(() => {});
+    await confinedUnlink(writeRootOf(candidate), candidate).catch(() => {});
   }
 }
 
@@ -302,7 +308,7 @@ async function linkExclusive(path: string, payload: string): Promise<boolean> {
 async function unlinkIfStillStranded(gatePath: string, ino: number): Promise<boolean> {
   const current = await readGate(gatePath);
   if (!current || current.ino !== ino || !isStrandedGate(current)) return false;
-  await unlink(gatePath);
+  await confinedUnlink(writeRootOf(gatePath), gatePath);
   return true;
 }
 
@@ -328,7 +334,7 @@ async function reclaimStrandedGate(gatePath: string): Promise<boolean> {
       try {
         return await unlinkIfStillStranded(gatePath, judged.ino);
       } finally {
-        await unlink(marker).catch(() => {});
+        await confinedUnlink(writeRootOf(marker), marker).catch(() => {});
       }
     }
     const dead = await readGate(marker);
@@ -339,10 +345,10 @@ async function reclaimStrandedGate(gatePath: string): Promise<boolean> {
       const again = await readGate(marker);
       if (!again || again.ino !== dead.ino || !isStrandedGate(again)) return false;
       const removed = await unlinkIfStillStranded(gatePath, judged.ino);
-      await unlink(marker).catch(() => {});
+      await confinedUnlink(writeRootOf(marker), marker).catch(() => {});
       return removed;
     } finally {
-      await unlink(breaker).catch(() => {});
+      await confinedUnlink(writeRootOf(breaker), breaker).catch(() => {});
     }
   } catch {
     return false;
@@ -372,26 +378,22 @@ async function acquireNamespaceGate(
     // PID-bearing gate, never an empty gate that nobody can safely reclaim.
     const candidate = `${gatePath}.${process.pid}.${randomUUID()}.candidate`;
     try {
-      const handle = await open(
-        candidate,
-        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
-        0o600,
-      );
+      const handle = await confinedOpen(writeRootOf(candidate), candidate, 'wx', 0o600);
       try {
         await handle.writeFile(String(process.pid));
         await handle.sync();
       } finally {
         await handle.close();
       }
-      await link(candidate, gatePath); // fails rather than replacing a live gate
-      await unlink(candidate).catch(() => {});
+      await confinedLink(writeRootOf(gatePath), candidate, gatePath); // fails rather than replacing a live gate
+      await confinedUnlink(writeRootOf(candidate), candidate).catch(() => {});
       const inode = (await stat(gatePath)).ino;
       return async () => {
         const current = await stat(gatePath).catch(() => null);
-        if (current?.ino === inode) await unlink(gatePath).catch(() => {});
+        if (current?.ino === inode) await confinedUnlink(writeRootOf(gatePath), gatePath).catch(() => {});
       };
     } catch (err) {
-      await unlink(candidate).catch(() => {});
+      await confinedUnlink(writeRootOf(candidate), candidate).catch(() => {});
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
       // A gate whose owner died holding it is removed by exactly one contender (#808).
       // Anything else (a live, unknown, or malformed owner, or a gate younger than
@@ -424,7 +426,8 @@ export async function acquireLockAt(
   const namespaceGateMaxWaitMs = policy.namespaceGateMaxWaitMs ?? NAMESPACE_GATE_MAX_WAIT_MS;
   const signal = policy.signal;
 
-  await mkdir(dir, { recursive: true });
+  // Every later step stays in `dir`, so this one check decides whether `dir` itself is acceptable.
+  await confinedMkdir(policy.root ?? outputWriteRoot(dir), dir, { recursive: true });
   const lockPath = join(dir, lockFile);
   const start = Date.now();
   // Only a real collision counts as waiting: an uncontended acquire still costs a
@@ -446,21 +449,17 @@ export async function acquireLockAt(
         // a lock that names no process is never judged stale, so every later acquire waited
         // forever (#808). `link` fails with EEXIST when the lock is held, like `wx` did.
         const candidate = `${lockPath}.${process.pid}.${randomUUID()}.candidate`;
-        const fh = await open(
-          candidate,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
-          0o600,
-        );
+        const fh = await confinedOpen(writeRootOf(candidate), candidate, 'wx', 0o600);
         const initialPayload = payloadOf();
         let payloadBytes = Buffer.byteLength(initialPayload, 'utf8');
         try {
           await fh.writeFile(initialPayload);
-          await link(candidate, lockPath); // exclusive — fails if held
+          await confinedLink(writeRootOf(lockPath), candidate, lockPath); // exclusive — fails if held
         } catch (err) {
           await tryHandle(() => fh.close());
           throw err;
         } finally {
-          await unlink(candidate).catch(() => {});
+          await confinedUnlink(writeRootOf(candidate), candidate).catch(() => {});
         }
         // The identity of the file we acquired. Everything this handle does later
         // is bound to it, because a holder whose lock was STOLEN keeps running: its
@@ -509,11 +508,14 @@ export async function acquireLockAt(
                   // custom policy ever reclaimed this holder, its successor has a
                   // different inode and remains untouched.
                   await refreshTail;
+                  // Our lock is not at this path any more (removed, or its folder was replaced):
+                  // there is nothing to release here, and a gate must not be written there either.
+                  if ((await stat(lockPath).catch(() => null))?.ino !== inode) return;
                   const releaseNamespace = await acquireNamespaceGate(lockPath, namespaceGateMaxWaitMs);
                   try {
                     if (inode < 0) return; // unknown identity fails closed
                     const current = await stat(lockPath).catch(() => null);
-                    if (current?.ino === inode) await unlink(lockPath).catch(() => {});
+                    if (current?.ino === inode) await confinedUnlink(writeRootOf(lockPath), lockPath).catch(() => {});
                   } finally {
                     await releaseNamespace();
                   }
@@ -571,7 +573,7 @@ export async function acquireLockAt(
         // suffix removes the collision instead of narrowing its window.
           const stolen = `${lockPath}.${process.pid}.${randomUUID()}.stale`;
           try {
-            await rename(lockPath, stolen);
+            await confinedRename(writeRootOf(lockPath), lockPath, stolen);
           } catch {
             continue; // holder released between judgment and rename
           }
@@ -592,12 +594,12 @@ export async function acquireLockAt(
             // OVERWRITES — restoring that way clobbers a lock another contender may
             // already have taken, handing out two owners. `link` fails when the path
             // is occupied, which is the answer we want: someone else owns it now.
-              await link(stolen, lockPath).catch(() => {});
-              await unlink(stolen).catch(() => {});
+              await confinedLink(writeRootOf(lockPath), stolen, lockPath).catch(() => {});
+              await confinedUnlink(writeRootOf(stolen), stolen).catch(() => {});
               continue;
             }
           } catch { /* already gone — nothing to restore */ }
-          await unlink(stolen).catch(() => {});
+          await confinedUnlink(writeRootOf(stolen), stolen).catch(() => {});
           reclaimed = true;
           continue; // retry acquire immediately
         }

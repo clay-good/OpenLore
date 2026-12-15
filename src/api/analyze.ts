@@ -1,5 +1,5 @@
 /** Programmatic facade over OpenLore's shared analysis core. */
-import { mkdir, readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { ARTIFACT_DEPENDENCY_GRAPH, ARTIFACT_LLM_CONTEXT, ARTIFACT_REPO_STRUCTURE, DEFAULT_MAX_FILES, OPENLORE_ANALYSIS_REL_PATH } from '../constants.js';
 import { analysisConfigFingerprintInput, analysisGeneratedExcludes, isAnalysisCacheFresh, runAnalysisCore, type AnalysisReport } from '../core/analyzer/analysis-core.js';
@@ -12,7 +12,7 @@ import { readOpenLoreConfig } from '../core/services/config-manager.js';
 import { fileExists, readJsonFile } from '../utils/command-helpers.js';
 import { errors, OpenLoreError } from '../utils/errors.js';
 import { withLoggerOptions } from '../utils/logger.js';
-import { safeJoin } from '../utils/path-confinement.js';
+import { confinedMkdir, outputWriteRoot, safeJoin } from '../utils/path-confinement.js';
 import type { AnalyzeApiOptions, AnalyzeResult, ProgressCallback } from './types.js';
 import type { ScoredFile } from '../types/index.js';
 
@@ -137,7 +137,7 @@ async function openloreAnalyzeImpl(options: AnalyzeApiOptions): Promise<AnalyzeR
     }
   }
 
-  await mkdir(outputPath, { recursive: true });
+  await confinedMkdir(outputWriteRoot(outputPath, rootPath), outputPath, { recursive: true });
   const ownership = await acquireAnalysisOwnership(rootPath, outputPath, { stage: 'starting' });
   if (ownership.state === 'in-progress') throw new AnalysisInProgressError(ownership.owner, ownership.elapsedMs, ownership.heartbeatAgeMs);
   try {
