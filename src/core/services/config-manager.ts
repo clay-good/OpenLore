@@ -231,6 +231,19 @@ export async function readProjectOpenLoreConfig(rootPath: string, explicitConfig
   return readValidatedConfig(configPath, () => readConfigObject(configPath));
 }
 
+/**
+ * The message for a config read that returned null. A missing file and a file that could not
+ * be read are different faults: `openlore init` is the remedy only for the first one.
+ */
+export async function openLoreConfigUnavailableMessage(rootPath: string, explicitConfigPath?: string): Promise<string> {
+  const configPath = resolveOpenLoreConfigPath(rootPath, explicitConfigPath);
+  if (await fileExists(configPath)) {
+    return `The openlore configuration at ${sanitizeForTerminal(configPath)} exists but could not be read. `
+      + 'Correct the file (it must be a readable JSON object), then run the command again.';
+  }
+  return 'No openlore configuration found. Run "openlore init" first.';
+}
+
 async function readValidatedConfig(
   configPath: string,
   load: () => Promise<Record<string, unknown> | null>,

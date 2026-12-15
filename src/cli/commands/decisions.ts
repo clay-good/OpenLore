@@ -22,7 +22,7 @@ import { colorForStdout } from '../../utils/colors.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { redirectConsoleToStderr } from '../../utils/quiet-stdout.js';
 import { fileExists, resolveLLMProvider } from '../../utils/command-helpers.js';
-import { readOpenLoreConfig } from '../../core/services/config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { createLLMService } from '../../core/services/llm-service.js';
 import { isLlmLoggingEnabled } from '../../core/services/llm-logging-policy.js';
 import { isGitRepositoryRoot, getChangedFiles, getFileDiff, getCommitMessages, resolveBaseRef, buildSpecMap, validateGitRef } from '../../core/drift/index.js';
@@ -988,7 +988,7 @@ the ledger. Review the trail with: openlore decisions review
     if (options.consolidate) {
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found. Run "openlore init" first.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 1;
         return;
       }
