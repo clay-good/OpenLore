@@ -78,7 +78,7 @@ const PRISMA_MODEL_RE = /^model\s+(\w+)\s*\{([^{}]+)\}/gm;
 // field line: fieldName  FieldType? @...
 const PRISMA_FIELD_RE = /^\s{1,4}(\w+)\s+(\w+)(\?)?/m;
 
-function parsePrisma(source: string, rel: string): SchemaTable[] {
+function parsePrisma(source: string, rel: string, keepAudit = false): SchemaTable[] {
   const tables: SchemaTable[] = [];
   const modelRe = new RegExp(PRISMA_MODEL_RE.source, PRISMA_MODEL_RE.flags);
   let m: RegExpExecArray | null;
@@ -94,7 +94,7 @@ function parsePrisma(source: string, rel: string): SchemaTable[] {
       if (!fm) continue;
       const fieldName = fm[1];
       if (fieldName.startsWith('@') || fieldName === '@@') continue;
-      if (isAuditField(fieldName)) continue;
+      if (!keepAudit && isAuditField(fieldName)) continue;
       fields.push({
         name: fieldName,
         type: fm[2],
@@ -119,7 +119,7 @@ const TYPEORM_ENTITY_RE = /@Entity\s*\([^)]{0,400}\)[^]{0,20000}?class\s+(\w+)/g
 const TYPEORM_COLUMN_RE = /@(?:Column|PrimaryGeneratedColumn|PrimaryColumn|CreateDateColumn|UpdateDateColumn|DeleteDateColumn|ManyToOne|OneToMany|ManyToMany|OneToOne|JoinColumn|JoinTable)\s*\([^)]*\)\s*\n\s*(\w+)\s*[?!]?\s*:\s*([^;\n]+)/g;
 const TYPEORM_CLASS_BODY_RE = /class\s+\w+[^{]*\{([^]*?)^}/m;
 
-function parseTypeOrm(source: string, rel: string): SchemaTable[] {
+function parseTypeOrm(source: string, rel: string, keepAudit = false): SchemaTable[] {
   const tables: SchemaTable[] = [];
   const entityRe = new RegExp(TYPEORM_ENTITY_RE.source, TYPEORM_ENTITY_RE.flags);
   let em: RegExpExecArray | null;
@@ -138,7 +138,7 @@ function parseTypeOrm(source: string, rel: string): SchemaTable[] {
       let cm: RegExpExecArray | null;
       while ((cm = colRe.exec(body)) !== null) {
         const fieldName = cm[1];
-        if (isAuditField(fieldName)) continue;
+        if (!keepAudit && isAuditField(fieldName)) continue;
         fields.push({
           name: fieldName,
           type: cm[2].trim().replace(/;.*$/, ''),
@@ -162,7 +162,7 @@ const DRIZZLE_TABLE_RE = /(?:export\s+(?:const|let)\s+(\w+)\s*=\s*)?(?:pgTable|m
 // fieldName: columnType(...)
 const DRIZZLE_FIELD_RE = /^\s{1,6}(\w+)\s*:\s*([\w.]+)\s*\(/m;
 
-function parseDrizzle(source: string, rel: string): SchemaTable[] {
+function parseDrizzle(source: string, rel: string, keepAudit = false): SchemaTable[] {
   const tables: SchemaTable[] = [];
   const tableRe = new RegExp(DRIZZLE_TABLE_RE.source, DRIZZLE_TABLE_RE.flags);
   let m: RegExpExecArray | null;
@@ -178,7 +178,7 @@ function parseDrizzle(source: string, rel: string): SchemaTable[] {
       const fm = DRIZZLE_FIELD_RE.exec(rawLine);
       if (!fm) continue;
       const fieldName = fm[1];
-      if (isAuditField(fieldName)) continue;
+      if (!keepAudit && isAuditField(fieldName)) continue;
       fields.push({
         name: fieldName,
         type: fm[2],
@@ -203,7 +203,7 @@ const SQLALCHEMY_COLUMN_RE = /^\s{4}(\w+)\s*=\s*(?:mapped_column|Column)\s*\(\s*
 // nullable: nullable=True (default) or nullable=False
 const SQLALCHEMY_NULLABLE_RE = /nullable\s*=\s*(True|False)/;
 
-function parseSqlAlchemy(source: string, rel: string): SchemaTable[] {
+function parseSqlAlchemy(source: string, rel: string, keepAudit = false): SchemaTable[] {
   const tables: SchemaTable[] = [];
   const classRe = new RegExp(SQLALCHEMY_MODEL_RE.source, SQLALCHEMY_MODEL_RE.flags);
   let cm: RegExpExecArray | null;
@@ -222,7 +222,7 @@ function parseSqlAlchemy(source: string, rel: string): SchemaTable[] {
       const fm = SQLALCHEMY_COLUMN_RE.exec(rawLine);
       if (!fm) continue;
       const fieldName = fm[1];
-      if (fieldName.startsWith('_') || isAuditField(fieldName)) continue;
+      if (fieldName.startsWith('_') || (!keepAudit && isAuditField(fieldName))) continue;
       const nullableMatch = SQLALCHEMY_NULLABLE_RE.exec(rawLine);
       // SQLAlchemy columns are nullable by default
       const nullable = nullableMatch ? nullableMatch[1] === 'True' : true;
@@ -264,7 +264,7 @@ const JPA_FIELD_RE =
  * @Id / @NotNull / @NotBlank / nullable = false). @Transient and static fields
  * are skipped — they are not persisted.
  */
-function parseJpaEntity(source: string, rel: string): SchemaTable[] {
+function parseJpaEntity(source: string, rel: string, keepAudit = false): SchemaTable[] {
   const classMatch = source.match(JPA_ENTITY_CLASS_RE);
   if (!classMatch) return [];
 
@@ -305,7 +305,7 @@ function parseJpaEntity(source: string, rel: string): SchemaTable[] {
         const isTransient = /@Transient\b/.test(pendingAnn.join(' '));
         if (fieldMatch && !isStatic && !isTransient) {
           const fieldName = fieldMatch[2];
-          if (!isAuditField(fieldName) && !seen.has(fieldName)) {
+          if ((keepAudit || !isAuditField(fieldName)) && !seen.has(fieldName)) {
             seen.add(fieldName);
             const ann = pendingAnn.join(' ');
             const nullable = !(
@@ -334,6 +334,41 @@ function parseJpaEntity(source: string, rel: string): SchemaTable[] {
 // ============================================================================
 
 /**
+ * Parse one file's text into its schema tables: the per-file step of {@link extractSchemas}.
+ * Exported so the datastore access graph reads a base blob or an edited file with the SAME parser
+ * the inventory uses (change: add-datastore-access-graph). `keepAuditFields` keeps the audit
+ * columns the inventory omits for brevity: a dropped `created_at` is still a dropped column.
+ */
+export function parseSchemaSource(
+  raw: string,
+  ext: string,
+  rel: string,
+  options: { keepAuditFields?: boolean } = {},
+): SchemaTable[] {
+  const keepAudit = options.keepAuditFields === true;
+  // Java entities are parsed from raw source — annotations and field
+  // declarations must survive intact (the TS/Py skeletonizer would mangle them).
+  if (ext === '.java') {
+    return /@(?:Entity|MappedSuperclass)\b/.test(raw) ? parseJpaEntity(raw, rel, keepAudit) : [];
+  }
+
+  const source = getSkeletonContent(raw, ext === '.py' ? 'python' : 'typescript');
+
+  if (ext === '.prisma') {
+    return parsePrisma(source, rel, keepAudit);
+  } else if (ext === '.py' && (source.includes('Column(') || source.includes('mapped_column('))) {
+    return parseSqlAlchemy(source, rel, keepAudit);
+  } else if (ext === '.ts' || ext === '.tsx') {
+    if (source.includes('@Entity(') || source.includes('@Entity()')) {
+      return parseTypeOrm(source, rel, keepAudit);
+    } else if (/pgTable|mysqlTable|sqliteTable/.test(source)) {
+      return parseDrizzle(source, rel, keepAudit);
+    }
+  }
+  return [];
+}
+
+/**
  * Extract database schema tables from a list of absolute file paths.
  *
  * @param filePaths - Absolute paths to source files
@@ -356,26 +391,7 @@ export async function extractSchemas(
     const raw = await readSourceCapped(filePath, undefined, onOversized);
     if (raw === null) return [];
 
-    // Java entities are parsed from raw source — annotations and field
-    // declarations must survive intact (the TS/Py skeletonizer would mangle them).
-    if (ext === '.java') {
-      return /@(?:Entity|MappedSuperclass)\b/.test(raw) ? parseJpaEntity(raw, rel) : [];
-    }
-
-    const source = getSkeletonContent(raw, ext === '.py' ? 'python' : 'typescript');
-
-    if (ext === '.prisma') {
-      return parsePrisma(source, rel);
-    } else if (ext === '.py' && (source.includes('Column(') || source.includes('mapped_column('))) {
-      return parseSqlAlchemy(source, rel);
-    } else if (ext === '.ts' || ext === '.tsx') {
-      if (source.includes('@Entity(') || source.includes('@Entity()')) {
-        return parseTypeOrm(source, rel);
-      } else if (/pgTable|mysqlTable|sqliteTable/.test(source)) {
-        return parseDrizzle(source, rel);
-      }
-    }
-    return [];
+    return parseSchemaSource(raw, ext, rel);
   });
 
   return perFile.flat();

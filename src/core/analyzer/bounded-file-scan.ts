@@ -119,6 +119,8 @@ export const SCANNED_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
   '.py', '.pyw', '.go', '.rb', '.java',
   '.vue', '.svelte', '.prisma',
+  // Read by the datastore access scan (change: add-datastore-access-graph).
+  '.mts', '.cts', '.kt', '.cs', '.php', '.rs',
 ]);
 
 /**

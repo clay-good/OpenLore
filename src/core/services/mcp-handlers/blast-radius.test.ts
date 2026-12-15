@@ -172,6 +172,25 @@ describe('computeBlastRadius', () => {
     expect(b.confidenceBoundary?.knownUnknowable?.some(k => k.kind === 'synthesized-dispatch' && k.rule === 'message-topology')).toBe(true);
   });
 
+  it('names no table for a diff with no datastore code, and says so when git cannot list new files (add-datastore-access-graph)', async () => {
+    // The writer-function case, and the both-fields-absent case, run on a real analyzed repository
+    // in `migration-targets.test.ts`. Here the directory is real and holds the changed file, but it
+    // is not a git repository, so the files git does not track cannot be listed: that is a gap,
+    // and the only thing the briefing reports. A made-up path would not do: a root that does not
+    // exist fails the confined read with a platform-specific error, which is a second, unrelated gap.
+    const { mkdtemp, mkdir, writeFile, realpath, rm } = await import('node:fs/promises');
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'openlore-blast-nogit-')));
+    try {
+      await mkdir(join(dir, 'src'));
+      await writeFile(join(dir, 'src', 'utils.ts'), 'export function validateDirectory(d: string): string {\n  return d;\n}\n');
+      const b = await computeBlastRadius({ directory: dir }) as BlastRadiusBriefing;
+      expect('datastoreAccess' in b).toBe(false);
+      expect(b.datastoreNotAssessed).toEqual({ limits: ['Files not yet added to git could not be listed, so a new migration among them was not read.'] });
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
   it('briefs a hub change: callers, layers, tests, and anchored drift, as one conclusion', async () => {
     const b = await computeBlastRadius({ directory: '/p' }) as BlastRadiusBriefing & {
       indexStaleness?: { staleFiles: string[] };

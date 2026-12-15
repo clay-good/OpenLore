@@ -293,3 +293,12 @@ describe('classifyFindings — one gate over one policy', () => {
       .toContain('src/$&.ts');
   });
 });
+
+describe('migration-target-still-used (add-datastore-access-graph)', () => {
+  it('is registered advisory, and a policy can make it blocking', () => {
+    expect(FINDING_CODE_REGISTRY['migration-target-still-used']).toMatchObject({ defaultClass: 'advisory', source: 'datastore-access' });
+    const finding = { code: 'migration-target-still-used', severity: 'warning' as const, source: 'datastore-access', subject: 'invoices.subtotal', message: 'm' };
+    expect(classifyFindings([finding], undefined).classified[0].enforcementClass).toBe('advisory');
+    expect(classifyFindings([finding], { 'migration-target-still-used': 'blocking' }).classified[0].enforcementClass).toBe('blocking');
+  });
+});

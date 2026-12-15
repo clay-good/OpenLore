@@ -38,6 +38,7 @@ import { readOpenLoreConfig } from '../config-manager.js';
 import { classifyFindings, effectivePolicy, type ClassifiedFinding, type EnforcementPolicy, type GovernanceFinding } from './enforcement-policy.js';
 import { addedLineText, addedSecrets, confirmCycles, importEdgeDelta, introducedCycles, newArchitectureViolations, type DiffFile } from '../diff-structure-checks.js';
 import { checkCoversDiff, PROVEN_NEUTRAL_CHECK } from './check-coverage.js';
+import { migrationCheckIncomplete, migrationTargetFindings } from '../migration-targets.js';
 import type { UseCompatibility } from './use-compatibility.js';
 import type { PublishedVerdict } from './published-package.js';
 import { raiseToLine } from '../ownership-evidence.js';
@@ -427,6 +428,18 @@ export function projectVerifyReceipt(
     });
   }
 
+  // ── Dropped or narrowed tables and columns that code still uses (add-datastore-access-graph) ──
+  const datastoreGate = gate(migrationTargetFindings(b.datastoreAccess?.targets), policy);
+  for (const f of datastoreGate.kept) {
+    items.push({
+      subject: f.message,
+      check: 'datastore_access',
+      severity: f.severity,
+      nextAction: 'The access sites are a lower bound found by name; code that reaches the table through SQL text or a dynamic name is not in them.',
+      finding: findingRef(f),
+    });
+  }
+
   // ── Architecture rules broken by an import edge the diff adds ──
   const archOk = extras.architecture && !('error' in extras.architecture) ? extras.architecture : undefined;
   if (extras.architecture && 'error' in extras.architecture) boundaries.push(`architecture check unavailable: ${extras.architecture.error}`);
@@ -603,7 +616,7 @@ export function projectVerifyReceipt(
 
   /** A count, or null when its check did not run or ran only partly: neither is "none". */
   const counted = (ok: unknown, n: number): number | null => (ok && (ok as { partial?: boolean }).partial !== true ? n : null);
-  const extraFindings = [...surfaceGate.kept, ...contractGate.kept, ...archGate.kept, ...secretGate.kept, ...cycleGate.kept];
+  const extraFindings = [...surfaceGate.kept, ...contractGate.kept, ...archGate.kept, ...secretGate.kept, ...cycleGate.kept, ...datastoreGate.kept];
   const allFindings = [...guardFindings, ...refFindings, ...weakeningFindings, ...payloadFindings, ...evidenceFindings, ...extraFindings, ...ownershipFindings];
   // The checks whose answer is missing or partial (failed, timed out, capped, or a file skipped):
   // the absence of an item from them proves nothing.
@@ -622,6 +635,7 @@ export function projectVerifyReceipt(
     ...(incomplete(extras.secrets) ? ['secret_added'] : []),
     ...(incomplete(extras.cycles) ? ['import_cycles'] : []),
     ...(b.incomplete?.envDeclarations !== undefined ? ['env_declarations'] : []),
+    ...(migrationCheckIncomplete(b.datastoreAccess, b.datastoreNotAssessed) ? ['datastore_access'] : []),
     ...(evidencePartial || b.tests.unavailable || b.incomplete?.testEvidenceOmitted ? ['test_evidence'] : []),
     // A repository with no spec source gave the pass no input: its silence is a true result, so
     // the check is not applicable rather than incomplete.
@@ -662,6 +676,7 @@ export function projectVerifyReceipt(
       exportsBreaking: counted(surfaceOk, surfaceGate.kept.filter(f => f.severity === 'error').length),
       contractFindings: counted(contractOk, contractGate.kept.length),
       envKeysStillSet: stillSet.length,
+      migrationTargetsStillUsed: datastoreGate.kept.length,
       architectureViolationsAdded: counted(archOk, archGate.kept.length),
       secretsAdded: counted(secretsOk, secretGate.kept.length),
       cyclesIntroduced: counted(cyclesOk, cycleGate.kept.length),
@@ -684,9 +699,12 @@ export function projectVerifyReceipt(
     ...(allFindings.length ? {
       findings: allFindings,
       gated: guardGate.gated || refGate.gated || payloadGate.gated || evidenceGate.gated || surfaceGate.gated || contractGate.gated
-        || archGate.gated || secretGate.gated || cycleGate.gated || [...weakeningFindings, ...ownershipFindings].some(f => f.enforcementClass === 'blocking'),
+        || archGate.gated || secretGate.gated || cycleGate.gated || datastoreGate.gated || [...weakeningFindings, ...ownershipFindings].some(f => f.enforcementClass === 'blocking'),
     } : {}),
     ...(weakening?.baseline ? { checkWeakeningBaseline: weakening.baseline } : {}),
+    // The facts behind `migration-target-still-used`, and what the datastore check could not resolve.
+    ...(b.datastoreAccess ? { datastoreAccess: b.datastoreAccess } : {}),
+    ...(b.datastoreNotAssessed ? { datastoreNotAssessed: b.datastoreNotAssessed } : {}),
     // The guard's disclosures can also reach blast_radius's caveats: say each once.
     boundaries: [...new Set(boundaries)],
     // Grader, not author: these are actions for the caller to take — nothing was run or written.

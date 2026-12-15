@@ -172,6 +172,7 @@ describe('Bounded Computation — repository-wide scans stay bounded (issue #302
     'http-route-parser.ts',
     'middleware-extractor.ts',
     'env-extractor.ts',
+    'datastore-access.ts',
   ];
 
   /** Strip comments so prose explaining the rejected shape cannot fail the guard. */

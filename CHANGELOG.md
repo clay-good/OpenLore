@@ -34,6 +34,12 @@ command, tool, preset, skill folder, or config key is removed or renamed.
   inferred from authorship, nothing is sent anywhere, and no tool is added. A repository with no
   `CODEOWNERS` file, a GitLab or Bitbucket file, or a rule that cannot be read with certainty gives
   "not assessed", never a guessed owner.
+- `blast_radius` and `verify_change` name the tables and columns that changed code reads or writes
+  (`datastoreAccess`), for Prisma, TypeORM, Drizzle, SQLAlchemy and JPA. When a diff drops, renames
+  or narrows a table or column, in a raw SQL migration or in a model, `verify_change` raises the
+  advisory finding `migration-target-still-used` with the functions, files, lines and tests that
+  still use it. SQL text in strings and dynamic names are not followed: they are counted in
+  `datastoreNotAssessed`. See [datastore access](docs/cross-domain-impact.md#code-and-the-datastore).
 
 ### Changed
 

@@ -57,6 +57,7 @@ import type { SchemaTable } from './schema-extractor.js';
 import type { RouteInventory } from './http-route-parser.js';
 import type { MiddlewareEntry } from './middleware-extractor.js';
 import type { EnvVar } from './env-extractor.js';
+import type { DatastoreAccessIndex } from './datastore-access.js';
 import { classifyDomainFile } from './domain-naming.js';
 import {
   reconcileRepositoryDomains,
@@ -365,6 +366,8 @@ export interface EnrichmentData {
   routeInventory?: RouteInventory;
   middleware?: MiddlewareEntry[];
   envVars?: EnvVar[];
+  /** Which code reads and writes each table; written to its own artifact, not into repo-structure. */
+  datastoreAccess?: DatastoreAccessIndex;
 }
 
 /**
@@ -659,6 +662,14 @@ export class AnalysisArtifactGenerator {
         saves.push(atomicWriteFile(
           join(this.options.outputDir, ARTIFACT_ENV_INVENTORY),
           JSON.stringify(enrichment.envVars, null, 2)
+        ));
+      }
+
+      if (enrichment?.datastoreAccess) {
+        const { ARTIFACT_DATASTORE_ACCESS } = await import('../../constants.js');
+        saves.push(atomicWriteFile(
+          join(this.options.outputDir, ARTIFACT_DATASTORE_ACCESS),
+          JSON.stringify(enrichment.datastoreAccess)
         ));
       }
 

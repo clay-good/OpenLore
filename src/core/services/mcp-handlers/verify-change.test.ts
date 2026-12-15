@@ -446,6 +446,30 @@ describe('projectVerifyReceipt — the folded-in checks (add-verification-feedba
     expect(off.items.map(i => i.check)).toEqual(['secret_added', 'architecture']);
   });
 
+  it('a dropped column that code still reads is one advisory finding; a target with no site is none (add-datastore-access-graph)', () => {
+    const site = { table: 'invoices', columns: ['subtotal'], access: 'read' as const, confidence: 'resolved' as const, file: 'src/billing/totals.ts', line: 88, function: 'getInvoiceTotals' };
+    const source = { via: 'sql-migration' as const, file: 'db/2.sql', line: 3 };
+    const datastoreAccess = { targets: [
+      { kind: 'dropped' as const, table: 'invoices', column: 'subtotal', source, status: 'still used' as const, usedBy: [site], usedByTotal: 1, tests: { count: 1, files: ['src/billing/totals.test.ts'] } },
+      { kind: 'dropped' as const, table: 'customers', source, status: 'no reference found in the index' as const, usedBy: [], usedByTotal: 0 },
+    ] };
+    const r = projectVerifyReceipt(briefing({ datastoreAccess }), {}) as unknown as Omit<R, 'findings'> & { findings?: Array<{ code: string; subject: string; enforcementClass?: string }>; datastoreAccess?: unknown; datastoreNotAssessed?: unknown };
+    const items = r.items.filter(i => i.check === 'datastore_access');
+    expect(items.map(i => i.subject)).toEqual(['DROP COLUMN `invoices.subtotal`: still read by `getInvoiceTotals` (`src/billing/totals.ts:88`); 1 reaching test file: src/billing/totals.test.ts.']);
+    expect(r.findings!.filter(f => f.code === 'migration-target-still-used').map(f => `${f.subject} ${f.enforcementClass}`)).toEqual(['invoices.subtotal advisory']);
+    expect(r.summary.migrationTargetsStillUsed).toBe(1);
+    expect(r.datastoreAccess).toEqual(datastoreAccess);
+    expect(r.datastoreNotAssessed).toBeUndefined();
+    expect(r.checksIncomplete).not.toContain('datastore_access');
+    expect(r.gated).toBe(false);
+    // The operator's policy owns the class: blocking gates, off removes the item.
+    expect((projectVerifyReceipt(briefing({ datastoreAccess }), {}, undefined, { 'migration-target-still-used': 'blocking' }) as unknown as R).gated).toBe(true);
+    expect((projectVerifyReceipt(briefing({ datastoreAccess }), {}, undefined, { 'migration-target-still-used': 'off' }) as unknown as R).items.some(i => i.check === 'datastore_access')).toBe(false);
+    // A migration statement the reader could not read leaves the check incomplete, for a diff it covers.
+    const open = projectVerifyReceipt({ ...briefing({ datastoreNotAssessed: { migrationStatements: { count: 1, locations: [{ file: 'db/2.sql', line: 9, reason: 'DO statement is not read' }] } } }), changed: { files: 1, symbols: 0, symbolNames: [] } }, {}) as unknown as R;
+    expect(open.checksIncomplete).toContain('datastore_access');
+  });
+
   it('a versioned receipt keeps every earlier field name, and no nextAction is an order', () => {
     const IMPERATIVE = /^(?:review|confirm|avoid|edit|find|regenerate|send|update|write|run|re-check|recheck|create|correct|add|export|use|fix|keep|restore|remove|check|make|re-enable|record|move|rename|delete|ensure|consider|verify)\b/i;
     const guardFacts = (over: Record<string, unknown>) => ({ facts: [{ file: 'gen/a.go', rule: 'header-marker' as const, matched: 'm', kind: 'generated' as const, generatedFrom: ['a.proto'], regenerateWith: 'protoc', certainty: 'declared' as const, ...over }], findings: [{ code: 'generated-file-edited', severity: 'warning' as const, source: 'generated-file-guard', subject: 'gen/a.go', message: 'gen/a.go edited' }], boundaries: [] });
