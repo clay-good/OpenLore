@@ -183,6 +183,20 @@ describe('checkDisk, the arm WITHOUT OpenLore', () => {
     expect(diskLeaks().some(l => l.kind === 'unreadable')).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')('reads a settings file through one open file: a link to a real file, a directory and a file with no read permission are each refused', () => {
+    const settings = join(cloneDir, '.claude', 'settings.json');
+    put(join(root, 'real.json'), '{}');
+    mkdirSync(join(cloneDir, '.claude'), { recursive: true });
+    symlinkSync(join(root, 'real.json'), settings);
+    expect(diskLeaks().filter(l => l.kind === 'unreadable').map(l => l.item)).toEqual([`${settings} is not a regular file of at most 1048576 bytes`]);
+    rmSync(settings);
+    mkdirSync(settings);
+    expect(diskLeaks().some(l => l.kind === 'unreadable' && l.item.includes('not a regular file'))).toBe(true);
+    rmSync(settings, { recursive: true });
+    writeFileSync(settings, '{}', { mode: 0o000 });
+    if (process.getuid?.() !== 0) expect(diskLeaks().some(l => l.kind === 'unreadable' && l.item.includes('EACCES'))).toBe(true);
+  });
+
   it('with scope any, stops on a .claude folder that holds nothing it knows', () => {
     put(join(cloneDir, '.claude', 'notes.txt'), 'x');
     expect(diskLeaks()).toEqual([{ kind: 'foreign-file', item: join(cloneDir, '.claude') }]);

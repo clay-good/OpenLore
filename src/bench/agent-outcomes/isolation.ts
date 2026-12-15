@@ -15,7 +15,7 @@
  * cannot place stops the run with the reason, and the owner corrects the shape from a real
  * transcript. It never treats "not seen" as "not there".
  */
-import { lstatSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { delimiter, join, relative } from 'node:path';
 import type { NormToolUse } from '../transcript-metrics.js';
 import { runsOpenLore } from './shell-program.js';
@@ -107,16 +107,36 @@ const present = (path: string): boolean => {
   try { lstatSync(path); return true; } catch { return false; }
 };
 
+/**
+ * A small regular file's text, read through one open descriptor so the file that is checked is the
+ * file that is read. `undefined` when there is no such file. Throws when it is a link, not a
+ * regular file, too large, or cannot be read.
+ */
+function readRegular(path: string): string | undefined {
+  const notRegular = (): Error => new Error(`${path} is not a regular file of at most ${MAX_CONFIG_BYTES} bytes`);
+  let fd: number;
+  try {
+    // No link is followed, and a pipe left at the name does not block the open.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    if (code === 'ELOOP') throw notRegular();
+    throw new Error(`${path}: ${(error as Error).message}`, { cause: error });
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw notRegular();
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** A small config file's text; `undefined` when absent; a leak when it cannot be read safely. */
 function readSmall(path: string, leaks: Leak[]): string | undefined {
-  let stat;
-  try { stat = lstatSync(path); } catch { return undefined; }
-  if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) {
-    leaks.push({ kind: 'unreadable', item: `${path} is not a regular file of at most ${MAX_CONFIG_BYTES} bytes` });
-    return undefined;
-  }
-  try { return readFileSync(path, 'utf8'); } catch (error) {
-    leaks.push({ kind: 'unreadable', item: `${path}: ${(error as Error).message}` });
+  try { return readRegular(path); } catch (error) {
+    leaks.push({ kind: 'unreadable', item: (error as Error).message });
     return undefined;
   }
 }
@@ -172,7 +192,7 @@ function extensionLeaks(claudeDir: string, counts: (text: string) => boolean, le
       const path = join(claudeDir, folder, entry.name);
       const body = entry.isDirectory() ? join(path, 'SKILL.md') : path;
       let text = entry.name;
-      try { if (lstatSync(body).isFile() && lstatSync(body).size <= MAX_CONFIG_BYTES) text += `\n${readFileSync(body, 'utf8')}`; } catch { /* the name alone */ }
+      try { text += `\n${readRegular(body) ?? ''}`; } catch { /* the name alone */ }
       if (counts(text)) leaks.push({ kind: 'skill', item: path });
     }
   }
