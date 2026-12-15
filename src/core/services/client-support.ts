@@ -160,7 +160,9 @@ export function withSupportTable(doc: string, table: string): string | undefined
   const start = doc.indexOf(SUPPORT_BLOCK_START);
   const end = doc.indexOf(SUPPORT_BLOCK_END);
   if (start < 0 || end < start) return undefined;
-  return `${doc.slice(0, start + SUPPORT_BLOCK_START.length)}\n${table}\n${doc.slice(end)}`;
+  // The document's own line ending: a Windows checkout holds CRLF.
+  const block = `\n${table}\n`;
+  return doc.slice(0, start + SUPPORT_BLOCK_START.length) + (doc.includes('\r\n') ? block.replace(/\n/g, '\r\n') : block) + doc.slice(end);
 }
 
 /** The table and the README claim for the repository at `repoRoot`, and the saved runs that did not count. */

@@ -46,6 +46,13 @@ describe('the committed table and claim are the generated ones', () => {
     expect(withSupportTable(doc, generated.table)).toBe(doc);
   });
 
+  it('an up-to-date document is unchanged with LF and with CRLF line endings', () => {
+    const lf = read('docs/install.md').replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    expect(withSupportTable(lf, generated.table)).toBe(lf);
+    expect(withSupportTable(crlf, generated.table)).toBe(crlf);
+  });
+
   it('README.md carries the generated claim, word for word', () => {
     expect(read('README.md').replace(/\s+/g, ' ')).toContain(generated.claim);
   });
