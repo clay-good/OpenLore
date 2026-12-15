@@ -1,6 +1,6 @@
 # One core for every client: MCP and shell for asking, thin hooks for telling
 
-> Priority: P1 · Partly built: the shared core (tasks 2.1, 2.2), generated server instructions (3.1 to 3.3) and Codex patch reading (4.1). Open: 1.1, 1.2, 4.2, 4.3, 5.1, 5.2
+> Priority: P1 · Partly built: the shared core (tasks 2.1, 2.2), generated server instructions (3.1 to 3.3), Codex patch reading (4.1), hook state in `doctor` (4.2) and the generated support table (5.1). Open: 1.1, 1.2, 4.3, 5.2
 > Reaches the agent through: MCP server instructions, every MCP tool, and the Claude Code and Codex hooks
 > Why it helps the agent: any MCP client can ask. Claude Code and Codex are also told when a fact matters.
 

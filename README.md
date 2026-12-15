@@ -72,9 +72,9 @@ architecture checks. See [the tool reference](docs/mcp-tools.md).
 
 ## Limits and cost
 
-- **Moments depend on the client.** Claude Code gets every moment through hooks. Codex gets the
-  edit, stop, and compaction moments. Pi gets the edit checks through its extension. Every MCP
-  client gets the tools.
+- **Moments depend on the client.** No moment has a saved live run yet, so none is listed as
+  supported. Replay-tested with documented payloads: Claude Code (7 moments), Codex (4), Pi (2).
+  See [client support](docs/install.md#client-support). Every MCP client gets the tools.
 - **Static analysis only.** A call made through reflection or a computed name may not be in the
   graph. OpenLore says "not assessed" and why; it does not guess.
 - **Small repositories.** On a small repository the agent already knows, OpenLore can cost more
