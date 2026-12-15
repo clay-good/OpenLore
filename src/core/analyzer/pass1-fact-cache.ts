@@ -450,11 +450,6 @@ export function computeExtractorStamp(): string {
   return cachedStamp;
 }
 
-/** Test-only: recompute the stamp on the next call. */
-export function __resetExtractorStampForTests(): void {
-  cachedStamp = undefined;
-}
-
 /** The stamp roots, for the import-closure coverage test. */
 export const __STAMP_ROOTS_FOR_TESTS = STAMP_ROOTS;
 

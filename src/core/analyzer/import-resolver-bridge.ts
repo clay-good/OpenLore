@@ -841,20 +841,8 @@ export function buildImportMap(analyses: FileAnalysis[]): ImportMap {
   return map;
 }
 
-/**
- * Given a caller file and a callee name, return the source file the name was
- * imported from (if known), or undefined.
- */
-export function findCalleeFileViaImport(
-  importMap: ImportMap,
-  callerFilePath: string,
-  calleeName: string,
-): string | undefined {
-  return importMap.get(callerFilePath)?.get(calleeName);
-}
-
 // ---------------------------------------------------------------------------
-// Language-specific import parsers (Go, Rust, Ruby, Java)
+// Language-specific import parsers (Go)
 // ---------------------------------------------------------------------------
 
 interface GoImportIndex {
@@ -931,56 +919,4 @@ export function goQualifierAliases(content: string): Map<string, string> {
     if (!out.has(alias)) out.set(alias, spec.source);
   }
   return out;
-}
-
-export function parseRustImports(
-  _filePath: string,
-  content: string,
-  allFilePaths: string[],
-): Map<string, string> {
-  const result = new Map<string, string>();
-
-  // use crate::module::TypeName;  or  use super::foo::Bar;
-  for (const m of content.matchAll(/use\s+((?:crate|super|self)(?:::\w+)+);/g)) {
-    const parts = m[1].split('::');
-    const typeName = parts[parts.length - 1];
-    const modulePath = parts.slice(1, -1).join('/');
-    const candidate = allFilePaths.find(f =>
-      f.endsWith(`/${modulePath}.rs`) || f.endsWith(`/${modulePath}/mod.rs`),
-    );
-    if (candidate) result.set(typeName, candidate);
-  }
-
-  return result;
-}
-
-export function parseRubyImports(
-  filePath: string,
-  content: string,
-  allFilePaths: string[],
-): Map<string, string> {
-  const result = new Map<string, string>();
-  const dir = dirname(filePath);
-
-  for (const m of content.matchAll(/require_relative\s+['"]([^'"]+)['"]/g)) {
-    const resolved = resolve(dir, m[1]);
-    const candidate = allFilePaths.find(f => f === resolved || f === `${resolved}.rb`);
-    if (candidate) result.set(m[1].split('/').pop()!.replace(/\.rb$/, ''), candidate);
-  }
-
-  return result;
-}
-
-export function parseJavaImports(
-  content: string,
-  allFilePaths: string[],
-): Map<string, string> {
-  const result = new Map<string, string>();
-
-  for (const m of content.matchAll(/^import\s+(?:static\s+)?[\w.]+\.(\w+);/gm)) {
-    const candidate = allFilePaths.find(f => f.endsWith(`/${m[1]}.java`));
-    if (candidate) result.set(m[1], candidate);
-  }
-
-  return result;
 }

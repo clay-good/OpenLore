@@ -550,8 +550,3 @@ export async function findCrossRepoTests(
   }
   return { tests, coverage: { applied: true, reposConsulted, reposSkipped, caveats } };
 }
-
-/** An empty/inactive coverage block (federation not requested). */
-export function inactiveCoverage(): FederationCoverage {
-  return { applied: false, reposConsulted: [], reposSkipped: [], caveats: [] };
-}

@@ -475,11 +475,6 @@ export function implicitCallReason(node: FunctionNode): string | null {
   return null;
 }
 
-/** A Python function called without its name in source: see {@link implicitCallReason}. */
-export function isImplicitlyCalled(node: FunctionNode): boolean {
-  return implicitCallReason(node) !== null;
-}
-
 /** Words in a class header that are not base names. */
 const HEADER_MODIFIERS = /^(?:public|private|protected|internal|virtual|open|final|sealed|abstract|override|readonly|static|const|mut|unsafe|dyn)$/;
 
