@@ -241,7 +241,7 @@ program.addCommand(viewCommand);
 program.addCommand(doctorCommand);
 program.addCommand(featuresCommand);
 program.addCommand(statusCommand);
-program.addCommand(statuslineCommand);
+program.addCommand(statuslineCommand, { hidden: true });
 program.addCommand(setupCommand);
 program.addCommand(refreshStoriesCommand);
 program.addCommand(auditCommand);
@@ -260,8 +260,8 @@ program.addCommand(reviewCorpusCommand);
 program.addCommand(specStoreCommand);
 program.addCommand(workingSetCommand);
 program.addCommand(impactCertificateCommand);
-program.addCommand(checkEditCommand);
-program.addCommand(hookCommand);
+program.addCommand(checkEditCommand, { hidden: true });
+program.addCommand(hookCommand, { hidden: true });
 program.addCommand(handoffCommand);
 program.addCommand(footprintCommand);
 program.addCommand(coverageGapsCommand);
@@ -277,8 +277,8 @@ program.addCommand(exportCommand);
 program.addCommand(importCommand);
 program.addCommand(manifestCommand);
 program.addCommand(serveCommand);
-program.addCommand(panicCheckCommand);
-program.addCommand(panicLevelCommand);
+program.addCommand(panicCheckCommand, { hidden: true });
+program.addCommand(panicLevelCommand, { hidden: true });
 program.addCommand(panicValidateCommand);
 program.addCommand(panicHotspotsCommand);
 program.addCommand(panicCalibrateCommand);
@@ -288,8 +288,9 @@ program.addCommand(updateCommand);
 program.addCommand(changeStatusCommand);
 program.addCommand(searchCommand);
 
-// Group the ~49 commands by job in `openlore --help` so the front door is legible
-// (CommandSurfaceGroupedByJob). Presentation only — every command stays invocable.
+// Group the commands by job in `openlore --help` so the front door is legible
+// (CommandSurfaceGroupedByJob). Presentation only — every command stays invocable, including
+// the harness plumbing registered above with `hidden: true` (HIDDEN_PLUMBING_COMMANDS).
 // Must run after the last addCommand(): it tags each registered subcommand with its group.
 applyJobGroupedHelp(program);
 

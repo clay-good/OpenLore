@@ -269,23 +269,9 @@ All six commands ask which directory to use, call the MCP tools directly, and gu
 
 ### Claude Skills
 
-For Claude Code, copy the skill files to `.claude/skills/` in your project:
-
-```bash
-mkdir -p .claude/skills
-curl -sL https://raw.githubusercontent.com/clay-good/openlore/main/skills/claude-openlore.md -o .claude/skills/claude-openlore.md
-curl -sL https://raw.githubusercontent.com/clay-good/openlore/main/skills/openspec-skill.md -o .claude/skills/openspec-skill.md
-```
-
-**OpenLore Skill** (`claude-openlore.md`) — Code archaeology skill that guides Claude through:
-- Project type detection and domain identification
-- Entity extraction, service analysis, API extraction
-- Architecture synthesis and OpenSpec spec generation
-
-**OpenSpec Skill** (`openspec-skill.md`) — Skill for working with OpenSpec specifications:
-- Semantic spec search with `search_specs`
-- List domains with `list_spec_domains`
-- Navigate requirements and scenarios
+For Claude Code, run `openlore setup --tools claude`, or install the plugin (see [install.md](install.md)).
+`setup` copies the workflow skills from `skills/<name>/SKILL.md` in the package to `.claude/skills/`;
+the plugin ships the five loop skills (orient, implement, debug, review, write tests).
 
 ### Tools
 

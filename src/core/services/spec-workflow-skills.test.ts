@@ -1,21 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { adaptSkillForHost, buildManifest } from '../../cli/commands/setup.js';
 
 describe('spec workflow host skills', () => {
-  const legacySkillNames = [
-    'openlore-analyze-codebase',
-    'openlore-brainstorm',
-    'openlore-debug',
-    'openlore-execute-refactor',
-    'openlore-generate',
-    'openlore-implement-story',
-    'openlore-plan-refactor',
-    'openlore-review-changes',
-    'openlore-write-tests',
-  ];
-
   it('keeps deterministic composition on the MCP server', () => {
     const generate = readFileSync(resolve('skills/openlore-generate/SKILL.md'), 'utf8');
     const repair = readFileSync(resolve('skills/openlore-repair/SKILL.md'), 'utf8');
@@ -153,11 +141,27 @@ describe('spec workflow host skills', () => {
     expect(adaptSkillForHost(canonical, 'claude')).toBe(canonical);
   });
 
-  it('keeps former host-specific package paths as exact compatibility copies', () => {
-    for (const name of legacySkillNames) {
-      const canonical = readFileSync(resolve('skills', name, 'SKILL.md'), 'utf8');
-      expect(readFileSync(resolve('examples/opencode-skills', name, 'SKILL.md'), 'utf8')).toBe(canonical);
-      expect(readFileSync(resolve('examples/mistral-vibe/skills', name, 'SKILL.md'), 'utf8')).toBe(canonical);
+  // change: curate-product-surface / SkillsHaveOneSourceOfTruth. Pi loads the whole
+  // `skills/` folder (`package.json` `pi.skills`), so a loose file at its root is
+  // offered to the agent as a skill.
+  it('holds only skill folders at the root of skills/', () => {
+    const stray = readdirSync(resolve('skills'), { withFileTypes: true })
+      .filter((entry) => entry.name !== '.DS_Store')
+      .filter((entry) => !entry.isDirectory() || !existsSync(resolve('skills', entry.name, 'SKILL.md')))
+      .map((entry) => entry.name);
+    expect(stray, `not a skill folder with SKILL.md: ${stray.join(', ')}`).toEqual([]);
+  });
+
+  it('keeps no second copy of a skill under examples/', () => {
+    const copies: string[] = [];
+    for (const former of ['examples/opencode-skills', 'examples/mistral-vibe/skills']) {
+      const entries = readdirSync(resolve(former), { withFileTypes: true, recursive: true });
+      for (const entry of entries) {
+        if (entry.name === 'SKILL.md') copies.push(`${former}/${entry.name}`);
+      }
+      // The stub names the one source, so a script that read the old path finds the new one.
+      expect(readFileSync(resolve(former, 'README.md'), 'utf8')).toContain('skills/<name>/SKILL.md');
     }
+    expect(copies, `skill copies outside skills/: ${copies.join(', ')}`).toEqual([]);
   });
 });

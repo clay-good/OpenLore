@@ -377,7 +377,6 @@ DEBUG=1 openlore generate
 
 1. **Check the docs**:
    - [Philosophy](./PHILOSOPHY.md) — Understanding the approach
-   - [OpenSpec Format](./OPENSPEC-FORMAT.md) — Format reference
    - [Architecture](./ARCHITECTURE.md) — Internal design
    - [OpenSpec Integration](./OPENSPEC-INTEGRATION.md) — Ecosystem integration
 

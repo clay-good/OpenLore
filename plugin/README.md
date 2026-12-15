@@ -78,7 +78,7 @@ package and its dependencies from the npm registry (your npm configuration appli
 
 If you ran `openlore install`, its hooks stay in your Claude settings. The plugin sees them and keeps
 its own hooks silent, so nothing runs twice. The CLI's MCP entry and the plugin's server both start;
-run `openlore uninstall` to keep only the plugin. The CLI stays useful for the status line, git
+run `openlore install --uninstall` to keep only the plugin. The CLI stays useful for the status line, git
 hooks, and the `openlore` commands.
 
 ## Links

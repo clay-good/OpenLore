@@ -5,14 +5,9 @@ description: Transform a feature idea into an annotated story using a Domain Ske
 
 # openlore: Brainstorm
 
-## When to use this skill
+Design before code: this workflow ends at a written story. It proposes no implementation steps.
 
-Trigger this skill when the user wants to **explore or design a new feature** before
-writing any code, with phrasings like:
-- "I want to add feature X"
-- "how should I approach this?"
-- "let's brainstorm this story"
-- explicit command `/openlore-brainstorm`
+**Tools.** This workflow calls tools outside the default `substrate` MCP surface (`get_architecture_overview`, `generate_change_proposal`, `annotate_story`). Wire the full surface first: `openlore install --preset full` (Pi exposes every tool already).
 
 ---
 
@@ -35,7 +30,7 @@ Set `$MODE` based on the result:
 | Result | `$MODE` | Meaning |
 |---|---|---|
 | Returns functions with score > 0 | `brownfield` | Existing indexed codebase |
-| Returns `"error": "no cache"` or 0 functions | `greenfield` | No structural index yet |
+| Returns an error that no index exists, or 0 functions | `greenfield` | No structural index yet |
 
 Inform the user:
 - Brownfield: "I found existing code related to this feature. Using structural analysis to guide design."

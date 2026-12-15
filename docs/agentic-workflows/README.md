@@ -78,12 +78,15 @@ Do not propose spec updates on untested code.
 
 ## Implementations
 
+`openlore setup --tools <list>` installs the BMAD, Mistral Vibe, GSD and Cline assets. Where an example folder has a README, it gives the setup steps.
+
 | Method | Assets |
 |---|---|
-| **BMAD** | [`examples/bmad/`](../../examples/bmad/) — agents, tasks, templates, skills |
-| **Mistral Vibe** | [`examples/mistral-vibe/`](../../examples/mistral-vibe/) — reusable skills for analyze, generate, plan-refactor, execute-refactor, implement-story |
+| **BMAD** | [`examples/bmad/`](../../examples/bmad/) — architect + dev agents, tasks, templates; the architect writes risk context into each story. See [BMAD.md](BMAD.md) |
+| **Mistral Vibe** | [`examples/mistral-vibe/`](../../examples/mistral-vibe/) — setup notes for the skills in [`skills/`](../../skills/), with small-model limits (≤50-line edits) |
 | **spec-kit** | [`examples/spec-kit/`](../../examples/spec-kit/) — extension with `before_implement` / `after_implement` hooks |
 | **get-shit-done** | [`examples/gsd/`](../../examples/gsd/) — `/gsd:openlore-orient` + `/gsd:openlore-drift` Claude Code commands |
+| **Cline / Roo Code / Kilocode** | [`examples/cline-workflows/`](../../examples/cline-workflows/) — workflow files for `.clinerules/workflows/` |
 | Claude Code | Add `orient` + `analyze_impact` calls to your `CLAUDE.md` workflow section |
 | Cursor | See pre-flight `.cursorrules` pattern in this doc |
 

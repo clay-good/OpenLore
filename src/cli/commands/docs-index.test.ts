@@ -7,9 +7,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { CALLGRAPH_LANGUAGES } from '../../core/analyzer/call-graph.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -62,10 +62,126 @@ describe('documentation index (DocumentationSingleSourceOfTruth)', () => {
     expect(missing, `language-support.md is missing call-graph-backed rows: ${missing.join(', ')}`).toEqual([]);
   });
 
-  it('keeps the legacy language page as a redirect to the canonical page', () => {
-    const legacy = readFileSync(join(docsDir, 'languages.md'), 'utf8');
+  it('has no legacy language page, and no doc links it', () => {
+    // change: curate-product-surface. The 4-line redirect is gone; language-support.md is the page.
+    expect(existsSync(join(docsDir, 'languages.md'))).toBe(false);
+    const linking = markdownFiles(docsDir).filter(file => /\blanguages\.md\b/.test(readFileSync(file, 'utf8')));
+    expect(linking.map(toRepoPath)).toEqual([]);
+  });
 
-    expect(legacy).toContain('[language support guide](language-support.md)');
-    expect(legacy).not.toContain('| Language | Extensions |');
+  it('links every docs page from docs/README.md or README.md', () => {
+    // `docs/agents/` is read by agents through CLAUDE.md, not by people through the index.
+    const linked = new Set<string>();
+    for (const source of [indexPath, join(repoRoot, 'README.md')]) {
+      for (const target of relativeLinkTargets(readFileSync(source, 'utf8'))) {
+        linked.add(resolve(dirname(source), target));
+      }
+    }
+    const unlisted = markdownFiles(docsDir)
+      .filter(file => file !== indexPath && !toRepoPath(file).startsWith('docs/agents/'))
+      .filter(file => !linked.has(file))
+      .map(toRepoPath);
+    expect(unlisted, `docs pages no index links: ${unlisted.join(', ')}`).toEqual([]);
+  });
+});
+
+/** Every `.md` file under a directory, recursively, as absolute paths. */
+function markdownFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+    .map(entry => join(entry.parentPath, entry.name))
+    .sort();
+}
+
+/** A repo-relative path with forward slashes, so a failure reads the same on Windows. */
+function toRepoPath(abs: string): string {
+  return relative(repoRoot, abs).split(sep).join('/');
+}
+
+/**
+ * The file part of every relative link in a Markdown body. Skipped: fenced code and inline
+ * code (sample Markdown, not links), `http(s):` / `mailto:` targets (no network), and
+ * `#anchor` fragments (only the file is checked).
+ */
+function relativeLinkTargets(md: string): string[] {
+  const prose = md
+    .replace(/^[ \t]*(```|~~~)[\s\S]*?^[ \t]*\1[^\n]*$/gm, '')
+    .replace(/`[^`\n]*`/g, '');
+  const targets: string[] = [];
+  for (const raw of linkTargets(prose)) {
+    // `[text](path "title")` and `[text](<path with spaces>)`.
+    const target = raw.trim().replace(/^<([^>]*)>.*$/, '$1').replace(/\s+["'(].*$/, '');
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue;
+    const filePart = target.split('#')[0];
+    if (filePart) targets.push(decodePath(filePart));
+  }
+  return targets;
+}
+
+/** `%20` and the like; a stray `%` is kept as written rather than thrown on. */
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/** `## [Unreleased]` only: older entries name files that later releases removed. */
+function unreleasedSection(changelog: string): string {
+  const start = changelog.indexOf('## [Unreleased]');
+  if (start === -1) return '';
+  const next = changelog.indexOf('\n## [', start + 1);
+  return next === -1 ? changelog.slice(start) : changelog.slice(start, next);
+}
+
+/** Relative links in one Markdown body that name no file, as `source -> target`. */
+function brokenLinks(source: string, md: string): string[] {
+  return relativeLinkTargets(md)
+    .filter(target => !existsSync(resolve(dirname(source), target)))
+    .map(target => `${toRepoPath(source)} -> ${target}`);
+}
+
+describe('relative links (change: curate-product-surface / RemovalsNameTheirReplacement)', () => {
+  const featureInventory = join(repoRoot, 'src', 'core', 'services', 'feature-inventory.ts');
+
+  it('every relative Markdown link names a file that exists', () => {
+    const sources = [
+      join(repoRoot, 'README.md'),
+      join(repoRoot, 'AGENTS.md'),
+      ...markdownFiles(docsDir),
+      ...markdownFiles(join(repoRoot, 'examples')).filter(file => file.endsWith(`${sep}README.md`)),
+      ...markdownFiles(join(repoRoot, 'skills')),
+    ];
+    const broken = sources.flatMap(source => brokenLinks(source, readFileSync(source, 'utf8')));
+    const changelog = join(repoRoot, 'CHANGELOG.md');
+    broken.push(...brokenLinks(changelog, unreleasedSection(readFileSync(changelog, 'utf8'))));
+    expect(broken, `broken relative links:\n${broken.join('\n')}`).toEqual([]);
+  });
+
+  it('every docs path in the feature inventory names a file that exists', () => {
+    const source = readFileSync(featureInventory, 'utf8');
+    const paths = [...source.matchAll(/\bdocs:\s*'([^']+)'/g)].map(match => match[1].split('#')[0]);
+    expect(paths.length).toBeGreaterThan(0);
+    const missing = paths.filter(path => !existsSync(join(repoRoot, path)));
+    expect(missing, `feature-inventory.ts names missing docs: ${missing.join(', ')}`).toEqual([]);
+  });
+
+  it('reports a made-up link, and ignores code samples, anchors and web links', () => {
+    const md = [
+      '[gone](docs/no-such-page.md)',
+      '[anchor only](#section)',
+      '[web](https://example.com/x.md)',
+      '[here](docs/README.md#get-started)',
+      'inline `[sample](nope.md)`',
+      '```markdown',
+      '[fenced](also-nope.md)',
+      '```',
+      '  ```',
+      '  [indented fence](nope-3.md)',
+      '  ```',
+      '[spaced](docs/agentic-workflows/README.md "title")',
+    ].join('\n');
+    expect(brokenLinks(join(repoRoot, 'README.md'), md)).toEqual(['README.md -> docs/no-such-page.md']);
   });
 });

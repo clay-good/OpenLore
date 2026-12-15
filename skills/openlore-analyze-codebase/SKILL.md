@@ -5,16 +5,9 @@ description: Run a full static OpenLore analysis and summarize architecture, cal
 
 # openlore: Analyze Codebase
 
-## When to use this skill
+Read-only: this workflow changes no files. It produces a report and suggests next steps.
 
-Trigger this skill whenever the user asks to **analyze a codebase** with openlore, with phrasings like:
-- "analyze my project / my code"
-- "give me a code quality report"
-- "what are the structural issues in my codebase"
-- "find duplicates in my code"
-- explicit command `/openlore-analyze-codebase`
-
-This skill is **read-only** — it modifies no files. It produces a report and suggests next steps.
+**Tools.** This workflow calls tools outside the default `substrate` MCP surface (`analyze_codebase`, `get_call_graph`, `get_duplicate_report`, and the Step 6 follow-ups). Wire the full surface first: `openlore install --preset full` (Pi exposes every tool already).
 
 ---
 
@@ -83,9 +76,9 @@ Based on the analysis, guide the user through the natural next actions in order:
 1. Call `get_minimal_context` on the highest-priority function — returns callers, callees, body, and test coverage in one call (~300 tokens). Use instead of `get_subgraph` + `get_signatures` separately.
 2. Call `get_cluster` on any function to see its full community (tightly coupled neighbors across directories).
 3. Call `detect_changes` to rank recently changed functions by blast radius — spot riskiest commits before reviewing.
-3. If significant duplication was found, suggest consolidating clone groups **before** refactoring
-4. Suggest running `/openlore-plan-refactor` once the user has enough context to act, then `/openlore-execute-refactor` to apply the plan
-5. If the project has OpenSpec specs, call `list_spec_domains` then `search_specs` to enable
+4. If significant duplication was found, suggest consolidating clone groups **before** refactoring
+5. Suggest running `/openlore-plan-refactor` once the user has enough context to act, then `/openlore-execute-refactor` to apply the plan
+6. If the project has OpenSpec specs, call `list_spec_domains` then `search_specs` to enable
    spec-first reasoning (question → requirements → linked source files). To activate `search_specs`,
    run `openlore analyze --embed` or `openlore analyze --reindex-specs`.
 

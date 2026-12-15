@@ -5,17 +5,10 @@ description: Identify a high-priority refactoring target, assess its blast radiu
 
 # openlore: Plan Refactor
 
-## When to use this skill
-
-Trigger this skill whenever the user asks to **plan a refactoring** on a codebase, with phrasings like:
-- "plan a refactoring of X"
-- "analyze my code and prepare a refactor plan"
-- "generate a refactoring plan"
-- "I want to refactor this function / this file"
-- explicit command `/openlore-plan-refactor`
-
 **This skill modifies no code files.** It only produces `.openlore/refactor-plan.md`.
 To apply the plan, use the `openlore-execute-refactor` skill.
+
+**Tools.** This workflow calls tools outside the default `substrate` MCP surface (`analyze_codebase`, `get_refactor_report`, `get_duplicate_report`, `get_minimal_context`, `get_cluster`, `get_low_risk_refactor_candidates`, `record_decision`). Wire the full surface first: `openlore install --preset full` (Pi exposes every tool already).
 
 ---
 

@@ -5,17 +5,8 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [Unreleased]
 
-### Changed
-
-- **One core for every client.** The action (`fix`, `decide` or `raise`) and the proof of a finding
-  are now decided in one shared module, not in the hook. The `verify_change` tool gives them on each
-  item (`stated`), so an MCP client with no hook gets what the stop hook gives. A test runs the check
-  through the tool and the hook and fails when the two differ.
-- **MCP server instructions on every preset.** They are generated from the tools the preset
-  exposes, name no tool it lacks, are at most 1,000 characters, and are counted in the
-  standing-context budget. They say what the surface holds, not when to call a tool.
-- **Default tool descriptions lead with what the tool returns.** `orient` no longer says "START
-  HERE" or "call this before any other tool".
+A smaller product surface: one copy of each skill, fewer docs, a lean package, a short README. No
+command, tool, preset, skill folder, or config key is removed or renamed.
 
 ### Added
 
@@ -27,6 +18,56 @@ All notable changes to OpenLore are documented here. This project adheres to
 - `openlore doctor` has a `Plugin wiring` check: it warns when the Claude Code plugin and the wiring
   from `openlore install` are both present, names the files, and gives the command that removes the
   CLI wiring (`openlore install --uninstall`).
+
+### Changed
+
+- **One core for every client.** The action (`fix`, `decide` or `raise`) and the proof of a finding
+  are now decided in one shared module, not in the hook. The `verify_change` tool gives them on each
+  item (`stated`), so an MCP client with no hook gets what the stop hook gives. A test runs the check
+  through the tool and the hook and fails when the two differ.
+- **MCP server instructions on every preset.** They are generated from the tools the preset
+  exposes, name no tool it lacks, are at most 1,000 characters, and are counted in the
+  standing-context budget. They say what the surface holds, not when to call a tool.
+- **Default tool descriptions lead with what the tool returns.** `orient` no longer says "START
+  HERE" or "call this before any other tool".
+- `openlore --help` no longer lists `hook`, `statusline`, `check-edit`, `panic-check`, and
+  `panic-level`. A harness runs them, not a person. They still run and still answer
+  `openlore <name> --help`; see "Harness plumbing" in `docs/cli-reference.md`. `status`, `mapping`,
+  and `handoff` now show under a job group, not under "Other".
+- `README.md` has 7 sections in 120 lines or fewer. The comparison table and the opt-in rules moved
+  to `docs/PHILOSOPHY.md`.
+- The npm package lists its example folders by name and ships no test file. It is about 740 KB
+  smaller unpacked.
+- The refactor, brainstorm, and analyze skills name the MCP preset their tools need.
+
+### Removed
+
+Each line names the replacement.
+
+- 8 loose files at the root of `skills/`, which Pi offered to the agent as skills:
+  `openlore-analyze-codebase.md`, `openlore-execute-refactor.md`, `openlore-plan-refactor.md` (use
+  the folder skill of the same name), `openlore-implement-feature.md` (use `openlore-implement-story`;
+  Cline keeps `examples/cline-workflows/openlore-implement-feature.md`), `claude-openlore.md` (use
+  `openlore-generate`, installed by `openlore setup --tools claude`), `openspec-skill.md` (use the
+  OpenSpec CLI's own instructions), `story-to-change.md` (use `openlore-brainstorm`), and
+  `spec-workflow-protocol.md` (its rules are in `openlore-generate` and `openlore-repair`).
+- The skill copies under `examples/opencode-skills/` and `examples/mistral-vibe/skills/`. The same
+  files are at `skills/<name>/SKILL.md`; `openlore setup --tools opencode` or `--tools vibe` installs
+  them. A script that read the old path must read the new one.
+- `examples/drift-demo/`, `examples/drift-test/`, `examples/openspec-analysis/`, and
+  `examples/openspec-cli/`. Run `openlore analyze`, `openlore generate`, or `openlore drift` on your
+  own repository; see `docs/drift-detection.md`.
+- `docs/languages.md` (use `docs/language-support.md`), `docs/agentic-workflows.md` (use
+  `docs/agentic-workflows/README.md`), `docs/OPENSPEC-FORMAT.md` (use
+  `docs/OPENSPEC-INTEGRATION.md`), `docs/pipeline.md` (use `docs/ARCHITECTURE.md`),
+  `docs/AGENT-ADOPTION.md` (a finished roadmap; this file is the record), and
+  `docs/specs/generation-repair/` (use `openspec/specs/mcp-spec-workflow-composites/spec.md`).
+
+### Fixed
+
+- `openlore features` pointed "Blast-radius blocking" at a docs page that does not exist. It now
+  points at `docs/configuration.md`. A new test checks every relative link in the README, `docs/`,
+  `examples/` READMEs, and `skills/`.
 
 ## [3.10.1] - 2026-12-13
 

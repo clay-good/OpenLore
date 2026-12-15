@@ -22,6 +22,8 @@ If the `npm-publish` environment has a required reviewer, the `publish` job paus
    published tarball, so this step cannot run before the publish. `plugin-manifest.test.ts` checks
    that the pin, `plugin.json`, and the lockfile agree.
 
+5. **Keep the Nix flake in step.** Run `scripts/update-flake.sh` after a version or dependency change. It sets the `version` and `npmDepsHash` in `flake.nix` (it needs `nix` and `jq`).
+
 ### Alternative paths
 
 - **Publish a GitHub Release by hand** (Releases → Draft a new release → pick the tag → Publish): the `create-release` job is skipped (the Release already exists) and `publish` runs.

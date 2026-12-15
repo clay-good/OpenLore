@@ -19,7 +19,7 @@
  * claims that guard did not cover.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { CODE_LANGUAGES } from './core/analyzer/language-support.js';
@@ -131,6 +131,13 @@ describe('doc-claim sync: the test-count floor is pinned to its guard', () => {
     const m = /badge\/tests-(\d+)%2B/.exec(line!);
     expect(m, `README tests badge is not in the expected "tests-<N>%2B" (floor) form: ${line}`).not.toBeNull();
     expect(Number(m![1]), `README tests badge states ${m![1]}+ but the canonical floor is ${MIN_TEST_FLOOR}; update MIN_TEST_FLOOR in this guard to move the published floor`).toBe(MIN_TEST_FLOOR);
+  });
+
+  it('the README stays a front page: at most 120 lines (change: curate-product-surface)', () => {
+    // Detail belongs in docs/, where the index and the link check cover it. A longer README
+    // is how the front page grew to 13 sections; move the text out instead of raising this.
+    const lines = readme.trimEnd().split(/\r?\n/).length;
+    expect(lines, `README.md has ${lines} lines; the limit is 120`).toBeLessThanOrEqual(120);
   });
 
   it('the README dev-instructions test count agrees with the same floor', () => {
@@ -367,5 +374,26 @@ describe('this repository CLAUDE.md stays short', () => {
     expect(claude).toContain('docs/mcp-tools.md');
     expect(claude).not.toContain('| Situation | Tool |');
     expect(claude.split('\n')).not.toContain('@.openlore/analysis/CODEBASE.md');
+  });
+});
+
+// change: curate-product-surface / PublishedPackageShipsOnlyReferencedFiles. `files` once
+// named `examples` whole, so every folder added there shipped: a 492 KB sample analysis with
+// a developer's absolute paths went out that way. `scripts/audit-packlist.mjs` checks the real
+// pack list before a publish; this checks the allowlist on every test run.
+describe('the package ships example folders by name', () => {
+  const files = (JSON.parse(read('package.json')) as { files: string[] }).files;
+  const examples = files.filter((entry) => entry.startsWith('examples') && !entry.startsWith('!'));
+
+  it('names each example folder, never the whole examples/ tree or a glob', () => {
+    expect(examples.length).toBeGreaterThan(0);
+    for (const entry of examples) {
+      expect(entry, `package.json files entry "${entry}" must be examples/<folder>`).toMatch(/^examples\/[a-z0-9-]+$/);
+      expect(existsSync(join(REPO_ROOT, entry)), `package.json files names ${entry}, which does not exist`).toBe(true);
+    }
+  });
+
+  it('keeps test files of examples/ out of the package', () => {
+    expect(files).toContain('!examples/**/*.test.*');
   });
 });

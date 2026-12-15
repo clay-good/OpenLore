@@ -18,7 +18,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 /** Anything matching these must never ship. */
 const FORBIDDEN = [
@@ -30,14 +30,11 @@ const FORBIDDEN = [
   { pattern: /(^|\/)(id_rsa|id_ed25519|.*\.pem|.*\.p12|.*\.pfx|.*\.key)$/i, why: 'private key material' },
   { pattern: /(^|\/)\.aws\//i, why: 'cloud credentials' },
   { pattern: /(^|\/)\.ssh\//i, why: 'SSH material' },
-  // Any test file OUTSIDE `examples/`. The exemption is deliberate and narrow:
-  // `examples/` holds self-contained sample repositories (drift-demo, the opencode
-  // plugins) whose test files are part of the corpus the demos analyze, so shipping
-  // those is the point. Everywhere else — dist, src, stubs, schemas, skills, scripts —
-  // a test file means the allowlist widened.
+  // Any test file. `examples/opencode/plugins/` has tests that run in CI; they stay in
+  // the repository and `!examples/**/*.test.*` keeps them out of the package.
   {
-    pattern: /^(?!examples\/).*\.test\.(ts|js|mjs|cjs|tsx|jsx)$/i,
-    why: "the package's own test file — excluded by the files allowlist; presence means the allowlist widened",
+    pattern: /\.test\.(ts|js|mjs|cjs|tsx|jsx)$/i,
+    why: "a test file — excluded by the files allowlist; presence means the allowlist widened",
   },
   { pattern: /(^|\/)coverage\//i, why: 'coverage report' },
   { pattern: /(^|\/)\.claude\//i, why: 'local agent configuration' },
@@ -52,13 +49,12 @@ const REQUIRED = [
   'dist/api/index.js', // the library entrypoint
   'dist/api/serve-descriptor.js', // the `openlore/serve-descriptor` subpath (change: extend-api-for-supervising-hosts)
   'scripts/postinstall.mjs', // referenced by the postinstall lifecycle script
-  // `skills/` is canonical. Keep one representative old path from each former
-  // host-specific catalog so a release cannot silently break direct consumers
-  // before they migrate to the canonical location.
+  // `skills/<name>/SKILL.md` is the only copy of a skill. The two former copies under
+  // `examples/` keep a README that names this path.
   'skills/openlore-generate/SKILL.md',
   'skills/openlore-repair/SKILL.md',
-  'examples/opencode-skills/openlore-generate/SKILL.md',
-  'examples/mistral-vibe/skills/openlore-generate/SKILL.md',
+  'examples/opencode-skills/README.md',
+  'examples/mistral-vibe/skills/README.md',
 ];
 
 /** High-confidence credential shapes checked inside every textual packed file. */
@@ -139,21 +135,41 @@ for (const file of files) {
 
 const missing = REQUIRED.filter(req => !files.includes(req));
 
+// A shipped `examples/<dir>` must be one that `openlore setup` installs from or that a page
+// under `docs/` names. A folder nothing points at is dead weight in every install, and is how
+// a sample repository with a developer's absolute paths shipped (change: curate-product-surface).
+const setupSource = readFileSync('src/cli/commands/setup.ts', 'utf-8');
+const docsText = readdirSync('docs', { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+  .map(entry => readFileSync(`${entry.parentPath}/${entry.name}`, 'utf-8'))
+  .join('\n');
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The name must end there: `examples/opencode` is not a reference to `examples/opencode-skills`.
+// setup.ts builds its paths as join(ex, '<dir>', …) with ex = <package root>/examples.
+const namesExample = dir =>
+  new RegExp(`examples/${escapeRegExp(dir)}(?![\\w-])`).test(docsText) ||
+  new RegExp(`join\\(ex, '${escapeRegExp(dir)}'`).test(setupSource);
+const shippedExamples = [...new Set(files.filter(f => f.startsWith('examples/')).map(f => f.split('/')[1]))];
+const unreferenced = shippedExamples.filter(dir => !namesExample(dir));
+
 console.log(`packlist: ${files.length} files would be published.`);
 
 for (const { file, why } of violations) {
   console.error(`✖ FORBIDDEN  ${file}\n             ${why}`);
 }
+for (const dir of unreferenced) {
+  console.error(`✖ UNREFERENCED examples/${dir}\n             no doc under docs/ and no path in src/cli/commands/setup.ts names it — remove it from "files" or document it`);
+}
 for (const req of missing) {
   console.error(`✖ MISSING    ${req}\n             required entrypoint absent — check the "files" allowlist and that the build ran`);
 }
 
-if (violations.length || missing.length) {
+if (violations.length || missing.length || unreferenced.length) {
   console.error(
-    `\naudit-packlist: FAILED (${violations.length} forbidden, ${missing.length} missing)\n` +
+    `\naudit-packlist: FAILED (${violations.length} forbidden, ${missing.length} missing, ${unreferenced.length} unreferenced)\n` +
       `Adjust "files" in package.json, or update the lists in scripts/audit-packlist.mjs if the change is intended.`
   );
   process.exit(1);
 }
 
-console.log('audit-packlist: OK — nothing forbidden, all entrypoints present.');
+console.log('audit-packlist: OK — nothing forbidden, all entrypoints present, every example folder referenced.');

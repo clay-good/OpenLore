@@ -2,7 +2,7 @@
  * Job-grouped `openlore --help` (change: refine-happy-path-and-defaults /
  * CommandSurfaceGroupedByJob).
  *
- * OpenLore has ~49 top-level commands. Commander's default help lists them in one
+ * OpenLore has many top-level commands. Commander's default help lists them in one
  * flat block, so `install` and `orient` sit beside the experimental `panic-*`
  * suite and `gryph-watch` with no altitude marker — a new user can't tell the
  * front door from the basement. This module groups the Commands section of the
@@ -11,7 +11,8 @@
  *
  * It only changes PRESENTATION. Every command stays invocable, and any command not
  * yet categorized falls through to an "Other" group, so a newly-added command is
- * never hidden — it just shows ungrouped until it is placed.
+ * never hidden by accident — it just shows ungrouped until it is placed. The one
+ * deliberate exception is `HIDDEN_PLUMBING_COMMANDS`: commands only a harness runs.
  *
  * Grouping is delegated to Commander's own `.helpGroup()` support (added in
  * Commander 14): each subcommand is tagged with its job heading and Commander renders
@@ -31,7 +32,7 @@ import { Help, type Command, type Option } from 'commander';
 export const COMMAND_GROUPS: ReadonlyArray<{ title: string; commands: readonly string[] }> = [
   {
     title: 'Set up & run',
-    commands: ['configure', 'install', 'connect', 'init', 'analyze', 'embed', 'mcp', 'serve', 'doctor', 'features', 'setup', 'update', 'view'],
+    commands: ['configure', 'install', 'connect', 'init', 'analyze', 'embed', 'mcp', 'serve', 'doctor', 'status', 'features', 'setup', 'update', 'view'],
   },
   {
     title: 'Navigate the code',
@@ -42,7 +43,6 @@ export const COMMAND_GROUPS: ReadonlyArray<{ title: string; commands: readonly s
     commands: [
       'blast-radius',
       'impact-certificate',
-      'check-edit',
       'certify-public-surface',
       'certify-service-contract',
       'enforce',
@@ -56,11 +56,12 @@ export const COMMAND_GROUPS: ReadonlyArray<{ title: string; commands: readonly s
       'working-set',
       'briefing-since',
       'footprint',
+      'handoff',
     ],
   },
   {
     title: 'Inspect & author specs',
-    commands: ['audit', 'env-impact', 'error-propagation', 'find-clones', 'style-fingerprint', 'test', 'digest', 'generate', 'verify', 'run'],
+    commands: ['audit', 'env-impact', 'error-propagation', 'find-clones', 'style-fingerprint', 'test', 'digest', 'generate', 'verify', 'run', 'mapping'],
   },
   {
     title: 'Multi-repo & sharing',
@@ -68,9 +69,17 @@ export const COMMAND_GROUPS: ReadonlyArray<{ title: string; commands: readonly s
   },
   {
     title: 'Advanced / experimental',
-    commands: ['panic-check', 'panic-level', 'panic-validate', 'panic-hotspots', 'panic-calibrate', 'panic-replay', 'gryph-watch', 'telemetry', 'refresh-stories'],
+    commands: ['panic-validate', 'panic-hotspots', 'panic-calibrate', 'panic-replay', 'gryph-watch', 'telemetry', 'refresh-stories'],
   },
 ];
+
+/**
+ * Commands that only a harness hook or a status line runs. They are registered hidden
+ * (`program.addCommand(cmd, { hidden: true })` in `index.ts`), so `openlore --help` does not
+ * list them. They still run and still answer `openlore <name> --help`; never rename or remove
+ * one, because hook commands in user settings call them by name.
+ */
+export const HIDDEN_PLUMBING_COMMANDS: readonly string[] = ['hook', 'statusline', 'check-edit', 'panic-check', 'panic-level'];
 
 /** The label for any command not placed in a group above (safety net — never hidden). */
 const OTHER_GROUP_TITLE = 'Other';
