@@ -212,6 +212,13 @@ posix('the held-out check is kept from the agent and from agent-written code', (
     expect((await runHeldOut({ task: t, cloneDir: join(dir, 'clone'), workDir: join(dir, 'held-out'), env })).passed).toBe(true);
   });
 
+  it('screens terminal control sequences out of a violation text, which can quote agent-written code', async () => {
+    const hostile = { ...task('export-added'), check: "async function check() { return { violations: ['a\\u001b[2Jb\\u202Ec'], calls: 1 }; }" };
+    const [violation] = (await check(hostile, ORDERS_SERVICE)).violations;
+    expect(violation).toContain('a');
+    expect(violation.includes('\u001b') || violation.includes('\u202E')).toBe(false);
+  });
+
   it('stops a check that does not end', async () => {
     const t = task('export-added');
     const spinning = { ...ORDERS_SERVICE, 'src/domain/pricing.ts': 'for (;;) {}\n' };

@@ -250,7 +250,10 @@ ${task.check}
 
 let result;
 try { result = await check(); } catch (error) { result = { violations: ['the check threw: ' + (error?.message ?? error)], calls: 0 }; }
-process.stdout.write('\\n' + nonce + ' ' + JSON.stringify(result) + '\\n');
+// This is read by the harness through a pipe, never by a terminal: the harness screens the text
+// it keeps (held-out.ts).
+const report = JSON.stringify(result);
+process.stdout.write('\\n' + nonce + ' ' + report + '\\n');
 `;
 }
 

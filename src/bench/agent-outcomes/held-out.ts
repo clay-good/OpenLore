@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { sanitizeForTerminal } from '../../utils/misc.js';
 import { HELD_OUT_RESOLVER, heldOutScript, type AgentTask } from './tasks.js';
 
 export interface HeldOutResult {
@@ -57,7 +58,7 @@ export function runHeldOut({ task, cloneDir, workDir, env, timeoutMs = 30_000 }:
       }
       try {
         const parsed = JSON.parse(line.slice(nonce.length + 1)) as { violations?: unknown; calls?: unknown };
-        const violations = Array.isArray(parsed.violations) ? parsed.violations.map(String) : ['the check gave no violation list'];
+        const violations = Array.isArray(parsed.violations) ? parsed.violations.map(v => sanitizeForTerminal(String(v))) : ['the check gave no violation list'];
         const calls = typeof parsed.calls === 'number' && Number.isInteger(parsed.calls) && parsed.calls >= 0 ? parsed.calls : 0;
         resolve({ passed: violations.length === 0, calls, violations });
       } catch {
