@@ -6,6 +6,7 @@
 import { callerLabel, isModuleCaller } from '../../analyzer/call-graph-types.js';
 import { join } from 'node:path';
 import { NO_SPEC_SOURCE, SPEC_SOURCES_LOOKED_FOR, noSpecSourceText } from '../../spec-sources/state.js';
+import { adrNotAssessed, loadAdrFolders, matchAdrRecords, specSourcesLookedFor } from './adr-items.js';
 import {
   INSERTION_SEMANTIC_WEIGHT,
   INSERTION_STRUCTURAL_WEIGHT,
@@ -868,6 +869,58 @@ export async function handleSearchSpecs(
 ): Promise<unknown> {
   const tooLong = queryTooLongError(query); if (tooLong) return tooLong;
   const absDir = await validateDirectory(directory);
+  const base = await searchOpenSpecIndex(absDir, directory, query, limit, domain, section);
+  // A `domain` or `section` filter names an OpenSpec corpus; ADR files have neither.
+  if (domain || section) return base;
+  return withAdrItems(absDir, base, query, limit);
+}
+
+/**
+ * ADR items beside the spec results (change: spec-framework-neutrality, task 8.2). ADR files are
+ * not in the spec index and have no code anchor: they are matched by the words of the query, served
+ * in `adrItems`, and never mixed into `results`. A repository with no ADR folder gets `base` as is.
+ */
+async function withAdrItems(absDir: string, base: unknown, query: string, limit: number): Promise<unknown> {
+  if (!base || typeof base !== 'object' || 'error' in base) return base;
+  const adr = await loadAdrFolders(absDir);
+  const answer = { ...(base as Record<string, unknown>) };
+  const noOpenSpec = answer.reason === NO_SPEC_SOURCE;
+  const lookedFor = specSourcesLookedFor();
+  if (adr.folders.length) {
+    if (noOpenSpec) {
+      // The ADR folder is a spec source: the "none found" state does not hold.
+      delete answer.reason;
+      delete answer.lookedFor;
+      answer.note = 'No OpenSpec corpus; ADR folders were searched by the words of the query (adrItems). search_code searches the code itself.';
+    }
+    answer.specSources = { found: [...(noOpenSpec ? [] : ['openspec']), 'adr'], lookedFor };
+  } else if (noOpenSpec) {
+    // This answer looked for every source with an adapter, so it names them all.
+    answer.lookedFor = lookedFor;
+    answer.note = `no spec source found (looked for: ${lookedFor.join(', ')}). search_code searches the code itself.`;
+  }
+  // `coverage` speaks for `results`, the spec index. With no index nothing in it matched; ADR items
+  // are word matches served beside it, each with its `matchedTerms`. The "no spec source" answer
+  // had no verdict at all, which the dispatch contract reports as a shape violation.
+  answer.coverage ??= coverageDisclosure('uncovered', 'why-decided');
+  const { items, total } = matchAdrRecords(adr.records, query, Math.max(1, Math.min(limit, 50)));
+  const unread = adrNotAssessed(adr);
+  return {
+    ...answer,
+    ...(items.length ? { adrItems: items } : {}),
+    ...(total > items.length ? { adrItemsMatched: total } : {}),
+    ...(unread.length ? { notAssessed: unread } : {}),
+  };
+}
+
+async function searchOpenSpecIndex(
+  absDir: string,
+  directory: string,
+  query: string,
+  limit: number,
+  domain?: string,
+  section?: string
+): Promise<unknown> {
   const outputDir = join(absDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR);
 
   const { SpecVectorIndex } = await import('../../analyzer/spec-vector-index.js');

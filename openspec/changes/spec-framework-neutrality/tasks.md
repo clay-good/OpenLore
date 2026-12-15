@@ -131,14 +131,33 @@ builders edit `src/`, `docs/`, `skills/`, `examples/`, `plugin/` later. Lines ar
 
 ## 8. Adapter: ADR folders
 
-- [ ] 8.1 New `spec-sources/adr.ts`: read `docs/adr`, `docs/decisions` and `adrPaths`; MADR and
+- [x] 8.1 New `spec-sources/adr.ts`: read `docs/adr`, `docs/decisions` and `adrPaths`; MADR and
   Nygard shapes give title, status and decision text with `file` and `line`; other shapes the title
   only. Register it. Test: `adr.test.ts` (new). Done when: one fixture per shape lists `decision`
   items and the fixture tree hash is unchanged.
-- [ ] 8.2 `orient` and `search_specs` return ADR items; `verify_claim` `decision-governed` lists a
+  Built: one item for the title and one for the decision text (`adr:<path>` and
+  `adr:<path>/decision`), so two ADRs with one number keep two ids. Folders are read one level
+  deep. Limits, each named in `notRead` with its reason and never a silent skip: no symbolic link
+  is followed (file, folder, or parent folder), 256 KB a file, 1,000 files, 20,000 entries a
+  folder, NUL bytes, text that is not UTF-8. `README.md`, `index.md` and `*template*` are not
+  ADRs. `normalizeAdrPath` (`config-schema.ts`) is the one rule for the config finding and the
+  reader; it also refuses the repository root. `SPEC_SOURCES_LOOKED_FOR` stays `['openspec']`: it
+  is what the anchor-only answers check (drift, mapping, coverage, decision sync).
+- [x] 8.2 `orient` and `search_specs` return ADR items; `verify_claim` `decision-governed` lists a
   matching ADR as "found in ADR folder, not anchored", never as governing (`orient.ts`,
   `semantic.ts`, `claim-verification.ts`). Tests: beside, Pi parity guard. Done when: a repo with
   only `docs/adr` gets ADR items in both tools and `specSources.found` is `["adr"]`.
+  Built in `mcp-handlers/adr-items.ts`, called from `orient.ts`, `semantic.ts` and
+  `claim-kinds-graph.ts` (where `decision-governed` lives). Both tools add `adrItems` (matched by
+  the words of the task or query, with `matchedTerms`), `adrItemsMatched` when more matched than
+  are listed, and `specSources`; `results` and `specDomains` hold OpenSpec only. An ADR is
+  "matching" for `decision-governed` when its text names the symbol as a whole identifier (3
+  characters or more); it goes in `receipt.notGoverning` and the verdict does not change. A file
+  or folder that was found and not read is in `notAssessed`. `search_specs` with no index now
+  carries a `coverage` verdict (it had none, which the dispatch contract reports).
+  Open: tool descriptions do not name `adrItems` yet (10.1); the anchor-only answers still say
+  `no spec source found (looked for: openspec)` in a repository that has only ADR folders.
+  End-to-end proof: `adr.e2e.integration.test.ts`.
 
 ## 9. Adapters: markdown requirements, then tests as intent
 

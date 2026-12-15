@@ -217,6 +217,56 @@ describe('decision-governed', () => {
   });
 });
 
+describe('decision-governed and ADR folders', () => {
+  const anchor = (note: string) => ({ nodeId: 'src/legacy.ts::DeprecatedHandler', filePath: 'src/legacy.ts', symbolName: 'DeprecatedHandler', note });
+  const ADRS = {
+    'docs/adr/0001-keep-legacy.md': '# 1. Keep the legacy handler\n\n## Status\n\nAccepted\n\n## Decision\n\nWe keep `DeprecatedHandler` until v3.\n',
+    'docs/adr/0002-other.md': '# 2. Other\n\n## Decision\n\nMyDeprecatedHandlerFactory and DeprecatedHandlers are other names.\n',
+    'docs/decisions/0003-also.md': '# Also\n\nSee DeprecatedHandler.\n',
+  };
+  const mention = (id: string, file: string, line: number) => ({ kind: 'adr', id, why: 'found in ADR folder, not anchored', file, line });
+
+  it('an ADR that names the symbol is listed as not anchored and never makes the claim confirmed', async () => {
+    const r = await claim(repo(ADRS), 'decision-governed', 'DeprecatedHandler');
+    expect(r.verdict).toBe('refuted');
+    expect(r.receipt?.governing).toEqual([]);
+    expect(r.receipt?.notGoverning).toEqual([
+      mention('adr:docs/adr/0001-keep-legacy', 'docs/adr/0001-keep-legacy.md', 9),
+      mention('adr:docs/decisions/0003-also', 'docs/decisions/0003-also.md', 3),
+    ]);
+    expect(r.reason).toContain('2 ADR file(s) name "DeprecatedHandler" (found in ADR folder, not anchored): docs/adr/0001-keep-legacy.md:9, docs/decisions/0003-also.md:3.');
+    expect(r.reason).toContain('no authoritative decision or memory is anchored');
+  });
+
+  it('beside an anchored decision, the ADR stays in notGoverning and the decision alone governs', async () => {
+    stores.decisions = [{ id: 'a1b2c3d4', status: 'approved', title: 'Keep the legacy handler until v3', anchors: [anchor('d')] }];
+    const r = await claim(repo(ADRS), 'decision-governed', 'DeprecatedHandler');
+    expect(r.verdict).toBe('confirmed');
+    expect((r.receipt?.governing as Array<{ kind: string }>).map(g => g.kind)).toEqual(['decision']);
+    expect((r.receipt?.notGoverning as Array<{ kind: string }>).map(g => g.kind)).toEqual(['adr', 'adr']);
+    expect(r.reason).toContain('1 authoritative record(s) are anchored');
+  });
+
+  it('a repository with no ADR folder, or no ADR that names the symbol, gets the answer it got before', async () => {
+    const none = await claim(repo(), 'decision-governed', 'DeprecatedHandler');
+    expect(none.receipt && 'notGoverning' in none.receipt).toBe(false);
+    expect(none.reason).not.toContain('ADR');
+    expect('notAssessed' in none).toBe(false);
+    const unrelated = await claim(repo({ 'docs/adr/0002-other.md': ADRS['docs/adr/0002-other.md'] }), 'decision-governed', 'DeprecatedHandler');
+    expect(unrelated.receipt && 'notGoverning' in unrelated.receipt).toBe(false);
+    expect(unrelated.reason).not.toContain('ADR');
+  });
+
+  it('an ADR file that could not be read is named, so "no ADR names it" is never implied', async () => {
+    const root = repo();
+    mkdirSync(join(root, 'docs/adr'), { recursive: true });
+    writeFileSync(join(root, 'docs/adr/0001-binary.md'), Buffer.from([0x23, 0, 0]));
+    const r = await claim(root, 'decision-governed', 'DeprecatedHandler') as R & { notAssessed?: unknown };
+    expect(r.verdict).toBe('refuted');
+    expect(r.notAssessed).toEqual([{ source: 'adr', file: 'docs/adr/0001-binary.md', reason: 'binary content (NUL byte): not read' }]);
+  });
+});
+
 describe('existing kinds are unchanged', () => {
   it('an unknown kind lists every kind', async () => {
     const r = (await handleVerifyClaim({ directory: repo(), kind: 'nope' as never, subject: 'x' })) as { error: string };

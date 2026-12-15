@@ -31,11 +31,16 @@ describe('spec sources', () => {
   });
 
   it('"looked for" everywhere names exactly the registered adapters', async () => {
-    expect([...SPEC_SOURCES_LOOKED_FOR]).toEqual(SPEC_SOURCE_ADAPTERS.map(a => a.id));
+    const registered = SPEC_SOURCE_ADAPTERS.map(a => a.id);
+    expect(registered).toEqual(['openspec', 'adr']);
+    // The anchor-only answers (drift, mapping, coverage, decision sync) check OpenSpec alone, and
+    // never name a source that has no adapter.
+    expect([...SPEC_SOURCES_LOOKED_FOR]).toEqual(['openspec']);
+    expect(SPEC_SOURCES_LOOKED_FOR.every(id => registered.includes(id as never))).toBe(true);
     expect(SPEC_SOURCE_ORDER).toHaveLength(6);
     const empty = mkdtempSync(join(tmpdir(), 'olsrc-none-'));
     try {
-      expect(await detectSpecSources(empty, null)).toEqual({ found: [], lookedFor: [...SPEC_SOURCES_LOOKED_FOR] });
+      expect(await detectSpecSources(empty, null)).toEqual({ found: [], lookedFor: registered });
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }

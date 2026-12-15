@@ -6,11 +6,12 @@
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource, SpecSourceId } from './types.js';
 import { openspecSource } from './openspec.js';
+import { adrSource } from './adr.js';
 
 export const SPEC_SOURCE_ORDER: readonly SpecSourceId[] = ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'];
 
 /** The registered adapters, in {@link SPEC_SOURCE_ORDER}. */
-export const SPEC_SOURCE_ADAPTERS: readonly SpecSource[] = [openspecSource];
+export const SPEC_SOURCE_ADAPTERS: readonly SpecSource[] = [openspecSource, adrSource];
 
 export interface DetectedSpecSources {
   /** Ids of the sources present, in order. */
