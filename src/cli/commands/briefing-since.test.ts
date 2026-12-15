@@ -18,7 +18,7 @@ vi.mock('../output.js', async (importOriginal) => ({
 }));
 vi.mock('../../utils/logger.js', () => ({
   logger: { warning: vi.fn((s: string) => writes.push(`WARN ${s}`)) },
-  configureLogger: vi.fn(),
+  withQuietLogger: (callback: () => unknown) => callback(),
 }));
 
 import { runBriefingSinceCli } from './briefing-since.js';

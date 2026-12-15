@@ -46,6 +46,12 @@ command, tool, preset, skill folder, or config key is removed or renamed.
 - The npm package lists its example folders by name and ships no test file. It is about 740 KB
   smaller unpacked.
 - The refactor, brainstorm, and analyze skills name the MCP preset their tools need.
+- **`openlore doctor --json` now exits 1 when a check fails**, the same as `openlore doctor`. Before,
+  it always exited 0, so a script could not use the exit code. A script that relied on exit 0 must
+  now read the report or accept exit 1. The JSON on stdout did not change.
+- `openlore doctor --json --fix` now says on stderr that `--fix` is not applied with `--json`, and
+  exits 1. Before, it ignored `--fix` without a message. It still prints the report and changes
+  nothing.
 
 ### Removed
 
@@ -75,6 +81,14 @@ Each line names the replacement.
 - `openlore features` pointed "Blast-radius blocking" at a docs page that does not exist. It now
   points at `docs/configuration.md`. A new test checks every relative link in the README, `docs/`,
   `examples/` READMEs, and `skills/`.
+- A global `-q`/`--quiet` now stays in effect for the whole run of `blast-radius`, `handoff`,
+  `search`, `review`, `enforce` and 12 other commands. Before, these commands turned quiet mode off
+  after their first step.
+- The `Successfully validated directory` notice is a debug message now (shown with `-v`), not a
+  line on stdout for each tool call.
+- `openlore decisions --sync` and the MCP tools `check_spec_drift` and `sync_decisions` no longer
+  say to run `openlore init` when `.openlore/config.json` exists but cannot be read. They name the
+  file and say to correct it.
 
 ## [3.10.1] - 2026-12-13
 

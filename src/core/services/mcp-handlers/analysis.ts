@@ -83,7 +83,7 @@ import {
   detectDrift,
   validateGitRef,
 } from '../../drift/index.js';
-import { readOpenLoreConfig } from '../config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig } from '../config-manager.js';
 import { validateDirectory, readCachedContext, diagnoseIndexUnservable, isCacheFresh, safeJoin, safeOpenspecDir } from './utils.js';
 import { buildWeightedAdjacency, weightedBfs } from './graph.js';
 import { personalizedPageRank } from '../../analyzer/personalized-pagerank.js';
@@ -428,7 +428,7 @@ export async function handleCheckSpecDrift(
 
   const openloreConfig = await readOpenLoreConfig(absDir);
   if (!openloreConfig) {
-    return { error: 'No openlore configuration found. Run "openlore init" first.' };
+    return { error: await openLoreConfigUnavailableMessage(absDir) };
   }
 
   // Confine the configured openspec dir to the root (config is untrusted input).

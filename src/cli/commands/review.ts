@@ -25,7 +25,7 @@ import { writeFile } from 'node:fs/promises';
 import { isChangedSetCaveat } from '../../core/services/symbol-changed-set.js';
 import { Command } from 'commander';
 import { gitPathArgs } from '../../utils/git-args.js';
-import { logger, configureLogger } from '../../utils/logger.js';
+import { logger, withQuietLogger } from '../../utils/logger.js';
 import { readOpenLoreConfigStrict } from '../../core/services/config-manager.js';
 import { writeStdout, writeStderr } from '../output.js';
 import { writeSarifLog } from '../../core/services/sarif.js';
@@ -182,26 +182,17 @@ export async function composeReview(opts: { cwd: string; base?: string; head?: s
 
   // Suppress the per-call "Successfully validated directory" chatter from the
   // composed handlers so only the briefing (or --json) reaches stdout.
-  configureLogger({ quiet: true });
-  let structural: StructuralResult;
-  let blast: BlastRadiusBriefing | { error: string };
-  try {
-    const [s, b] = await Promise.all([
-      handleStructuralDiff({ directory: opts.cwd, baseRef: opts.base, headRef: opts.head })
-        .then(r => r as StructuralResult)
-        .catch(err => ({ error: err instanceof Error ? err.message : String(err) }) as StructuralResult),
-      // computeBlastRadius diffs the working tree against `base` — it has no headRef.
-      // In CI the runner checks out the head SHA so working tree == head; locally with
-      // an explicit `--head` that differs, we caveat it below rather than silently
-      // mixing ranges.
-      computeBlastRadius({ directory: opts.cwd, baseRef: opts.base })
-        .catch(err => ({ error: err instanceof Error ? err.message : String(err) })),
-    ]);
-    structural = s;
-    blast = b;
-  } finally {
-    configureLogger({ quiet: false });
-  }
+  const [structural, blast]: [StructuralResult, BlastRadiusBriefing | { error: string }] = await withQuietLogger(() => Promise.all([
+    handleStructuralDiff({ directory: opts.cwd, baseRef: opts.base, headRef: opts.head })
+      .then(r => r as StructuralResult)
+      .catch(err => ({ error: err instanceof Error ? err.message : String(err) }) as StructuralResult),
+    // computeBlastRadius diffs the working tree against `base` — it has no headRef.
+    // In CI the runner checks out the head SHA so working tree == head; locally with
+    // an explicit `--head` that differs, we caveat it below rather than silently
+    // mixing ranges.
+    computeBlastRadius({ directory: opts.cwd, baseRef: opts.base })
+      .catch(err => ({ error: err instanceof Error ? err.message : String(err) })),
+]));
 
   // Honest range note: blast radius is always working-tree-vs-base; structural honors
   // an explicit head. Flag the case where they can diverge (an explicit --head that

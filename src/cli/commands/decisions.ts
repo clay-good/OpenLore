@@ -1496,7 +1496,7 @@ the ledger. Review the trail with: openlore decisions review
     if (options.sync) {
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 1;
         return;
       }

@@ -18,7 +18,7 @@ vi.mock('../output.js', async (importOriginal) => ({
 }));
 
 vi.mock('../../utils/logger.js', () => ({
-  configureLogger: vi.fn(),
+  withQuietLogger: (callback: () => unknown) => callback(),
   logger: {
     error: vi.fn((text: string) => { writes.push(`ERROR ${text}`); }),
     info: vi.fn((label: string, text: string) => { writes.push(`${label} ${text}`); }),

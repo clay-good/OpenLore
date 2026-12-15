@@ -4,7 +4,7 @@
  */
 
 import { Command } from 'commander';
-import { configureLogger, logger } from '../../utils/logger.js';
+import { withQuietLogger, logger } from '../../utils/logger.js';
 import { dispatchTool } from '../../core/services/tool-dispatch.js';
 import { writeStdout, jsonOutput } from '../output.js';
 import { toCliVocabulary } from '../surface-vocabulary.js';
@@ -190,11 +190,10 @@ export async function runSearchCli(query: string, opts: SearchCliOptions): Promi
   }
 
   const limit = opts.limit ?? 10;
-  configureLogger({ quiet: true });
   let result: unknown;
   try {
     if (opts.explain) {
-      result = await dispatchTool('explain_retrieval_miss', {
+      result = await withQuietLogger(() => dispatchTool('explain_retrieval_miss', {
         directory,
         query,
         surface: opts.specs ? 'spec' : 'code',
@@ -208,21 +207,19 @@ export async function runSearchCli(query: string, opts: SearchCliOptions): Promi
         ...(opts.minFanIn !== undefined ? { minFanIn: opts.minFanIn } : {}),
         ...(opts.domain ? { domain: opts.domain } : {}),
         ...(opts.section ? { section: opts.section } : {}),
-      }, directory);
+      }, directory));
     } else if (opts.specs) {
-      result = await dispatchTool('search_specs', {
+      result = await withQuietLogger(() => dispatchTool('search_specs', {
         directory, query, limit, domain: opts.domain, section: opts.section,
-      }, directory);
+      }, directory));
     } else {
-      result = await dispatchTool('search_code', {
+      result = await withQuietLogger(() => dispatchTool('search_code', {
         directory, query, limit, language: opts.language, minFanIn: opts.minFanIn,
         tokenBudget: opts.tokenBudget,
-      }, directory);
+      }, directory));
     }
   } catch (error) {
     result = { error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    configureLogger({ quiet: false });
   }
 
   const response = result as SearchResponseView;

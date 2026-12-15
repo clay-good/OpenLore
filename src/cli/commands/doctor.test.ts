@@ -93,11 +93,11 @@ function mockExecSuccess(stdout = 'ok'): void {
 }
 
 /** Run doctor --json and return parsed check array */
-async function runDoctorJson(): Promise<Array<{ name: string; status: string; detail: string; fix?: string }>> {
+async function runDoctorJson(extraArgs: string[] = []): Promise<Array<{ name: string; status: string; detail: string; fix?: string }>> {
   const outputs: string[] = [];
   const spy = vi.spyOn(console, 'log').mockImplementation((msg: string) => { outputs.push(msg); });
   try {
-    await doctorCommand.parseAsync(['--json'], { from: 'user' });
+    await doctorCommand.parseAsync(['--json', ...extraArgs], { from: 'user' });
   } finally {
     spy.mockRestore();
   }
@@ -1040,6 +1040,26 @@ describe('doctor command', () => {
 
       await doctorCommand.parseAsync([], { from: 'user' });
       expect(vi.mocked(loggerModule.logger.error)).toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('JSON: exitCode=1 when a deterministic check fails, and stdout is the report', async () => {
+      const { access } = await import('node:fs/promises');
+      vi.mocked(access).mockResolvedValue(undefined);
+      const configManager = await import('../../core/services/config-manager.js');
+      vi.mocked(configManager.readOpenLoreConfig).mockResolvedValue(null);
+
+      const checks = await runDoctorJson();
+      expect(checks.some(c => c.status === 'fail')).toBe(true);
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('JSON: --fix is refused on stderr, nothing is applied, and stdout is still the report', async () => {
+      const loggerModule = await import('../../utils/logger.js');
+      const checks = await runDoctorJson(['--fix']);
+      expect(Array.isArray(checks)).toBe(true);
+      expect(vi.mocked(loggerModule.logger.error)).toHaveBeenCalledWith(expect.stringContaining('--fix'));
+      expect(vi.mocked(loggerModule.logger.section)).not.toHaveBeenCalledWith('openlore doctor --fix');
       expect(process.exitCode).toBe(1);
     });
 

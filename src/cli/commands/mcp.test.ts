@@ -27,7 +27,8 @@ vi.mock('../../core/drift/index.js', () => ({
   detectDrift: vi.fn(),
 }));
 
-vi.mock('../../core/services/config-manager.js', () => ({
+vi.mock('../../core/services/config-manager.js', async (importOriginal) => ({
+  openLoreConfigUnavailableMessage: (await importOriginal<typeof import('../../core/services/config-manager.js')>()).openLoreConfigUnavailableMessage,
   readOpenLoreConfig: vi.fn(),
 }));
 

@@ -25,7 +25,7 @@ import { syncApprovedDecisions } from '../../decisions/syncer.js';
 import { isDecisionsLockHeld } from '../../runtime/advisory-lock.js';
 import { buildSpecMap, matchFileToDomains } from '../../../core/drift/spec-mapper.js';
 import { AnchorContext } from '../../decisions/anchor-adapter.js';
-import { readOpenLoreConfig } from '../config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig } from '../config-manager.js';
 import { fileURLToPath } from 'node:url';
 import type { DecisionConstraintBlock, PendingDecision, DecisionScope } from '../../../types/index.js';
 import { decisionContentProvenance } from '../served-content.js';
@@ -530,7 +530,7 @@ export async function handleSyncDecisions(
   try {
     const rootPath = await validateDirectory(directory);
     const openloreConfig = await readOpenLoreConfig(rootPath);
-    if (!openloreConfig) return { error: 'No openlore configuration found. Run openlore init first.' };
+    if (!openloreConfig) return { error: await openLoreConfigUnavailableMessage(rootPath) };
 
     const openspecPath = safeOpenspecDir(rootPath, openloreConfig.openspecPath);
     const specMap = await buildSpecMap({ rootPath, openspecPath });
