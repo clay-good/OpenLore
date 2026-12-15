@@ -15,7 +15,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { TOOL_PRESETS, BREADTH_POINTER } from './cli/commands/mcp.js';
+import { TOOL_DEFINITIONS, TOOL_PRESETS, serverInstructions } from './cli/commands/mcp.js';
 import { LEAN_DEFAULT_PRESET } from './constants.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,7 +72,7 @@ describe('honesty contract (spec-25)', () => {
  * (recall, verify_claim, blast_radius); it carries the READ face, not the write face
  * (remember, record_decision). "Both faces of the substrate" is therefore an over-claim
  * — the same defect class as a tool implying completeness it lacks (NoFalseCompleteness),
- * located in the most-read copy surface (the `instructions` breadth pointer). This guard
+ * located in the most-read copy surface (the server `instructions`). This guard
  * bans that phrasing across every shipped surface WHILE the preset lacks the write face,
  * so the retired claim cannot silently rot back in. When step 2 lands the write face
  * (benchmark-gated, ADR-0023 process), `hasWriteFace` flips true and the ban lifts on its
@@ -87,7 +87,7 @@ describe('default-surface copy matches its contents (mcp-quality: DefaultSurface
   const OVER_CLAIM = /both[ -]faces?|both-faced/i;
 
   // Every shipped surface that describes the default preset. The `--preset` help lives in
-  // mcp.ts as a single-line commander option; the breadth pointer is imported directly.
+  // mcp.ts as a single-line commander option; the server instructions are generated directly.
   const DOC_SURFACES = [
     'README.md',
     'CLAUDE.md',
@@ -111,11 +111,17 @@ describe('default-surface copy matches its contents (mcp-quality: DefaultSurface
     }
   });
 
-  it('the instructions breadth pointer does not claim "both faces"', () => {
-    if (hasWriteFace) return;
-    expect(OVER_CLAIM.test(BREADTH_POINTER), `BREADTH_POINTER must not claim "both faces" while the substrate preset lacks the write face:\n${BREADTH_POINTER}`).toBe(false);
-    // Positive: it names what the preset actually carries.
-    expect(BREADTH_POINTER.toLowerCase()).toContain('governance reads');
+  it('the default preset\'s server instructions describe what it holds, and never "both faces"', () => {
+    const tools = TOOL_DEFINITIONS.filter(t => substrate.has(t.name));
+    const instructions = serverInstructions(LEAN_DEFAULT_PRESET, tools);
+    if (!hasWriteFace) expect(OVER_CLAIM.test(instructions), `the default instructions must not claim "both faces" while the substrate preset lacks the write face:\n${instructions}`).toBe(false);
+    // Positive: the required words, and each of them true of the tools the preset holds.
+    expect(instructions).toContain('the navigation core, spec preparation, and governance reads');
+    for (const name of TOOL_PRESETS.navigation) expect(substrate.has(name), `navigation core tool ${name}`).toBe(true);
+    for (const name of ['prepare_spec_generation', 'prepare_spec_repair', 'recall', 'verify_claim', 'blast_radius']) {
+      expect(substrate.has(name), name).toBe(true);
+      expect(instructions).toContain(name);
+    }
   });
 
   it('the --preset help does not claim "both faces" and names the substrate default', () => {

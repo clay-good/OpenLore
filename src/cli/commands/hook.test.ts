@@ -1,9 +1,9 @@
 import { describe, it, expect, afterAll, afterEach, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 
 const verify = vi.hoisted(() => ({ result: {} as Record<string, unknown> }));
 vi.mock('../../core/services/mcp-handlers/verify-change.js', async () => {
@@ -692,6 +692,135 @@ describe('Codex payloads (change: add-agent-loop-hooks-codex-and-pi)', () => {
     const out = context((await runHook('before-edit', JSON.stringify({ session_id: 'c1', cwd: root, hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: patch } }))).stdout);
     expect(out?.hookEventName).toBe('PreToolUse');
     expect(out?.additionalContext).toContain('src/gen.ts is generated');
+  });
+});
+
+describe('Codex apply_patch: the pending content is graded before the edit (change: serve-every-client-from-one-core, task 4.1)', () => {
+  const UTILS = 'export function parseDate(s: string) { return new Date(s); }\n';
+  const MAIN = "import { parseDate } from './utils';\nexport const d = parseDate('2026-01-01');\n";
+  const OTHER = 'export const one = 1;\nexport const two = 2;\n';
+  const BAD_IMPORT = "*** Update File: src/main.ts\n@@\n-import { parseDate } from './utils';\n+import { parseDate, formatDate } from './utils';\n export const d = parseDate('2026-01-01');\n";
+  const patch = (...sections: string[]) => `*** Begin Patch\n${sections.join('')}*** End Patch`;
+  let n = 0;
+  const before = async (root: string, text: string, cwd = root) =>
+    context((await runHook('before-edit', JSON.stringify({ session_id: `cx${n++}`, cwd, hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: text } }), { harness: 'codex' })).stdout)?.additionalContext;
+
+  it('a bad import in a patch is named before the edit, with the pending line as proof; the file is unchanged', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const out = await before(root, patch(BAD_IMPORT));
+    expect(out).toContain("Before the write: src/main.ts imports 'formatDate' from './utils', which src/utils.ts does not export");
+    expect(out).toContain('action: fix');
+    expect(out).toContain('proof: src/main.ts');
+    expect(readFileSync(join(root, 'src/main.ts'), 'utf-8')).toBe(MAIN);
+  });
+
+  it('the same edit through Claude Code and through Codex states the same finding', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const codex = await before(root, patch(BAD_IMPORT));
+    const claude = context((await runHook('before-edit', payload(root, 'src/main.ts', { session_id: 'cc', tool_input: { file_path: join(root, 'src/main.ts'), old_string: "import { parseDate } from './utils';", new_string: "import { parseDate, formatDate } from './utils';" } }))).stdout)?.additionalContext;
+    const finding = (text?: string) => text?.split('\n').find(l => l.includes('Before the write'));
+    expect(finding(codex)).toBeDefined();
+    // The finding line, its action, its proof and its id are equal: the client changed, the check did not.
+    expect(finding(codex)).toBe(finding(claude));
+  });
+
+  it('a valid patch is quiet', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    expect(await before(root, patch("*** Update File: src/main.ts\n@@\n-export const d = parseDate('2026-01-01');\n+export const d = parseDate('2026-02-01');\n"))).toBeUndefined();
+  });
+
+  it('a patch with one stale hunk gives no pending-edit finding for any of its files', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN, 'src/other.ts': OTHER });
+    // Control: the bad import alone, and with a second file whose hunk matches, is named.
+    expect(await before(root, patch(BAD_IMPORT))).toContain('formatDate');
+    expect(await before(root, patch(BAD_IMPORT, '*** Update File: src/other.ts\n@@\n-export const two = 2;\n+export const two = 3;\n'))).toContain('formatDate');
+    // The same patch, with the second file's context line stale: nothing for either file.
+    expect(await before(root, patch(BAD_IMPORT, '*** Update File: src/other.ts\n@@\n-export const two = 22;\n+export const two = 3;\n'))).toBeUndefined();
+    // And in the other order.
+    expect(await before(root, patch('*** Update File: src/other.ts\n@@\n-export const two = 22;\n+export const two = 3;\n', BAD_IMPORT))).toBeUndefined();
+  });
+
+  it('an added file that imports a missing module is named; a module the same patch adds is not called missing', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    expect(await before(root, patch("*** Add File: src/new.ts\n+import { x } from './nowhere';\n+export const y = x;\n"))).toContain("'./nowhere', which does not exist yet");
+    // main.ts imports a module this patch adds: on disk it is missing, in the patch it is not.
+    const both = patch("*** Update File: src/main.ts\n@@\n import { parseDate } from './utils';\n+import { fmt } from './fmt';\n", '*** Add File: src/fmt.ts\n+export const fmt = 1;\n');
+    expect(await before(root, both)).toBeUndefined();
+  });
+
+  it('a name the same patch adds to another file is not called missing', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const both = patch(BAD_IMPORT, "*** Update File: src/utils.ts\n@@\n export function parseDate(s: string) { return new Date(s); }\n+export function formatDate(d: Date) { return d.toISOString(); }\n");
+    expect(await before(root, both)).toBeUndefined();
+  });
+
+  it('a move is graded at its new path; a delete states nothing', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const moved = await before(root, patch("*** Update File: src/main.ts\n*** Move to: src/deep/main.ts\n@@\n import { parseDate } from './utils';\n-export const d = parseDate('2026-01-01');\n+export const d = parseDate('2026-02-01');\n"));
+    // From src/deep/, './utils' names no module.
+    expect(moved).toContain("src/deep/main.ts imports './utils', which does not exist yet");
+    expect(await before(root, patch('*** Delete File: src/main.ts\n'))).toBeUndefined();
+  });
+
+  it('a patch path is read from the client\'s working directory, and never from outside the repository', async () => {
+    const root = repo({ 'pkg/src/utils.ts': UTILS, 'pkg/src/main.ts': MAIN });
+    expect(await before(root, patch(BAD_IMPORT), join(root, 'pkg'))).toContain("pkg/src/main.ts imports 'formatDate'");
+    // An outside file the patch would match: a traversal, an absolute path, and a link that leaves.
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'olhook-out-')));
+    dirs.push(outside);
+    write(outside, 'main.ts', MAIN);
+    write(outside, 'utils.ts', UTILS);
+    symlinkSync(outside, join(root, 'pkg', 'link'));
+    const body = "@@\n-import { parseDate } from './utils';\n+import { parseDate, formatDate } from './utils';\n";
+    for (const path of [`../../${basename(outside)}/main.ts`, join(outside, 'main.ts'), 'link/main.ts']) {
+      expect(await before(root, patch(`*** Update File: ${path}\n${body}`), join(root, 'pkg')), path).toBeUndefined();
+    }
+  });
+
+  it('what is not certain is not assessed: an anchored hunk, CRLF, a repeated block, a file with no final newline', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN, 'src/crlf.ts': MAIN.replace(/\n/g, '\r\n'), 'src/twice.ts': `${MAIN}${MAIN}`, 'src/open.ts': MAIN.slice(0, -1) });
+    const body = "-import { parseDate } from './utils';\n+import { parseDate, formatDate } from './utils';\n";
+    expect(await before(root, patch(`*** Update File: src/main.ts\n@@ import\n${body}`))).toBeUndefined();
+    expect(await before(root, patch(`*** Update File: src/main.ts\n@@\n${body}`).replace(/\n/g, '\r\n'))).toBeUndefined();
+    for (const file of ['src/crlf.ts', 'src/twice.ts', 'src/open.ts']) expect(await before(root, patch(`*** Update File: ${file}\n@@\n${body}`)), file).toBeUndefined();
+  });
+
+  it('a patch onto a generated file keeps its generated-file fact when the patch is not assessed', async () => {
+    const root = repo({ 'src/gen.ts': '// @generated by protoc. DO NOT EDIT.\nexport const x = 1;\n' });
+    const out = await before(root, '*** Begin Patch\n*** Update File: src/gen.ts\n@@ anchored\n-export const x = 1;\n+export const x = 2;\n*** End Patch');
+    expect(out).toContain('src/gen.ts is generated');
+    expect(out).not.toContain('Before the write');
+  });
+
+  it('a huge or malformed patch is silent, inside the moment\'s time limit', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const { TIMEOUT_MS } = await import('./hook.js');
+    const hostile = [
+      `*** Begin Patch\n*** Update File: src/main.ts\n@@\n${'-x\n'.repeat(400_000)}*** End Patch`,
+      `*** Begin Patch\n*** Update File: ${'a/'.repeat(200_000)}x.ts\n@@\n-x\n+y\n*** End Patch`,
+      `*** Begin Patch\n*** Add File: src/x.ts   ${' '.repeat(2_000_000)}\n+x\n*** End Patch`,
+      `*** Begin Patch\n${Array.from({ length: 5_000 }, (_, i) => `*** Add File: src/f${i}.ts\n+export const v = ${i};\n`).join('')}*** End Patch`,
+      '*** Begin Patch\n*** Update File: src/main.ts\n',
+      '*** Begin Patch\n*** Frobnicate File: src/main.ts\n*** End Patch',
+      `*** Begin Patch\n*** Add File: src/bin.ts\n+\u0000�\uD800 binary \u0001\n*** End Patch`,
+      '',
+    ];
+    for (const text of hostile) {
+      const t0 = Date.now();
+      const r = await runHook('before-edit', JSON.stringify({ session_id: `cx${n++}`, cwd: root, tool_name: 'apply_patch', tool_input: { command: text } }), { harness: 'codex' });
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout.includes('Before the write'), text.slice(0, 60)).toBe(false);
+      expect(Date.now() - t0, text.slice(0, 60)).toBeLessThan(TIMEOUT_MS['before-edit']);
+    }
+  }, 60_000);
+
+  it('concurrent before-edit runs of one session each give the finding or nothing, and never a wrong one', async () => {
+    const root = repo({ 'src/utils.ts': UTILS, 'src/main.ts': MAIN });
+    const run = () => runHook('before-edit', JSON.stringify({ session_id: 'same', cwd: root, tool_name: 'apply_patch', tool_input: { command: patch(BAD_IMPORT) } }), { harness: 'codex' });
+    const outs = (await Promise.all(Array.from({ length: 6 }, run))).map(r => context(r.stdout)?.additionalContext);
+    expect(outs.some(o => o?.includes('formatDate'))).toBe(true);
+    for (const o of outs) if (o?.includes('Before the write')) expect(o).toContain("imports 'formatDate' from './utils'");
+    expect(readFileSync(join(root, 'src/main.ts'), 'utf-8')).toBe(MAIN);
   });
 });
 

@@ -41,7 +41,7 @@ A wrong fact found later goes here, ordered by harm to an agent that trusts the 
 | 4 | `parse-clients-and-types-from-syntax` (shipped; [archived](openspec/changes/archive/2026-12-08-parse-clients-and-types-from-syntax)) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |
 | 5 | `make-stop-quiet-and-fast` (shipped; [archived](openspec/changes/archive/2026-12-05-make-stop-quiet-and-fast)) | Stop is quick, and hands back only an exact, open break | — |
 | 6 | `index-committed-build-sources` (shipped; [archived](openspec/changes/archive/2026-12-06-index-committed-build-sources)) | Tracked source under `build/`, `android/` and similar folders is found; a skipped file is named | — |
-| 7 | [`serve-every-client-from-one-core`](openspec/changes/serve-every-client-from-one-core) | Any MCP client gets the same answers; Claude Code and Codex get facts through thin, proven hooks | 1, 5; task 5.2 waits for gate group 2 |
+| 7 | [`serve-every-client-from-one-core`](openspec/changes/serve-every-client-from-one-core) (groups 2 and 3 and task 4.1 built; groups 1 and 5 and tasks 4.2, 4.3 open) | Any MCP client gets the same answers, with the action and proof of each `verify_change` finding; Claude Code and Codex get facts through thin hooks, and a Codex patch is checked before it is written. Live Codex proof is still open | 1, 5; task 5.2 waits for gate group 2 |
 | 8 | `bound-orient-git-work` (shipped; [archived](openspec/changes/archive/2026-12-06-bound-orient-git-work)) | `orient` no longer starts hundreds of git processes | — |
 
 After these:

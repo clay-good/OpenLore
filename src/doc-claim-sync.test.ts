@@ -30,7 +30,7 @@ import {
   SEMANTIC_ANSWER_PROJECTION,
 } from './core/analyzer/derived-artifact-equivalence.js';
 import { buildToolListPayload, measureStandingContextTokens, STANDING_CONTEXT_TOKENIZER } from './core/services/mcp-standing-cost.js';
-import { STANDING_CONTEXT_BUDGETS, TOOL_DEFINITIONS, TOOL_PRESETS, toolAnnotations } from './cli/commands/mcp.js';
+import { STANDING_CONTEXT_BUDGETS, TOOL_DEFINITIONS, TOOL_PRESETS, serverInstructions, toolAnnotations } from './cli/commands/mcp.js';
 
 // src/<this> → repo root is one level up.
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,7 +72,7 @@ describe('doc-claim sync: standing MCP context costs are registry-bound', () => 
       '|---|---:|---:|---:|',
     ];
     for (const [name, tools] of Object.entries(surfaces)) {
-      const measured = measureStandingContextTokens(buildToolListPayload(tools, toolAnnotations)).toLocaleString('en-US');
+      const measured = measureStandingContextTokens(buildToolListPayload(tools, toolAnnotations), serverInstructions(name, tools)).toLocaleString('en-US');
       const budget = STANDING_CONTEXT_BUDGETS[name].maxTokens.toLocaleString('en-US');
       rows.push(`| \`${name}\` | ${tools.length} | ${measured} | ${budget} |`);
     }

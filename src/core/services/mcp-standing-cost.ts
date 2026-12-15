@@ -3,9 +3,10 @@
  *
  * `utf8-bytes-div-4-v1` is deliberately an approximation, not a claim about a
  * provider-specific tokenizer. It is dependency-free, offline, and stable: v1
- * serializes the exact `tools/list` result object served to clients, then rounds
- * UTF-8 bytes up at four bytes per estimated token. Changing either the wire
- * projection or arithmetic requires a new version and reviewed baselines.
+ * serializes the exact `tools/list` result object served to clients, adds the server
+ * `instructions` text when given, then rounds UTF-8 bytes up at four bytes per estimated
+ * token. Changing either the wire projection or arithmetic requires a new version and
+ * reviewed baselines.
  *
  * change: bound-standing-context-cost
  */
@@ -47,9 +48,13 @@ export function serializeToolListPayload(payload: ToolListPayload): string {
   return JSON.stringify(payload);
 }
 
-/** Estimate an exact `tools/list` result without a model call or network. */
-export function measureStandingContextTokens(payload: ToolListPayload): number {
-  return Math.ceil(Buffer.byteLength(serializeToolListPayload(payload), 'utf8') / 4);
+/**
+ * Estimate what a surface costs before any call, without a model call or network: the exact
+ * `tools/list` result, plus the server `instructions` text the same handshake sends (change:
+ * serve-every-client-from-one-core, task 3.2). Both are standing context.
+ */
+export function measureStandingContextTokens(payload: ToolListPayload, instructions = ''): number {
+  return Math.ceil((Buffer.byteLength(serializeToolListPayload(payload), 'utf8') + Buffer.byteLength(instructions, 'utf8')) / 4);
 }
 
 /** Fail with the review receipt needed to diagnose a budget regression. */

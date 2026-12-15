@@ -127,7 +127,8 @@ keeps its name and stays available through another preset, `--preset full`, and 
 #### Measured standing context cost
 
 OpenLore measures the exact live `tools/list` result that each preset places in context before the
-first call: names, descriptions, input/output schemas, annotations, and any future wire fields. The
+first call: names, descriptions, input/output schemas, annotations, and any future wire fields,
+plus the server instructions text the same handshake sends (at most 1,000 characters). The
 offline `utf8-bytes-div-4-v1` approximation is
 `ceil(UTF-8 bytes / 4)`: it is a stable regression unit, not a model-specific billing claim.
 CI fails when a measured value exceeds its reviewed budget, and this table is checked against the
@@ -136,16 +137,16 @@ live registry.
 <!-- standing-context-cost:start -->
 | Preset | Tools | Measured tokens | Budget |
 |---|---:|---:|---:|
-| `configuration` | 1 | 707 | 760 |
-| `minimal` | 6 | 2,933 | 2,950 |
-| `navigation` | 10 | 3,616 | 3,800 |
-| `memory` | 3 | 1,602 | 1,610 |
-| `verify` | 5 | 2,126 | 2,220 |
-| `federation` | 10 | 3,918 | 4,100 |
-| `coordination` | 8 | 3,630 | 3,880 |
-| `substrate` | 15 | 5,225 | 5,500 |
-| `plugin` | 11 | 4,212 | 4,450 |
-| `full` | 84 | 27,654 | 29,000 |
+| `configuration` | 1 | 806 | 860 |
+| `minimal` | 6 | 3,049 | 3,250 |
+| `navigation` | 10 | 3,745 | 3,800 |
+| `memory` | 3 | 1,680 | 1,790 |
+| `verify` | 5 | 2,238 | 2,380 |
+| `federation` | 10 | 4,042 | 4,100 |
+| `coordination` | 8 | 3,735 | 3,880 |
+| `substrate` | 15 | 5,401 | 5,500 |
+| `plugin` | 11 | 4,349 | 4,450 |
+| `full` | 84 | 27,761 | 29,000 |
 <!-- standing-context-cost:end -->
 
 #### Choose MCP or the command line

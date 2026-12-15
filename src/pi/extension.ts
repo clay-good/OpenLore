@@ -1288,7 +1288,7 @@ export const NAV_TOOLS: NavToolSpec[] = [
   {
     name: 'orient',
     label: 'openlore orient',
-    description: 'START HERE on any new task. One call returns the functions, files, and specs relevant to the task, plus where to add code.',
+    description: 'Returns, in one call, the functions, files, and specs relevant to a task, plus where to add code.',
     guideline: 'On any new task, call openlore_orient FIRST — before reading or grepping files.',
     parameters: Type.Object({ task: Type.String({ description: 'Natural-language task description' }), limit: Type.Optional(Type.Number()) }),
   },
