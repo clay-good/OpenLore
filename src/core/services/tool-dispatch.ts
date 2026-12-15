@@ -56,7 +56,7 @@ import { handleFindDeadCode } from './mcp-handlers/reachability.js';
 import { handleVerifyClaim } from './mcp-handlers/claim-verification.js';
 import type { ClaimKind } from './mcp-handlers/claim-verification.js';
 import { handleStructuralDiff } from './mcp-handlers/structural-diff.js';
-import { handleVerifyChange } from './mcp-handlers/verify-change.js';
+import { verifyChangeStated } from './loop-findings.js';
 import { handleGetChangeCoupling } from './mcp-handlers/change-coupling.js';
 import { handleGetHealthMap } from './mcp-handlers/health-map.js';
 import { handleGetSurprisingConnections } from './mcp-handlers/surprising-connections.js';
@@ -369,7 +369,9 @@ async function dispatchToolImpl(
     return handleStructuralDiff({ directory, baseRef, headRef, maxResults, files, declaredFootprint, peerFootprints });
   } else if (name === 'verify_change') {
     const { directory, baseRef, staged } = args as { directory: string; baseRef?: string; staged?: boolean };
-    return handleVerifyChange({ directory, baseRef, ...(staged === true ? { staged: true } : {}) });
+    // The receipt, each item with the action and proof every surface states for it (change:
+    // serve-every-client-from-one-core): a client with no hook gets what the stop hook gives.
+    return verifyChangeStated({ directory, baseRef, ...(staged === true ? { staged: true } : {}) });
   } else if (name === 'get_change_coupling') {
     const { directory, file, limit } = args as { directory: string; file?: string; limit?: number };
     return handleGetChangeCoupling({ directory, file, limit });

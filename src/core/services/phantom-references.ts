@@ -33,6 +33,7 @@
  * accounts for.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readdir } from 'node:fs/promises';
 import { basename, join, posix, relative, resolve, sep } from 'node:path';
 import {
@@ -272,8 +273,16 @@ async function listDirectories(base: string, depth: number): Promise<string[]> {
   return out;
 }
 
+/**
+ * The files one pending-edit run read from disk (root-relative). A pending run grades text that is
+ * not written yet, so a file of the same edit read from disk was read in its old form.
+ */
+const diskReadLog = new AsyncLocalStorage<Set<string>>();
+const noteDiskRead = (rel: string): void => { diskReadLog.getStore()?.add(posix.normalize(rel.replace(/\\/g, '/'))); };
+
 /** Current content of a repository file; null when it cannot be read as text. */
 async function readHead(root: string, rel: string): Promise<string | null> {
+  noteDiskRead(rel);
   try {
     return await readFileConfined(root, rel, MAX_FILE_BYTES);
   } catch {
@@ -287,6 +296,7 @@ async function readHead(root: string, rel: string): Promise<string | null> {
  * turn correct imports into findings.
  */
 async function readOrFail(root: string, rel: string): Promise<{ kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'unreadable' }> {
+  noteDiskRead(rel);
   try {
     return { kind: 'text', text: await readFileConfined(root, rel, MAX_FILE_BYTES) };
   } catch (err) {
@@ -676,15 +686,20 @@ function finding(
  * `pending` grades an edit before it is written (the before-edit hook): for each root-relative path
  * it names, `head` is the text the edit would produce and `base` the file's text now (null when the
  * file does not exist yet), so only the references this edit adds are checked and nothing is
- * written (change: add-agent-loop-hooks-codex-pi-and-pending-edits).
+ * written (change: add-agent-loop-hooks-codex-pi-and-pending-edits). `diskReads`, when given, is
+ * filled with every file the run read from disk: a caller grading several pending files drops its
+ * findings when one of them is in it (change: serve-every-client-from-one-core).
  */
 export async function checkPhantomReferences(
   root: string,
   baseRef: string,
   prefetched?: readonly ChangedFile[],
   corpusFiles?: Iterable<string>,
-  pending?: { head: ReadonlyMap<string, string>; base: ReadonlyMap<string, string | null> },
+  pending?: { head: ReadonlyMap<string, string>; base: ReadonlyMap<string, string | null>; diskReads?: Set<string> },
 ): Promise<PhantomReferenceResult> {
+  if (pending?.diskReads && diskReadLog.getStore() !== pending.diskReads) {
+    return diskReadLog.run(pending.diskReads, () => checkPhantomReferences(root, baseRef, prefetched, corpusFiles, pending));
+  }
   const findings: GovernanceFinding[] = [];
   const notAssessed: NotAssessed[] = [];
   const boundaries: string[] = [];

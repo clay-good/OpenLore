@@ -59,7 +59,7 @@ import { readPanicState, mutatePanicStateLocked, getPanicSignalText } from '../.
 import { emit, setTelemetryIdentity } from '../../core/services/telemetry.js';
 import { readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { MCP_TOOL_MAX_BYTES, LEAN_DEFAULT_PRESET, FULL_PRESET, FULL_PRESET_ALIAS } from '../../constants.js';
-import { capabilityFamily, groupToolsByFamily, resolveCanonicalToolName } from '../../core/services/mcp-handlers/tool-contract.js';
+import { capabilityFamily, groupToolsByFamily, resolveCanonicalToolName, type CapabilityFamily } from '../../core/services/mcp-handlers/tool-contract.js';
 import { CAPABILITIES as LANGUAGE_CAPABILITIES } from '../../core/analyzer/language-support.js';
 import {
   handleGetCallGraph,
@@ -191,8 +191,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'orient',
     description:
-      'START HERE. Call this before any other tool when beginning a new task on an unfamiliar codebase. ' +
-      'Given a natural-language task description, returns in ONE call: relevant functions, source files, ' +
+      'Returns, for a natural-language task description, in ONE call: relevant functions, source files, ' +
       'spec domains that cover them, depth-1 call neighbours, top insertion point candidates, ' +
       'and matching spec sections. Falls back to keyword search if the embedding server is down. ' +
       'Requires "openlore analyze" to have been run at least once.',
@@ -435,10 +434,10 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'trace_execution_path',
     description:
-      'USE THIS WHEN debugging: "how does request X reach function Y?", ' +
+      'Returns all execution paths between two functions in the call graph (BFS/DFS, ' +
+      'shortest first). USE THIS WHEN debugging: "how does request X reach function Y?", ' +
       '"which call chain produced this error?", "is there a path from A to B?". ' +
-      'Finds all execution paths between two functions in the call graph (BFS/DFS, ' +
-      'shortest first). Complementary to get_subgraph — use get_subgraph for ' +
+      'Complementary to get_subgraph — use get_subgraph for ' +
       'neighbourhood exploration, trace_execution_path for point-to-point tracing. ' +
       'Distinct from find_path: trace_execution_path enumerates the paths for debugging; ' +
       'find_path returns just the single CHEAPEST route (and accepts role/landmark selectors) for quick reachability.',
@@ -555,9 +554,9 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'analyze_impact',
     description:
+      'Returns fan-in/out, full call chains, risk score (0–100), and refactoring strategy. ' +
       'USE THIS WHEN: you\'re about to modify a function and want to know the full consequences — ' +
       '"what breaks if I change X?", "what\'s the blast radius of modifying Y?". ' +
-      'Returns fan-in/out, full call chains, risk score (0–100), and refactoring strategy. ' +
       'Call this before touching any non-trivial function. Run analyze_codebase first.',
     inputSchema: {
       type: 'object',
@@ -628,12 +627,12 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'blast_radius',
     description:
-      'USE THIS WHEN: before committing, you want one briefing of what your diff touches — "what is ' +
-      'the blast radius of my changes?", "is this safe to commit?". Composes deterministic analyses ' +
+      'Returns one briefing of what your diff touches: deterministic analyses ' +
       'over the staged/working diff, for the symbols it ACTUALLY changed (formatting and comments ' +
       'are not changes; a file kept whole says why in changeGranularity): affected callers and ' +
       'layers (analyze_impact), the tests to run (select_tests), the anchored memories/decisions it ' +
-      'will drift or orphan, and the specs it will make stale (check_spec_drift). Advisory. ' +
+      'will drift or orphan, and the specs it will make stale (check_spec_drift). USE THIS WHEN: ' +
+      'before committing — "what is the blast radius of my changes?", "is this safe to commit?". Advisory. ' +
       'Siblings: structural_diff is the raw graph delta + newly-stale callers; ' +
       'change_impact_certificate certifies the paths a diff newly opens into a sensitive surface; ' +
       'this is the all-in-one pre-commit briefing. Run analyze_codebase first.',
@@ -694,10 +693,10 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'verify_claim',
     description:
-      'USE THIS BEFORE asserting a structural fact ("X is dead", "Y calls Z", "this is safe to change") ' +
-      'or citing a decision ("ADR abc12345 governs this"). ' +
       'Returns a deterministic verdict (confirmed | refuted | unverifiable) + a citation receipt — a ' +
-      'graph computation, never an LLM guess. kinds: calls, reaches, ' +
+      'graph computation, never an LLM guess. ' +
+      'USE THIS BEFORE asserting a structural fact ("X is dead", "Y calls Z", "this is safe to change") ' +
+      'or citing a decision ("ADR abc12345 governs this"). kinds: calls, reaches, ' +
       'impacts, dead, safe-to-change (structural); decision-current (is a recorded decision still ' +
       'authoritative?); decision-governed (a symbol); endpoint-implemented, ' +
       'endpoint-consumed ("METHOD /path"); tested (does a test assert on a symbol\'s output?); ' +
@@ -956,9 +955,9 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'suggest_insertion_points',
     description:
+      'Returns ranked insertion candidates with strategy, from semantic search + the call graph. ' +
       'USE THIS WHEN: you need to find where to implement a new feature — ' +
       '"where should I add rate limiting?", "where\'s the best place to add email validation?". ' +
-      'Combines semantic search + call graph to return ranked candidates with strategy. ' +
       'Call this before writing any code; then use get_subgraph on the top candidates. ' +
       'Requires "openlore analyze --embed".',
     inputSchema: {
@@ -990,6 +989,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'search_code',
     description:
+      'Returns the functions that best match a natural-language query, ranked. ' +
       'USE THIS WHEN: you don\'t know which file or function handles a concept — ' +
       '"where is rate limiting implemented?", "which function validates tokens?", ' +
       '"what handles authentication?". Beats grep when the function name is unknown. ' +
@@ -2687,16 +2687,16 @@ export const STANDING_CONTEXT_BUDGETS: Record<string, {
   maxTokens: number;
   rationale: string;
 }> = {
-  configuration: {baselineTokens:707,maxTokens:760,rationale:'Expanded candidate schema after live agent trial exposed five rejected preview guesses, then a description on each of its 13 inputs (mcp-quality Complete Input Schemas); exact measured baseline plus 7.5% headroom, default surface unchanged.'},
-  minimal: { baselineTokens: 2_736, maxTokens: 2_950, rationale: 'Exact v1 wire baseline plus 7.8% headroom.' },
-  navigation: { baselineTokens: 3_533, maxTokens: 3_800, rationale: 'Exact v1 wire baseline plus 7.6% headroom.' },
-  memory: { baselineTokens: 1_510, maxTokens: 1_610, rationale: 'Re-baselined from 1,216 for remember\'s trigger and pinned inputs (change: add-memory-trigger-predicates), then from 1,399 for its bounded claims input (change: add-memory-claim-verdicts), plus 6.6% headroom.' },
-  verify: { baselineTokens: 2_075, maxTokens: 2_220, rationale: 'Grew with verify_change then certify_provenance (add-verification-feedback-loop, add-change-provenance-certificate); exact measured baseline plus 7.0% headroom.' },
-  federation: { baselineTokens: 3_918, maxTokens: 4_100, rationale: 'Re-baselined at 3,918 measured after select_tests and map_in_flight_conflicts were cut to 800 characters (change: trim-standing-agent-instructions); plus 4.6% headroom.' },
-  coordination: { baselineTokens: 3_630, maxTokens: 3_880, rationale: 'Grew with certify_merge, fleet_status, then declare_footprint (add-merge-semantic-certificate, add-fleet-coordination-arc, add-peer-footprint-board), then a description on every input (mcp-quality Complete Input Schemas); re-baselined at 3,630 after its long descriptions were cut to 800 characters (change: trim-standing-agent-instructions), plus 6.9% headroom.' },
-  plugin: { baselineTokens: 4_190, maxTokens: 4_450, rationale: 'The Claude Code plugin set (change: reframe-governance-as-agent-evidence); re-baselined at 4,190 after blast_radius was cut to 800 characters (change: trim-standing-agent-instructions), plus 6.2% headroom.' },
-  substrate: { baselineTokens: 5_214, maxTokens: 5_500, rationale: 'Re-baselined at 5,214 measured after blast_radius was cut to 800 characters (change: trim-standing-agent-instructions); plus 5.5% headroom.' },
-  full: { baselineTokens: 27_629, maxTokens: 29_000, rationale: 'Grew with verify_change, certify_provenance, certify_merge, get_handoff_briefing, certify_service_contract, and declare_footprint, then a description on each of the 47 inputs that had none (mcp-quality Complete Input Schemas); re-baselined at 27,629 measured after the 15 descriptions over 800 characters were cut (change: trim-standing-agent-instructions), plus 5.0% headroom.' },
+  configuration: { baselineTokens: 806, maxTokens: 860, rationale: 'Expanded candidate schema after live agent trial exposed five rejected preview guesses, then a description on each of its 13 inputs (mcp-quality Complete Input Schemas). Re-baselined at 806 with the server instructions counted (change: serve-every-client-from-one-core), ceiling raised from 760; 6.7% headroom.' },
+  minimal: { baselineTokens: 3_049, maxTokens: 3_250, rationale: 'First measured on the v1 wire. Re-baselined at 3,049 with the server instructions counted (change: serve-every-client-from-one-core), ceiling raised from 2,950; 6.6% headroom.' },
+  navigation: { baselineTokens: 3_745, maxTokens: 3_800, rationale: 'First measured on the v1 wire. Re-baselined at 3,745 with the server instructions counted (change: serve-every-client-from-one-core); 1.5% headroom.' },
+  memory: { baselineTokens: 1_680, maxTokens: 1_790, rationale: 'Re-baselined from 1,216 for remember\'s trigger and pinned inputs (change: add-memory-trigger-predicates), then from 1,399 for its bounded claims input (change: add-memory-claim-verdicts). Re-baselined at 1,680 with the server instructions counted (change: serve-every-client-from-one-core), ceiling raised from 1,610; 6.5% headroom.' },
+  verify: { baselineTokens: 2_238, maxTokens: 2_380, rationale: 'Grew with verify_change then certify_provenance (add-verification-feedback-loop, add-change-provenance-certificate). Re-baselined at 2,238 with the server instructions counted (change: serve-every-client-from-one-core), ceiling raised from 2,220; 6.3% headroom.' },
+  federation: { baselineTokens: 4_042, maxTokens: 4_100, rationale: 'Re-baselined at 3,918 measured after select_tests and map_in_flight_conflicts were cut to 800 characters (change: trim-standing-agent-instructions). Re-baselined at 4,042 with the server instructions counted (change: serve-every-client-from-one-core); 1.4% headroom.' },
+  coordination: { baselineTokens: 3_735, maxTokens: 3_880, rationale: 'Grew with certify_merge, fleet_status, then declare_footprint (add-merge-semantic-certificate, add-fleet-coordination-arc, add-peer-footprint-board), then a description on every input (mcp-quality Complete Input Schemas); re-baselined at 3,630 after its long descriptions were cut to 800 characters (change: trim-standing-agent-instructions). Re-baselined at 3,735 with the server instructions counted (change: serve-every-client-from-one-core); 3.9% headroom.' },
+  plugin: { baselineTokens: 4_349, maxTokens: 4_450, rationale: 'The Claude Code plugin set (change: reframe-governance-as-agent-evidence); re-baselined at 4,190 after blast_radius was cut to 800 characters (change: trim-standing-agent-instructions). Re-baselined at 4,349 with the server instructions counted (change: serve-every-client-from-one-core); 2.3% headroom.' },
+  substrate: { baselineTokens: 5_401, maxTokens: 5_500, rationale: 'Re-baselined at 5,214 measured after blast_radius was cut to 800 characters (change: trim-standing-agent-instructions). Re-baselined at 5,401 with the server instructions counted (change: serve-every-client-from-one-core); 1.8% headroom.' },
+  full: { baselineTokens: 27_761, maxTokens: 29_000, rationale: 'Grew with verify_change, certify_provenance, certify_merge, get_handoff_briefing, certify_service_contract, and declare_footprint, then a description on each of the 47 inputs that had none (mcp-quality Complete Input Schemas); re-baselined at 27,629 measured after the 15 descriptions over 800 characters were cut (change: trim-standing-agent-instructions). Re-baselined at 27,761 with the server instructions counted (change: serve-every-client-from-one-core); 4.5% headroom.' },
 };
 
 /**
@@ -2724,8 +2724,8 @@ export function presetMembershipError(
  * default-to-lean-tool-surface). Precedence: `--all-tools`/`--preset full`/`all`
  * → `full`; `--preset <name>` → that name; legacy `--minimal` → `minimal`; no
  * selector → the lean default (`LEAN_DEFAULT_PRESET`). Pure; the single source of
- * truth both `selectActiveTools` and `leanDefaultActive` resolve through, so the
- * active surface and the breadth-pointer decision can never disagree.
+ * truth both `selectActiveTools` and the server instructions resolve through, so the
+ * active surface and the text that describes it can never disagree.
  */
 export function resolvePresetName(opts: { minimal?: boolean; preset?: string; allTools?: boolean }): string {
   if (opts.allTools) return FULL_PRESET;
@@ -2777,37 +2777,46 @@ interface McpServerOptions {
   listTools?: boolean;
 }
 
-/**
- * One-line breadth pointer emitted via the MCP `instructions` channel (server
- * info, NOT a tool schema) when the lean default surface is active, so an agent
- * that needs governance/memory/verify/federation tools learns the opt-in exists
- * rather than concluding the capability is absent. Every opt-in is named in the
- * `--preset <name>` form so it is copy-pasteable into both `openlore mcp` and
- * `openlore install`. Adds zero tool schemas (change: default-to-lean-tool-surface).
- */
-export const BREADTH_POINTER =
-  'OpenLore is running its default tool surface (the substrate core: the navigation ' +
-  'core, spec preparation — prepare_spec_generation + prepare_spec_repair — and ' +
-  'governance reads — recall + verify_claim + blast_radius). More tools ' +
-  'are available behind named presets — the full surface (`--preset full`), multi-repo ' +
-  'federation (`--preset federation`), parallel-work coordination (`--preset coordination`), ' +
-  'or the lean navigate-only core (`--preset navigation`). Re-wire with ' +
-  '`openlore install --preset <name>`.';
+/** The most characters of server instructions any preset sends (mcp-quality: ServerInstructionsAreAccurateAndGated). */
+export const MAX_INSTRUCTION_CHARS = 1_000;
 
 /**
- * True when the active surface IS the lean default (the `LEAN_DEFAULT_PRESET`
- * preset) — whether reached by no selector at all OR by an explicit
- * `--preset ${LEAN_DEFAULT_PRESET}` (which is how `openlore install` wires the
- * default). The server cannot tell the two apart and shouldn't: an agent on the
- * default surface should learn breadth exists regardless of how it got there. Any
- * OTHER surface — including the lean navigate-only `navigation` escape, and
- * `minimal`, `memory`, `verify`, `federation`, or `full` — is a deliberate
- * different choice, so the pointer would be noise and is suppressed. Resolves
- * through resolvePresetName so it can never disagree with the active tool set.
- * Exported + pure for unit testing.
+ * What the default preset holds, in the words `DefaultSurfaceCopyMatchesItsContents` requires. The
+ * honesty-contract test fails when the preset's contents stop matching them.
  */
-export function leanDefaultActive(opts: { minimal?: boolean; preset?: string; allTools?: boolean }): boolean {
-  return resolvePresetName(opts) === LEAN_DEFAULT_PRESET;
+const DEFAULT_SURFACE_COPY = 'the default: the navigation core, spec preparation, and governance reads';
+
+/**
+ * A capability family as the instructions name it. Never the family key itself: `remember` is also
+ * a tool, and a surface without that tool must not print its name.
+ */
+const FAMILY_NOUN: Record<CapabilityFamily, string> = {
+  navigate: 'Navigation', change: 'Change analysis', remember: 'Memory', verify: 'Verification', coordinate: 'Coordination', federate: 'Federation',
+};
+
+/**
+ * The MCP server `instructions` for one tool surface, generated from the tools it exposes (change:
+ * serve-every-client-from-one-core, task 3.1). Sent on every preset.
+ *
+ * It states contents only: the surface's name, its tools by capability family, and how to get
+ * another surface. It names no tool the surface lacks, because every name comes from `tools`. It
+ * holds no routing text (when to call a tool): that ships only after it passes a rule written
+ * before its test (task 5.2). The first sentence names the surface and stands alone, well inside the
+ * first 512 characters a client may read.
+ *
+ * A surface too large to name within {@link MAX_INSTRUCTION_CHARS} is given as a count per family.
+ * Pure; `mcp-presets.test.ts` holds every preset to these statements.
+ */
+export function serverInstructions(presetName: string, tools: ReadonlyArray<{ name: string }>): string {
+  const groups = groupToolsByFamily([...tools]);
+  const lead = `OpenLore serves the \`${presetName}\` tool surface${presetName === LEAN_DEFAULT_PRESET ? ` (${DEFAULT_SURFACE_COPY})` : ''}: ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}.`;
+  const others = [...Object.keys(TOOL_PRESETS), FULL_PRESET].filter(name => name !== presetName);
+  const tail = `Other surfaces: ${others.map(name => `\`--preset ${name}\``).join(', ')}. Re-wire with \`openlore install --preset <name>\`.`;
+  const named = `${groups.map(g => `${FAMILY_NOUN[g.family]}: ${g.tools.map(t => t.name).join(', ')}.`).join(' ')} A tool not named here is not exposed by this server.`;
+  const text = `${lead} ${named} ${tail}`;
+  if (text.length <= MAX_INSTRUCTION_CHARS) return text;
+  const counted = `By capability family: ${groups.map(g => `${FAMILY_NOUN[g.family]} ${g.tools.length}`).join(', ')}. \`tools/list\` names each tool.`;
+  return `${lead} ${counted} ${tail}`;
 }
 
 async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
@@ -2895,10 +2904,9 @@ async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
   // Tell the guidance renderers what this process actually serves, so `orient` cannot
   // prescribe a tool this preset does not expose (change: fix-orient-guidance-preset).
   setActiveToolSurface(activeToolNames);
-  // Advertise breadth once via server instructions only when the active surface
-  // IS the lean default (LEAN_DEFAULT_PRESET) — whether reached by no selector or
-  // an explicit `--preset <that name>` (how install wires it). Adds no tool schemas.
-  const instructions = leanDefaultActive(selectorOpts) ? BREADTH_POINTER : undefined;
+  // Server instructions, generated from the tools this process serves, on every preset (change:
+  // serve-every-client-from-one-core). They add no tool schema.
+  const instructions = serverInstructions(activePreset, activeTools);
 
   // Report the real package version in the MCP initialize handshake rather
   // than a stale hardcoded string.
@@ -3030,11 +3038,10 @@ async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
       // static per session, so we don't advertise a capability we don't implement.
       capabilities: { tools: {} },
       serverInfo: { name: 'openlore', version: _pkgVersion },
-      // Breadth pointer on the lean default surface only (change:
-      // default-to-lean-tool-surface). This custom initialize handler overrides
-      // the SDK default, so the pointer must be attached here, not via the Server
-      // constructor's `instructions` option (which this handler shadows).
-      ...(instructions ? { instructions } : {}),
+      // This custom initialize handler overrides the SDK default, so the instructions must be
+      // attached here, not via the Server constructor's `instructions` option (which this
+      // handler shadows).
+      instructions,
     };
   });
 

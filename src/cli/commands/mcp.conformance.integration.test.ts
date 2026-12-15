@@ -66,7 +66,7 @@ beforeAll(async () => {
   }
   // change: default-to-lean-tool-surface — no-preset is now the LEAN navigation
   // surface, so this full-surface conformance run opts into `--preset full`
-  // explicitly (the lean default + breadth pointer are asserted separately below).
+  // explicitly (the lean default + server instructions are asserted separately below).
   // Protocol conformance does not exercise watcher behavior. Keep it disabled so
   // large repositories cannot exhaust the process file-descriptor limit before
   // the CallTool assertions run; the preset-boundary probe below deliberately
@@ -321,10 +321,9 @@ describe('fix-mcp-argument-contract invalid launch root', () => {
 
 // change: default-to-lean-tool-surface — verify on the real wire that a bare
 // `openlore mcp` (no preset) serves the LEAN default surface and advertises the
-// breadth pointer via the initialize `instructions` channel, while the full
-// surface does not. A separate short-lived client so the shared full-surface
-// client above is untouched.
-describe('spec — lean default surface + breadth pointer (via SDK Client over stdio)', () => {
+// server instructions via the initialize `instructions` channel. A separate short-lived client
+// so the shared full-surface client above is untouched.
+describe('spec — lean default surface + server instructions (via SDK Client over stdio)', () => {
   it('a bare `openlore mcp` serves the lean default surface (substrate) and advertises breadth once', async () => {
     if (!existsSync(MCP_BIN) || !existsSync(CACHE_FILE)) return;
     const t = new StdioClientTransport({ command: 'node', args: [MCP_BIN, 'mcp'], cwd: REPO_ROOT });
@@ -335,10 +334,31 @@ describe('spec — lean default surface + breadth pointer (via SDK Client over s
       expect(tools.length).toBeLessThan(TOOL_DEFINITIONS.length); // strictly leaner than full
       expect(tools.some((x) => x.name === 'orient')).toBe(true);
       expect(tools.some((x) => x.name === 'get_subgraph')).toBe(true);
-      // The breadth pointer rides the initialize `instructions` channel, no tool schema.
+      // The server instructions ride the initialize `instructions` channel, no tool schema.
       const instructions = c.getInstructions();
       expect(typeof instructions).toBe('string');
       expect(instructions).toMatch(/--preset full/);
+      expect(instructions).toContain('`substrate` tool surface');
+    } finally {
+      await c.close();
+    }
+  }, 60_000);
+
+  // change: serve-every-client-from-one-core (task 3.1) — every preset sends instructions, and
+  // they name only tools that preset's `tools/list` holds.
+  it('another preset sends its own instructions, naming only the tools it serves', async () => {
+    if (!existsSync(MCP_BIN) || !existsSync(CACHE_FILE)) return;
+    const t = new StdioClientTransport({ command: 'node', args: [MCP_BIN, 'mcp', '--preset', 'navigation'], cwd: REPO_ROOT });
+    const c = new Client({ name: 'navigation-probe', version: '1.0.0' });
+    await c.connect(t);
+    try {
+      const served = new Set((await c.listTools()).tools.map((x) => x.name));
+      const instructions = c.getInstructions() ?? '';
+      expect(instructions).toContain('`navigation` tool surface');
+      expect(instructions.length).toBeLessThanOrEqual(1_000);
+      const named = TOOL_DEFINITIONS.map((x) => x.name).filter((n) => new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`).test(instructions));
+      expect(named.length).toBe(served.size);
+      expect(named.filter((n) => !served.has(n))).toEqual([]);
     } finally {
       await c.close();
     }

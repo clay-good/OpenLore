@@ -7,7 +7,7 @@
  * surface), and the selector's precedence/error behaviour must hold.
  */
 import { describe, it, expect } from 'vitest';
-import { selectActiveTools, TOOL_PRESETS, TOOL_DEFINITIONS, STANDING_CONTEXT_BUDGETS, mcpCommand, BREADTH_POINTER, leanDefaultActive, resolvePresetName, renderToolSurfaceByFamily, renderActiveToolSurface, presetMembershipError } from './mcp.js';
+import { selectActiveTools, TOOL_PRESETS, TOOL_DEFINITIONS, STANDING_CONTEXT_BUDGETS, mcpCommand, serverInstructions, MAX_INSTRUCTION_CHARS, resolvePresetName, renderToolSurfaceByFamily, renderActiveToolSurface, presetMembershipError } from './mcp.js';
 import { LEAN_DEFAULT_PRESET } from '../../constants.js';
 import { capabilityFamily, type CapabilityFamily } from '../../core/services/mcp-handlers/tool-contract.js';
 import { assertStandingContextBudget, buildToolListPayload, measureStandingContextTokens } from '../../core/services/mcp-standing-cost.js';
@@ -33,7 +33,9 @@ describe('MCP tool presets', () => {
       const budget = STANDING_CONTEXT_BUDGETS[name];
       expect(budget.rationale.trim(), `${name} budget must include its review rationale`).not.toBe('');
       expect(Number.isSafeInteger(budget.maxTokens) && budget.maxTokens > 0, `${name} budget must be a positive safe integer`).toBe(true);
-      const measured = measureStandingContextTokens(buildToolListPayload(tools, toolAnnotations));
+      // Tool schemas and the server instructions: both are in context before the first call.
+      const measured = measureStandingContextTokens(buildToolListPayload(tools, toolAnnotations), serverInstructions(name, tools));
+      expect(measured, `${name}: the instructions must be counted`).toBeGreaterThan(measureStandingContextTokens(buildToolListPayload(tools, toolAnnotations)));
       expect(Number.isSafeInteger(budget.baselineTokens) && budget.baselineTokens > 0, `${name} adoption baseline must be a positive safe integer`).toBe(true);
       const headroomPercent = (((budget.maxTokens - budget.baselineTokens) / budget.baselineTokens) * 100).toFixed(1);
       expect(budget.rationale, `${name} rationale must state its ${headroomPercent}% headroom`).toContain(`${headroomPercent}%`);
@@ -400,46 +402,79 @@ describe('resolvePresetName (canonical selector resolution)', () => {
 });
 
 // ============================================================================
-// change: default-to-lean-tool-surface — breadth discoverability. The pointer
-// fires when the ACTIVE surface IS the lean default (navigation) — whether reached
-// by no selector OR by an explicit `--preset navigation` (how `openlore install`
-// wires the default). Any other surface is a deliberate different choice → no
-// pointer. It rides the MCP instructions channel and adds zero tool schemas.
+// change: serve-every-client-from-one-core (tasks 3.1, 3.2) — mcp-quality
+// ServerInstructionsAreAccurateAndGated. Every preset sends server instructions,
+// generated from the tools it exposes. They ride the MCP `instructions` channel
+// and add zero tool schemas.
 // ============================================================================
-describe('breadth discoverability on the default surface', () => {
-  it('the pointer fires for the default surface, however it was selected', () => {
-    expect(leanDefaultActive({})).toBe(true);                       // bare `openlore mcp`
-    expect(leanDefaultActive({ preset: 'substrate' })).toBe(true);  // how install wires the default
+describe('server instructions are generated from each preset\'s tools', () => {
+  const ALL_NAMES = TOOL_DEFINITIONS.map(t => t.name);
+  const surfaces: Array<[string, Array<{ name: string }>]> = [
+    ...Object.entries(TOOL_PRESETS).map(([name, active]): [string, Array<{ name: string }>] => [name, TOOL_DEFINITIONS.filter(t => active.has(t.name))]),
+    ['full', TOOL_DEFINITIONS],
+  ];
+  /** The registered tool names a text holds as whole words (`recall` is not found inside `recall_x`). */
+  const namedTools = (text: string) => ALL_NAMES.filter(n => new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`).test(text));
+
+  it.each(surfaces)('%s: names no tool it lacks, and stays within the character limit', (name, tools) => {
+    const text = serverInstructions(name, tools);
+    const exposed = new Set(tools.map(t => t.name));
+    expect(namedTools(text).filter(n => !exposed.has(n)), `${name} instructions name a tool the preset does not expose`).toEqual([]);
+    expect(text.length).toBeLessThanOrEqual(MAX_INSTRUCTION_CHARS);
+    expect(MAX_INSTRUCTION_CHARS).toBe(1_000);
+    // The first sentence names the surface and its size, and ends inside the first 512 characters.
+    const first = text.slice(0, text.indexOf('. ') + 1);
+    expect(first).toContain(`\`${name}\` tool surface`);
+    expect(first).toContain(`${tools.length} tool`);
+    expect(first.length).toBeLessThan(512);
+    // Every preset it points at is a real one, and never the active one.
+    const pointed = [...text.matchAll(/--preset (\w+)/g)].map(m => m[1]);
+    expect(pointed).not.toContain(name);
+    for (const preset of pointed) expect(() => selectActiveTools(TOOL_DEFINITIONS, { preset })).not.toThrow();
+    expect(text).toMatch(/openlore install --preset <name>/);
   });
 
-  it('the pointer is suppressed on every other (deliberately chosen) surface', () => {
-    expect(leanDefaultActive({ minimal: true })).toBe(false);
-    expect(leanDefaultActive({ preset: 'navigation' })).toBe(false); // the lean core is now a deliberate downgrade
-    expect(leanDefaultActive({ preset: 'memory' })).toBe(false);
-    expect(leanDefaultActive({ preset: 'verify' })).toBe(false);
-    expect(leanDefaultActive({ preset: 'federation' })).toBe(false);
-    expect(leanDefaultActive({ preset: 'full' })).toBe(false);
-    expect(leanDefaultActive({ preset: 'all' })).toBe(false);
-    expect(leanDefaultActive({ allTools: true })).toBe(false);
-  });
-
-  it('the pointer names how to opt into breadth, every option in copy-pasteable --preset form', () => {
-    expect(BREADTH_POINTER).toMatch(/--preset full/);
-    expect(BREADTH_POINTER).toMatch(/--preset federation/);
-    expect(BREADTH_POINTER).toMatch(/--preset navigation/); // the lean navigate-only escape
-    expect(BREADTH_POINTER).toMatch(/openlore install --preset/);
-    // Every `--preset <name>` the pointer advertises must resolve to a real surface.
-    for (const m of BREADTH_POINTER.matchAll(/--preset (\w+)/g)) {
-      expect(() => selectActiveTools(TOOL_DEFINITIONS, { preset: m[1] })).not.toThrow();
+  it('a preset small enough names every tool it exposes; the full surface gives counts', () => {
+    for (const [name, tools] of surfaces) {
+      const text = serverInstructions(name, tools);
+      if (name === 'full') {
+        expect(namedTools(text)).toEqual([]);
+        expect(text).toContain(`${tools.length} tools`);
+        expect(text).toContain('tools/list');
+      } else {
+        expect(namedTools(text).sort(), name).toEqual(tools.map(t => t.name).sort());
+      }
     }
   });
 
-  it('the pointer adds no tool schemas — the default surface size is unchanged by it', () => {
-    // The pointer rides the instructions channel; the active tool set is exactly
-    // the substrate default preset regardless.
-    expect(selectActiveTools(TOOL_DEFINITIONS, {}).map(t => t.name)).toEqual(
-      selectActiveTools(TOOL_DEFINITIONS, { preset: 'substrate' }).map(t => t.name),
-    );
+  it('is not vacuous: a text that names a tool outside the preset is caught', () => {
+    const tools = TOOL_DEFINITIONS.filter(t => TOOL_PRESETS.substrate.has(t.name));
+    const forged = `${serverInstructions('substrate', tools)} Call verify_change before you stop.`;
+    expect(namedTools(forged).filter(n => !TOOL_PRESETS.substrate.has(n))).toEqual(['verify_change']);
+  });
+
+  it('holds no routing text: no instruction says when to call a tool (task 5.2 gates that)', () => {
+    for (const [name, tools] of surfaces) {
+      expect(serverInstructions(name, tools), name).not.toMatch(/\b(?:call|use|run|start|first|before|after|always|must|should|when)\b/i);
+    }
+  });
+
+  it('the default surface says what it holds and how to opt into breadth', () => {
+    const tools = selectActiveTools(TOOL_DEFINITIONS, {});
+    const text = serverInstructions(resolvePresetName({}), tools);
+    expect(text).toContain('`substrate` tool surface (the default: the navigation core, spec preparation, and governance reads)');
+    expect(text).toMatch(/--preset full/);
+    expect(text).toMatch(/--preset federation/);
+    expect(text).toMatch(/--preset navigation/); // the lean navigate-only escape
+    // The instructions add no tool schema: the default surface is the substrate preset either way.
+    expect(tools.map(t => t.name)).toEqual(selectActiveTools(TOOL_DEFINITIONS, { preset: 'substrate' }).map(t => t.name));
+  });
+
+  it('a default tool description leads with what the tool returns, not with when to call it', () => {
+    for (const tool of selectActiveTools(TOOL_DEFINITIONS, {})) {
+      expect(tool.description, tool.name).not.toMatch(/^(?:START HERE|USE THIS|CALL THIS)/i);
+      expect(tool.description, tool.name).not.toMatch(/START HERE|before any other tool/i);
+    }
   });
 });
 

@@ -5,8 +5,25 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- **One core for every client.** The action (`fix`, `decide` or `raise`) and the proof of a finding
+  are now decided in one shared module, not in the hook. The `verify_change` tool gives them on each
+  item (`stated`), so an MCP client with no hook gets what the stop hook gives. A test runs the check
+  through the tool and the hook and fails when the two differ.
+- **MCP server instructions on every preset.** They are generated from the tools the preset
+  exposes, name no tool it lacks, are at most 1,000 characters, and are counted in the
+  standing-context budget. They say what the surface holds, not when to call a tool.
+- **Default tool descriptions lead with what the tool returns.** `orient` no longer says "START
+  HERE" or "call this before any other tool".
+
 ### Added
 
+- **A Codex `apply_patch` is checked before it is written.** The before-edit hook reads the patch
+  into the exact content it would write (add, update, delete, move, several files) and names an
+  import that does not resolve. A patch that cannot be applied exactly gets no pending-edit finding
+  for any of its files. Only exact, unique matches are read; an `@@` anchor line, a repeated block,
+  CRLF and a file with no final newline are not assessed until Codex's own rules are recorded.
 - `openlore doctor` has a `Plugin wiring` check: it warns when the Claude Code plugin and the wiring
   from `openlore install` are both present, names the files, and gives the command that removes the
   CLI wiring (`openlore install --uninstall`).

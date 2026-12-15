@@ -92,8 +92,8 @@ export const CHAT_TOOLS: ChatTool[] = [
   {
     name: 'orient',
     description:
-      'START HERE. USE THIS WHEN: beginning any new task — "add X", "fix Y", "where does Z live?". ' +
       'Returns relevant functions, files, spec domains, call neighbours, and insertion points in ONE call. ' +
+      'USE THIS WHEN: beginning a new task — "add X", "fix Y", "where does Z live?". ' +
       'Replaces the need to chain search_code → search_specs → suggest_insertion_points manually.',
     inputSchema: {
       type: 'object',
