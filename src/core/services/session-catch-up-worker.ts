@@ -13,8 +13,7 @@ import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, un
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
-import { deliveredDir, plainDirs, readSmallRegularFile, type SessionMark } from './hook-session.js';
-import { OPENLORE_DIR } from '../../constants.js';
+import { deliveredDir, recordDirIsPlain, readSmallRegularFile, type SessionMark } from './hook-session.js';
 import { childEnvWithoutScopedTlsRelaxation } from './tls-scope.js';
 
 /** The environment variables that hand the worker its job (never repository-controlled). */
@@ -33,11 +32,6 @@ export function catchUpPaths(directory: string, sessionId: string): { start: str
   const root = resolve(directory);
   const id = createHash('sha256').update(sessionId).digest('hex').slice(0, 24);
   return { start: join(deliveredDir(root), `.${id}.catch-up.start`), result: join(deliveredDir(root), `.${id}.catch-up.json`) };
-}
-
-/** True when the record folder may be written: each component absent or a real directory. */
-function recordDirIsPlain(root: string): boolean {
-  return plainDirs(root, [OPENLORE_DIR, 'session-ledger', 'hook-delivered']);
 }
 
 /** The worker's lines, or undefined when there is no result (yet) or it is not one this module wrote. */

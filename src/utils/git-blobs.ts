@@ -109,3 +109,24 @@ export async function readBlobsPerFile(absDir: string, ref: string, paths: reado
   }
   return out;
 }
+
+/** Stdout one single-file read may return before it is refused (the read then yields `''`). */
+const MAX_SINGLE_BLOB_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Content of one file at a git ref, or `''` when it cannot be read there (the path did not exist
+ * at the ref, the ref is unknown, or the blob is over the size bound). An absent file and an empty
+ * file are the same answer, which is what a differential wants for an added file. A caller that
+ * must tell the two apart needs its own reader.
+ */
+export async function fileAtRef(rootPath: string, ref: string, path: string): Promise<string> {
+  if (ref.startsWith('-')) return ''; // never an option
+  try {
+    const { stdout } = await execFileGit('git', ['show', `${ref}:${path}`], {
+      cwd: rootPath, maxBuffer: MAX_SINGLE_BLOB_BYTES,
+    });
+    return stdout;
+  } catch {
+    return '';
+  }
+}

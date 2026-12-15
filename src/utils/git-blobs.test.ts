@@ -6,10 +6,10 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { readBlobsAtRef, readBlobsPerFile } from './git-blobs.js';
+import { readBlobsAtRef, readBlobsPerFile, fileAtRef } from './git-blobs.js';
 
 const ENV = {
   ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
@@ -55,5 +55,25 @@ describe('readBlobsAtRef', () => {
   it('returns an empty map for no paths', async () => {
     const d = repo({ 'a.ts': 'A\n' });
     expect(await readBlobsAtRef(d, 'HEAD', [])).toEqual(new Map());
+  });
+});
+
+describe('fileAtRef', () => {
+  it('reads one file at a ref, including a path with spaces and non-ASCII characters', async () => {
+    const d = repo({ 'a.ts': 'A\n', 'café/a file.ts': 'U\n' });
+    expect(await fileAtRef(d, 'HEAD', 'a.ts')).toBe('A\n');
+    expect(await fileAtRef(d, 'HEAD', 'café/a file.ts')).toBe('U\n');
+  });
+
+  it("returns '' for a path absent at the ref and for an unknown ref", async () => {
+    const d = repo({ 'a.ts': 'A\n' });
+    expect(await fileAtRef(d, 'HEAD', 'missing.ts')).toBe('');
+    expect(await fileAtRef(d, 'no-such-ref', 'a.ts')).toBe('');
+  });
+
+  it('never passes a ref that starts with a dash to git as an option', async () => {
+    const d = repo({ 'a.ts': 'A\n' });
+    expect(await fileAtRef(d, '--output=leak', 'a.ts')).toBe('');
+    expect(existsSync(join(d, 'leak:a.ts'))).toBe(false);
   });
 });

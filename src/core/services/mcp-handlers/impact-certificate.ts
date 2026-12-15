@@ -45,6 +45,7 @@ import { OPENLORE_DIR } from '../../../constants.js';
 import { gitPathArgs } from '../../../utils/git-args.js';
 import type { SerializedCallGraph, FunctionNode, CallEdge } from '../../analyzer/call-graph.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
+import { fileAtRef } from '../../../utils/git-blobs.js';
 import { MESSAGE_TOPOLOGY_RULE } from '../../analyzer/message-topology.js';
 import type {
   StructuralAnchor,
@@ -281,18 +282,6 @@ export function resolveSurfaces(
 // ── changed-file edge delta ─────────────────────────────────────────────────
 
 interface InFile { path: string; content: string; language: string }
-
-/** Content of a file at a git ref, or '' when it did not exist there. */
-async function fileAtRef(rootPath: string, ref: string, path: string): Promise<string> {
-  try {
-    const { stdout } = await execFileAsync('git', ['show', `${ref}:${path}`], {
-      cwd: rootPath, maxBuffer: 32 * 1024 * 1024,
-    });
-    return stdout;
-  } catch {
-    return '';
-  }
-}
 
 /**
  * The commit the OLD file content must be read from. `getChangedFiles` diffs against
