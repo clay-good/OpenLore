@@ -23,7 +23,7 @@ import {
   ARTIFACT_REPO_STRUCTURE,
 } from '../../constants.js';
 import type { DriftOptions, DriftIssue, DriftResult, DriftSeverity } from '../../types/index.js';
-import { readOpenLoreConfig } from '../../core/services/config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig } from '../../core/services/config-manager.js';
 import {
   getChangedFiles,
   resolveBaseRefDisclosed,
@@ -642,7 +642,7 @@ Exit codes:
       // Load openlore config
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found. Run "openlore init" first.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 2;
         return;
       }

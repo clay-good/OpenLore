@@ -38,6 +38,7 @@ import {
 } from '../../constants.js';
 import type { GenerateOptions } from '../../types/index.js';
 import {
+  openLoreConfigUnavailableMessage,
   readOpenLoreConfig,
   readOpenSpecConfig,
 } from '../../core/services/config-manager.js';
@@ -523,7 +524,7 @@ Each spec.md follows OpenSpec conventions:
       // Load openlore config
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found. Run "openlore init" first.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 1;
         return;
       }

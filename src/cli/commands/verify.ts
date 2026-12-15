@@ -25,7 +25,7 @@ import {
   ARTIFACT_GENERATION_REPORT,
 } from '../../constants.js';
 import type { VerifyOptions } from '../../types/index.js';
-import { readOpenLoreConfig } from '../../core/services/config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig } from '../../core/services/config-manager.js';
 import { createLLMService, type LLMService } from '../../core/services/llm-service.js';
 import { isLlmLoggingEnabled } from '../../core/services/llm-logging-policy.js';
 import {
@@ -377,7 +377,7 @@ A score >= threshold indicates specs are production-ready.
       // Load openlore config
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found. Run "openlore init" first.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 1;
         return;
       }

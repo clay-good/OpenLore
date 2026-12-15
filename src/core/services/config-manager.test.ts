@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   getDefaultConfig,
+  openLoreConfigUnavailableMessage,
   readOpenLoreConfig,
   readOpenLoreConfigStrict,
   writeOpenLoreConfig,
@@ -282,6 +283,34 @@ describe('config-manager', () => {
 
       const result = await readOpenLoreConfig(testDir);
       expect(result).toBeNull();
+    });
+  });
+
+  describe('openLoreConfigUnavailableMessage', () => {
+    it('tells the user to run init only when no config file exists', async () => {
+      expect(await readOpenLoreConfig(testDir)).toBeNull();
+      expect(await openLoreConfigUnavailableMessage(testDir)).toBe(
+        'No openlore configuration found. Run "openlore init" first.',
+      );
+    });
+
+    it('names the file and does not suggest init when the config exists but is malformed', async () => {
+      const configDir = join(testDir, '.openlore');
+      await mkdir(configDir, { recursive: true });
+      const configPath = join(configDir, 'config.json');
+      await writeFile(configPath, '{ invalid json !!!', 'utf-8');
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        // The same null that an absent file gives: the reader alone cannot tell the two apart.
+        expect(await readOpenLoreConfig(testDir)).toBeNull();
+      } finally {
+        stderr.mockRestore();
+      }
+
+      const message = await openLoreConfigUnavailableMessage(testDir);
+      expect(message).toContain(configPath);
+      expect(message).toContain('exists but could not be read');
+      expect(message).not.toContain('openlore init');
     });
   });
 

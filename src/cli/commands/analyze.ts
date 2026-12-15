@@ -43,7 +43,7 @@ import {
 } from '../../constants.js';
 import { refreshPublishedSourceState } from '../../core/analyzer/source-state.js';
 import type { AnalyzeOptions, OpenLoreConfig } from '../../types/index.js';
-import { readOpenLoreConfig, retargetPrimaryConfigRoot } from '../../core/services/config-manager.js';
+import { openLoreConfigUnavailableMessage, readOpenLoreConfig, retargetPrimaryConfigRoot } from '../../core/services/config-manager.js';
 import type { RepositoryMap } from '../../core/analyzer/repository-mapper.js';
 import type { CloneGroup, CloneInstance } from '../../core/analyzer/duplicate-detector.js';
 import type { DependencyGraphResult } from '../../core/analyzer/dependency-graph.js';
@@ -534,7 +534,7 @@ After analysis, agents query the index (openlore orient, or the MCP server). Spe
       // Check for openlore config
       const openloreConfig = await readOpenLoreConfig(rootPath);
       if (!openloreConfig) {
-        logger.error('No openlore configuration found. Run "openlore init" first.');
+        logger.error(await openLoreConfigUnavailableMessage(rootPath));
         process.exitCode = 1;
         return;
       }

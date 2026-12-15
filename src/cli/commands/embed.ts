@@ -11,7 +11,7 @@
 
 import { Command } from 'commander';
 import { logger } from '../../utils/logger.js';
-import { readProjectOpenLoreConfig, writeOpenLoreConfig } from '../../core/services/config-manager.js';
+import { openLoreConfigUnavailableMessage, readProjectOpenLoreConfig, writeOpenLoreConfig } from '../../core/services/config-manager.js';
 import { DEFAULT_LOCAL_MODEL } from '../../core/analyzer/local-embedding-service.js';
 
 interface EmbedOptions {
@@ -56,7 +56,7 @@ Notes:
 
     const cfg = await readProjectOpenLoreConfig(rootPath);
     if (!cfg) {
-      logger.error('No openlore configuration found. Run "openlore init" first.');
+      logger.error(await openLoreConfigUnavailableMessage(rootPath));
       process.exitCode = 1;
       return;
     }
