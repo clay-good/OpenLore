@@ -24,6 +24,9 @@ All notable changes to OpenLore are documented here. This project adheres to
   import that does not resolve. A patch that cannot be applied exactly gets no pending-edit finding
   for any of its files. Only exact, unique matches are read; an `@@` anchor line, a repeated block,
   CRLF and a file with no final newline are not assessed until Codex's own rules are recorded.
+- `openlore doctor` has a `Plugin wiring` check: it warns when the Claude Code plugin and the wiring
+  from `openlore install` are both present, names the files, and gives the command that removes the
+  CLI wiring (`openlore install --uninstall`).
 
 ## [3.10.1] - 2026-12-13
 
