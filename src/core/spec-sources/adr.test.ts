@@ -200,9 +200,9 @@ describe('ADR source: folders', () => {
 
   it('is registered: an ADR-only repository reports `adr`, and one with OpenSpec too reports both in order', async () => {
     const adrOnly = repo({ 'docs/adr/0001-x.md': NYGARD });
-    expect(await detectSpecSources(adrOnly, null)).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+    expect(await detectSpecSources(adrOnly, null)).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     const both = repo({ 'docs/adr/0001-x.md': NYGARD, 'openspec/specs/billing/spec.md': '# Billing\n\n### Requirement: Charge\nThe system SHALL charge.\n' });
-    expect(await detectSpecSources(both, null)).toEqual({ found: ['openspec', 'adr'], lookedFor: ['openspec', 'adr'] });
+    expect(await detectSpecSources(both, null)).toEqual({ found: ['openspec', 'adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     expect((await listSpecItems(both, null)).map(i => i.id)).toEqual(['openspec:billing/Charge', 'adr:docs/adr/0001-x', 'adr:docs/adr/0001-x/decision']);
   });
 

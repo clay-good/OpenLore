@@ -32,7 +32,7 @@ describe('spec sources', () => {
 
   it('"looked for" everywhere names exactly the registered adapters', async () => {
     const registered = SPEC_SOURCE_ADAPTERS.map(a => a.id);
-    expect(registered).toEqual(['openspec', 'adr']);
+    expect(registered).toEqual([...SPEC_SOURCE_ORDER]);
     // The anchor-only answers (drift, mapping, coverage, decision sync) check OpenSpec alone, and
     // never name a source that has no adapter.
     expect([...SPEC_SOURCES_LOOKED_FOR]).toEqual(['openspec']);

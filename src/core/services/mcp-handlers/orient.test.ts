@@ -816,7 +816,7 @@ describe('handleOrient', () => {
     try {
       const none = await handleOrient(bare, 'auth') as Record<string, unknown>;
       expect(none.specDomains).toEqual([]);
-      expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec', 'adr'] });
+      expect(none.specSources).toEqual({ found: [], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
       expect('adrItems' in none).toBe(false);
       expect('notAssessed' in none).toBe(false);
 
@@ -843,7 +843,7 @@ describe('handleOrient', () => {
       writeFileSync(join(root, 'docs', 'adr', '0002-billing.md'), '# 2. Bill monthly\n\n## Status\n\nAccepted\n\n## Decision\n\nInvoices go out monthly.\n');
       writeFileSync(join(root, 'docs', 'adr', '0003-binary.md'), Buffer.from([0x23, 0x20, 0x61, 0x75, 0x74, 0x68, 0]));
       const r = await handleOrient(root, 'auth session') as Record<string, unknown>;
-      expect(r.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+      expect(r.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
       expect(r.specDomains).toEqual([]);
       expect(r.adrItems).toEqual([{
         id: 'adr:docs/adr/0001-session-tokens', title: '1. Use signed session tokens for auth', status: 'Accepted',
@@ -856,14 +856,15 @@ describe('handleOrient', () => {
 
       // No word of the task in any ADR: the source is still named, and no item is invented.
       const miss = await handleOrient(root, 'websocket reconnect') as Record<string, unknown>;
-      expect(miss.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+      expect(miss.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
       expect('adrItems' in miss).toBe(false);
 
       // With OpenSpec too, both are named in order.
       mkdirSync(join(root, 'openspec', 'specs', 'auth'), { recursive: true });
       writeFileSync(join(root, 'openspec', 'specs', 'auth', 'spec.md'), '# Auth\n');
       const both = await handleOrient(root, 'auth session') as Record<string, unknown>;
-      expect(both.specSources).toEqual({ found: ['openspec', 'adr'], lookedFor: ['openspec', 'adr'] });
+      // Test titles are read only where there is no OpenSpec corpus, so `tests` is not looked for here.
+      expect(both.specSources).toEqual({ found: ['openspec', 'adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements'] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -75,7 +75,7 @@ describe('a repository whose only written intent is an ADR folder', () => {
 
     const orient = await call('orient', root, { task: 'retry the card charge in the payment gateway' });
     expect(orient.error).toBeUndefined();
-    expect(orient.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+    expect(orient.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     expect(orient.specDomains).toEqual([]);
     expect(orient.adrItems).toEqual([expect.objectContaining({
       id: 'adr:docs/adr/0001-charge-cards', title: '1. Charge cards through the payment gateway', status: 'Accepted',
@@ -86,7 +86,7 @@ describe('a repository whose only written intent is an ADR folder', () => {
 
     const search = await call('search_specs', root, { query: 'invoices postgresql' });
     expect(search.error).toBeUndefined();
-    expect(search.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'adr'] });
+    expect(search.specSources).toEqual({ found: ['adr'], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     expect('reason' in search).toBe(false);
     expect(search.adrItems).toEqual([expect.objectContaining({
       id: 'adr:docs/decisions/0002-invoices', title: 'Store invoices in PostgreSQL', status: 'proposed',
@@ -114,10 +114,10 @@ describe('a repository whose only written intent is an ADR folder', () => {
   it('with no ADR folder and no other source, both tools say none was found and name what they looked for', async () => {
     const root = await newRepo({}, false);
     const orient = await call('orient', root, { task: 'retry the card charge' });
-    expect(orient.specSources).toEqual({ found: [], lookedFor: ['openspec', 'adr'] });
+    expect(orient.specSources).toEqual({ found: [], lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'] });
     expect('adrItems' in orient).toBe(false);
     const search = await call('search_specs', root, { query: 'card charge' });
-    expect(search).toMatchObject({ count: 0, results: [], reason: 'no-spec-source', lookedFor: ['openspec', 'adr'], coverage: { verdict: 'uncovered' } });
+    expect(search).toMatchObject({ count: 0, results: [], reason: 'no-spec-source', lookedFor: ['openspec', 'spec-kit', 'bmad', 'adr', 'markdown-requirements', 'tests'], coverage: { verdict: 'uncovered' } });
     expect('adrItems' in search).toBe(false);
     expect('specSources' in search).toBe(false);
     const claim = await call('verify_claim', root, { kind: 'decision-governed', subject: 'chargeCard' });
