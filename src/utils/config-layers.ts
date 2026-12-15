@@ -1,8 +1,7 @@
 /** Shared, dependency-light config reads for the CLI, MCP and Pi hosts. */
-import { readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { readRegularFileSync } from './regular-file.js';
 
 export function globalOpenLoreConfigPath(): string {
   // An explicit path also lets supervising hosts isolate user configuration.
@@ -25,7 +24,7 @@ export class ConfigFileReadError extends Error {
 export async function readConfigObject(path: string): Promise<Record<string, unknown> | null> {
   let text: string;
   try {
-    text = await readFile(path, 'utf8');
+    text = readRegularFileSync(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new ConfigFileReadError(path, 'the existing config could not be read', error);
@@ -47,7 +46,7 @@ function parseConfigObject(path: string, text: string): Record<string, unknown> 
 export function readConfigObjectSync(path: string): Record<string, unknown> | null {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readRegularFileSync(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new ConfigFileReadError(path, 'the existing config could not be read', error);

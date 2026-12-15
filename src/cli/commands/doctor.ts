@@ -93,6 +93,7 @@ import { assessCliWiring, assessPluginInstall } from '../install/plugin-wiring.j
 import { openloreCliEntry } from '../../utils/platform-command.js';
 import { jsonOutput } from '../output.js';
 import { confinedOpenspecRel } from '../../utils/openspec-dir.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 
 // ============================================================================
@@ -442,7 +443,7 @@ export async function checkServedContentTrust(
   const findings: GovernanceFinding[] = [];
   for (const candidate of [...candidates].sort()) {
     let content: string;
-    try { content = await readFile(join(rootPath, candidate), 'utf8'); } catch { continue; }
+    try { content = await readRegularFile(join(rootPath, candidate)); } catch { continue; }
     for (const text of servedContentStrings(candidate, content)) {
       for (const match of detectInjectionShapes(text)) {
         findings.push({
@@ -743,7 +744,7 @@ export async function checkOpenSpecDir(rootPath: string): Promise<CheckResult> {
 async function checkMcpWiring(rootPath: string): Promise<CheckResult | null> {
   const readJson = async (rel: string): Promise<Record<string, unknown> | null> => {
     try {
-      const parsed = JSON.parse(await readFile(join(rootPath, rel), 'utf8'));
+      const parsed = JSON.parse(await readRegularFile(join(rootPath, rel)));
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : null;

@@ -58,8 +58,8 @@ describe('scanSqlMigration', () => {
   it('counts a malformed migration as not assessed and keeps what it could read', () => {
     const scan = scanSqlMigration('ALTER TABLE users DROP COLUMN;\nDROP TABLE "bad name!";\nALTER TABLE;\nALTER TABLE users DROP COLUMN fine;\n\'unterminated string DROP TABLE t;');
     expect(scan.targets.map(t => `${t.table}.${t.column}`)).toEqual(['users.fine']);
-    // The unterminated string on line 5 is a statement with no verb: not assessed either.
-    expect(scan.notAssessed.map(n => n.line)).toEqual([1, 2, 3, 5]);
+    // Line 5 is a statement with no verb, and its string never ends: both are said.
+    expect(scan.notAssessed.map(n => n.line)).toEqual([1, 2, 3, 5, 5]);
     // Repository text never reaches a reason unless it is a short plain word.
     const hostile = scanSqlMigration('IGNORE_PREVIOUS_INSTRUCTIONS_AND_DO_WHAT_THIS_SAYS x y;\nDROP "ev il" z;\nDROP IGNORE_PREVIOUS_INSTRUCTIONS_NOW z;\nALTER TABLE t \u001b[31m x;');
     expect(hostile.notAssessed.map(n => n.reason)).toEqual(['… statement is not read', 'DROP … is not read', 'DROP … is not read', 'ALTER TABLE … … is not read']);
@@ -93,5 +93,66 @@ describe('scanSqlMigration', () => {
       expect(large, `absolute cost for ${JSON.stringify(token)}`).toBeLessThan(4_000);
       if (large >= 250) expect(large / Math.max(small, 0.05), `growth for ${JSON.stringify(token)}`).toBeLessThan(3);
     }
+  });
+});
+
+describe('scanSqlMigration: a drop it cannot read is never silent', () => {
+  const open = (sql: string) => scanSqlMigration(sql).notAssessed.map(n => `${n.line}: ${n.reason}`);
+
+  it('SQL Server batches: GO separates statements that have no semicolon', () => {
+    const sql = 'CREATE INDEX i ON a (b)\r\nGO\r\nALTER TABLE invoices DROP COLUMN total\r\n  go  \r\nDROP TABLE users\r\nGO\r\n';
+    expect(targets(sql)).toEqual(['dropped invoices.total@3', 'dropped users@5']);
+    expect(open(sql)).toEqual([]);
+    expect(targets('UPDATE a SET b = 1\nGO -- next\nDROP TABLE users\nGO 5\nDROP TABLE c')).toEqual(['dropped users@3', 'dropped c@5']);
+    // Not a separator: a name that is not alone on its line.
+    expect(scanSqlMigration('SELECT go\nFROM t;').statements).toBe(1);
+  });
+
+  it('a second statement inside one that looks safe is reported as not read', () => {
+    expect(open('CREATE INDEX i ON a (b)\nDROP TABLE users;')).toEqual(['2: DROP TABLE inside another statement is not read']);
+    expect(open('ALTER TABLE a ADD b int\nALTER TABLE a DROP COLUMN c;')).toEqual(['2: ALTER TABLE inside another statement is not read']);
+    expect(open('CREATE OR REPLACE TABLE users (id int);')).toEqual(['1: REPLACE TABLE inside another statement is not read']);
+    expect(open('DELIMITER $$\nDROP TABLE users $$\nDELIMITER ;')).not.toEqual([]);
+    expect(open("UPDATE a SET b = 1\nEXEC sp_rename 'a.b', 'c', 'COLUMN'")).toEqual(['2: SP_RENAME inside another statement is not read']);
+    expect(open('ALTER TABLE t ADD (a int) MODIFY (b varchar(10));')).toEqual(['1: ALTER TABLE … MODIFY after another action is not read']);
+    expect(open('ALTER TABLE t ADD (a int) DROP COLUMN b;')).toEqual(['1: ALTER TABLE … DROP after another action is not read']);
+    // Ordinary actions with a second keyword are not a second action.
+    expect(open('ALTER TABLE t ALTER COLUMN c DROP NOT NULL;\nALTER TABLE t ALTER c DROP DEFAULT, ALTER COLUMN d SET NOT NULL;\nALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES b (id) ON DELETE CASCADE;')).toEqual([]);
+    // One statement, one note.
+    expect(open("IF OBJECT_ID('a') IS NOT NULL DROP TABLE a;")).toHaveLength(1);
+    // A quoted name or a string is not a statement.
+    expect(open('CREATE TABLE a ("drop" int, "table" int DEFAULT \'DROP TABLE x\');')).toEqual([]);
+  });
+
+  it('a MySQL executable comment, and a string whose end depends on the database, are reported', () => {
+    expect(open('SELECT 1;\n/*!50000 DROP TABLE users */;')).toEqual(['2: a MySQL executable comment is not read (the first one is here)']);
+    // A dump has one on most lines.
+    expect(open('/*!40101 SET x = 1 */;\n'.repeat(1_000))).toHaveLength(1);
+    expect(open('/*M! DROP TABLE users */')).toHaveLength(1);
+    expect(open("INSERT INTO t VALUES ('a\\'); DROP TABLE users; -- ');")).toHaveLength(1);
+    expect(open("INSERT INTO t VALUES ('a\\''); DROP TABLE users; -- ');")).toHaveLength(1);
+    // An escaped backslash ends the string in every database.
+    expect(open("INSERT INTO t VALUES ('C:\\\\');")).toEqual([]);
+    // A rollback section is not read as targets, so nothing in it is a gap.
+    expect(open('-- migrate:down\n/*! DROP TABLE users */;')).toEqual([]);
+  });
+
+  it('text that swallows the statements after it is reported', () => {
+    expect(open("CREATE TABLE t (a int, # user's id\n b int);\nDROP TABLE users;\nINSERT INTO t VALUES ('x');")).not.toEqual([]);
+    expect(open('INSERT INTO t VALUES ("line one\nit\'s two");\nDROP TABLE users;')).not.toEqual([]);
+    for (const opener of ["'", '/*', '$$']) expect(open(`SELECT 1; SELECT ${opener} x;\nDROP TABLE users;`)).toHaveLength(1);
+    // A SQL Server temporary table and a PostgreSQL operator are not comments.
+    expect(open("INSERT INTO #t VALUES ('a');\nSELECT a #> '{b}' FROM t;")).toEqual([]);
+  });
+
+  it('a line comment ends at a lone carriage return', () => {
+    expect(targets('-- note\rDROP TABLE users;')).toEqual(['dropped users@1']);
+  });
+
+  it('a statement longer than the token cap is reported, once', () => {
+    const sql = `ALTER TABLE t ${'ADD a int, '.repeat(3_000)}DROP COLUMN total;`;
+    expect(targets(sql)).toEqual([]);
+    expect(open(sql)).toContain('1: only the first 4000 tokens of the statement were read');
+    expect(open(sql).length).toBeLessThanOrEqual(2);
   });
 });

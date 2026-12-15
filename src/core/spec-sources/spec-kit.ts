@@ -25,7 +25,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SpecItem, SpecSource } from './types.js';
 import {
-  NOT_FOLLOWED, ReadBudget, ReadRefusal, folderKind, folderUnchanged, itemsWeight, listFolder, openFolder, readParsed, resolveRoot,
+  NOT_FOLLOWED, ReadBudget, ReadRefusal, boundNotRead, folderKind, folderUnchanged, itemsWeight, listFolder, openFolder, readParsed, resolveRoot,
   type NotRead, type SourceRead,
 } from './bounded-reader.js';
 import { UniqueIds, atxHeading, checkbox, cut, digitRun, listItem, plainText, proseLines } from './markdown-shapes.js';
@@ -225,7 +225,7 @@ export async function readSpecKit(root: string, ms: number = SPEC_KIT_LIMITS.ms)
   }
   if (!installed && !features.length) return { paths: [], items: [], notRead: [] };
   result.paths.push(...features);
-  result.notRead.push(...budget.notRead());
+  result.notRead = boundNotRead([...result.notRead, ...budget.notRead()]);
   return result;
 }
 

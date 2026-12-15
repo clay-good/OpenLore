@@ -4,7 +4,6 @@
  * Handles reading/writing .openlore/config.json and openspec/config.yaml
  */
 
-import { readFile } from 'node:fs/promises';
 import { detectOpenSpecRoot } from '../spec-sources/openspec.js';
 import { YAML_QUIET } from '../analyzer/yaml-diagnostics.js';
 import { dirname, join, resolve } from 'node:path';
@@ -33,6 +32,7 @@ import {
   CONFIG_DEFAULT_STAMP_VERSION,
   type ConfigValidationFinding,
 } from './config-schema.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 /**
  * OpenSpec config.yaml structure
@@ -358,7 +358,7 @@ export async function readOpenSpecConfig(openspecPath: string): Promise<OpenSpec
   const configPath = join(openspecPath, OPENSPEC_CONFIG_FILENAME);
   let content: string;
   try {
-    content = await readFile(configPath, 'utf-8');
+    content = await readRegularFile(configPath);
   } catch {
     return null; // File doesn't exist — normal case before generate
   }

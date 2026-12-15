@@ -29,6 +29,15 @@ describe('buildOwnership', () => {
     expect(r.findings).toEqual([]);
   });
 
+  it('a rule with very many owners spends the work budget instead of being counted for every file', () => {
+    const owners = Array.from({ length: 20_000 }, (_, i) => `@o${i}`).join(' ');
+    const t = performance.now();
+    const r = buildOwnership(codeowners(`* ${owners}`), { ...NONE, changedFiles: Array.from({ length: 500 }, (_, i) => `a/${i}.ts`) });
+    expect(performance.now() - t).toBeLessThan(8_000);
+    expect(r.disclosures.join(' ')).toContain('work limit');
+    expect(r.ownership.uncovered?.count).toBe(0);
+  });
+
   it('an uncovered caller file is not listed as an uncovered changed file', () => {
     const r = buildOwnership(codeowners('/a/ @x'), { ...NONE, changedFiles: ['a/1.ts'], callerFiles: ['q/2.ts'] });
     expect(r.ownership.uncovered).toEqual({ count: 0, files: [] });

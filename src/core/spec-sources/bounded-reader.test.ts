@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PARSED_CACHE_LIMITS, ReadBudget, ReadRefusal, clearParsedCache, folderKind, isPlainRelativePath, listFolder, openFolder, readParsed } from './bounded-reader.js';
+import { PARSED_CACHE_LIMITS, ReadBudget, ReadRefusal, boundNotRead, clearParsedCache, folderKind, isPlainRelativePath, listFolder, openFolder, readParsed } from './bounded-reader.js';
 
 let root: string;
 beforeEach(() => {
@@ -26,6 +26,14 @@ async function reads(times: number, cacheAs: typeof weigh | null = weigh): Promi
 const settle = () => vi.setSystemTime(Date.now() + 60_000);
 
 describe('the shared bounded reader', () => {
+  it('a list of refusals names five for each reason and counts the rest', () => {
+    const links = Array.from({ length: 20_000 }, (_, i) => ({ file: `l${i}.md`, reason: 'is a link' }));
+    const other = { file: 'x.md', reason: 'too large' };
+    const out = boundNotRead([...links, other]);
+    expect(out).toEqual([...links.slice(0, 5), { file: 'l5.md', reason: 'is a link (19995 more, this one first)' }, other]);
+    expect(boundNotRead(links.slice(0, 6))).toEqual(links.slice(0, 6));
+  });
+
   it('a file whose times have settled is parsed once; an edit is always seen', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     writeFileSync(join(root, 'a.md'), 'one');

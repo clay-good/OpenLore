@@ -31,7 +31,7 @@
 import { extname, relative } from 'node:path';
 import { mapFilesBounded, readSourceCapped, type OversizedFileObserver } from './bounded-file-scan.js';
 import { parseSchemaSource, type OrmType, type SchemaTable } from './schema-extractor.js';
-import { idAt, isP, lex, objectKeys, splitArgs, strAt, type LexLang, type LexResult } from './datastore-tokens.js';
+import { ScanLimitError, idAt, isP, lex, objectKeys, spend, splitArgs, strAt, type LexLang, type LexResult } from './datastore-tokens.js';
 
 // ============================================================================
 // TYPES
@@ -105,9 +105,17 @@ export interface DatastoreAccessIndex {
 export const MAX_SITES_PER_FILE = 2_000;
 /** Sites one index holds. Past it, a file's sites are left out and the file is listed in `capped`. */
 export const MAX_INDEX_SITES = 100_000;
-/** Why a file's sites are incomplete: its own token or site cap, the index cap, or the file size cap. */
-export type CapReason = 'token-cap' | 'site-cap' | 'index-cap' | 'too-large';
-export const CAP_REASONS: ReadonlySet<string> = new Set<CapReason>(['token-cap', 'site-cap', 'index-cap', 'too-large']);
+/** Columns kept at one site; a site that names more is `partial`. */
+export const MAX_COLUMNS_PER_SITE = 256;
+/** Columns the sites of one file hold together, and those of one index. */
+export const MAX_COLUMNS_PER_FILE = 50_000;
+const MAX_INDEX_COLUMNS = 1_000_000;
+/** Models bound from one file, and fields of one model. */
+export const MAX_ENTITIES_PER_FILE = 2_000;
+export const MAX_FIELDS_PER_ENTITY = 2_000;
+/** Why a file's sites are incomplete: its own token, site or work cap, the index cap, or the file size cap. */
+export type CapReason = 'token-cap' | 'site-cap' | 'work-cap' | 'index-cap' | 'too-large';
+export const CAP_REASONS: ReadonlySet<string> = new Set<CapReason>(['token-cap', 'site-cap', 'work-cap', 'index-cap', 'too-large']);
 /** Identifier words kept for one SQL-shaped literal. */
 const MAX_SQL_WORDS = 64;
 /** Longest name kept as a table, column or model identifier. */
@@ -153,6 +161,7 @@ function nameOption(lx: LexResult, open: number, assign: ':' | '='): string | un
 /** Step over `@Decorator` / `@Decorator(...)` runs starting at `p`; returns the first token after them. */
 function skipAnnotations(lx: LexResult, p: number): number {
   while (isP(lx.toks, p, '@') && idAt(lx.toks, p + 1) !== undefined) {
+    spend(lx, 1);
     p += 2;
     while (isP(lx.toks, p, '.') && idAt(lx.toks, p + 1) !== undefined) p += 2;
     if (isP(lx.toks, p, '(')) { const m = lx.match[p]; if (m < 0) return p; p = m + 1; }
@@ -162,9 +171,10 @@ function skipAnnotations(lx: LexResult, p: number): number {
 
 /**
  * Parse one schema source into entities: the inventory's parser gives the tables and fields, and a
- * token pass adds the code identifier and the literal database names.
+ * token pass adds the code identifier and the literal database names. `onCapped` is called when a
+ * limit cut the result: models, fields or database names are missing from it.
  */
-export function bindEntities(raw: string, ext: string, rel: string): DatastoreEntity[] {
+export function bindEntities(raw: string, ext: string, rel: string, onCapped?: () => void): DatastoreEntity[] {
   const lang = langOf(ext);
   if (!lang) return [];
   let tables: SchemaTable[];
@@ -177,107 +187,128 @@ export function bindEntities(raw: string, ext: string, rel: string): DatastoreEn
   const lx = lex(raw, lang);
   const { toks } = lx;
   const out: DatastoreEntity[] = [];
-  for (const t of tables) {
+  let capped = lx.truncated || tables.length > MAX_ENTITIES_PER_FILE;
+  // Where each `model X`, `class X` and `pgTable('x'` is first written, found in one pass: not one pass per model.
+  const declared = new Map<string, number>();
+  for (let k = 0; k + 1 < toks.length; k++) {
+    const word = idAt(toks, k);
+    const key = word === 'class' || (word === 'model' && isP(toks, k + 2, '{')) ? `${word} ${idAt(toks, k + 1) ?? ''}`
+      : (word === 'pgTable' || word === 'mysqlTable' || word === 'sqliteTable') && isP(toks, k + 1, '(') ? `table ${strAt(toks, k + 2) ?? ''}`
+        : undefined;
+    if (key !== undefined && !declared.has(key)) declared.set(key, k);
+  }
+  for (const t of tables.slice(0, MAX_ENTITIES_PER_FILE)) {
     if (t.orm === 'unknown' || !isPlainName(t.name)) continue;
-    const e: DatastoreEntity = { orm: t.orm, name: t.name, file: rel, line: t.line, fields: t.fields.filter(f => isPlainName(f.name)).map(f => ({ name: f.name })) };
-    const field = (name: string | undefined): { name: string; dbName?: string } | undefined => e.fields.find(f => f.name === name);
-    const alias = (name: string | undefined, db: string | undefined): void => {
-      const f = field(name);
-      if (f && isPlainName(db) && db !== f.name) f.dbName = db;
-    };
-    const setDb = (db: string | undefined): void => { if (isPlainName(db) && db !== e.name) e.dbName = db; };
+    const e: DatastoreEntity = { orm: t.orm, name: t.name, file: rel, line: t.line, fields: t.fields.slice(0, MAX_FIELDS_PER_ENTITY).filter(f => isPlainName(f.name)).map(f => ({ name: f.name })) };
+    if (t.fields.length > MAX_FIELDS_PER_ENTITY) capped = true;
+    out.push(e);
+    try { bindNames(lx, t, e, declared); } catch (error) {
+      if (!(error instanceof ScanLimitError)) throw error;
+      capped = true;
+    }
+  }
+  if (capped) onCapped?.();
+  return out;
+}
 
-    if (t.orm === 'prisma') {
-      e.ident = t.name.charAt(0).toLowerCase() + t.name.slice(1);
-      for (let k = 0; k < toks.length; k++) {
-        if (idAt(toks, k) !== 'model' || idAt(toks, k + 1) !== t.name || !isP(toks, k + 2, '{')) continue;
-        const end = lx.match[k + 2] < 0 ? toks.length : lx.match[k + 2];
-        let first = -1;
-        for (let j = k + 3; j < end; j++) {
-          if (toks[j].line !== toks[j - 1].line) first = j;
-          if (!isP(toks, j, '@') || idAt(toks, j + 1) !== 'map' || !isP(toks, j + 2, '(')) continue;
-          if (isP(toks, j - 1, '@')) setDb(strAt(toks, j + 3));
-          else if (first >= 0) alias(idAt(toks, first), strAt(toks, j + 3));
-        }
-        break;
-      }
-    } else if (t.orm === 'typeorm') {
-      e.ident = t.name;
-      for (let k = 0; k < toks.length; k++) {
-        if (idAt(toks, k) !== 'class' || idAt(toks, k + 1) !== t.name) continue;
-        // The `@Entity(...)` that decorates this class: the nearest one before it, with no class between.
-        for (let j = k - 1; j >= 0 && j > k - 400 && idAt(toks, j) !== 'class'; j--) {
-          if (idAt(toks, j) === 'Entity' && isP(toks, j - 1, '@') && isP(toks, j + 1, '(')) {
-            setDb(strAt(toks, j + 2) ?? nameOption(lx, j + 1, ':'));
-            break;
-          }
-        }
-        let open = k + 2;
-        while (open < toks.length && open < k + 80 && !isP(toks, open, '{')) open++;
-        const end = lx.match[open] ?? -1;
-        for (let j = open + 1; j < end; j++) {
-          if (!isP(toks, j, '@') || !TYPEORM_COLUMN_DECORATORS.has(idAt(toks, j + 1) ?? '') || !isP(toks, j + 2, '(') || lx.match[j + 2] < 0) continue;
-          const db = nameOption(lx, j + 2, ':');
-          let p = skipAnnotations(lx, lx.match[j + 2] + 1);
-          while (TS_MODIFIERS.has(idAt(toks, p) ?? '')) p++;
-          alias(idAt(toks, p), db);
-        }
-        break;
-      }
-    } else if (t.orm === 'drizzle') {
-      for (let k = 0; k < toks.length; k++) {
-        const fn = idAt(toks, k);
-        if ((fn !== 'pgTable' && fn !== 'mysqlTable' && fn !== 'sqliteTable') || !isP(toks, k + 1, '(') || strAt(toks, k + 2) !== t.name) continue;
-        if (isP(toks, k - 1, '=') && isPlainName(idAt(toks, k - 2))) e.ident = idAt(toks, k - 2);
-        const obj = isP(toks, k + 3, ',') ? objectKeys(lx, k + 4) : undefined;
-        for (const key of obj?.keys ?? []) {
-          let p = key.from;
-          if (idAt(toks, p) === undefined) continue;
-          p++;
-          while (isP(toks, p, '.') && idAt(toks, p + 1) !== undefined) p += 2;
-          if (isP(toks, p, '(')) alias(key.name, strAt(toks, p + 1));
-        }
-        break;
-      }
-    } else if (t.orm === 'sqlalchemy') {
-      e.ident = t.name;
-      for (let k = 0; k < toks.length; k++) {
-        if (idAt(toks, k) !== 'class' || idAt(toks, k + 1) !== t.name) continue;
-        const classCol = toks[k].col;
-        let first = -1;
-        for (let j = k + 2; j < toks.length; j++) {
-          if (toks[j].line !== toks[j - 1].line) {
-            if (toks[j].col <= classCol) break;
-            first = j;
-            if (idAt(toks, j) === '__tablename__' && isP(toks, j + 1, '=')) setDb(strAt(toks, j + 2));
-          }
-          const fn = idAt(toks, j);
-          if ((fn === 'Column' || fn === 'mapped_column') && isP(toks, j + 1, '(') && first >= 0) alias(idAt(toks, first), strAt(toks, j + 2));
-        }
-        break;
-      }
-    } else if (t.orm === 'jpa') {
-      for (let k = 0; k < toks.length; k++) {
-        const ann = idAt(toks, k + 1);
-        if (!isP(toks, k, '@') || (ann !== 'Entity' && ann !== 'MappedSuperclass')) continue;
-        let c = k + 2;
-        while (c < toks.length && idAt(toks, c) !== 'class') c++;
-        const cls = idAt(toks, c + 1);
-        if (isPlainName(cls)) e.ident = cls;
-        break;
-      }
-      for (let j = 0; j < toks.length; j++) {
-        if (!isP(toks, j, '@') || idAt(toks, j + 1) !== 'Column' || !isP(toks, j + 2, '(') || lx.match[j + 2] < 0) continue;
-        const db = nameOption(lx, j + 2, '=');
-        let p = skipAnnotations(lx, lx.match[j + 2] + 1);
-        let last: string | undefined;
-        for (let steps = 0; p < toks.length && steps < 40 && !isP(toks, p, ';') && !isP(toks, p, '='); p++, steps++) last = idAt(toks, p) ?? last;
-        alias(last, db);
+/** Add the code identifier and the literal database names of one parsed table to its entity. */
+function bindNames(lx: LexResult, t: SchemaTable, e: DatastoreEntity, declared: ReadonlyMap<string, number>): void {
+  const { toks } = lx;
+  const fields = new Map<string, { name: string; dbName?: string }>();
+  for (const f of e.fields) if (!fields.has(f.name)) fields.set(f.name, f);
+  const field = (name: string | undefined): { name: string; dbName?: string } | undefined => (name === undefined ? undefined : fields.get(name));
+  const alias = (name: string | undefined, db: string | undefined): void => {
+    const f = field(name);
+    if (f && isPlainName(db) && db !== f.name) f.dbName = db;
+  };
+  const setDb = (db: string | undefined): void => { if (isPlainName(db) && db !== e.name) e.dbName = db; };
+
+  if (t.orm === 'prisma') {
+    e.ident = t.name.charAt(0).toLowerCase() + t.name.slice(1);
+    const k = declared.get(`model ${t.name}`);
+    if (k !== undefined) {
+      const end = lx.match[k + 2] < 0 ? toks.length : lx.match[k + 2];
+      spend(lx, end - k);
+      let first = -1;
+      for (let j = k + 3; j < end; j++) {
+        if (toks[j].line !== toks[j - 1].line) first = j;
+        if (!isP(toks, j, '@') || idAt(toks, j + 1) !== 'map' || !isP(toks, j + 2, '(')) continue;
+        if (isP(toks, j - 1, '@')) setDb(strAt(toks, j + 3));
+        else if (first >= 0) alias(idAt(toks, first), strAt(toks, j + 3));
       }
     }
-    out.push(e);
+  } else if (t.orm === 'typeorm') {
+    e.ident = t.name;
+    const k = declared.get(`class ${t.name}`);
+    if (k !== undefined) {
+      // The `@Entity(...)` that decorates this class: the nearest one before it, with no class between.
+      for (let j = k - 1; j >= 0 && j > k - 400 && idAt(toks, j) !== 'class'; j--) {
+        if (idAt(toks, j) === 'Entity' && isP(toks, j - 1, '@') && isP(toks, j + 1, '(')) {
+          setDb(strAt(toks, j + 2) ?? nameOption(lx, j + 1, ':'));
+          break;
+        }
+      }
+      let open = k + 2;
+      while (open < toks.length && open < k + 80 && !isP(toks, open, '{')) open++;
+      const end = lx.match[open] ?? -1;
+      spend(lx, Math.max(0, end - open));
+      for (let j = open + 1; j < end; j++) {
+        if (!isP(toks, j, '@') || !TYPEORM_COLUMN_DECORATORS.has(idAt(toks, j + 1) ?? '') || !isP(toks, j + 2, '(') || lx.match[j + 2] < 0) continue;
+        const db = nameOption(lx, j + 2, ':');
+        let p = skipAnnotations(lx, lx.match[j + 2] + 1);
+        while (TS_MODIFIERS.has(idAt(toks, p) ?? '')) p++;
+        alias(idAt(toks, p), db);
+      }
+    }
+  } else if (t.orm === 'drizzle') {
+    const k = declared.get(`table ${t.name}`);
+    if (k !== undefined) {
+      if (isP(toks, k - 1, '=') && isPlainName(idAt(toks, k - 2))) e.ident = idAt(toks, k - 2);
+      const obj = isP(toks, k + 3, ',') ? objectKeys(lx, k + 4) : undefined;
+      for (const key of obj?.keys ?? []) {
+        let p = key.from;
+        if (idAt(toks, p) === undefined) continue;
+        p++;
+        while (isP(toks, p, '.') && idAt(toks, p + 1) !== undefined) p += 2;
+        if (isP(toks, p, '(')) alias(key.name, strAt(toks, p + 1));
+      }
+    }
+  } else if (t.orm === 'sqlalchemy') {
+    e.ident = t.name;
+    const k = declared.get(`class ${t.name}`);
+    if (k !== undefined) {
+      const classCol = toks[k].col;
+      let first = -1;
+      for (let j = k + 2; j < toks.length; j++) {
+        spend(lx, 1);
+        if (toks[j].line !== toks[j - 1].line) {
+          if (toks[j].col <= classCol) break;
+          first = j;
+          if (idAt(toks, j) === '__tablename__' && isP(toks, j + 1, '=')) setDb(strAt(toks, j + 2));
+        }
+        const fn = idAt(toks, j);
+        if ((fn === 'Column' || fn === 'mapped_column') && isP(toks, j + 1, '(') && first >= 0) alias(idAt(toks, first), strAt(toks, j + 2));
+      }
+    }
+  } else if (t.orm === 'jpa') {
+    for (let k = 0; k < toks.length; k++) {
+      const ann = idAt(toks, k + 1);
+      if (!isP(toks, k, '@') || (ann !== 'Entity' && ann !== 'MappedSuperclass')) continue;
+      let c = k + 2;
+      while (c < toks.length && idAt(toks, c) !== 'class') c++;
+      const cls = idAt(toks, c + 1);
+      if (isPlainName(cls)) e.ident = cls;
+      break;
+    }
+    for (let j = 0; j < toks.length; j++) {
+      if (!isP(toks, j, '@') || idAt(toks, j + 1) !== 'Column' || !isP(toks, j + 2, '(') || lx.match[j + 2] < 0) continue;
+      const db = nameOption(lx, j + 2, '=');
+      let p = skipAnnotations(lx, lx.match[j + 2] + 1);
+      let last: string | undefined;
+      for (let steps = 0; p < toks.length && steps < 40 && !isP(toks, p, ';') && !isP(toks, p, '='); p++, steps++) last = idAt(toks, p) ?? last;
+      alias(last, db);
+    }
   }
-  return out;
 }
 
 /** Entities by ORM, then by the identifier code uses. */
@@ -305,6 +336,8 @@ interface Scan {
   lookup: EntityLookup;
   sites: DatastoreSite[];
   siteCapHit: boolean;
+  /** Columns the sites hold together. */
+  columns: number;
   /** Names an import statement binds in this file. */
   imported: Set<string>;
   /** Module specifiers (JS) or imported module words (Python, Java). */
@@ -314,9 +347,17 @@ interface Scan {
 type Resolved = DatastoreEntity | 'ambiguous' | undefined;
 
 function emit(s: Scan, site: Omit<DatastoreSite, 'file'>): void {
-  if (s.sites.length >= MAX_SITES_PER_FILE) { s.siteCapHit = true; return; }
+  if (s.sites.length >= MAX_SITES_PER_FILE || s.columns >= MAX_COLUMNS_PER_FILE) { s.siteCapHit = true; return; }
   const out: DatastoreSite = { ...site, file: s.rel };
-  if (site.columns) out.columns = [...new Set(site.columns.filter(isPlainName))].sort();
+  if (site.columns) {
+    spend(s.lx, site.columns.length);
+    out.columns = [...new Set(site.columns.filter(isPlainName))].sort();
+    if (out.columns.length > MAX_COLUMNS_PER_SITE) {
+      out.columns.length = MAX_COLUMNS_PER_SITE;
+      if (out.confidence === 'resolved') out.confidence = 'partial';
+    }
+    s.columns += out.columns.length;
+  }
   s.sites.push(out);
 }
 
@@ -345,6 +386,7 @@ function resolve(s: Scan, orm: DatastoreOrm, i: number, proven = true): Resolved
   if (name === undefined) return undefined;
   const list = s.lookup.get(orm)?.get(name);
   if (!list) return undefined;
+  spend(s.lx, list.length);
   const local = list.filter(e => e.file === s.rel);
   if (local.length === 0 && proven) {
     const viaNamespace = isP(s.lx.toks, i - 1, '.') && s.imported.has(idAt(s.lx.toks, i - 2) ?? '');
@@ -352,6 +394,19 @@ function resolve(s: Scan, orm: DatastoreOrm, i: number, proven = true): Resolved
   }
   const cands = local.length > 0 ? local : list;
   return cands.every(e => e.name === cands[0].name && e.dbName === cands[0].dbName) ? cands[0] : 'ambiguous';
+}
+
+const fieldNames = new WeakMap<DatastoreEntity, readonly string[]>();
+/** The field names of an entity, one list per entity: {@link derivedColumns} keeps its index by that list. */
+function namesOf(ent: DatastoreEntity): readonly string[] {
+  let names = fieldNames.get(ent);
+  if (!names) { names = ent.fields.map(f => f.name); fieldNames.set(ent, names); }
+  return names;
+}
+
+function hasField(s: Scan, ent: DatastoreEntity, name: string): boolean {
+  spend(s.lx, 1 + (ent.fields.length >> 4));
+  return namesOf(ent).includes(name);
 }
 
 /** Literal keys of the object at token `i`, pushed into `into`. False when it is not a whole literal object. */
@@ -428,6 +483,7 @@ function sqlLiteral(s: Scan, i: number): void {
 /** `.name(` calls chained after the token at `p` (which follows a closing bracket). */
 function* chain(lx: LexResult, p: number): Generator<{ name: string; open: number }> {
   while (isP(lx.toks, p, '.') && idAt(lx.toks, p + 1) !== undefined && isP(lx.toks, p + 2, '(') && lx.match[p + 2] > 0) {
+    spend(lx, 1);
     yield { name: idAt(lx.toks, p + 1)!, open: p + 2 };
     p = lx.match[p + 2] + 1;
   }
@@ -536,6 +592,7 @@ function scanJs(s: Scan): void {
     const id = idAt(toks, i);
     if (id === 'import' && !isP(toks, i + 1, '.')) {
       for (let j = i + 1; j < toks.length && j < i + 4000; j++) {
+        spend(lx, 1);
         const t = toks[j];
         if (t.k === 'str') { s.modules.add(t.t); break; }
         if (isP(toks, j, ';')) break;
@@ -572,7 +629,7 @@ function scanJs(s: Scan): void {
       } else if (id === 'getRepository' && isP(toks, i + 1, '(') && isP(toks, i + 3, ')')) {
         // `const repo = <chain>.getRepository(Entity)` and `this.repo = …`
         let j = i - 1;
-        while (j > 0 && (isP(toks, j, '.') || toks[j].k === 'id')) j--;
+        while (j > 0 && (isP(toks, j, '.') || toks[j].k === 'id')) { spend(lx, 1); j--; }
         if (isP(toks, j, '=')) bindRepo(idAt(toks, j - 1), resolve(s, 'typeorm', i + 2));
       }
     }
@@ -586,7 +643,7 @@ function scanJs(s: Scan): void {
     // ── Drizzle column reference: `table.column` ──
     if (drizzle && isP(toks, i + 1, '.') && !isP(toks, i - 1, '.') && idAt(toks, i + 2) !== undefined && !isP(toks, i + 3, '(')) {
       const ent = resolve(s, 'drizzle', i);
-      if (ent && ent !== 'ambiguous' && ent.fields.some(f => f.name === toks[i + 2].t)) emitOn(s, i, ent, 'drizzle', 'read', [toks[i + 2].t], true);
+      if (ent && ent !== 'ambiguous' && hasField(s, ent, toks[i + 2].t)) emitOn(s, i, ent, 'drizzle', 'read', [toks[i + 2].t], true);
     }
     if (!isP(toks, i + 1, '(') || !isP(toks, i - 1, '.')) continue;
     const m = t.t;
@@ -610,10 +667,11 @@ function scanJs(s: Scan): void {
         if (m === 'from' && prevOpen > 0 && (idAt(toks, prevOpen - 1) === 'select' || idAt(toks, prevOpen - 1) === 'selectDistinct') && prevClose > prevOpen + 1 && ent !== 'ambiguous') {
           complete = true;
           const ident = toks[tableAt].t;
+          spend(lx, prevClose - prevOpen);
           for (let j = prevOpen + 1; j < prevClose; j++) {
             if (idAt(toks, j) !== ident || isP(toks, j - 1, '.')) continue;
             const col = isP(toks, j + 1, '.') ? idAt(toks, j + 2) : undefined;
-            if (col !== undefined && ent.fields.some(f => f.name === col)) columns.push(col); else complete = false;
+            if (col !== undefined && hasField(s, ent, col)) columns.push(col); else complete = false;
           }
           if (columns.length === 0) complete = false;
         }
@@ -648,6 +706,7 @@ function scanJs(s: Scan): void {
       const receiver = idAt(toks, i - 4) ?? '';
       const proven = PRISMA_DISTINCTIVE.has(m) || importsPrisma || receiver.toLowerCase().includes('prisma');
       const list = model === undefined ? undefined : prisma?.get(model);
+      if (list) spend(lx, list.length);
       if (list && proven) {
         const cols = prismaColumns(lx, open, m);
         emitOn(s, i, list.every(e => e.name === list[0].name) ? list[0] : 'ambiguous', 'prisma', prismaAccess, cols.columns, cols.complete);
@@ -737,6 +796,7 @@ function scanPython(s: Scan): void {
     // The statement ends with its line, or with the parenthesis a multi-line import opens on it.
     let parenEnd = -1;
     for (let j = i + 1; j < toks.length && j < i + 4000 && (toks[j].line === toks[i].line || j <= parenEnd); j++) {
+      spend(lx, 1);
       const t = toks[j];
       if (isP(toks, j, '(') && parenEnd < 0) parenEnd = match[j];
       if (t.k !== 'id' || t.t === 'import' || t.t === 'as') continue;
@@ -773,7 +833,7 @@ function scanPython(s: Scan): void {
           const columns: string[] = [];
           chained(i + 3, columns);
           emitOn(s, i, ent, 'sqlalchemy', 'read', columns, false);
-        } else if (!isP(toks, i + 3, '(') && ent.fields.some(f => f.name === member)) {
+        } else if (!isP(toks, i + 3, '(') && hasField(s, ent, member)) {
           emitOn(s, i, ent, 'sqlalchemy', 'read', [member], true);
         }
       }
@@ -867,25 +927,50 @@ const DERIVED_OPERATORS = [
   'True', 'Not', 'In', 'Is',
 ];
 
+/** Steps to read the repository method names one file calls. */
+const MAX_CALL_STEPS = 2_000_000;
+/** Longest derived-query predicate read. */
+const MAX_PREDICATE = 200;
+
 const isUpper = (c: number): boolean => c >= 65 && c <= 90;
+
+interface CapitalizedFields { byName: ReadonlyMap<string, string>; /** The lengths the names have, longest first. */ lengths: readonly number[] }
+const capitalizedNames = new WeakMap<readonly string[], CapitalizedFields>();
+/** Each field by its capitalized name; the first of two that differ only there. Kept per list. */
+function capitalized(fields: readonly string[]): CapitalizedFields {
+  let caps = capitalizedNames.get(fields);
+  if (!caps) {
+    const byName = new Map<string, string>();
+    for (const f of fields) { const cap = f.charAt(0).toUpperCase() + f.slice(1); if (cap && !byName.has(cap)) byName.set(cap, f); }
+    const lengths = [...new Set([...byName.keys()].map(n => n.length))].sort((a, b) => b - a);
+    capitalizedNames.set(fields, caps = { byName, lengths });
+  }
+  return caps;
+}
+
+/** Steps to read one repository method name at most: each part of it is tried against each field length. */
+function methodSteps(method: string, fields: readonly string[]): number {
+  return 1 + ((Math.min(method.length, MAX_PREDICATE) * capitalized(fields).lengths.length) >> 3);
+}
 
 /**
  * Field names a Spring Data derived-query predicate (`EmailAndLegacyIdIn`) names. Undefined when
  * any part is not a known field of the entity followed by known keywords: never a partial guess.
  */
 function derivedColumns(predicate: string, fields: readonly string[]): string[] | undefined {
-  if (predicate.length === 0 || predicate.length > 200) return undefined;
-  const caps = fields.map(f => ({ cap: f.charAt(0).toUpperCase() + f.slice(1), field: f })).sort((a, b) => b.cap.length - a.cap.length);
+  if (predicate.length === 0 || predicate.length > MAX_PREDICATE) return undefined;
+  const caps = capitalized(fields);
   const out: string[] = [];
   const orderAt = predicate.indexOf('OrderBy');
   const sections = orderAt > 0 ? [predicate.slice(0, orderAt), predicate.slice(orderAt + 7)] : [predicate];
   for (let n = 0; n < sections.length; n++) {
     let rest = sections[n];
     while (rest.length > 0) {
-      const hit = caps.find(c => rest.startsWith(c.cap));
-      if (!hit) return undefined;
-      out.push(hit.field);
-      rest = rest.slice(hit.cap.length);
+      // The longest field name the rest starts with.
+      const length = caps.lengths.find(n => n <= rest.length && caps.byName.has(rest.slice(0, n)));
+      if (length === undefined) return undefined;
+      out.push(caps.byName.get(rest.slice(0, length))!);
+      rest = rest.slice(length);
       for (let k = 0; k < 3; k++) {
         const words = n === 0 ? DERIVED_OPERATORS : ['Desc', 'Asc'];
         const op = words.find(o => rest.startsWith(o) && (rest.length === o.length || isUpper(rest.charCodeAt(o.length))));
@@ -959,7 +1044,8 @@ function scanJava(s: Scan, decls: RepoDecl[], pending: PendingRepoCall[]): void 
         if (toks[j].k !== 'id' || !isP(toks, j + 1, '(') || isP(toks, j - 1, '@') || isP(toks, j - 1, '.')) continue;
         if (match[j + 1] > j) {
           if (!queryAnnotated && ent !== 'ambiguous') {
-            const use = repositoryMethodAccess(toks[j].t, ent.fields.map(f => f.name));
+            spend(lx, methodSteps(toks[j].t, namesOf(ent)));
+            const use = repositoryMethodAccess(toks[j].t, namesOf(ent));
             if (use) emitOn(s, j, ent, 'jpa', use.access, use.columns, use.complete);
           }
           for (let k = j + 2; k < match[j + 1]; k++) if (toks[k].k === 'str') sqlLiteral(s, k);
@@ -1052,13 +1138,20 @@ export function scanDatastoreSource(raw: string, rel: string, lookup: EntityLook
     return library ? { ...out, library } : out;
   }
   const lx = lex(raw, lang);
-  const s: Scan = { rel, lx, lookup, sites: out.sites, siteCapHit: false, imported: new Set(), modules: new Set() };
-  if (lang === 'js') scanJs(s);
-  else if (lang === 'py') scanPython(s);
-  else scanJava(s, out.decls, out.pending);
+  const s: Scan = { rel, lx, lookup, sites: out.sites, siteCapHit: false, columns: 0, imported: new Set(), modules: new Set() };
+  let outOfSteps = false;
+  try {
+    if (lang === 'js') scanJs(s);
+    else if (lang === 'py') scanPython(s);
+    else scanJava(s, out.decls, out.pending);
+  } catch (error) {
+    if (!(error instanceof ScanLimitError)) throw error;
+    outOfSteps = true;
+  }
   const library = otherLibrary(raw, ext, s);
   if (library) out.library = library;
   if (lx.truncated) out.capped = 'token-cap';
+  else if (outOfSteps) out.capped = 'work-cap';
   else if (s.siteCapHit) out.capped = 'site-cap';
   return out;
 }
@@ -1073,11 +1166,13 @@ export function resolveRepositoryCalls(files: ReadonlyArray<{ rel: string; scan:
     }
   }
   for (const f of files) {
+    let steps = MAX_CALL_STEPS;
     for (const call of f.scan.pending) {
       const ent = byType.get(call.type);
       if (!ent || f.scan.sites.length >= MAX_SITES_PER_FILE) continue;
       if (ent === 'ambiguous') { f.scan.sites.push({ file: f.rel, line: call.line, orm: 'jpa', confidence: 'unresolvable', reason: 'ambiguous-model' }); continue; }
-      const use = repositoryMethodAccess(call.method, ent.fields.map(x => x.name));
+      if ((steps -= methodSteps(call.method, namesOf(ent))) < 0) { f.scan.capped ??= 'work-cap'; break; }
+      const use = repositoryMethodAccess(call.method, namesOf(ent));
       if (!use) continue;
       f.scan.sites.push({
         table: ent.name, access: use.access, file: f.rel, line: call.line, orm: 'jpa',
@@ -1106,9 +1201,10 @@ export async function extractDatastoreAccess(
   const schemaFiles = new Set(schemas.map(t => t.file));
   const relOf = (p: string): string => relative(rootDir, p).split('\\').join('/');
   const modelPaths = filePaths.filter(p => schemaFiles.has(relative(rootDir, p)) || schemaFiles.has(relOf(p)));
+  const cappedModels = new Set<string>();
   const entities = (await mapFilesBounded(modelPaths, async (p): Promise<DatastoreEntity[]> => {
     const raw = await readSourceCapped(p, undefined, onOversized);
-    return raw === null ? [] : bindEntities(raw, extname(p).toLowerCase(), relOf(p));
+    return raw === null ? [] : bindEntities(raw, extname(p).toLowerCase(), relOf(p), () => cappedModels.add(relOf(p)));
   })).flat();
   const lookup = buildEntityLookup(entities);
 
@@ -1121,13 +1217,19 @@ export async function extractDatastoreAccess(
   resolveRepositoryCalls(scans);
 
   const index: DatastoreAccessIndex = { version: 1, entities, sites: [], notScanned: [], capped: [], repositories: [] };
+  let columns = 0;
   for (const { rel, scan } of scans) {
     for (const d of scan.decls) if (d.entity && d.entity !== 'ambiguous' && d.entity.ident) index.repositories.push({ type: d.type, ident: d.entity.ident, file: rel });
-    const fits = index.sites.length + scan.sites.length <= MAX_INDEX_SITES;
-    if (fits) for (const site of scan.sites) index.sites.push(site);
+    const held = scan.sites.reduce((n, site) => n + (site.columns?.length ?? 0), 0);
+    const fits = index.sites.length + scan.sites.length <= MAX_INDEX_SITES && columns + held <= MAX_INDEX_COLUMNS;
+    if (fits) { columns += held; for (const site of scan.sites) index.sites.push(site); }
     if (scan.library) index.notScanned.push({ file: rel, library: scan.library });
     if (!fits) index.capped.push({ file: rel, reason: 'index-cap' });
     else if (scan.capped) index.capped.push({ file: rel, reason: scan.capped });
+    else if (cappedModels.delete(rel)) index.capped.push({ file: rel, reason: 'work-cap' });
   }
+  // A model file that is not itself scanned for access (a Prisma schema).
+  for (const { file } of index.capped) cappedModels.delete(file);
+  for (const rel of [...cappedModels].sort()) index.capped.push({ file: rel, reason: 'work-cap' });
   return index;
 }

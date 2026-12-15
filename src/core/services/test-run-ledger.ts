@@ -14,11 +14,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { OPENLORE_DIR } from '../../constants.js';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 const MAX_FILES = 200;
 const MAX_RUNS = 50;
@@ -96,7 +96,7 @@ function statePath(root: string, sessionId: string): string {
 
 export function readRunState(root: string, sessionId: string): RunState {
   try {
-    const v = JSON.parse(readFileSync(statePath(root, sessionId), 'utf-8')) as Partial<RunState>;
+    const v = JSON.parse(readRegularFileSync(statePath(root, sessionId))) as Partial<RunState>;
     return {
       shellSeen: typeof v.shellSeen === 'number' ? v.shellSeen : 0,
       editedFiles: Array.isArray(v.editedFiles) ? v.editedFiles.filter((f): f is string => typeof f === 'string') : [],
@@ -122,7 +122,7 @@ async function writeRunState(root: string, sessionId: string, update: (s: RunSta
 function declaredTestCommands(root: string): RegExp | undefined {
   const names: string[] = [];
   try {
-    const scripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { scripts?: Record<string, unknown> }).scripts ?? {};
+    const scripts = (JSON.parse(readRegularFileSync(join(root, 'package.json'))) as { scripts?: Record<string, unknown> }).scripts ?? {};
     for (const name of Object.keys(scripts)) if (/^(?:test|e2e|spec)(?:$|[:-])/i.test(name) || /(?:^|:)test$/i.test(name)) names.push(name);
   } catch { /* no package.json */ }
   if (!names.length) return undefined;

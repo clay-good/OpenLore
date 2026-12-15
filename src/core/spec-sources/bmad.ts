@@ -33,7 +33,7 @@
  */
 import type { SpecItem, SpecItemKind, SpecSource } from './types.js';
 import {
-  NOT_FOLLOWED, ReadBudget, ReadRefusal, folderKind, folderUnchanged, itemsWeight, listFolder, openFolder, readParsed, resolveRoot,
+  NOT_FOLLOWED, ReadBudget, ReadRefusal, boundNotRead, folderKind, folderUnchanged, itemsWeight, listFolder, openFolder, readParsed, resolveRoot,
   type NotRead, type SourceRead,
 } from './bounded-reader.js';
 import { UniqueIds, atxHeading, checkbox, cut, digitRun, listItem, plainText, proseLines, withoutMd } from './markdown-shapes.js';
@@ -251,7 +251,7 @@ export async function readBmad(root: string, ms: number = BMAD_LIMITS.ms): Promi
   if (!installed && !readAny && !notRead.length) return result;
   result.paths.push(output.rel);
   result.items.push(...items);
-  result.notRead.push(...notRead);
+  result.notRead = boundNotRead([...result.notRead, ...notRead]);
   return result;
 }
 

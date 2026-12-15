@@ -68,8 +68,8 @@ async function readBounded(handle: FileHandle, maxBytes: number): Promise<Buffer
  */
 const NEVER_SERVED_DIRS = new Set(['.openlore', '.git']);
 
-/** Open for reading without following a link at the last path component. */
-const READ_NO_FOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+/** Open for reading without following a link at the last path component, and without waiting on a FIFO. */
+const READ_NO_FOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
  * The reader `/api/skeleton` uses. The viewer shows the skeleton of a file the dependency graph

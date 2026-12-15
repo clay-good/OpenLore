@@ -1,6 +1,7 @@
 import { ConfigurationWatchPolicy } from '../configuration/watch-policy.js';
 import { FilePolicyResolver, repositoryPath } from '../configuration/policy.js';
 import { readOpenLoreConfig } from './config-manager.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 /**
  * McpWatcher — incremental re-indexer for the MCP server's --watch mode.
  *
@@ -58,7 +59,7 @@ const REPOSITORY_WIDE_MESSAGE_CLAIMS: ReadonlySet<string> = new Set([
 /** Bound on the sender files one save can queue for re-derivation; the rest wait for `analyze`. */
 const MAX_MESSAGE_CLAIM_REDERIVES = 64;
 import { buildDynamicBoundaryReport, type DynamicBoundaryReport, type FileDynamicBoundary } from '../analyzer/dynamic-boundary.js';
-import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
+import { MAX_ARTIFACT_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 /** Matches the serving-side cap in `dynamic-boundary-disclosure.ts` — one artifact, one bound. */
 const DYNAMIC_BOUNDARY_MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
 import { assembleFromRegions, type StyleFingerprint, type FileStyleRaw } from '../analyzer/style-fingerprint.js';
@@ -93,7 +94,7 @@ export async function loadGitignoreScopes(rootPath: string): Promise<GitignoreSc
   const scopes: GitignoreScope[] = [];
   const rootMatcher = ignore();
   try {
-    const content = await readFile(join(rootPath, '.gitignore'), 'utf-8');
+    const content = await readRegularFile(join(rootPath, '.gitignore'));
     rootMatcher.add(content);
     scopes.push({ baseDir: '', matcher: rootMatcher });
   } catch { /* A repository may not have a root .gitignore. */ }
@@ -106,7 +107,7 @@ export async function loadGitignoreScopes(rootPath: string): Promise<GitignoreSc
       const gitignore = entries.find((entry) => entry.isFile() && entry.name === '.gitignore');
       if (gitignore) {
         try {
-          const matcher = ignore().add(await readFile(join(dir, '.gitignore'), 'utf-8'));
+          const matcher = ignore().add(await readRegularFile(join(dir, '.gitignore')));
           const scope = { baseDir, matcher };
           scopes.push(scope);
           activeScopes = [...inherited, scope];
@@ -2859,7 +2860,7 @@ export class McpWatcher {
   private async updateStyleFingerprint(changedFiles: ChangedFile[], deletedRels: string[] = []): Promise<void> {
     const fpPath = join(this.outputPath, ARTIFACT_STYLE_FINGERPRINT);
     try {
-      const raw = await readFile(fpPath, 'utf-8').catch(() => null);
+      const raw = await readRegularFile(fpPath, { maxBytes: MAX_ARTIFACT_BYTES }).catch(() => null);
       if (!raw) return; // no fingerprint yet — next full analyze will create it
       const fp = JSON.parse(raw) as StyleFingerprint;
       if (!Array.isArray(fp.files)) return;

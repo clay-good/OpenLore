@@ -12,6 +12,7 @@ import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
 import { PROVEN_NEUTRAL_CHECK } from './mcp-handlers/check-coverage.js';
 import { confinedMkdirSync, confinedOpenSync, confinedUnlinkSync } from '../../utils/path-confinement.js';
+import { readRegularFileSync } from '../../utils/regular-file.js';
 
 /** The moments `openlore hook <moment>` serves. */
 export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
@@ -197,23 +198,10 @@ export function testsStated(rec: SessionRecord, file: string): boolean {
  * a committed `config.json -> /dev/zero` must not hang one.
  */
 export function readSmallRegularFile(path: string, maxBytes: number, opts: { followLink?: boolean } = {}): string | undefined {
-  let fd: number | undefined;
   try {
-    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (opts.followLink ? 0 : (fsConstants.O_NOFOLLOW ?? 0)));
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > maxBytes) return undefined;
-    const buf = Buffer.alloc(st.size);
-    let read = 0;
-    while (read < st.size) {
-      const n = readSync(fd, buf, read, st.size - read, read);
-      if (n === 0) break;
-      read += n;
-    }
-    return buf.subarray(0, read).toString('utf-8');
+    return readRegularFileSync(path, { maxBytes, refuseLink: !opts.followLink });
   } catch {
     return undefined;
-  } finally {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
   }
 }
 

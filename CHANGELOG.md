@@ -203,6 +203,25 @@ Hardening for untrusted repositories, from a second review pass.
 - `certify_merge` refuses a ref that git would read as an option.
 - Hook input on `orient`, `panic-check` and the status line has the 8 MiB limit the other hooks have.
 - A build-progress record with an inherited object key as its phase is refused.
+- **A file written to be slow no longer stalls an analysis.** A 200-byte line of nested template
+  literals hung `analyze`, the hooks and the MCP server; a long line of `\'` or of key headers did
+  the same more slowly. The datastore scan, the call profile, the requirement reader, the owner
+  count and the migration comparison had inputs whose cost grew with the square of their size. Each
+  now has a work limit in proportion to the file, and says so when it stops there.
+- **A link to a device, or a FIFO, does not hang a command or a hook.** The config, the ignore
+  files, the manifests, `.mcp.json` and OpenLore's own state files are read only when they are
+  regular files of a bounded size.
+- **A comment that can hold code that runs is not "behavior-neutral".** Python ends a comment at a
+  lone carriage return, Java reads `\u000a` before comments are, PHP ends a line comment at `?>`,
+  and C joins the next line to a comment after a backslash. `blast_radius` and `verify_change`
+  could call such an edit proven neutral.
+- **A SQL migration says what it did not read.** `GO` batches are read. A second statement with no
+  semicolon before it, `CREATE OR REPLACE TABLE`, a MySQL executable comment, a string that never
+  closes or whose end depends on the database, a second action in one Oracle `ALTER TABLE`, and a
+  statement past the token cap are counted as not assessed.
+- The text of a private key that was cut is redacted, a proof line is redacted before it is cut, a
+  symbol name that reads as an instruction is withheld, a long list of unread spec files is counted
+  and not listed, and a hook run dated in the future is not counted.
 
 ### Accuracy
 

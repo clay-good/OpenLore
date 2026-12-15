@@ -15,10 +15,13 @@ import {
   buildEntityLookup,
   extractDatastoreAccess,
   isSqlShaped,
+  MAX_COLUMNS_PER_FILE,
+  MAX_COLUMNS_PER_SITE,
   MAX_SITES_PER_FILE,
   repositoryMethodAccess,
   scanDatastoreSource,
   type DatastoreAccessIndex,
+  type DatastoreEntity,
   type DatastoreSite,
 } from './datastore-access.js';
 import { lex, MAX_TOKENS_PER_FILE } from './datastore-tokens.js';
@@ -596,5 +599,85 @@ describe('hostile input stays linear', () => {
     expect(scan.sites).toHaveLength(MAX_SITES_PER_FILE);
     expect(scan.sites.every(s => s.confidence === 'unresolvable' && s.reason === 'raw-sql' && s.table === undefined)).toBe(true);
     expect(scan.capped).toBeDefined();
+  });
+});
+
+/** Text written so that every token looks at all the others: the scan stops at its step budget and says so. */
+describe('a file written to make the scan look ahead from every token', () => {
+  const entity = (over: Partial<DatastoreEntity>): DatastoreEntity => ({ orm: 'drizzle', name: 't', ident: 't', file: 's.ts', line: 1, fields: [], ...over });
+  const drizzle = buildEntityLookup([entity({})]);
+  const many = Array.from({ length: 8_000 }, (_, i) => `f${i}`);
+  const timed = <T>(run: () => T): T => {
+    const t = performance.now();
+    const out = run();
+    expect(performance.now() - t, 'milliseconds').toBeLessThan(8_000);
+    return out;
+  };
+  const cases: Array<[label: string, file: string, text: string, lookup: ReturnType<typeof buildEntityLookup>]> = [
+    ['one chain of inserts', 'a.ts', `import { t } from './s';\nx${'.insert(t)'.repeat(60_000)}`, drizzle],
+    ['nested selects', 'a.ts', `import { t } from './s';\n${'a.select('.repeat(40_000)}1${').from(t)'.repeat(40_000)}`, drizzle],
+    ['unfinished imports', 'a.ts', 'import '.repeat(120_000), drizzle],
+    ['one chain of queries', 'a.py', `from m import M\ns${'.query(M)'.repeat(60_000)}`, buildEntityLookup([entity({ orm: 'sqlalchemy', name: 'M', ident: 'M', file: 'm.py' })])],
+  ];
+  for (const [label, file, text, lookup] of cases) {
+    it(`${label}: stops, keeps what it found, and is reported as capped`, () => {
+      expect(timed(() => scanDatastoreSource(text, file, lookup)).capped).toBe('work-cap');
+    });
+  }
+
+  it('a large ordinary schema of every ORM is bound in full', () => {
+    const n = 1_500;
+    const of = (one: (i: number) => string): string => Array.from({ length: n }, (_, i) => one(i)).join('');
+    const schemas: Array<[ext: string, text: string]> = [
+      ['.prisma', of(i => `model M${i} {\n  id Int @id\n  name String @map("n")\n  @@map("m_${i}")\n}\n`)],
+      ['.ts', `import { pgTable, text } from 'drizzle-orm/pg-core';\n${of(i => `export const m${i} = pgTable('m_${i}', {\n  name: text('n'),\n});\n`)}`],
+      ['.ts', `import { Entity, Column } from 'typeorm';\n${of(i => `@Entity('m_${i}')\nexport class M${i} {\n  @Column({ name: 'n' })\n  name: string;\n}\n`)}`],
+      ['.py', of(i => `class M${i}(Base):\n    __tablename__ = 'm_${i}'\n    name = Column('n', String)\n\n`)],
+    ];
+    for (const [ext, text] of schemas) {
+      let capped = false;
+      const ents = bindEntities(text, ext, `s${ext}`, () => { capped = true; });
+      expect(capped, ext).toBe(false);
+      expect(ents, ext).toHaveLength(n);
+      expect([ents[n - 1].dbName ?? ents[n - 1].name, ents[n - 1].ident?.toLowerCase(), ents[n - 1].fields.find(f => f.name === 'name')?.dbName], ext).toEqual([`m_${n - 1}`, `m${n - 1}`, 'n']);
+    }
+  });
+
+  it('many derived query names on a model with many fields are all read', () => {
+    const jpa = buildEntityLookup([entity({ orm: 'jpa', name: 'User', ident: 'User', file: 'U.java', fields: many.map(name => ({ name })) })]);
+    const text = `interface R extends JpaRepository<User, Long> {\n${many.slice(0, MAX_SITES_PER_FILE - 1).map(f => `void findByF${f.slice(1)}();`).join('\n')}\n}`;
+    const scan = timed(() => scanDatastoreSource(text, 'R.java', jpa));
+    expect(scan.capped).toBeUndefined();
+    expect(scan.sites).toHaveLength(MAX_SITES_PER_FILE - 1);
+  });
+
+  it('long method names that try every field length stop at the budget', () => {
+    const fields = Array.from({ length: 128 }, (_, i) => ({ name: 'a'.repeat(i + 1) }));
+    const jpa = buildEntityLookup([entity({ orm: 'jpa', name: 'User', ident: 'User', file: 'U.java', fields })]);
+    const names = Array.from({ length: 20_000 }, (_, i) => `void findBy${'AAnd'.repeat(48)}Z${i}();`).join('\n');
+    expect(timed(() => scanDatastoreSource(`interface R extends JpaRepository<User, Long> {\n${names}\n}`, 'R.java', jpa)).capped).toBe('work-cap');
+  });
+
+  it('a derived query name takes the longest field it starts with', () => {
+    expect(repositoryMethodAccess('findByEmailAddressAndEmail', ['email', 'emailAddress'])?.columns).toEqual(['emailAddress', 'email']);
+  });
+
+  it('the columns of one site, and of one file, are bounded and the cut is disclosed', () => {
+    const keys = many.slice(0, 4_000).join(',');
+    const one = scanDatastoreSource(`import { t } from './s';\ndb.insert(t).values({ ${keys} });\n`, 'a.ts', drizzle);
+    expect(one.sites).toHaveLength(1);
+    expect(one.sites[0].columns).toHaveLength(MAX_COLUMNS_PER_SITE);
+    expect(one.sites[0].confidence).toBe('partial');
+    const chained = scanDatastoreSource(`import { t } from './s';\n${`db.insert(t).values({ ${many.slice(0, 250).join(',')} });\n`.repeat(400)}`, 'a.ts', drizzle);
+    expect(chained.sites.reduce((n, s) => n + (s.columns?.length ?? 0), 0)).toBeLessThan(MAX_COLUMNS_PER_FILE + MAX_COLUMNS_PER_SITE);
+    expect(chained.capped).toBeDefined();
+  });
+
+  it('a schema of very many models is bound without one pass per model, and the cut is disclosed', () => {
+    const text = Array.from({ length: 16_000 }, (_, i) => `model M${i} {\n  a Int @map("b${i}")\n}\n`).join('');
+    let capped = false;
+    const ents = timed(() => bindEntities(text, '.prisma', 's.prisma', () => { capped = true; }));
+    expect(ents[1]).toMatchObject({ name: 'M1', ident: 'm1', line: 4, fields: [{ name: 'a', dbName: 'b1' }] });
+    expect(capped).toBe(true);
   });
 });

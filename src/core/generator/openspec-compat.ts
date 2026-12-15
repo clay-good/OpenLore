@@ -13,6 +13,7 @@ import logger from '../../utils/logger.js';
 import { OPENSPEC_DIR, OPENSPEC_CONFIG_FILENAME } from '../../constants.js';
 import type { ProjectSurveyResult } from './spec-pipeline.js';
 import { confinedMkdir, confinedWriteFile, outputWriteRoot } from '../../utils/path-confinement.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 /**
  * Top-level `config.yaml` keys OpenSpec (the host) owns. Their presence marks the
@@ -579,7 +580,7 @@ export class OpenSpecConfigManager {
    */
   async readConfig(): Promise<OpenSpecConfig | null> {
     try {
-      const content = await readFile(this.configPath, 'utf-8');
+      const content = await readRegularFile(this.configPath);
       return parseYaml(content, { ...YAML_QUIET }) as OpenSpecConfig;
     } catch {
       return null;
@@ -619,7 +620,7 @@ export class OpenSpecConfigManager {
   ): Promise<OpenSpecConfig> {
     let raw: string | null;
     try {
-      raw = await readFile(this.configPath, 'utf-8');
+      raw = await readRegularFile(this.configPath);
     } catch {
       raw = null;
     }

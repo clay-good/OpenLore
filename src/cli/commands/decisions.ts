@@ -82,6 +82,7 @@ import {
   updateHookFile,
   insertHookBlock,
 } from '../git-hooks.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 // ============================================================================
 // AGENT INSTRUCTION FILES
@@ -271,7 +272,7 @@ async function ensureGitignored(rootPath: string, entry: string): Promise<void> 
   const gitignorePath = safeJoin(rootPath, '.gitignore');
   let content = '';
   if (await fileExists(gitignorePath)) {
-    content = await readFile(gitignorePath, 'utf-8');
+    content = await readRegularFile(gitignorePath);
     // Trailing-slash-insensitive segments, so `.openlore` and `.openlore/` match
     // but `.openlore` never falsely matches a sibling like `.openapi/` (B2a).
     const segs = (p: string) => p.trim().replace(/\/+$/, '').split('/').filter(Boolean);

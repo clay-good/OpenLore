@@ -457,3 +457,24 @@ describe('call-site profile: bounds', () => {
     expect(fx.source.hashReads).toBe(1);
   });
 });
+
+describe('call-site profile: a file written to make the walk slow', () => {
+  // A statement with very many children: reading a field scans the children, so reading it for
+  // each child is quadratic. The file is far below the byte limit.
+  const many = (n: number): string => `import { fetchUser } from './api.js';\nlet a: unknown;\na = ${'/**/'.repeat(n)}${Array.from({ length: 12 }, () => "fetchUser('x')").join(' || ')};\n`;
+
+  it('reads a value field once for each parent', async () => {
+    const fx = await fixture({ 'src/api.ts': API_TS, 'src/use.ts': many(25_000) });
+    const t = performance.now();
+    const r = await session(fx).profile({ id: fx.id('src/api.ts', 'fetchUser'), name: 'fetchUser' }, { readBelowFloor: true });
+    expect(performance.now() - t).toBeLessThan(8_000);
+    expect(r.shapes).toHaveLength(12);
+  }, 120_000);
+
+  it('the time limit stops the walk of a file, and its sites are counted as not read', async () => {
+    const fx = await fixture({ 'src/api.ts': API_TS, 'src/use.ts': many(2_000) });
+    const r = await session(fx, { limits: { maxMs: 0.001 } }).profile({ id: fx.id('src/api.ts', 'fetchUser'), name: 'fetchUser' }, { readBelowFloor: true });
+    expect(r.shapes).toEqual([]);
+    expect(r.excluded['file-unread']).toBe(12);
+  }, 120_000);
+});

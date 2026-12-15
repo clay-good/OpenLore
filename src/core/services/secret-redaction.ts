@@ -66,7 +66,9 @@ const SECRET_VALUE_PATTERNS: readonly SecretPattern[] = [
     replacement: '$1$2$MARKER$2',
   },
   { pattern: /Bearer\s+\S{10,}/gi, kind: 'authorization', replacement: 'Bearer $MARKER' },
-  { pattern: /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, kind: 'private-key', selfIdentifying: true },
+  // A block to its END line, or the key text of a block that was cut. The first form does not cross
+  // another BEGIN: without that, a text of BEGIN lines is searched to its end from each one.
+  { pattern: /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END \1-----|(?:\\[nr]|\s)*[A-Za-z0-9+/=]{16}[A-Za-z0-9+/=\s\\]*)/g, kind: 'private-key', selfIdentifying: true },
   { pattern: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s:/]+:[^\s@/]+@[^\s'"`]+/gi, kind: 'connection-string' },
   // Any OTHER scheme carrying `user:pass@` — the enumeration above covers the databases
   // we expected, but the credential is in the same place whatever the scheme is, and

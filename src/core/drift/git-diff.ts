@@ -13,6 +13,7 @@ import { DIFF_MAX_CHARS, OPENSPEC_DIR } from '../../constants.js';
 import { gitPathArgs } from '../../utils/git-args.js';
 import { readFileConfined, safeJoin } from '../../utils/path-confinement.js';
 import { execFileGit as execFileAsync, spawnGit } from '../../utils/git-exec.js';
+import { trimTrailingSlashes } from '../../utils/misc.js';
 
 
 /** Git's well-known empty tree SHA — used as base ref for single-commit repos */
@@ -316,7 +317,7 @@ function sortedUniqueCorpusPaths(paths: readonly string[]): string[] {
 
 function validateCorpusRoot(corpusRoot: string = OPENSPEC_DIR): string {
   if (corpusRoot.length === 0) return OPENSPEC_DIR;
-  const normalized = corpusRoot.replace(/^\.\//, '').replace(/\/+$/, '');
+  const normalized = trimTrailingSlashes(corpusRoot.replace(/^\.\//, ''));
   if (
     normalized.length === 0
     || normalized.includes('\0')

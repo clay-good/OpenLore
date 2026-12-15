@@ -23,6 +23,7 @@
  */
 import { normalizeAdrPath } from '../services/config-schema.js';
 import { OPENSPEC_DIR } from '../../constants.js';
+import { trimTrailingSlashes } from '../../utils/misc.js';
 import type { OpenLoreConfig } from '../../types/index.js';
 import type { SpecItem, SpecSource } from './types.js';
 import { ReadBudget, itemsWeight, resolveRoot, type SourceRead } from './bounded-reader.js';
@@ -76,12 +77,16 @@ function maskQuoted(text: string): string {
   const out = text.split('');
   const blank = (from: number, to: number) => { for (let k = from; k < to; k++) out[k] = ' '; };
   let i = 0;
+  // Marks already searched for and not found: none is further on either, and a file of unclosed
+  // marks must not cost a search to the end of the block for each one.
+  const absent = new Set<string>();
   while (i < text.length) {
     const c = text[i];
     if (c === '"' || c === '“') {
       // A quotation closes at the next matching mark; an unclosed one is plain text.
-      const close = text.indexOf(c === '"' ? '"' : '”', i + 1);
-      if (close === -1) { i++; continue; }
+      const mark = c === '"' ? '"' : '”';
+      const close = absent.has(mark) ? -1 : text.indexOf(mark, i + 1);
+      if (close === -1) { absent.add(mark); i++; continue; }
       blank(i + 1, close);
       i = close + 1;
       continue;
@@ -207,7 +212,7 @@ export function parseMarkdownRequirements(content: string, file: string): SpecIt
 
 /** The folders and files that belong to another spec source. */
 function ownedElsewhere(config: OpenLoreConfig | null): (file: string) => boolean {
-  const openspec = (typeof config?.openspecPath === 'string' ? config.openspecPath : OPENSPEC_DIR).replace(/^\.\//, '').replace(/\/+$/, '');
+  const openspec = trimTrailingSlashes((typeof config?.openspecPath === 'string' ? config.openspecPath : OPENSPEC_DIR).replace(/^\.\//, ''));
   const folders = [openspec, '.specify', '_bmad', '_bmad-output', '.openlore', 'docs/adr', 'docs/decisions'];
   const configured: unknown = config?.adrPaths;
   if (Array.isArray(configured)) {

@@ -117,6 +117,8 @@ type Handle = Awaited<ReturnType<typeof open>>;
  * check and the read use. `O_NONBLOCK` keeps a FIFO from blocking.
  */
 async function openFile(dir: string, name: string): Promise<Handle> {
+  // Windows has no `O_NOFOLLOW`: the link is refused by looking first.
+  if (!constants.O_NOFOLLOW && (await lstat(join(dir, name)).catch(() => null))?.isSymbolicLink()) throw new ReadRefusal(NOT_FOLLOWED);
   try {
     return await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
@@ -285,6 +287,28 @@ export class ReadBudget {
   notRead(): NotRead[] {
     return this.cut ? [{ file: this.cut.file, reason: `${this.cut.reason}: ${this.cut.count} not read, from this one on` }] : [];
   }
+}
+
+/** Entries named one by one for each reason; the rest are one entry with their count. */
+const NOT_READ_PER_REASON = 5;
+
+/**
+ * `notRead` with a bounded length: a folder of 20,000 links is 20,000 refusals with one reason, and
+ * every entry is served to the agent.
+ */
+export function boundNotRead(notRead: readonly NotRead[]): NotRead[] {
+  const total = new Map<string, number>();
+  for (const { reason } of notRead) total.set(reason, (total.get(reason) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  const out: NotRead[] = [];
+  for (const entry of notRead) {
+    const n = (seen.get(entry.reason) ?? 0) + 1;
+    seen.set(entry.reason, n);
+    const rest = total.get(entry.reason)! - NOT_READ_PER_REASON;
+    if (n <= NOT_READ_PER_REASON || rest === 1) out.push(entry);
+    else if (n === NOT_READ_PER_REASON + 1) out.push({ file: entry.file, reason: `${entry.reason} (${rest} more, this one first)` });
+  }
+  return out;
 }
 
 /** What `<realRoot>/<name>` is, with no link followed: the install marker of a spec framework. */

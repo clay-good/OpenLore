@@ -1,9 +1,10 @@
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ARTIFACT_FINGERPRINT } from '../../constants.js';
 import { assessStalenessForAnalysis } from '../../core/services/mcp-handlers/confidence-boundary.js';
 import { validateGitRef } from '../../core/drift/git-diff.js';
 import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 
 export interface ViewerFreshness {
@@ -55,7 +56,7 @@ export async function readViewerFreshness(
   analysisDir: string,
   artifactPath: string,
 ): Promise<ViewerFreshness> {
-  const fingerprint = await readFile(join(analysisDir, ARTIFACT_FINGERPRINT), 'utf8')
+  const fingerprint = await readRegularFile(join(analysisDir, ARTIFACT_FINGERPRINT))
     .then((raw) => JSON.parse(raw) as { commit?: unknown })
     .catch((): { commit?: unknown } => ({}));
   const analyzedCommit = typeof fingerprint.commit === 'string' && fingerprint.commit.length > 0

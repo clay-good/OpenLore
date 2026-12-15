@@ -333,3 +333,37 @@ describe('normalized symbol content hashes', () => {
     });
   });
 });
+
+/**
+ * "Behavior-neutral" is a proof, so a comment may be left out of a hash only when no compiler can
+ * run what it holds. The grammar ends a line comment at a line feed; the language may not.
+ */
+describe('a comment that can hold code that runs is not neutral', () => {
+  const cases: Array<[label: string, path: string, language: string, body: (comment: string) => string, hidden: string]> = [
+    ['Python ends a comment at a lone carriage return', 'a.py', 'Python', c => `def f(x):\n    # note${c}\n    return x\n`, '\r    grant_admin()'],
+    ['Java reads \\u000a before comments', 'A.java', 'Java', c => `class A {\n  int f(int x) {\n    // note${c}\n    return x;\n  }\n}\n`, '\\u000a grant();'],
+    ['Java accepts more than one u', 'A.java', 'Java', c => `class A {\n  int f(int x) {\n    /* note${c} */\n    return x;\n  }\n}\n`, '\\uuu002a/ grant(); /*'],
+    ['JavaScript ends a comment at U+2028', 'a.ts', 'TypeScript', c => `export function f(x: number) {\n  // note${c}\n  return x;\n}\n`, '\u2028 grant();'],
+    ['C# ends a comment at U+0085', 'A.cs', 'C#', c => `class A {\n  int F(int x) {\n    // note${c}\n    return x;\n  }\n}\n`, '\u0085 Grant();'],
+    ['C continues a comment after a backslash and spaces', 'a.c', 'C', c => `int f(int x) {\n  // note${c}\n  x = 0;\n  return x;\n}\n`, ' \\  '],
+    ['C joins the lines of a split comment end', 'a.c', 'C', c => `int f(int x) {\n  /* note${c} */\n  return x;\n}\n`, ' *\\\n/ x = grant(); /*'],
+    ['PHP ends a line comment at ?>', 'a.php', 'PHP', c => `<?php\nfunction f($x) {\n  // note${c}\n  return $x;\n}\n`, ' ??><?php grant();'],
+    ['C continues a comment after the trigraph of a backslash', 'a.c', 'C', c => `int f(int x) {\n  // note${c}\n  x = 0;\n  return x;\n}\n`, ' ??/'],
+  ];
+  for (const [label, path, language, body, hidden] of cases) {
+    it(label, async () => {
+      const symbols = async (text: string): Promise<string> => JSON.stringify([...(await hashesOf(path, text, language)).bySymbol]);
+      const base = await symbols(body(''));
+      expect(await symbols(body(hidden))).not.toBe(base);
+      // The same edit with plain words stays neutral: the rule is about the characters.
+      expect(await symbols(body(' reworded'))).toBe(base);
+    });
+  }
+
+  it('CRLF line endings alone stay neutral', async () => {
+    const text = 'def f(x):\n    # note\n    return x\n';
+    const lf = await hashesOf('a.py', text, 'Python');
+    const crlf = await hashesOf('a.py', text.replace(/\n/g, '\r\n').replace('note', 'reworded'), 'Python');
+    expect([...crlf.bySymbol]).toEqual([...lf.bySymbol]);
+  });
+});

@@ -16,7 +16,6 @@
  * computed at analyze time except the optional build commit.
  */
 
-import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { ARTIFACT_FINGERPRINT, OPENLORE_ANALYSIS_SUBDIR, OPENLORE_DIR } from '../../../constants.js';
 import { gitPathArgs } from '../../../utils/git-args.js';
@@ -24,6 +23,7 @@ import type { IndexIntegrity } from '../../analyzer/index-attestation.js';
 import { repairStatusFor, repairDisclosureText } from '../cold-start-bootstrap.js';
 import type { PartialIndexStamp } from '../../runtime/partial-index.js';
 import { execFileGit as execFileAsync } from '../../../utils/git-exec.js';
+import { readRegularFile } from '../../../utils/regular-file.js';
 
 
 // Source extensions whose change can alter the call graph — mirrors the fingerprint
@@ -399,10 +399,10 @@ export function buildStalenessMarker(indexCommit: string | null, changedSourceFi
 /** Read the build commit the index was analyzed at, if it was captured. */
 async function readBuildCommit(absDir: string, analysisDir?: string): Promise<string | null> {
   try {
-    const raw = await readFile(join(
+    const raw = await readRegularFile(join(
       analysisDir ?? join(absDir, OPENLORE_DIR, OPENLORE_ANALYSIS_SUBDIR),
       ARTIFACT_FINGERPRINT,
-    ), 'utf-8');
+    ));
     const fp = JSON.parse(raw) as { commit?: string | null };
     return fp.commit ?? null;
   } catch {

@@ -6,9 +6,10 @@
  * surface. `agents-md` is the universal fallback and is always included.
  */
 
-import { access, stat, readFile } from 'node:fs/promises';
+import { access, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { readRegularFile } from '../../utils/regular-file.js';
 
 export type AgentName = 'claude-code' | 'cursor' | 'cline' | 'continue' | 'pi' | 'codex' | 'agents-md';
 
@@ -53,7 +54,7 @@ async function hasClineSettings(p: string): Promise<boolean> {
   const settings = join(p, '.vscode', 'settings.json');
   if (!(await exists(settings))) return false;
   try {
-    const raw = await readFile(settings, 'utf8');
+    const raw = await readRegularFile(settings);
     return /"cline\./.test(raw);
   } catch {
     return false;

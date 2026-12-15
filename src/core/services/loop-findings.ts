@@ -58,6 +58,9 @@ export async function withinMs<T>(p: Promise<T>, ms: number, fallback: T): Promi
   try { return await Promise.race([p, limit]); } finally { if (timer) clearTimeout(timer); }
 }
 
+/** Longest line cited as a proof. */
+const MAX_CITED_CHARS = 4_096;
+
 /** The text of line `line` of a repository path (`prefix` + root-relative), or undefined. */
 async function citedLine(root: string, prefix: string, repoFile: string, line: number): Promise<string | undefined> {
   // A repository path below the root, or (as checks below a monorepo root give it) a root path.
@@ -66,6 +69,8 @@ async function citedLine(root: string, prefix: string, repoFile: string, line: n
     const { readFileConfined } = await import('../../utils/path-confinement.js');
     const text = await readFileConfined(root, rootFile, MAX_PENDING_BYTES);
     const cited = text.split(/\r?\n/)[line - 1];
+    // Longer than any line a person reads, so no proof; and the credential patterns are for lines.
+    if (cited !== undefined && cited.length > MAX_CITED_CHARS) return undefined;
     // A line that holds a credential is never a proof: it would print the value. The finding keeps
     // its source's discriminator instead.
     if (cited !== undefined) {
