@@ -40,11 +40,11 @@ paths-ignore:
   - '**/*.spec.ts'
 
   # ---- sample corpora ------------------------------------------------------
-  # `examples/` holds self-contained SAMPLE APPLICATIONS (drift-demo, the opencode
-  # plugins) that exist to be analyzed BY OpenLore in demos and tests. Findings there
-  # describe the sample, not OpenLore: the two js/missing-rate-limiting alerts in the
-  # first baseline were about drift-demo's Express routes, which are deliberately a
-  # small imperfect app. Scanning them measures the fixture, not the product.
+  # `examples/` holds integration assets for other tools (the opencode plugins, workflow
+  # files, CI templates) that `openlore setup` copies into a user's repository. Findings
+  # there describe a sample, not OpenLore. (The sample app `drift-demo`, whose Express
+  # routes raised the two js/missing-rate-limiting alerts in the first baseline, was
+  # removed by change curate-product-surface.)
   - examples
 
   # ---- fixtures and vendored code -----------------------------------------

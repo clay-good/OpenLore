@@ -235,10 +235,10 @@ Copy this entire document into the system prompt or paste at conversation start.
 Include as the system message in your API calls.
 
 **Claude Code:**
-See `.claude/skills/openlore.md` for the skill version.
+Run `openlore setup --tools claude` to install the skills into `.claude/skills/`.
 
 **OpenSpec Native:**
-See `skills/openspec-skill.md` for OpenSpec skill format.
+Use the OpenSpec CLI's own instructions (`openspec instructions`); OpenLore does not ship an OpenSpec authoring skill.
 
 ---
 

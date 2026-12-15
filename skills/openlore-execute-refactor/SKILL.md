@@ -5,15 +5,10 @@ description: Apply a confirmed .openlore/refactor-plan.md with a test gate after
 
 # openlore: Execute Refactor
 
-## When to use this skill
-
-Trigger this skill when the user asks to **apply a refactoring plan**, with phrasings like:
-- "apply the refactor plan"
-- "execute the planned refactoring"
-- explicit command `/openlore-execute-refactor`
-
 **Prerequisite**: the `openlore-plan-refactor` skill must have been run and the plan confirmed.
 The file `.openlore/refactor-plan.md` must exist.
+
+**Tools.** This workflow calls tools outside the default `substrate` MCP surface (`analyze_codebase`, `get_refactor_report`, `get_mapping`, `record_decision`). Wire the full surface first: `openlore install --preset full` (Pi exposes every tool already).
 
 ---
 

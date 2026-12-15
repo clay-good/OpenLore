@@ -119,3 +119,54 @@ Generated specs should be:
 4. **Honest** — Acknowledges limitations
 
 Remember: We're archaeologists documenting ancient ruins, not architects designing new buildings. Our job is to understand and record what exists, not to imagine what could be.
+
+---
+
+## Why OpenLore exists
+
+Coding agents are fast and confident, and they forget your codebase after every session. So they
+guess. They rename a function three services still call. They call a helper that does not exist.
+They loosen a test until it passes.
+
+OpenLore solves both halves. It gives the agent a map of your code, and it checks the agent's work
+against that map, inside the loop, while the agent works.
+
+## How OpenLore compares
+
+Other tools give the agent context, or they scan its code for security issues. OpenLore does the
+first, and checks the agent's work against the structure of your code.
+
+| | Sourcegraph MCP | Augment Context Engine | CodeGraph | Serena | Semgrep Guardian | OpenLore |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Runs on your machine, no account | | | ✓ | ✓ | partly | ✓ |
+| Infrastructure and API contracts in the code graph | | | Terraform | | | ✓ |
+| Checks edits while the agent works | | | | | security rules | ✓ |
+| Catches calls to code that does not exist | | | | | | ✓ |
+| Catches a weakened test | | | | | | ✓ |
+| Names who a breaking change breaks | | | | | | ✓ |
+| Memory tied to code, marked stale when code changes | | | | notes | | ✓ |
+| Tells the agent when an answer has expired | | | partly | | | ✓ |
+| Commit gate with a policy per finding | | | | | policies | ✓ |
+| Design decisions recorded and synced to specs | | | | | | ✓ |
+
+Sourcegraph is the pick for searching hundreds of repositories at once, and OpenLore
+[exports SCIP](scip-export.md) so the two work together. Semgrep and OpenLore check different
+things and run well side by side.
+
+<sub>Based on each project's public documentation, November 2026. Corrections are welcome.</sub>
+
+## Rules you can turn on
+
+When you want rules, turn them on:
+
+- **`openlore enforce`** is one commit gate for every finding. Set each one to blocking, frozen,
+  advisory, or off. Frozen accepts today's debt and blocks only new findings. Outputs SARIF.
+- **Architecture rules.** Declare "the domain layer must not import infrastructure." The agent can
+  ask before it writes the import and get a yes or no.
+- **Sensitive areas.** Mark auth or billing as a protected surface. A change that opens a new path
+  into it gets flagged.
+- **Decisions.** The agent records design choices with `openlore decisions record`. They sync into
+  your specs at commit, so the reason stays next to the code.
+- **Pull requests.** `openlore review` writes a structural review of a branch. No LLM, no API key.
+
+Everything is advisory until you choose to block.

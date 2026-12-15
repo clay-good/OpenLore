@@ -25,7 +25,7 @@ describe('CLI onboarding front door', () => {
   });
 
   it('groups the command surface by job in --help (CommandSurfaceGroupedByJob)', () => {
-    // The ~49 commands must render grouped by job, not as one flat list, so the
+    // The commands must render grouped by job, not as one flat list, so the
     // front door is legible. Lock the wiring so it cannot be silently dropped.
     expect(source).toContain('applyJobGroupedHelp');
     expect(source).toMatch(/^applyJobGroupedHelp\(program\);$/m);

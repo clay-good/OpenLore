@@ -1,6 +1,6 @@
 ---
 name: openlore-configure
-description: Configure OpenLore from bounded repository evidence, with reviewed plans and observed verification.
+description: Configure OpenLore from bounded repository evidence, with reviewed plans and observed verification. Use when asked to set up, tune, or review what OpenLore indexes, watches, or embeds.
 ---
 
 Use `openlore_configure` in Pi, `configure_openlore` with the optional MCP `configuration`

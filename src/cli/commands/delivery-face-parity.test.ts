@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_OUTPUT_CLASS } from '../../core/services/mcp-handlers/tool-contract.js';
 import { TOOL_DEFINITIONS } from './mcp.js';
-import { COMMAND_GROUPS } from '../help-groups.js';
+import { COMMAND_GROUPS, HIDDEN_PLUMBING_COMMANDS } from '../help-groups.js';
 
 type Pair = {
   tool: string;
@@ -111,7 +111,8 @@ describe('CLI/MCP conclusion delivery parity', () => {
     expect(new Set(declared).size, 'a conclusion is declared more than once').toBe(declared.length);
     expect(declared).toEqual(conclusions);
     for (const group of MCP_ONLY_REASON_GROUPS) expect(group.reason.trim()).not.toBe('');
-    const liveCommands = new Set(COMMAND_GROUPS.flatMap(({ commands }) => commands));
+    // Registered commands: the job groups plus the harness plumbing hidden from top-level help.
+    const liveCommands = new Set([...COMMAND_GROUPS.flatMap(({ commands }) => commands), ...HIDDEN_PLUMBING_COMMANDS]);
     const pairedCommands = new Set(PAIRS.map(({ command }) => command));
     for (const entry of CLI_ONLY_CONCLUSIONS) {
       expect(liveCommands.has(entry.command), `${entry.command} is not in the CLI registry`).toBe(true);

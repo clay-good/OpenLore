@@ -179,6 +179,16 @@ context: |
   Key patterns: Repository pattern, Dependency injection
 ```
 
+## Spec kinds `openlore generate` writes
+
+All three use the file format above. OpenSpec owns that format; `openspec validate` is the judge.
+
+| Spec | Path | Sections beyond Purpose / Requirements / Technical Notes |
+|------|------|-----------------------------------------------------------|
+| Overview | `overview/spec.md` | `## Domains` — a table that links every domain spec |
+| Domain | `{domain}/spec.md` | `## Entities` — one `###` per entity, with its fields and relationships |
+| Architecture | `architecture/spec.md` | `## Architecture Style` and `## Layers` — one `###` per layer, with its responsibility and allowed dependencies |
+
 ## OpenSpec CLI Compatibility
 
 Generated specs work with all OpenSpec commands:

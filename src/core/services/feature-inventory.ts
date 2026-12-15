@@ -165,7 +165,7 @@ export async function collectFeatureInventory(rootPath: string): Promise<Feature
       ? 'disabled (contextInjection.mode = "off")'
       : `on by default — orient --inject pre-turn hook (~${config?.contextInjection?.tokenBudget ?? 600}-token budget)`,
     activate: ctxOff ? 'set contextInjection.mode = "task-scoped" in .openlore/config.json' : '',
-    docs: 'docs/agentic-workflows.md',
+    docs: 'docs/install.md',
   });
 
   // Wired MCP tool preset (informational — shows the current surface).
@@ -278,7 +278,7 @@ export async function collectFeatureInventory(rootPath: string): Promise<Feature
         ? `blocking on: ${brBlock.join(', ')}`
         : 'advisory only — no blocking patterns set',
     activate: brBlock.length > 0 ? '' : 'set blastRadius.block in .openlore/config.json',
-    docs: 'docs/blast-radius.md',
+    docs: 'docs/configuration.md',
   });
 
   // Commit gate hook (enforce / decisions / blast-radius / impact-cert pre-commit).

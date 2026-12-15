@@ -14,6 +14,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 | Understand *why* to wire an agent and what it gains | [agent-setup.md](agent-setup.md) (concept; setup steps live in [install.md](install.md)) |
 | Turn on an opt-in feature ("where do I turn on X?") | `openlore features` — see [cli-reference.md](cli-reference.md#features-whats-on-and-how-to-turn-on-the-rest) |
 | Configure `.openlore/config.json` | **[configuration.md](configuration.md)** |
+| Let my agent inspect the repo and propose a configuration | [configuration-assistant.md](configuration-assistant.md) |
 | Choose / configure an LLM provider (optional) | **[providers.md](providers.md)** |
 | Fix a setup problem | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) (and `openlore doctor`) |
 | Know what is verified on Windows | [windows-support.md](windows-support.md) |
@@ -35,6 +36,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 | Learn when code you read changed under you, or an edit loops | [session-ledger.md](session-ledger.md) |
 | Trace impact across code ↔ infrastructure | [cross-domain-impact.md](cross-domain-impact.md) |
 | Map cross-service API topology | [cross-service-topology.md](cross-service-topology.md) |
+| Check API contracts (OpenAPI, protobuf, GraphQL) against the code | [contracts.md](contracts.md) |
 
 ## Govern a change (the write / check face)
 
@@ -57,8 +59,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 
 | I want to… | Canonical page |
 |------------|----------------|
-| Learn the OpenSpec file format | [OPENSPEC-FORMAT.md](OPENSPEC-FORMAT.md) |
-| Integrate OpenSpec into a workflow | [OPENSPEC-INTEGRATION.md](OPENSPEC-INTEGRATION.md) |
+| Integrate OpenSpec into a workflow, and see the spec files OpenLore writes | [OPENSPEC-INTEGRATION.md](OPENSPEC-INTEGRATION.md) |
 | See which requirements link to code (spec link index) | [spec-link-index.md](spec-link-index.md) |
 
 ## Reference & internals
@@ -68,7 +69,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 | CLI commands (full reference) | [cli-reference.md](cli-reference.md) |
 | Programmatic API | [api.md](api.md) |
 | Output formats | [output.md](output.md) |
-| Pipeline / architecture | [pipeline.md](pipeline.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Pipeline / architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Core algorithms | [ALGORITHMS.md](ALGORITHMS.md) |
 | Design philosophy | [PHILOSOPHY.md](PHILOSOPHY.md) |
 | Local provenance (git/PR metadata) | [provenance.md](provenance.md) |
@@ -77,12 +78,10 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 | Multi-repo federation | [federation.md](federation.md) |
 | Interactive graph viewer | [viewer.md](viewer.md) |
 | Refactoring workflow | [REFACTORING-WORKFLOW.md](REFACTORING-WORKFLOW.md) |
-| Agentic workflows | [agentic-workflows.md](agentic-workflows.md) |
+| Agentic workflows | [agentic-workflows/README.md](agentic-workflows/README.md) · [BMAD](agentic-workflows/BMAD.md) |
 
-## Project & historical
+## Project & maintainer notes
 
-Maintainer- or history-facing notes, kept for the record (not part of the user happy path):
-[publishing.md](publishing.md) · [AGENT-BENCHMARKS.md](AGENT-BENCHMARKS.md) ·
-[AGENT-ADOPTION.md](AGENT-ADOPTION.md)
-
-Generation/Repair architecture history: [resume point and companion documents](specs/generation-repair/openlore-resume-point.md).
+Not part of the user happy path: [publishing.md](publishing.md) · [AGENT-BENCHMARKS.md](AGENT-BENCHMARKS.md) ·
+[performance-envelope.md](performance-envelope.md) ·
+[configuration-assistant-agent-trial.md](configuration-assistant-agent-trial.md)

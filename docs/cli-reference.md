@@ -694,6 +694,21 @@ The version 3 JSON envelope adds disjoint `new[]` and `frozen[]` ratchet partiti
 
 ---
 
+## Harness plumbing
+
+Five commands are run by a harness hook or a status line, not by a person. `openlore --help` does
+not list them. They are registered, run as before, and answer `openlore <name> --help`.
+
+| Command | What runs it |
+|---------|--------------|
+| `openlore hook <moment>` | The agent-loop hooks that `openlore install` wires (see [agent-loop hooks](install.md#agent-loop-hooks)) |
+| `openlore statusline` | Claude Code's status line |
+| `openlore check-edit` | A PostToolUse hook: reads the watcher's latest structural verdict for an edited file |
+| `openlore panic-check` | A PreToolUse hook of the opt-in panic suite (`openlore setup --hooks`) |
+| `openlore panic-level` | A status line of the opt-in panic suite |
+
+---
+
 ## Node-version guard
 
 OpenLore requires Node ≥22.22 (the supported dependency floor where the

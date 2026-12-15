@@ -84,7 +84,7 @@ and put on hold (cost +22%, limit +10%). OpenCode has no work planned; it can us
 
 | Change | What it does for the agent |
 |--------|----------------------------|
-| [`curate-product-surface`](openspec/changes/curate-product-surface) | No stale skill is offered to the agent; fewer docs and a short README for people |
+| `curate-product-surface` (shipped; [archived](openspec/changes/archive/2026-12-14-curate-product-surface)) | No stale skill is offered to the agent; fewer docs and a short README for people |
 | [`spec-framework-neutrality`](openspec/changes/spec-framework-neutrality) groups 6, 7, 9-11 | Written intent from Spec Kit, BMAD, plain requirements, and tests (ADR folders are read now) |
 
 ## Later
