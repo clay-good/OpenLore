@@ -164,6 +164,13 @@ describe('readFindingOutcomes (task 7.2)', () => {
     expect(await readFindingOutcomes(root)).toEqual({ total: 1, fixed: 0, decided: 0, open: 1, notAssessed: 0 });
   });
 
+  it('a proven-neutral statement is a fact, not a finding (change: add-behavior-neutral-change-verdict)', async () => {
+    const root = fresh();
+    const neutral = { ...f(), code: 'proven_neutral', subject: '14 touched symbol(s) are proven behavior-neutral (comments or layout only)' };
+    writeRecord(root, 'one', { [ids[0]]: neutral, [ids[1]]: f('open') });
+    expect(await readFindingOutcomes(root)).toEqual({ total: 1, fixed: 0, decided: 0, open: 1, notAssessed: 0 });
+  });
+
   it('with no records, all zero; a corrupt record counts nothing', async () => {
     const root = fresh();
     expect(await readFindingOutcomes(root)).toEqual({ total: 0, fixed: 0, decided: 0, open: 0, notAssessed: 0 });

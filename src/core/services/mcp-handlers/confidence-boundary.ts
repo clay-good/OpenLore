@@ -768,6 +768,10 @@ export const NON_DISCLOSURE_RESPONSE_FIELDS: Readonly<Record<string, string>> = 
   // registered above under the specific field that carries the count.
   truncation: 'Present on every answer; the `truncation.bounded` channel carries the firing form.',
   changeGranularity: 'Present whenever per-symbol detection ran; the `.reasons`/`.fallbacks` channels carry the firing form.',
+  // change: add-behavior-neutral-change-verdict — the count of symbols PROVEN unchanged in
+  // behavior (equal normalized hash). It states what was assessed and found neutral, so it is the
+  // opposite of a gap; a file that could not be assessed is in `changeGranularity.fallbacks`.
+  provenNeutral: 'Counts symbols proven behavior-neutral (comments or layout only): a proven result, not a gap; unassessed files fire `changeGranularity.fallbacks`.',
   coverage: 'Describes which languages/signals the answer used, not a gap in it.',
   // change: index-committed-build-sources — the folders git opened and the files admitted from
   // them. It says what the corpus HOLDS, not what is missing from it, so it is the opposite of a

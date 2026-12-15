@@ -10,6 +10,7 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, o
 import { dirname, join, posix } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DECISIONS_SUBDIR, OPENLORE_DIR } from '../../constants.js';
+import { PROVEN_NEUTRAL_CHECK } from './mcp-handlers/check-coverage.js';
 
 /** The moments `openlore hook <moment>` serves. */
 export const HOOK_MOMENTS = ['after-read', 'before-edit', 'after-tools', 'before-stop', 'after-compact', 'before-subagent', 'subagent-start'] as const;
@@ -673,11 +674,20 @@ export function hasOpenFindings(rec: SessionRecord): boolean {
   return Object.values(rec.findings).some(f => f.state === 'open');
 }
 
+/**
+ * A line that states a proven fact about the change, not a fault (change:
+ * add-behavior-neutral-change-verdict). Nothing fixes it and no check settles it, so it is never
+ * open and `openlore status` does not count it as a finding.
+ */
+export function isStatement(code: string): boolean {
+  return code === PROVEN_NEUTRAL_CHECK;
+}
+
 /** The stop receipt still reports these: they are open (unless fixed later). */
 export function markOpen(rec: SessionRecord, reported: ReadonlySet<string>): void {
   for (const identity of reported) {
     const f = rec.findings[identity];
-    if (f && f.state !== 'fixed') f.state = 'open';
+    if (f && f.state !== 'fixed' && !isStatement(f.code)) f.state = 'open';
   }
 }
 

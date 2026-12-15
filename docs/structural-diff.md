@@ -145,6 +145,58 @@ the harness's job. Blocking findings are always retained in `findings` even past
   `bfsFromDB(changedCallee, 'backward', 1)`), filtered to callers outside the changed set — the
   ones not updated alongside the callee.
 
+## Proven-neutral edits (`changeGranularity.provenNeutral`)
+
+`blast_radius`, `verify_change`, `select_tests` and `briefing_since` report how much of a diff is
+proven behavior-neutral. A symbol is proven neutral when its text differs from the base and its
+normalized content hash is equal: only comments or layout changed. These symbols are not seeded
+and select no test.
+
+```json
+"provenNeutral": {
+  "symbols": 29,
+  "files": 0,
+  "sample": [
+    { "symbol": "src/lib.ts::g0", "file": "src/lib.ts",
+      "normalizedHash": "9f2c…", "baseTextHash": "41aa…", "headTextHash": "c07e…" }
+  ],
+  "sampleOmitted": 9
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `symbols` | Symbols whose only difference is comments or layout. |
+| `files` | Files in which every difference is of that kind, with an unchanged file mode. |
+| `sample` | At most 20 symbols with the proof: two different text hashes, one normalized hash. |
+
+Where it is stated:
+
+- `blast_radius`: one caveat and the headline, for example "29 touched symbol(s) are proven
+  behavior-neutral (comments or layout only) and were not seeded … 1 other symbol(s) changed in
+  code, were added, or were removed."
+- `verify_change`: one `info` item with check `proven_neutral`, only when `symbols` is above zero.
+  It is not an action item. When every file the diff names (untracked files included) is a
+  proven-neutral file, the item says "the diff is proven behavior-neutral".
+- Before stop: the item is printed once per session, and again only when the counts change.
+
+Limits:
+
+- Comments and whitespace only. A changed quote style, trailing comma, or pair of parentheses is a
+  change. So is any edit inside a string, a docstring, or a decorator.
+- A comment that a tool or the run time reads is code. The list is closed: shebangs, build tags and
+  `//go:` pragmas, `@ts-ignore` and its family, lint, format and coverage directives (`eslint-disable`,
+  `# noqa`, `# type: ignore`, `NOLINT`, `prettier-ignore`), generated-file markers, license and
+  copyright headers, Rust doc comments, PHP docblocks, JSDoc type tags in JavaScript files, and
+  every comment of a Go file that imports `"C"`. A directive that is not on the list is read as a
+  comment. That is the one known gap.
+- The proof follows the language's grammar. For Kotlin, Scala and Swift, where a line break inside
+  an expression can end the statement, a re-wrapped expression is a change; only re-indenting, blank
+  lines and comments between statements are neutral there.
+- A file kept whole (a parse error, a language with no hash, a module-level change, a spent bound)
+  adds nothing to the count. It is listed in `changeGranularity.fallbacks` as not assessed.
+- A renamed or moved symbol is never counted: its id is new.
+
 ## Honest limits
 
 - **Rename/move is heuristic.** A renamed function looks like delete + add; the signature-shape

@@ -1,6 +1,6 @@
 # State how much of a diff is proven behavior-neutral
 
-> Priority: Later · Not built (the proof rule and the subtraction are built; see "Already built")
+> Priority: Later · Built
 > Reaches the agent through: `verify_change`, `blast_radius`, and the before-stop moment
 > Why it helps the agent: the agent can say "these 14 symbols changed only in comments and layout" with proof, and spend its checks on the rest.
 
@@ -39,11 +39,22 @@ cite it.
   `src/cli/commands/hook.ts`), so the agent can put the verdict and its counts in its final message
   or PR body.
 
+## Found while building
+
+- The proof rule called some comments neutral that tools or the run time read: Rust doc comments,
+  PHP docblocks, JSDoc type tags in JavaScript files, the cgo preamble, license headers,
+  `/*#__PURE__*/`, and `# noqa` after other comment text. They are hashed as code now.
+- Kotlin, Scala and Swift: a line break inside an expression can end the statement, and the grammar
+  does not say so. The hash includes it for these three languages.
+- "The diff is neutral" is said only by `verify_change`, which lists untracked files, and only when
+  every file the diff names is a proven-neutral file with an unchanged mode.
+
 ## What does not change
 
 - No new tool, finding code, or config key. `changeGranularity` keeps its current fields.
 - The proof rule is not widened. A symbol is neutral only when the normalized trees are equal.
-- Which symbols are seeded and which tests are selected stay exactly as today.
+- The count changes no seed and no selected test. (The stricter comment and line-break rules above
+  seed more, never less.)
 - Advisory, local, deterministic, no LLM. No spec framework is involved.
 
 ## Limits we disclose

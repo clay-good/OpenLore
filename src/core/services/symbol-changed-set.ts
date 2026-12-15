@@ -35,7 +35,7 @@
  */
 
 import { isModuleCaller } from '../analyzer/call-graph-types.js';
-import { escapeRegExp } from '../../utils/misc.js';
+import { escapeRegExp, sanitizeForTerminal } from '../../utils/misc.js';
 import type { ChangedFile } from '../../types/index.js';
 import type { FunctionNode, SerializedCallGraph } from '../analyzer/call-graph.js';
 import { extractFileWithContentHashes } from '../analyzer/call-graph.js';
@@ -150,6 +150,29 @@ export interface SymbolGranularChange {
    * the file's other symbols: the load-time side effects of the newly imported module.
    */
   importsAdded?: true;
+  /**
+   * Symbols proven behavior-neutral (change: add-behavior-neutral-change-verdict): present on both
+   * sides, span text different, normalized hash equal, and not seeded for another reason. Sorted by
+   * id; absent when there is none. Never part of the seed set.
+   */
+  provenNeutral?: ProvenNeutralSymbol[];
+  /**
+   * Every difference in the file is of that kind: the two revisions differ, no symbol changed,
+   * appeared or disappeared, no import was added, every symbol whose text differs is in
+   * {@link provenNeutral}, and the file mode is the same. Text outside every symbol (a module-level
+   * comment) is covered by the equal residual hash.
+   */
+  neutralFile?: true;
+}
+
+/** One proven-neutral symbol with its proof: the raw span hashes differ, the normalized hash does not. */
+export interface ProvenNeutralSymbol {
+  id: string;
+  /** The normalized content hash, equal at the base and in the working tree. */
+  normalizedHash: string;
+  /** `hashSpan` of the span text at the base, and in the working tree. They differ. */
+  baseTextHash: string;
+  headTextHash: string;
 }
 
 export interface FileGranularChange {
@@ -221,7 +244,13 @@ async function readHead(absDir: string, localPath: string): Promise<string | und
  * per file — and without a stdin-fed child, so the read-only tools that reach this code still reach
  * no process primitive beyond the audited git helper. A path git cannot resolve is simply absent.
  */
-async function baseBlobSizes(absDir: string, commit: string, paths: readonly string[]): Promise<Map<string, number>> {
+async function baseBlobSizes(
+  absDir: string,
+  commit: string,
+  paths: readonly string[],
+  /** Filled with each path's git file mode (`100644`, `100755`, `120000`). */
+  modes: Map<string, string>,
+): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (paths.length === 0) return out;
   try {
@@ -241,6 +270,7 @@ async function baseBlobSizes(absDir: string, commit: string, paths: readonly str
       if (fields[1] !== 'blob') continue;
       const size = Number(fields[3]);
       if (Number.isFinite(size)) out.set(record.slice(tab + 1), size);
+      modes.set(record.slice(tab + 1), fields[0]);
     }
   } catch {
     // No sizes: every file reads as unknown-size, which the caller treats as 0 and reads anyway.
@@ -390,7 +420,13 @@ function sideUsable(side: Side): FileGranularityReason | undefined {
 }
 
 /** Compare one file's two sides. `indexIds` are the index's production symbols in the file. */
-function compareFile(base: Side, head: Side, indexIds: string[]): FileSymbolChange {
+function compareFile(
+  base: Side,
+  head: Side,
+  indexIds: string[],
+  /** The file mode is known on both sides and equal. Only {@link SymbolGranularChange.neutralFile} reads it. */
+  sameMode = false,
+): FileSymbolChange {
   const reason = sideUsable(base) ?? sideUsable(head);
   if (reason) return { granularity: 'file', reason };
   /** Names the head revision imports and the base did not: a symbol naming one may now mean it. */
@@ -470,10 +506,33 @@ function compareFile(base: Side, head: Side, indexIds: string[]): FileSymbolChan
       if (c.symbolId && all.has(c.symbolId) && !moved.has(c.symbolId)) dynamicDispatch.add(c.symbolId);
     }
   }
+  // Proven-neutral symbols (change: add-behavior-neutral-change-verdict). The proof is the hash
+  // rule alone: the span text differs and the normalized hash does not. A symbol seeded for another
+  // reason (it names a changed symbol, or holds a dispatch site) is left out, so "neutral" always
+  // means "not seeded".
+  const provenNeutral: ProvenNeutralSymbol[] = [];
+  let textDiffers = 0;
+  if (base.present && head.present && base.content !== head.content) {
+    const [baseTexts, headTexts] = textsById;
+    for (const [id, hash] of headHashes) {
+      if (moved.has(id) || baseHashes.get(id) !== hash) continue;
+      const before = baseTexts.get(id) ?? [];
+      const after = headTexts.get(id) ?? [];
+      if (before.length === after.length && before.every((text, i) => text === after[i])) continue;
+      textDiffers++;
+      if (before.length === 0 || after.length === 0 || referencing.has(id) || dynamicDispatch.has(id)) continue;
+      provenNeutral.push({ id, normalizedHash: hash, baseTextHash: hashSpan(before.join('\u0000')), headTextHash: hashSpan(after.join('\u0000')) });
+    }
+    provenNeutral.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  const neutralFile = base.present && head.present && base.content !== head.content && sameMode
+    && moved.size === 0 && !importsAdded && provenNeutral.length === textDiffers;
   const sorted = (xs: Iterable<string>) => [...xs].sort();
   return {
     granularity: 'symbol',
     ...(importsAdded ? { importsAdded: true as const } : {}),
+    ...(provenNeutral.length > 0 ? { provenNeutral } : {}),
+    ...(neutralFile ? { neutralFile: true as const } : {}),
     changed: sorted(changed),
     appeared: sorted(appeared),
     disappeared: sorted(disappeared),
@@ -567,16 +626,27 @@ export async function computeSymbolChangedSet(input: {
     });
   }
   const basePaths = [...new Set(planned.flatMap(p => (p.baseKey ? [p.baseKey.slice(p.baseKey.indexOf(':') + 1)] : [])))];
-  const baseSizes = await baseBlobSizes(input.absDir, commit, basePaths);
+  const baseModes = new Map<string, string>();
+  const baseSizes = await baseBlobSizes(input.absDir, commit, basePaths, baseModes);
   const headSizes = new Map<string, number>();
+  /** Working-tree regular files, and whether the owner may execute them (the bit git tracks). */
+  const headExecutable = new Map<string, boolean>();
   await Promise.all(planned.filter(p => p.wantHead).map(async p => {
     try {
       const st = await lstat(safeJoin(input.absDir, p.local));
-      if (st.isFile()) headSizes.set(p.local, st.size);
+      if (st.isFile()) { headSizes.set(p.local, st.size); headExecutable.set(p.local, (st.mode & 0o100) !== 0); }
     } catch { /* missing or unreadable: the read below reports it */ }
   }));
+  /** Both sides are regular files with the same executable bit. Unknown on either side: false. */
+  const sameMode = (p: Planned): boolean => {
+    const mode = p.baseKey === undefined ? undefined : baseModes.get(p.baseKey.slice(p.baseKey.indexOf(':') + 1));
+    const exec = headExecutable.get(p.local);
+    if ((mode !== '100644' && mode !== '100755') || exec === undefined) return false;
+    // Windows has no executable bit to read, and git does not track one there.
+    return process.platform === 'win32' || (mode === '100755') === exec;
+  };
 
-  interface Loaded { entry: DiffEntry; local: string; basePath: string; baseContent?: string; headContent?: string; failed?: boolean }
+  interface Loaded { entry: DiffEntry; local: string; basePath: string; baseContent?: string; headContent?: string; failed?: boolean; sameMode: boolean }
   const selected: Planned[] = [];
   let budget = input.maxBytes ?? MAX_SYMBOL_HASHED_BYTES;
   for (const p of planned) {
@@ -607,7 +677,7 @@ export async function computeSymbolChangedSet(input: {
     ]);
     const failed = (p.baseKey !== undefined && baseContent === undefined)
       || (p.wantHead && headContent === undefined);
-    return { entry: p.entry, local: p.local, basePath: p.basePath, baseContent, headContent, failed };
+    return { entry: p.entry, local: p.local, basePath: p.basePath, baseContent, headContent, failed, sameMode: sameMode(p) };
   };
   const workers = Array.from({ length: Math.min(READ_CONCURRENCY, queue.length) }, async () => {
     for (;;) {
@@ -643,7 +713,7 @@ export async function computeSymbolChangedSet(input: {
     };
     const base = await load(item.baseContent, basePath);
     const head = await load(item.headContent, local);
-    const change = compareFile(base, head, (indexByFile.get(local) ?? []).map(n => n.id));
+    const change = compareFile(base, head, (indexByFile.get(local) ?? []).map(n => n.id), item.sameMode);
     byFile.set(local, change);
     if (head.present) headSides.push(head);
     // Only a file that lost or gained a symbol can take part in a continuity pair (a move crosses
@@ -754,6 +824,19 @@ export interface ChangeGranularityReceipt {
   /** Which files stayed file-granular and why, bounded to {@link GRANULARITY_FALLBACK_SAMPLE}. */
   fallbacks: Array<{ file: string; reason: FileGranularityReason }>;
   fallbacksOmitted?: number;
+  /**
+   * Symbols proven behavior-neutral (change: add-behavior-neutral-change-verdict): their text
+   * differs from the base and their normalized hash is equal, so only comments or layout changed.
+   * `symbols` counts all of them, `files` the files in which every difference is of that kind, and
+   * `sample` names at most {@link GRANULARITY_FALLBACK_SAMPLE} with the proof. A file kept whole adds
+   * nothing here: it is in `fallbacks`, not assessed. None of these symbols is seeded.
+   */
+  provenNeutral: {
+    symbols: number;
+    files: number;
+    sample: Array<{ symbol: string; file: string } & Omit<ProvenNeutralSymbol, 'id'>>;
+    sampleOmitted?: number;
+  };
 }
 
 export const GRANULARITY_FALLBACK_SAMPLE = 20;
@@ -769,10 +852,18 @@ export function granularityReceipt(
   let importsAddedFiles = 0;
   let changedSymbolsFound = 0;
   let changedSymbolsNotIndexed = 0;
+  let neutralSymbols = 0;
+  let neutralFiles = 0;
+  const sample: ChangeGranularityReceipt['provenNeutral']['sample'] = [];
   for (const [file, change] of [...set.byFile].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (change.granularity === 'symbol') {
       symbolExactFiles++;
       if (change.importsAdded) importsAddedFiles++;
+      if (change.neutralFile) neutralFiles++;
+      for (const { id, ...proof } of change.provenNeutral ?? []) {
+        neutralSymbols++;
+        if (sample.length < GRANULARITY_FALLBACK_SAMPLE) sample.push({ symbol: printableName(id), file, ...proof });
+      }
       for (const id of changedSymbolIds(change)) {
         changedSymbolsFound++;
         if (isIndexed && !isIndexed(id)) changedSymbolsNotIndexed++;
@@ -792,6 +883,72 @@ export function granularityReceipt(
     reasons,
     fallbacks: shown,
     ...(fallbacks.length > shown.length ? { fallbacksOmitted: fallbacks.length - shown.length } : {}),
+    provenNeutral: {
+      symbols: neutralSymbols,
+      files: neutralFiles,
+      sample,
+      ...(neutralSymbols > sample.length ? { sampleOmitted: neutralSymbols - sample.length } : {}),
+    },
+  };
+}
+
+/** Longest symbol id printed. A string-named method can be as long as its file. */
+const PRINTED_NAME_MAX = 200;
+
+/** A symbol id made safe to print: no terminal escape or control character, bounded length. */
+function printableName(id: string): string {
+  const clean = sanitizeForTerminal(id.length > PRINTED_NAME_MAX * 4 ? id.slice(0, PRINTED_NAME_MAX * 4) : id);
+  return clean.length > PRINTED_NAME_MAX ? `${clean.slice(0, PRINTED_NAME_MAX - 1)}…` : clean;
+}
+
+/** What a consumer may say about the proven-neutral part of a diff. */
+export interface ProvenNeutralClaim {
+  /** Every file the diff names is proven neutral: nothing else changed, and nothing was left unassessed. */
+  whole: boolean;
+  /** Counts only, so it is a stable identity for a once-per-session line. */
+  subject: string;
+  /** The full sentence, for a caveat: the counts, the rule, and a few names. */
+  text: string;
+}
+
+/** Symbol names a claim's sentence spells out; the rest are in `changeGranularity.provenNeutral.sample`. */
+const CLAIM_NAMES = 3;
+
+/**
+ * The proven-neutral claim, or `undefined` when no symbol is proven neutral (change:
+ * add-behavior-neutral-change-verdict). "The diff is neutral" is said only when the caller gives
+ * the number of files the diff names and EVERY one of them is a hashed file whose every difference
+ * is comments or layout. A file kept whole, a file in no hashed language, a test file, a changed
+ * symbol, an added import or a changed file mode each leave it at the partial claim.
+ */
+export function provenNeutralClaim(
+  receipt: ChangeGranularityReceipt,
+  /** How many files the diff names, of every kind. Absent: the whole-diff claim is never made. */
+  changedFiles?: number,
+): ProvenNeutralClaim | undefined {
+  const { symbols, files, sample } = receipt.provenNeutral;
+  if (symbols === 0) return undefined;
+  const whole = changedFiles !== undefined && changedFiles > 0 && files === changedFiles
+    && receipt.symbolExactFiles === files && receipt.fileGranularFiles === 0 && receipt.changedSymbolsFound === 0;
+  const named = sample.slice(0, CLAIM_NAMES).map(s => s.symbol).join(', ');
+  const names = `${named}${symbols > CLAIM_NAMES ? ` and ${symbols - CLAIM_NAMES} more` : ''}`;
+  const rule = 'their text differs from the base and their normalized content hash is equal '
+    + '(proof per symbol in changeGranularity.provenNeutral). Strings, docstrings, decorators and directive comments count as code.';
+  if (whole) {
+    return {
+      whole,
+      subject: `the diff is proven behavior-neutral: ${symbols} symbol(s) in ${files} file(s) differ only in comments or layout`,
+      text: `The diff is proven behavior-neutral: all ${files} changed file(s) differ from the base only in comments or layout. `
+        + `${symbols} symbol(s) (${names}) were not seeded: ${rule}`,
+    };
+  }
+  const rest = receipt.changedSymbolsFound > 0 ? ` ${receipt.changedSymbolsFound} other symbol(s) changed in code, were added, or were removed.` : '';
+  const keptWhole = receipt.fileGranularFiles > 0
+    ? ` ${receipt.fileGranularFiles} changed file(s) were kept whole and are not assessed, not neutral.` : '';
+  return {
+    whole,
+    subject: `${symbols} touched symbol(s) are proven behavior-neutral (comments or layout only)`,
+    text: `${symbols} touched symbol(s) are proven behavior-neutral (comments or layout only) and were not seeded (${names}): ${rule}${rest}${keptWhole}`,
   };
 }
 
@@ -887,6 +1044,7 @@ export const CHANGED_SET_CAVEAT_MARKERS = [
   'formatting or comments only',
   'No symbol\'s behavior differs',
   'No changed code file',
+  'proven behavior-neutral',
 ] as const;
 
 /** True when a caveat came from this module and qualifies WHAT the changed-set covered. */

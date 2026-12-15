@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CallGraphBuilder, serializeCallGraph, type SerializedCallGraph } from '../analyzer/call-graph.js';
@@ -17,6 +17,7 @@ import {
   importsAddedCaveat,
   isChangedSetCaveat,
   noChangeClaim,
+  provenNeutralClaim,
   seededUnchangedCaveat,
   type ChangeGranularityReceipt,
   narrowSeedsToChangedSymbols,
@@ -432,6 +433,7 @@ describe('computeSymbolChangedSet', () => {
       symbolExactFiles: 1, fileGranularFiles: 1, importsAddedFiles: 1,
       changedSymbolsFound: 2, changedSymbolsNotIndexed: 2,
       reasons: { 'module-level-change': 1 }, fallbacks: [{ file: 'a.ts', reason: 'module-level-change' }],
+      provenNeutral: { symbols: 2, files: 0, sample: [{ symbol: 'a.ts::n', file: 'a.ts', normalizedHash: 'h', baseTextHash: 'b', headTextHash: 'c' }] },
     };
     const produced = [
       granularityCaveat(receipt),
@@ -441,6 +443,8 @@ describe('computeSymbolChangedSet', () => {
       noChangeClaim(receipt).text,
       noChangeClaim({ ...receipt, changedSymbolsFound: 0 }).text,
       noChangeClaim({ ...receipt, changedSymbolsFound: 0, symbolExactFiles: 0 }).text,
+      provenNeutralClaim(receipt)?.text,
+      provenNeutralClaim({ ...receipt, symbolExactFiles: 1, fileGranularFiles: 0, changedSymbolsFound: 0, provenNeutral: { ...receipt.provenNeutral, files: 1 } }, 1)?.text,
     ];
     for (const caveat of produced) {
       expect(caveat).toBeDefined();
@@ -486,6 +490,7 @@ describe('computeSymbolChangedSet', () => {
     const base: ChangeGranularityReceipt = {
       symbolExactFiles: 0, fileGranularFiles: 0, importsAddedFiles: 0,
       changedSymbolsFound: 0, changedSymbolsNotIndexed: 0, reasons: {}, fallbacks: [],
+      provenNeutral: { symbols: 0, files: 0, sample: [] },
     };
     // Nothing hashed at all: "not assessed", never "unchanged".
     expect(noChangeClaim(base)).toMatchObject({ kind: 'not-assessed' });
@@ -613,3 +618,360 @@ describe('computeSymbolChangedSet', () => {
     expect(set.byFile.size).toBe(0);
   });
 });
+
+// change: add-behavior-neutral-change-verdict
+describe('proven-neutral symbols', () => {
+  const mod = (path: string): DiffEntry => ({ path, status: 'modified' });
+  const neutralOf = (set: Awaited<ReturnType<typeof changedSet>>['set'], file: string): string[] =>
+    ((set.byFile.get(file) as SymbolGranularChange).provenNeutral ?? []).map(n => n.id);
+  /** Re-indent every function body and add a comment: the layout and comment edit of a formatter run. */
+  const reformat = (src: string): string => src.replace(/\n {2}return/g, '\n      // reformatted\n      return');
+
+  it('counts a re-indented function, not an untouched one, and a changed operator is changed (task 1.1)', async () => {
+    await put('src/ten.ts', TEN);
+    await commitAll();
+    // f1 re-indented, f4 gets a real edit, the other eight are untouched.
+    await put('src/ten.ts', TEN
+      .replace('  return x + 1;', '        return x + 1;')
+      .replace('return x + 4;', 'return x - 4;'));
+    const { set, callGraph } = await changedSet([mod('src/ten.ts')], ['src/ten.ts']);
+    const change = set.byFile.get('src/ten.ts') as SymbolGranularChange;
+    expect(change.changed).toEqual(['src/ten.ts::f4']);
+    expect(neutralOf(set, 'src/ten.ts')).toEqual(['src/ten.ts::f1']);
+    // A file with a real edit is not a neutral file.
+    expect(change.neutralFile).toBeUndefined();
+    // The proof: the raw span hashes differ, the normalized hash is one value.
+    const [proof] = change.provenNeutral!;
+    expect(proof.baseTextHash).not.toBe(proof.headTextHash);
+    expect(proof.normalizedHash).toMatch(/^[0-9a-f]{16}(\+[0-9a-f]{16})*$/);
+    // Counting changes nothing about the seeds.
+    expect(narrowSeedsToChangedSymbols(callGraph.nodes.filter(n => !n.isExternal), set).map(n => n.id)).toEqual(['src/ten.ts::f4']);
+    const receipt = granularityReceipt(set);
+    expect(receipt.provenNeutral).toEqual({
+      symbols: 1, files: 0,
+      sample: [{ symbol: 'src/ten.ts::f1', file: 'src/ten.ts', normalizedHash: proof.normalizedHash, baseTextHash: proof.baseTextHash, headTextHash: proof.headTextHash }],
+    });
+    expect(receipt.changedSymbolsFound).toBe(1);
+  });
+
+  it('a file kept whole adds nothing, the sample is bounded, and two runs are identical (task 1.2)', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `export function g${i}(x: number): number {\n  return x + ${i};\n}\n`).join('\n');
+    await put('src/many.ts', many);
+    // Kept whole: the same reformat, plus a module-level constant that changes.
+    await put('src/whole.ts', `const LIMIT = 1;\n${TEN}`);
+    await commitAll();
+    await put('src/many.ts', reformat(many));
+    await put('src/whole.ts', `const LIMIT = 2;\n${reformat(TEN)}`);
+    const diff = [mod('src/many.ts'), mod('src/whole.ts')];
+    const first = await changedSet(diff, ['src/many.ts', 'src/whole.ts']);
+    const second = await changedSet(diff, ['src/many.ts', 'src/whole.ts']);
+    expect(first.set.byFile.get('src/whole.ts')).toEqual({ granularity: 'file', reason: 'module-level-change' });
+    const receipt = granularityReceipt(first.set);
+    expect(receipt.provenNeutral.symbols).toBe(30);
+    expect(receipt.provenNeutral.files).toBe(1);
+    expect(receipt.provenNeutral.sample).toHaveLength(20);
+    expect(receipt.provenNeutral.sampleOmitted).toBe(10);
+    expect(receipt.provenNeutral.sample.every(s => s.file === 'src/many.ts')).toBe(true);
+    expect(receipt.fallbacks).toEqual([{ file: 'src/whole.ts', reason: 'module-level-change' }]);
+    expect(JSON.stringify(granularityReceipt(second.set))).toBe(JSON.stringify(receipt));
+    // Not the whole diff: one file was not assessed, and the claim says so.
+    const claim = provenNeutralClaim(receipt, 2)!;
+    expect(claim.whole).toBe(false);
+    expect(claim.text).toContain('30 touched symbol(s) are proven behavior-neutral');
+    expect(claim.text).toContain('1 changed file(s) were kept whole and are not assessed, not neutral');
+  });
+
+  it('a string edit, a Python block moved out of an `if`, and a parse error are never neutral (task 1.3)', async () => {
+    await put('src/s.ts', 'export function greet(n: string) {\n  return "hello " + n;\n}\nexport function other() {\n  return 1;\n}\n');
+    await put('m.py', 'def f(a):\n    if a:\n        x()\n        y()\n    return 1\n\ndef g():\n    return 2\n');
+    await put('src/bad.ts', TEN);
+    await commitAll();
+    await put('src/s.ts', 'export function greet(n: string) {\n  return "hello  " + n;\n}\nexport function other() {\n  return 1;\n}\n');
+    await put('m.py', 'def f(a):\n    if a:\n        x()\n    y()\n    return 1\n\ndef g():\n    return 2\n');
+    await put('src/bad.ts', `${reformat(TEN)}\nexport function broken( {\n`);
+    const { set } = await changedSet([mod('src/s.ts'), mod('m.py'), mod('src/bad.ts')], ['src/s.ts', 'm.py', 'src/bad.ts']);
+    expect(set.byFile.get('src/s.ts')).toMatchObject({ changed: ['src/s.ts::greet'] });
+    expect(neutralOf(set, 'src/s.ts')).toEqual([]);
+    expect(set.byFile.get('m.py')).toMatchObject({ changed: ['m.py::f'] });
+    expect(neutralOf(set, 'm.py')).toEqual([]);
+    expect(set.byFile.get('src/bad.ts')).toEqual({ granularity: 'file', reason: 'parse-errors' });
+    const receipt = granularityReceipt(set);
+    expect(receipt.provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+    expect(provenNeutralClaim(receipt, 3)).toBeUndefined();
+  });
+
+  it('an all-neutral diff is the whole-diff claim only when every file the diff names is neutral', async () => {
+    await put('src/ten.ts', TEN);
+    await put('src/two.ts', 'export function a() {\n  return 1;\n}\n');
+    await commitAll();
+    await put('src/ten.ts', reformat(TEN));
+    await put('src/two.ts', 'export function a() {\n  // why\n  return 1;\n}\n');
+    const { set, callGraph } = await changedSet([mod('src/ten.ts'), mod('src/two.ts')], ['src/ten.ts', 'src/two.ts']);
+    expect((set.byFile.get('src/ten.ts') as SymbolGranularChange).neutralFile).toBe(true);
+    expect(narrowSeedsToChangedSymbols(callGraph.nodes.filter(n => !n.isExternal), set)).toEqual([]);
+    const receipt = granularityReceipt(set);
+    expect(receipt.provenNeutral).toMatchObject({ symbols: 11, files: 2 });
+    const whole = provenNeutralClaim(receipt, 2)!;
+    expect(whole.whole).toBe(true);
+    expect(whole.subject).toBe('the diff is proven behavior-neutral: 11 symbol(s) in 2 file(s) differ only in comments or layout');
+    expect(whole.text).toContain('all 2 changed file(s) differ from the base only in comments or layout');
+    // One more file in the diff that this changed-set did not prove (a doc, a config, a test): partial.
+    expect(provenNeutralClaim(receipt, 3)!.whole).toBe(false);
+    // The caller does not know the diff's size: never the whole-diff claim.
+    expect(provenNeutralClaim(receipt)!.whole).toBe(false);
+    expect(provenNeutralClaim(receipt)!.subject).toBe('11 touched symbol(s) are proven behavior-neutral (comments or layout only)');
+  });
+
+  it('a diff with no neutral edit states nothing', async () => {
+    await put('src/ten.ts', TEN);
+    await commitAll();
+    await put('src/ten.ts', TEN.replace('return x + 4;', 'return x * 4;').replace('return x + 7;', 'return x * 7;'));
+    const { set } = await changedSet([mod('src/ten.ts')], ['src/ten.ts']);
+    expect(set.byFile.get('src/ten.ts')).toEqual({
+      granularity: 'symbol', changed: ['src/ten.ts::f4', 'src/ten.ts::f7'], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [],
+    });
+    expect(provenNeutralClaim(granularityReceipt(set), 1)).toBeUndefined();
+  });
+
+  // Each directive below sits in a function whose only other difference is layout. If the rule
+  // called the directive a comment, the function would be counted as neutral.
+  const directiveCases: Array<[name: string, path: string, base: string, head: string, verdict: 'changed' | 'file' | 'either']> = [
+    ['// @ts-ignore added', 'src/d.ts', 'export function f(x: any) {\n  return x.y;\n}\n', 'export function f(x: any) {\n  // @ts-ignore\n  return x.y;\n}\n', 'changed'],
+    ['// eslint-disable-next-line added', 'src/d.ts', 'export function f(x: any) {\n  return x.y;\n}\n', 'export function f(x: any) {\n  // eslint-disable-next-line\n  return x.y;\n}\n', 'changed'],
+    ['# type: ignore added', 'd.py', 'def f(x):\n    return x.y\n', 'def f(x):\n    return x.y  # type: ignore\n', 'changed'],
+    ['# noqa added', 'd.py', 'def f(x):\n    return x.y\n', 'def f(x):\n    return x.y  # noqa\n', 'changed'],
+    ['# noqa added after a note', 'd.py', 'def f(x):\n    return x.y  # legacy\n', 'def f(x):\n    return x.y  # legacy  # noqa: E501\n', 'changed'],
+    ['//go:build changed', 'd.go', '//go:build linux\n\npackage p\n\nfunc F() int {\n\treturn 1\n}\n', '//go:build darwin\n\npackage p\n\nfunc F() int {\n\t\treturn 1\n}\n', 'file'],
+    ['a shebang changed', 'd.py', '#!/usr/bin/env python3\ndef f(x):\n    return x\n', '#!/usr/bin/env python2\ndef f(x):\n        return x\n', 'file'],
+    ['a license header changed', 'src/d.ts', '// SPDX-License-Identifier: MIT\nexport function f() {\n  return 1;\n}\n', '// SPDX-License-Identifier: GPL-3.0-only\nexport function f() {\n      return 1;\n}\n', 'file'],
+    ['a copyright header removed', 'src/d.ts', '/* Copyright 2026 Example Corp. */\nexport function f() {\n  return 1;\n}\n', '/* header */\nexport function f() {\n      return 1;\n}\n', 'file'],
+    ['a docstring changed', 'd.py', 'def f(x):\n    """Return x."""\n    return x\n', 'def f(x):\n    """Return the input."""\n    return x\n', 'changed'],
+    ['a decorator added', 'd.py', 'def f(x):\n    return x\n', '@cache\ndef f(x):\n    return x\n', 'either'],
+    ['a Rust doc comment changed', 'd.rs', '/// Returns 1.\nfn f() -> i32 {\n    1\n}\n', '/// Returns one.\nfn f() -> i32 {\n        1\n}\n', 'either'],
+    ['a PHP docblock annotation changed', 'd.php', '<?php\nclass A {\n    /** @Route("/a") */\n    public function f() {\n        return 1;\n    }\n}\n', '<?php\nclass A {\n    /** @Route("/b") */\n    public function f() {\n            return 1;\n    }\n}\n', 'file'],
+    ['a quote style changed', 'src/d.ts', "export function f() {\n  return 'a';\n}\n", 'export function f() {\n  return "a";\n}\n', 'changed'],
+    ['a trailing comma added', 'src/d.ts', 'export function f() {\n  return g(\n    1\n  );\n}\n', 'export function f() {\n  return g(\n    1,\n  );\n}\n', 'changed'],
+    ['redundant parentheses added', 'src/d.ts', 'export function f(a: number) {\n  return a + 1;\n}\n', 'export function f(a: number) {\n  return (a + 1);\n}\n', 'changed'],
+    ['whitespace inside a template literal', 'src/d.ts', 'export function f(a: string) {\n  return `x ${a}`;\n}\n', 'export function f(a: string) {\n  return `x  ${a}`;\n}\n', 'changed'],
+  ];
+  for (const [name, path, base, head, verdict] of directiveCases) {
+    it(`never neutral: ${name}`, async () => {
+      await put(path, base);
+      await commitAll();
+      await put(path, head);
+      const { set } = await changedSet([mod(path)], [path]);
+      const change = set.byFile.get(path)!;
+      // 'either': the extractor decides whether the text is inside the symbol's span (changed) or
+      // outside it (the file is kept whole). Both are "not neutral".
+      if (verdict === 'file' || (verdict === 'either' && change.granularity === 'file')) {
+        // Kept whole: its symbols are not assessed, and none is counted.
+        expect(change.granularity).toBe('file');
+      } else {
+        expect(change).toMatchObject({ granularity: 'symbol' });
+        expect((change as SymbolGranularChange).changed.length).toBeGreaterThan(0);
+        expect((change as SymbolGranularChange).provenNeutral).toBeUndefined();
+      }
+      expect(granularityReceipt(set).provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+    });
+  }
+
+  // One function per language: a re-indented body with a reworded comment is neutral, and the same
+  // function with one changed token is changed. Every language the hash covers is here.
+  const languages: Array<[language: string, path: string, source: (indent: string, comment: string, value: string) => string, id: string]> = [
+    ['TypeScript', 'l/a.ts', (i, c, v) => `export function f(x: number) {\n${i}// ${c}\n${i}return x + ${v};\n}\n`, 'l/a.ts::f'],
+    ['JavaScript', 'l/a.js', (i, c, v) => `function f(x) {\n${i}// ${c}\n${i}return x + ${v};\n}\n`, 'l/a.js::f'],
+    ['Python', 'l/a.py', (i, c, v) => `def f(x):\n    # ${c}\n    return g(${i}x, ${v})\n`, 'l/a.py::f'],
+    ['Go', 'l/a.go', (i, c, v) => `package p\n\nfunc F(x int) int {\n${i}// ${c}\n${i}return x + ${v}\n}\n`, 'l/a.go::F'],
+    ['Rust', 'l/a.rs', (i, c, v) => `fn f(x: i32) -> i32 {\n${i}// ${c}\n${i}x + ${v}\n}\n`, 'l/a.rs::f'],
+    ['Ruby', 'l/a.rb', (i, c, v) => `def f(x)\n${i}# ${c}\n${i}x + ${v}\nend\n`, 'l/a.rb::f'],
+    ['Java', 'l/A.java', (i, c, v) => `class A {\n  int f(int x) {\n${i}// ${c}\n${i}return x + ${v};\n  }\n}\n`, 'l/A.java::A.f'],
+    ['C++', 'l/a.cpp', (i, c, v) => `int f(int x) {\n${i}// ${c}\n${i}return x + ${v};\n}\n`, 'l/a.cpp::f'],
+    ['C', 'l/a.c', (i, c, v) => `int f(int x) {\n${i}/* ${c} */\n${i}return x + ${v};\n}\n`, 'l/a.c::f'],
+    ['Swift', 'l/a.swift', (i, c, v) => `func f(x: Int) -> Int {\n${i}// ${c}\n${i}return x + ${v}\n}\n`, 'l/a.swift::f'],
+    ['C#', 'l/a.cs', (i, c, v) => `class A {\n  int F(int x) {\n${i}// ${c}\n${i}return x + ${v};\n  }\n}\n`, 'l/a.cs::A.F'],
+    ['Kotlin', 'l/a.kt', (i, c, v) => `fun f(x: Int): Int {\n${i}// ${c}\n${i}return x + ${v}\n}\n`, 'l/a.kt::f'],
+    ['PHP', 'l/a.php', (i, c, v) => `<?php\nfunction f($x) {\n${i}// ${c}\n${i}return $x + ${v};\n}\n`, 'l/a.php::f'],
+    ['Scala', 'l/a.scala', (i, c, v) => `object A {\n  def f(x: Int): Int = {\n${i}// ${c}\n${i}x + ${v}\n  }\n}\n`, 'l/a.scala::A.f'],
+    ['Lua', 'l/a.lua', (i, c, v) => `function f(x)\n${i}-- ${c}\n${i}return x + ${v}\nend\n`, 'l/a.lua::f'],
+    ['Bash', 'l/a.sh', (i, c, v) => `f() {\n${i}# ${c}\n${i}echo ${v}\n}\n`, 'l/a.sh::f'],
+    ['Elixir', 'l/a.ex', (i, c, v) => `defmodule A do\n  def f(x) do\n${i}# ${c}\n${i}x + ${v}\n  end\nend\n`, 'l/a.ex::A.f'],
+  ];
+  for (const [language, path, source, id] of languages) {
+    it(`${language}: a re-indent with a reworded comment is neutral, a changed token is not`, async () => {
+      expect(detectLanguage(path)).toBe(language);
+      await put(path, source('    ', 'one', '1'));
+      await commitAll();
+      await put(path, source('        ', 'two', '1'));
+      const neutral = await changedSet([mod(path)], [path]);
+      expect(neutral.set.byFile.get(path), JSON.stringify(neutral.set.byFile.get(path))).toMatchObject({ granularity: 'symbol', changed: [], neutralFile: true });
+      expect(neutralOf(neutral.set, path)).toEqual([id]);
+      await put(path, source('        ', 'two', '2'));
+      const changed = await changedSet([mod(path)], [path]);
+      expect(changed.set.byFile.get(path)).toMatchObject({ granularity: 'symbol', changed: [id] });
+      expect(neutralOf(changed.set, path)).toEqual([]);
+    });
+  }
+
+  it('a language the hash does not cover is not assessed, never neutral', async () => {
+    const dart = (indent: string) => `int f(int x) {\n${indent}// note\n${indent}return x;\n}\n`;
+    await put('lib/a.dart', dart('  '));
+    await commitAll();
+    await put('lib/a.dart', dart('      '));
+    const { set } = await changedSet([mod('lib/a.dart')], ['lib/a.dart']);
+    expect(set.byFile.get('lib/a.dart')).toEqual({ granularity: 'file', reason: 'language-not-hashed' });
+    expect(granularityReceipt(set).provenNeutral.symbols).toBe(0);
+  });
+
+  it('a rename plus a reformat is not neutral: the renamed symbol is gone and new', async () => {
+    await put('src/r.ts', 'export function oldName(x: number) {\n  return x + 1;\n}\nexport function keep(x: number) {\n  return x;\n}\n');
+    await commitAll();
+    await put('src/r.ts', 'export function newName(x: number) {\n      // moved\n      return x + 1;\n}\nexport function keep(x: number) {\n      return x;\n}\n');
+    const { set } = await changedSet([mod('src/r.ts')], ['src/r.ts']);
+    const change = set.byFile.get('src/r.ts') as SymbolGranularChange;
+    expect(change.disappeared).toEqual(['src/r.ts::oldName']);
+    expect(change.appeared).toEqual(['src/r.ts::newName']);
+    // `keep` only changed layout, so it alone is neutral; the file is not a neutral file.
+    expect(neutralOf(set, 'src/r.ts')).toEqual(['src/r.ts::keep']);
+    expect(change.neutralFile).toBeUndefined();
+    expect(provenNeutralClaim(granularityReceipt(set), 1)!.whole).toBe(false);
+  });
+
+  it('a symbol moved between files is not neutral in either file, even reformatted', async () => {
+    await put('src/from.ts', 'export function mover(x: number) {\n  return x * 2;\n}\nexport function stay(x: number) {\n  return x;\n}\n');
+    await put('src/to.ts', 'export function host(x: number) {\n  return x;\n}\n');
+    await commitAll();
+    await put('src/from.ts', 'export function stay(x: number) {\n  return x;\n}\n');
+    await put('src/to.ts', 'export function host(x: number) {\n  return x;\n}\nexport function mover(x: number) {\n      return x * 2;\n}\n');
+    const { set } = await changedSet([mod('src/from.ts'), mod('src/to.ts')], ['src/from.ts', 'src/to.ts']);
+    expect(set.byFile.get('src/from.ts')).toMatchObject({ disappeared: ['src/from.ts::mover'] });
+    expect(set.byFile.get('src/to.ts')).toMatchObject({ appeared: ['src/to.ts::mover'] });
+    expect(granularityReceipt(set).provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+  });
+
+  it('a moved file is never neutral: every symbol has a new id', async () => {
+    await put('src/old.ts', TEN);
+    await commitAll();
+    git('mv', 'src/old.ts', 'src/new.ts');
+    await put('src/new.ts', reformat(TEN));
+    const { set } = await changedSet([{ path: 'src/new.ts', status: 'renamed', oldPath: 'src/old.ts' }], ['src/new.ts']);
+    expect(granularityReceipt(set).provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+  });
+
+  it('a symbol seeded for another reason is not counted, and its file is not a neutral file', async () => {
+    // `caller` only changes layout, but it names `target`, which changes: it stays seeded.
+    await put('src/ref.ts', 'export function target() {\n  return 1;\n}\nexport function caller() {\n  return target();\n}\nexport function plain() {\n  return 3;\n}\n');
+    // `dispatch` only changes layout, but it holds a dynamic-dispatch site: it stays seeded.
+    await put('src/dyn.ts', 'export function dispatch(o: Record<string, () => number>, k: string) {\n  return o[k]();\n}\nexport function plain2() {\n  return 3;\n}\n');
+    await commitAll();
+    await put('src/ref.ts', 'export function target() {\n  return 2;\n}\nexport function caller() {\n      return target();\n}\nexport function plain() {\n      return 3;\n}\n');
+    await put('src/dyn.ts', 'export function dispatch(o: Record<string, () => number>, k: string) {\n      return o[k]();\n}\nexport function plain2() {\n      return 3;\n}\n');
+    const { set, callGraph } = await changedSet([mod('src/ref.ts'), mod('src/dyn.ts')], ['src/ref.ts', 'src/dyn.ts']);
+    expect(set.byFile.get('src/ref.ts')).toMatchObject({ changed: ['src/ref.ts::target'], referencing: ['src/ref.ts::caller'] });
+    expect(neutralOf(set, 'src/ref.ts')).toEqual(['src/ref.ts::plain']);
+    const dyn = set.byFile.get('src/dyn.ts') as SymbolGranularChange;
+    expect(dyn.dynamicDispatch).toEqual(['src/dyn.ts::dispatch']);
+    expect(neutralOf(set, 'src/dyn.ts')).toEqual(['src/dyn.ts::plain2']);
+    expect(dyn.neutralFile).toBeUndefined();
+    // No proven-neutral symbol is ever a seed.
+    const seeded = new Set(narrowSeedsToChangedSymbols(callGraph.nodes.filter(n => !n.isExternal), set).map(n => n.id));
+    for (const file of ['src/ref.ts', 'src/dyn.ts']) for (const id of neutralOf(set, file)) expect(seeded.has(id), id).toBe(false);
+    expect(provenNeutralClaim(granularityReceipt(set), 2)!.whole).toBe(false);
+  });
+
+  it('an added import keeps the file out of the neutral files', async () => {
+    await put('src/imp.ts', "import { a } from './a';\nexport function f() {\n  return a();\n}\n");
+    await commitAll();
+    await put('src/imp.ts', "import { a } from './a';\nimport { b } from './b';\nexport function f() {\n      return a();\n}\n");
+    const { set } = await changedSet([mod('src/imp.ts')], ['src/imp.ts']);
+    expect(set.byFile.get('src/imp.ts')).toMatchObject({ importsAdded: true });
+    expect((set.byFile.get('src/imp.ts') as SymbolGranularChange).neutralFile).toBeUndefined();
+    expect(provenNeutralClaim(granularityReceipt(set), 1)!.whole).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('a file whose mode changed is not a neutral file', async () => {
+    await put('tool.py', 'def f(x):\n    return x\n');
+    await commitAll();
+    await put('tool.py', 'def f(x):\n        return x\n');
+    await chmod(join(repo, 'tool.py'), 0o755);
+    const { set } = await changedSet([mod('tool.py')], ['tool.py']);
+    expect(neutralOf(set, 'tool.py')).toEqual(['tool.py::f']);
+    expect((set.byFile.get('tool.py') as SymbolGranularChange).neutralFile).toBeUndefined();
+    expect(provenNeutralClaim(granularityReceipt(set), 1)!.whole).toBe(false);
+  });
+
+  it('a module-level comment edit alone counts the file and no symbol, so no claim is made', async () => {
+    await put('src/c.ts', '// about this module\nexport function f() {\n  return 1;\n}\n');
+    await commitAll();
+    await put('src/c.ts', '// about this module, reworded\nexport function f() {\n  return 1;\n}\n');
+    const { set } = await changedSet([mod('src/c.ts')], ['src/c.ts']);
+    const receipt = granularityReceipt(set);
+    expect(receipt.provenNeutral).toEqual({ symbols: 0, files: 1, sample: [] });
+    expect(provenNeutralClaim(receipt, 1)).toBeUndefined();
+  });
+
+  it('a nested function edit in comments only is neutral for the function that holds it too', async () => {
+    await put('src/n.ts', 'export function outer() {\n  function inner() {\n    return 1;\n  }\n  return inner();\n}\n');
+    await commitAll();
+    await put('src/n.ts', 'export function outer() {\n  function inner() {\n    // note\n    return 1;\n  }\n  return inner();\n}\n');
+    const { set } = await changedSet([mod('src/n.ts')], ['src/n.ts']);
+    expect(set.byFile.get('src/n.ts')).toMatchObject({ changed: [], neutralFile: true });
+    expect(neutralOf(set, 'src/n.ts').length).toBeGreaterThan(0);
+    expect(neutralOf(set, 'src/n.ts')).toContain('src/n.ts::outer');
+  });
+
+  it('strips terminal escapes from a printed symbol name and bounds its length', () => {
+    // A symbol id comes from source text: it may hold any character, and may be as long as its file.
+    const proof = { normalizedHash: 'aaaaaaaaaaaaaaaa', baseTextHash: 'bbbbbbbbbbbbbbbb', headTextHash: 'cccccccccccccccc' };
+    const hostile = 'src/x.ts::\u001b[2J\u001b[31mowned\u0007\nforged line';
+    const long = `src/x.ts::${'k'.repeat(50_000)}`;
+    const receipt = granularityReceipt({
+      byFile: new Map([['src/x.ts', {
+        granularity: 'symbol', changed: [], appeared: [], disappeared: [], referencing: [], dynamicDispatch: [],
+        provenNeutral: [{ id: hostile, ...proof }, { id: long, ...proof }], neutralFile: true,
+      }]]),
+      carried: [],
+    });
+    expect(receipt.provenNeutral.symbols).toBe(2);
+    const printed = [...receipt.provenNeutral.sample.map(x => x.symbol), provenNeutralClaim(receipt, 1)!.text, provenNeutralClaim(receipt, 1)!.subject];
+    for (const text of printed) {
+      // eslint-disable-next-line no-control-regex -- control characters are the subject
+      expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    }
+    expect(receipt.provenNeutral.sample[0].symbol).toBe('src/x.ts::ownedforged line');
+    for (const entry of receipt.provenNeutral.sample) expect(entry.symbol.length).toBeLessThanOrEqual(200);
+  });
+
+  it('stress: thousands of reformatted symbols with one real edit, in bounded time', async () => {
+    const perFile = 250;
+    const fileOf = (f: number, edit = false, indent = '  ') => Array.from({ length: perFile }, (_, i) =>
+      `export function s${f}_${i}(x: number): number {\n${indent}return x ${edit && i === 7 ? '-' : '+'} ${i};\n}\n`).join('\n');
+    const paths = Array.from({ length: 12 }, (_, f) => `src/stress/m${f}.ts`);
+    for (const [f, path] of paths.entries()) await put(path, fileOf(f));
+    await commitAll();
+    for (const [f, path] of paths.entries()) await put(path, fileOf(f, f === 3, '        '));
+    const callGraph = await index(repo, paths);
+    const started = Date.now();
+    const set = await computeSymbolChangedSet({ absDir: repo, baseRef: 'HEAD', diff: paths.map(mod), callGraph, budgetMs: 60_000 });
+    const receipt = granularityReceipt(set);
+    const elapsed = Date.now() - started;
+    expect(receipt.fileGranularFiles).toBe(0);
+    expect(receipt.changedSymbolsFound).toBe(1);
+    expect(receipt.provenNeutral.symbols).toBe(12 * perFile - 1);
+    expect(receipt.provenNeutral.files).toBe(11);
+    expect(receipt.provenNeutral.sample).toHaveLength(20);
+    expect(receipt.provenNeutral.sampleOmitted).toBe(12 * perFile - 1 - 20);
+    // The claim names three symbols and a count, whatever the size of the diff.
+    expect(provenNeutralClaim(receipt, 12)!.text.length).toBeLessThan(700);
+    expect(elapsed).toBeLessThan(60_000);
+  }, 120_000);
+
+  it('a spent time budget counts nothing for the files it did not reach', async () => {
+    await put('src/ten.ts', TEN);
+    await commitAll();
+    await put('src/ten.ts', reformat(TEN));
+    const { set } = await changedSet([mod('src/ten.ts')], ['src/ten.ts'], { budgetMs: 0 });
+    expect(set.byFile.get('src/ten.ts')).toEqual({ granularity: 'file', reason: 'time-cap' });
+    expect(granularityReceipt(set).provenNeutral).toEqual({ symbols: 0, files: 0, sample: [] });
+  });
+});
+

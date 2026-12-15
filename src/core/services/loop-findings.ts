@@ -17,7 +17,7 @@ import { statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 import { COVERED_CHECKS } from './mcp-handlers/check-coverage.js';
-import { findingIdentity, type FindingProof, type PushedKind, type PushedRefs, type SessionRecord } from './hook-session.js';
+import { findingIdentity, isStatement, type FindingProof, type PushedKind, type PushedRefs, type SessionRecord } from './hook-session.js';
 import type { StopNotice } from './stop-notices.js';
 import { applyPatch, applyPendingEdit, isNotAssessed, parseApplyPatch, type NotAssessed, type PendingEdit, type PendingFile } from './pending-edits.js';
 
@@ -564,7 +564,7 @@ export async function stateReceiptItems(root: string, prefix: string, receiptIte
     // is the agent's to weigh, everything else is repaired in its diff.
     const item: StatedFinding = {
       key: `${i.check}:${i.subject}`, code: i.check, subject: i.subject, severity: i.severity, text: `${i.subject} [${i.check}]`, fact: i.nextAction,
-      proof: { discriminator: `verify_change:${i.check}` }, action: VERIFY_CHANGE_ACTION[i.check] ?? 'fix', check: i.check,
+      proof: { discriminator: `verify_change:${i.check}` }, action: isStatement(i.check) ? undefined : VERIFY_CHANGE_ACTION[i.check] ?? 'fix', check: i.check,
     };
     // An item that states a registered finding takes that finding's identity, the same one the
     // after-edit hook gave it: one problem is one finding, so its outcome is counted once.
@@ -746,7 +746,7 @@ export async function stopFindings(root: string, baseline: string | undefined, s
   // those, even with no action left: a settled export break is still stated (round 1 review).
   for (let k = items.length - 1; k >= 0; k--) {
     const it = items[k];
-    if (it.severity !== 'info' || it.action || it.id) continue;
+    if (it.severity !== 'info' || it.action || it.id || (it.check !== undefined && isStatement(it.check))) continue;
     notices.push({ code: it.code ?? it.key, subject: it.subject ?? it.key, text: it.text });
     items.splice(k, 1);
   }

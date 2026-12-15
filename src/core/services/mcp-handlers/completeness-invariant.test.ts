@@ -212,6 +212,26 @@ describe('`complete: true` is still reachable (the fix is not "always false")', 
     expect(reconciled).toBe(answer);
   });
 
+  // change: add-behavior-neutral-change-verdict
+  it('a proven-neutral count is a result, not a gap: it leaves the answer complete', () => {
+    const provenNeutral = { symbols: 14, files: 1, sample: [{ symbol: 'src/a.ts::f', file: 'src/a.ts' }], sampleOmitted: 3 };
+    const answer = {
+      changeGranularity: { symbolExactFiles: 2, fileGranularFiles: 0, reasons: {}, fallbacks: [], provenNeutral },
+      confidenceBoundary: cleanBoundary(),
+    };
+    const reconciled = reconcileCompleteness(answer);
+    expect(boundaryOf(reconciled).complete).toBe(true);
+    expect(reconciled).toBe(answer);
+    // The same count beside a file kept whole: incomplete, and only because of the file.
+    const withFallback = reconcileCompleteness({
+      changeGranularity: { symbolExactFiles: 1, fileGranularFiles: 1, reasons: { 'parse-errors': 1 }, fallbacks: [{ file: 'src/b.ts', reason: 'parse-errors' }], provenNeutral },
+      confidenceBoundary: cleanBoundary(),
+    });
+    expect(boundaryOf(withFallback).complete).toBe(false);
+    expect(whyIncomplete(withFallback)).not.toContain('provenNeutral');
+    expect(NON_DISCLOSURE_RESPONSE_FIELDS.provenNeutral).toMatch(/not a gap/);
+  });
+
   it('does not invent a boundary on a response that carries none', () => {
     const answer = { caveats: ['a standing note'], notAssessed: ['x'] };
     expect(reconcileCompleteness(answer)).toBe(answer);

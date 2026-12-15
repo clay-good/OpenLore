@@ -125,3 +125,11 @@ export function checkCoversDiff(check: string, changedPaths: Iterable<string>): 
 
 /** The checks the coverage table knows, for the guard that keeps it in step with the receipt. */
 export const COVERED_CHECKS: readonly string[] = Object.keys(COVERS).sort();
+
+/**
+ * The receipt item that states how much of the diff is proven behavior-neutral (change:
+ * add-behavior-neutral-change-verdict). It is a proven fact about the change, not a finding and not
+ * a limit of the run: it carries no action, and the stop line states it once. Named here because
+ * the hook may import no check module.
+ */
+export const PROVEN_NEUTRAL_CHECK = 'proven_neutral';

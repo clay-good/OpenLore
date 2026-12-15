@@ -10,7 +10,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, 
 import { join } from 'node:path';
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 import { OPENLORE_DIR } from '../../constants.js';
-import { LOOP_MOMENTS, deliveredDir, handBackOutcome, plainDirs } from './hook-session.js';
+import { LOOP_MOMENTS, deliveredDir, handBackOutcome, isStatement, plainDirs } from './hook-session.js';
 import { sanitizeForTerminal } from '../../utils/misc.js';
 
 export type HookOutcome = 'ok' | 'error' | 'overrun';
@@ -172,7 +172,8 @@ export async function readFindingOutcomes(root: string, now = Date.now()): Promi
         // not a finding: counting it would report deliveries as findings shown or fixed.
         // A log origin (change: add-log-anchor-conclusions) is evidence, not a fault to fix: no check
         // settles it, so counting it would report it as a finding forever "not assessed".
-        if (f.code === 'notice' || f.code === 'log-origin') continue;
+        // A proven-neutral statement is a fact about the change: there is nothing in it to fix.
+        if (f.code === 'notice' || f.code === 'log-origin' || (typeof f.code === 'string' && isStatement(f.code))) continue;
         const prior = findings.get(identity);
         const state = typeof f.state === 'string' ? f.state : undefined;
         const handedBackAt = typeof f.handedBackAt === 'string' ? f.handedBackAt : prior?.handedBackAt;
