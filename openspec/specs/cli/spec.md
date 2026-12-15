@@ -1923,17 +1923,15 @@ value and the required threshold, and SHALL suggest only applicable next actions
 
 ### Requirement: FreshInstallEmptinessIsNotAWarning
 
-When an expected-empty state was created by the current install/init flow (an empty
-`openspec/specs` directory), subsequent first-run messages SHALL present it as the normal state
-with an optional next step — including any secondary precondition of that step (LLM provider for
-`generate`) — not as a warning about a directory the user made.
+When no spec source exists, first-run messages SHALL present it as the normal state ("no spec
+source found") and SHALL NOT name `openlore generate` as a step.
 
 #### Scenario: The spec-index skip note on a fresh install
 
-- **GIVEN** a fresh `openlore install` that created `openspec/specs`
+- **GIVEN** a fresh `openlore install` in a repository with no spec source
 - **WHEN** the index build reports the skipped spec index
-- **THEN** the message is informational ("no specs yet"), names `openlore generate` as optional,
-  and mentions that generation needs an LLM provider
+- **THEN** the message is informational ("no spec source found") and does not name
+  `openlore generate`
 
 ### Requirement: UninstallDisclosesWhatItKeeps
 
@@ -2286,7 +2284,9 @@ requirement name within the target domain) — via a fixed verdict rule table (`
 `not-assessed` with the parse error). Every output SHALL state that the verdict reflects
 evidence signals, not runtime correctness. `--table` SHALL emit only the open-changes table
 body in the audit file's format to stdout, and tasks.md checkboxes SHALL appear only as a
-display column, never as a verdict input.
+display column, never as a verdict input. When the `openspec` validator cannot be run (the binary
+is missing or not executable), the validation receipt SHALL say `not assessed` with the reason; it
+SHALL NOT be reported as a failed validation and SHALL NOT lower the verdict.
 
 #### Scenario: Synced-but-unmarked carries the caveat
 
@@ -2301,6 +2301,14 @@ display column, never as a verdict input.
 - **GIVEN** a change whose spec delta fails to parse
 - **WHEN** `change-status` runs
 - **THEN** the verdict is `not-assessed` with the parse error — never `unbuilt`
+
+#### Scenario: The openspec binary is missing
+
+- **GIVEN** an open change and a `PATH` with no `openspec` binary
+- **WHEN** `change-status` runs
+- **THEN** the validation receipt is `not assessed` and names the missing CLI
+- **AND** the verdict is the one the evidence signals give, and the change is not an archivable
+  candidate
 
 ### Requirement: EnforcementJsonUsesVersionedSeverityVocabulary
 
@@ -4477,6 +4485,34 @@ NOT point at a file that does not exist.
 
 - **WHEN** the skill copies under `examples/` are removed
 - **THEN** the changelog entry and a `README.md` in each former folder name `skills/<name>/SKILL.md`
+
+### Requirement: FirstRunCreatesNoSpecFolder
+
+`openlore init`, `openlore install` and the background cold-start setup SHALL NOT create
+`openspec/` or any other spec folder. A spec folder SHALL be created only by a command that writes
+spec output there, such as `openlore generate`. First run MAY add `.openlore/` to `.gitignore`; that
+edit SHALL be exactly one added line, SHALL be skipped when Git already ignores the folder, and
+SHALL be named once in the first-run output.
+
+#### Scenario: Install in a repository with no specs
+
+- **GIVEN** a Git repository with no spec folder
+- **WHEN** `openlore install` completes
+- **THEN** no `openspec/` folder exists
+- **AND** the only change to tracked or trackable files outside `.openlore/` and the agent wiring
+  is one added `.gitignore` line, `.openlore/`, which the output names
+
+#### Scenario: Generate creates the folder it writes
+
+- **GIVEN** the same repository
+- **WHEN** `openlore generate` writes specs
+- **THEN** `openspec/specs/` is created by that command
+
+#### Scenario: The folder is already ignored
+
+- **GIVEN** a repository whose `.gitignore` already ignores `.openlore/`
+- **WHEN** first run completes
+- **THEN** `.gitignore` is not changed
 
 ## Technical Notes
 

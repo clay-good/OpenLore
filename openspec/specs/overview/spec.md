@@ -17,8 +17,9 @@ Both faces share one graph, one anchored-fact store, and one freshness lease. It
 OpenSpec, the spec-driven-development format whose `openspec/` layout OpenLore reads and writes.
 OpenLore does not reimplement the OpenSpec change lifecycle: authoring, archiving, and validating
 changes is done with the `openspec` CLI. The only place OpenLore runs that CLI is the validation
-step of `openlore change-status` (`openspec validate`). Making every feature work without OpenSpec
-is planned in the change `spec-framework-neutrality`.
+step of `openlore change-status` (`openspec validate`). OpenLore needs no spec framework: every
+answer computed from code, tests and decisions works with none, and `docs/spec-sources.md` states
+which sources are read (change `spec-framework-neutrality`, archived).
 
 ## Domains
 
