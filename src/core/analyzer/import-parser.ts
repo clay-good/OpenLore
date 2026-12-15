@@ -3,7 +3,7 @@
  *
  * Parses source files to extract imports and exports.
  * Uses regex-based parsing for speed and simplicity.
- * Supports JavaScript/TypeScript, Python, and Java.
+ * Supports JavaScript/TypeScript, Python, Java, Kotlin, and Go (imports only).
  */
 
 import { stat } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import { buildLineIndex, lineFromIndex } from './line-index.js';
 import { blankCommentsPreservingLayout } from './comment-blanking.js';
 import { readSourceCapped } from './bounded-file-scan.js';
 import { scanJavaMethodDeclarations } from './java-method-scanner.js';
+import { scanGoFile, type GoFileScan } from './go-source.js';
 import { KOTLIN_DEFAULT_IMPORT_PACKAGES, kotlinCodeMask, scanKotlinFile } from './kotlin-source.js';
 
 // ============================================================================
@@ -84,6 +85,8 @@ export interface FileAnalysis {
   jvm?: JvmFileFacts;
   /** Kotlin: every identifier the code uses, to decide which file a wildcard import reaches. */
   usedNames?: ReadonlySet<string>;
+  /** Go: what resolves this file's imports, and what it contributes to the Go package index. */
+  go?: GoFileScan;
 }
 
 /** What one Kotlin or Java file contributes to the JVM package index. Plain data. */
@@ -1508,13 +1511,22 @@ export function extractsExports(filePath: string): boolean {
  * Whether `parseContent` extracts NAMED IMPORTS for this file, so the dependency graph can say which
  * other files import a symbol of it. For any other language "no file imports it by name" is not
  * evidence: nothing was looked for. Same set as {@link extractsExports}; HTML imports name assets.
+ * Go is not in it: its imports are read, but a file uses the names of its own package with no import.
  */
 export function extractsImports(filePath: string): boolean {
   return extractsExports(filePath);
 }
 
+/**
+ * Whether the dependency graph reads this file's import statements at all (issue #961). When it does
+ * not, an empty list says nothing about the file.
+ */
+export function readsImportStatements(filePath: string): boolean {
+  return importParserFileType(filePath) !== 'unknown';
+}
+
 /** The parser's extension dispatch — the one definition `parseContent` and `extractsExports` share. */
-function importParserFileType(filePath: string): 'js' | 'ts' | 'python' | 'java' | 'kotlin' | 'html' | 'unknown' {
+function importParserFileType(filePath: string): 'js' | 'ts' | 'python' | 'java' | 'kotlin' | 'go' | 'html' | 'unknown' {
   const ext = extname(filePath).toLowerCase();
 
   if (['.ts', '.tsx', '.mts', '.cts'].includes(ext)) return 'ts';
@@ -1522,6 +1534,7 @@ function importParserFileType(filePath: string): 'js' | 'ts' | 'python' | 'java'
   if (['.py', '.pyw'].includes(ext)) return 'python';
   if (ext === '.java') return 'java';
   if (ext === '.kt' || ext === '.kts') return 'kotlin';
+  if (ext === '.go') return 'go';
   if (['.html', '.htm'].includes(ext)) return 'html';
 
   return 'unknown';
@@ -1540,7 +1553,7 @@ export class ImportExportParser {
   /**
    * Get file extension type
    */
-  private getFileType(filePath: string): 'js' | 'ts' | 'python' | 'java' | 'kotlin' | 'html' | 'unknown' {
+  private getFileType(filePath: string): 'js' | 'ts' | 'python' | 'java' | 'kotlin' | 'go' | 'html' | 'unknown' {
     return importParserFileType(filePath);
   }
 
@@ -1566,6 +1579,21 @@ export class ImportExportParser {
       analysis.exports = parseKotlinExports(content);
       analysis.jvm = kotlinJvmFacts(filePath, content);
       analysis.usedNames = kotlinUsedNames(content);
+    } else if (fileType === 'go') {
+      analysis.go = scanGoFile(content);
+      // Whether a path is in this repository is not known here: only its `go.mod` files say so.
+      analysis.imports = analysis.go.imports.map(imp => ({
+        source: imp.source,
+        isRelative: false,
+        isPackage: true,
+        isBuiltin: false,
+        importedNames: [imp.alias ?? imp.source.slice(imp.source.lastIndexOf('/') + 1)],
+        hasDefault: false,
+        hasNamespace: true,
+        isTypeOnly: false,
+        isDynamic: false,
+        line: imp.line,
+      }));
     } else if (fileType === 'html') {
       analysis.imports = parseHtmlAssetImports(content);
     } else {

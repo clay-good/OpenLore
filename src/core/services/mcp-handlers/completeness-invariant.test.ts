@@ -292,6 +292,7 @@ describe('every incomplete answer names WHICH part is incomplete', () => {
       'checkWeakening.incomplete': ['file cap'],
       'summary.signatureUnassessed': 2,
       notAssessedFiles: ['deploy/main.tf'],
+      importsNotAssessed: 'OpenLore does not read the import statements of Rust files.',
       // One query built at run time in a changed function: the tables named are a lower bound.
       datastoreNotAssessed: { sites: { count: 1, byReason: { 'dynamic-sql': 1 }, scope: 'changed-files', locations: [{ file: 'src/raw.ts', line: 4, reason: 'SQL text built at run time' }] } },
       notFoundMessage: 'The text of a source file git tracks that the index does not hold contains this name: `pkg/build/http.ts:3`.',

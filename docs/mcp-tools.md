@@ -732,6 +732,20 @@ directory  string   Absolute path to the project directory
 filePath   string   Path to the file, relative to the project directory
 direction  string   "imports" | "importedBy" | "both"  (default: "both")
 ```
+The lists hold files of this repository. Import statements are read for TypeScript, JavaScript, Python,
+Java, Kotlin, Go, and HTML assets. A Go import names a package, so it is joined to the files of that
+package that declare a name the importing file uses; `importedNames` holds those names. The `go.mod`
+files of the indexed folder decide which import paths are in the repository.
+
+An empty list says why it is empty:
+
+| Field | Meaning |
+|---|---|
+| `declaredImports` | The file has imports and none is an indexed file (packages, the standard library). |
+| `packageImportedBy` | Go: no file uses a name this file declares, but these files import its package. A file that declares only methods is the usual case. |
+| `importsNotAssessed` | The lists can miss a file, and why: the language's imports are not read, no `go.mod` covers the file, an import of this repository reached no indexed file, or the index predates Go imports (`openlore analyze --reanalyze`). |
+
+With none of these fields, the file has no import statement and no importer in the index.
 
 **`trace_execution_path`**
 ```
