@@ -36,7 +36,7 @@ A wrong fact found later goes here, ordered by harm to an agent that trusts the 
 | # | Change | What it fixes for the agent | Needs |
 |---|--------|-----------------------------|-------|
 | 1 | `fix-unproven-absence-verdicts` (shipped; [archived](openspec/changes/archive/2026-12-04-fix-unproven-absence-verdicts)) | "Dead", "safe to change", "no caller" and "complete" are no longer stated when a use exists | — |
-| 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 (built; groups 2-3 open) | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall (`npm run check:accuracy`) | Owner decision 1 (ADR-0043) |
+| 2 | [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) group 1 (built; group 2 harness built, no paid run yet; group 3 open) | CI fails on a false "dead" or "safe" answer, a missed break, or lower recall (`npm run check:accuracy`) | Owner decision 1 (ADR-0043) |
 | 3 | `record-every-call-site` (shipped; [archived](openspec/changes/archive/2026-12-04-record-every-call-site)) | Module-level calls, and Python `_private` and dunder functions, are in the graph | — |
 | 4 | `parse-clients-and-types-from-syntax` (shipped; [archived](openspec/changes/archive/2026-12-08-parse-clients-and-types-from-syntax)) | A contract break names its real client; a wider return type is no longer called safe | 1, 2 |
 | 5 | `make-stop-quiet-and-fast` (shipped; [archived](openspec/changes/archive/2026-12-05-make-stop-quiet-and-fast)) | Stop is quick, and hands back only an exact, open break | — |
@@ -48,7 +48,7 @@ After these:
 
 | Change | What it does for the agent | Needs |
 |--------|----------------------------|-------|
-| [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) groups 2-3 | A value claim needs isolated, paired agent runs | Owner decision 1 |
+| [`gate-releases-on-agent-outcomes`](openspec/changes/gate-releases-on-agent-outcomes) groups 2-3 (group 2 harness built: `npm run bench:agent -- --suite edits --dry-run`; the paid runs and the release rule wait for the owner) | A value claim needs isolated, paired agent runs | Owner decision 1 |
 | [`add-shell-caller-lookup`](openspec/changes/add-shell-caller-lookup) | A short caller list in any shell; built only if its entry rule passes, else deleted | 1, 3, 6, gate group 2, owner decision 3 |
 
 **Clients.** MCP and the shell are the base for any client. Claude Code and Codex get hooks. A Codex

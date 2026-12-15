@@ -108,7 +108,8 @@ function pctOrDash(n: number): string { return Number.isFinite(n) ? `${Math.roun
 
 function main(): void {
   const work = arg('--work', join(tmpdir(), 'openlore-bench-preset-completion'))!;
-  mkdirSync(work, { recursive: true });
+  // bench-agent.ts refuses a work directory that other users can read or write.
+  mkdirSync(work, { recursive: true, mode: 0o700 });
   const json = hasFlag('--json');
   const presets = [arg('--preset-a', 'navigation')!, arg('--preset-b', 'substrate')!];
 

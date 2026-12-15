@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-outcomes-v1",
+  "fixture": "orders-service",
+  "runsPerTask": 4,
+  "tasks": {
+    "hard-break": ["contract-required-field", "contract-path-moved", "env-key-renamed"],
+    "quiet": ["export-added", "optional-parameter-added", "renamed-with-every-caller"]
+  },
+  "minPairsPerClass": 10,
+  "maxBenefitPValue": 0.05,
+  "maxRunsWithFalseStatement": 0,
+  "maxMedianExtraSeconds": 10,
+  "maxMedianExtraCostFraction": 0.15,
+  "passReviewSample": 6
+}
