@@ -122,7 +122,8 @@ describe('handleCertifyMerge ref arguments', () => {
       const ok = await handleCertifyMerge({ directory: root, ours: 'HEAD', theirs: 'main' });
       expect(ok.error).toBeUndefined();
     } finally {
-      await rm(root, { recursive: true, force: true });
+      // Retries: on Windows a git child of the test can still hold the directory (EBUSY).
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
