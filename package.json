@@ -1,6 +1,6 @@
 {
   "name": "openlore",
-  "version": "3.10.1",
+  "version": "3.11.0",
   "description": "Persistent architectural memory and structural cognition for AI coding agents.",
   "type": "module",
   "main": "dist/api/index.js",

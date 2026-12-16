@@ -42,6 +42,8 @@ They intentionally do not move with the current schema.
   schema 1.2.0 (the release is accuracy and security fixes, not config behavior).
 - `3.10.1-default.json` captures the unchanged default configuration factory shape for v3.10.1 and
   schema 1.2.0 (a security and accuracy patch, not config behavior).
+- `3.11.0-default.json` captures the unchanged default configuration factory shape for v3.11.0 and
+  schema 1.2.0 (the release is security fixes and change evidence, not config behavior).
 
 For each release, add at least one `<package-version>-*.json` fixture before changing the package
 version. Include both a factory-default shape and a realistic customized shape when the release
