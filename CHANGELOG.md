@@ -3,9 +3,12 @@
 All notable changes to OpenLore are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.11.0] - 2026-12-15
 
-A smaller product surface: one copy of each skill, fewer docs, a lean package, a short README. No
+**Security fixes for untrusted repositories: update before you use OpenLore in a repository you did
+not write.** It fixes GHSA-jvvr-72fh-89gc at its cause. This release also gives more evidence about
+a change (its owners, its call sites, the tables it uses), reads more spec sources, and has a
+smaller product surface: one copy of each skill, fewer docs, a lean package, a short README. No
 command, tool, preset, skill folder, or config key is removed or renamed.
 
 ### Added
