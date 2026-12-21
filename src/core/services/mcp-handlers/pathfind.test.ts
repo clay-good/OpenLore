@@ -11,7 +11,14 @@ vi.mock('./utils.js', () => ({
   readCachedContext: vi.fn(async () => null),
 }));
 
+// Federation is inactive unless a test turns it on (cross-repo find_path below).
+vi.mock('../../federation/resolver.js', () => ({
+  resolveFederationScope: vi.fn(() => ({ active: false, repos: [], unknownNames: [] })),
+  locateSymbolProducers: vi.fn(async () => ({ producers: [], coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] } })),
+}));
+
 import { resolveEndpoint, findCheapestPath, handleFindPath } from './pathfind.js';
+import { resolveFederationScope, locateSymbolProducers } from '../../federation/resolver.js';
 import { buildTraversalIndex } from '../../analyzer/condensation.js';
 import { readCachedContext } from './utils.js';
 import { TOOL_PRESETS } from '../../../cli/commands/mcp.js';
@@ -96,6 +103,72 @@ describe('findCheapestPath', () => {
     const r = findCheapestPath(isolated, [A.id], [Z.id], { useCallDistance: true });
     expect(r.found).toBe(false);
     expect(r.reached).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('handleFindPath across federated repos', () => {
+  // shop: handleCancelRequest → cancelOrder → refund (external; defined in the billing repo).
+  const handle = node({ id: 'src/checkout.ts::handleCancelRequest', fanOut: 1 });
+  const cancel = node({ id: 'src/checkout.ts::cancelOrder', fanIn: 1, fanOut: 1 });
+  const isolated = node({ id: 'src/other.ts::isolated' });
+  const cg = graph([handle, cancel, isolated], [edgeC(handle.id, cancel.id, 'same_file')]);
+  const producer = { repo: 'billing', repoPath: '/billing', node: { id: 'src/service.ts::refund', name: 'refund', file: 'src/service.ts' }, exported: true };
+  const fedCtx = (bridge: string[]) => ({
+    callGraph: cg,
+    edgeStore: {
+      getExternalConsumers: (name: string) => (name === 'refund' ? bridge.map(callerId => ({ callerId })) : []),
+      getNode: (id: string) => cg.nodes.find(n => n.id === id),
+    },
+  });
+  type CrossRepoAnswer = { path: { chain: Array<{ name: string; file?: string; repo?: string; via?: string }>; hops: number } | null; crossRepo: boolean; note: string };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(resolveFederationScope).mockReturnValue({ active: true, repos: [], unknownNames: [] } as never);
+    vi.mocked(locateSymbolProducers).mockResolvedValue({ producers: [producer], coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] } } as never);
+  });
+
+  it('returns the home leg to the bridge caller, then one cross-repo hop to the producer', async () => {
+    mockCtx.mockResolvedValue(fedCtx([cancel.id]) as never);
+    const r = await handleFindPath('/shop', 'handleCancelRequest', 'refund', { federation: true }) as CrossRepoAnswer;
+    expect(r.crossRepo).toBe(true);
+    expect(r.path?.chain).toEqual([
+      { name: 'handleCancelRequest', file: 'src/checkout.ts' },
+      { name: 'cancelOrder', file: 'src/checkout.ts' },
+      { name: 'refund', repo: 'billing', file: 'src/service.ts', via: 'cross-repo' },
+    ]);
+    expect(r.path?.hops).toBe(2);
+  });
+
+  it('is a one-hop path when from is the bridge caller itself', async () => {
+    mockCtx.mockResolvedValue(fedCtx([cancel.id]) as never);
+    const r = await handleFindPath('/shop', 'cancelOrder', 'refund', { federation: true }) as CrossRepoAnswer;
+    expect(r.path?.chain.map(s => s.name)).toEqual(['cancelOrder', 'refund']);
+    expect(r.path?.hops).toBe(1);
+  });
+
+  it('names every producer repo and no file when the name is defined in several', async () => {
+    vi.mocked(locateSymbolProducers).mockResolvedValue({
+      producers: [producer, { ...producer, repo: 'payments', repoPath: '/payments' }],
+      coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] },
+    } as never);
+    mockCtx.mockResolvedValue(fedCtx([cancel.id]) as never);
+    const r = await handleFindPath('/shop', 'cancelOrder', 'refund', { federation: true }) as CrossRepoAnswer;
+    expect(r.path?.chain.at(-1)).toEqual({ name: 'refund', repos: ['billing', 'payments'], via: 'cross-repo' });
+  });
+
+  it('gives no path when from does not reach a bridge caller', async () => {
+    mockCtx.mockResolvedValue(fedCtx([cancel.id]) as never);
+    const r = await handleFindPath('/shop', 'isolated', 'refund', { federation: true }) as CrossRepoAnswer;
+    expect(r.path).toBeNull();
+    expect(r.note).toMatch(/no home path from "isolated" reaches those callers/);
+  });
+
+  it('gives no path when the home repo never calls the symbol', async () => {
+    mockCtx.mockResolvedValue(fedCtx([]) as never);
+    const r = await handleFindPath('/shop', 'handleCancelRequest', 'refund', { federation: true }) as CrossRepoAnswer;
+    expect(r.path).toBeNull();
+    expect(r.note).toMatch(/no call site that bridges to it/);
   });
 });
 

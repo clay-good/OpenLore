@@ -230,6 +230,8 @@ export async function handleFindPath(
   // graphs, and lets a `to` that lives in ANOTHER repo resolve at all.
   // (change: add-multi-repo-federation)
   let federationBlock: Record<string, unknown> | undefined;
+  /** Home functions that call the cross-repo `to` symbol as an external reference. */
+  let bridgeCallerIds: string[] = [];
   const fedScope = resolveFederationScope(absDir, { federation: opts.federation, federationRepos: opts.federationRepos });
   if (fedScope.active) {
     // Determine the single symbol name (if any) the `to` selector denotes, for the
@@ -249,10 +251,10 @@ export async function handleFindPath(
     } else {
       toName = to.replace(/^name:/, '');
     }
-    const bridgeCallers = toName && ctx.edgeStore
+    bridgeCallerIds = toName && ctx.edgeStore
       ? [...new Set(ctx.edgeStore.getExternalConsumers(toName).map(e => e.callerId))]
-          .map(id => ctx.edgeStore!.getNode(id)?.name ?? id)
       : [];
+    const bridgeCallers = bridgeCallerIds.map(id => ctx.edgeStore!.getNode(id)?.name ?? id);
     const located = toName ? await locateSymbolProducers(fedScope, toName) : { producers: [], coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] } };
     federationBlock = {
       to: toName ?? to,
@@ -261,7 +263,7 @@ export async function handleFindPath(
       reposConsulted: located.coverage.reposConsulted.map(r => r.name),
       reposSkipped: located.coverage.reposSkipped.map(r => ({ name: r.name, state: r.state, reason: r.reason })),
       caveats: located.producers.length > 0
-        ? ['Cross-repo producer located by exact symbol name; no merged graph — the home and producer paths are reported separately, bridged at the external call site.']
+        ? ['Cross-repo producer located by exact symbol name; no merged graph — the path is the home leg to the external call site, then one cross-repo hop to the producer.']
         : [],
     };
   }
@@ -273,7 +275,7 @@ export async function handleFindPath(
   if (toRes.nodes.length === 0) {
     // `to` isn't in the home graph. When federation locates it in another repo,
     // answer with the cross-repo location + bridge instead of a bare error.
-    const producers = (federationBlock?.producers as Array<{ exported: boolean | null }> | undefined) ?? [];
+    const producers = (federationBlock?.producers as Array<{ repo: string; file: string; exported: boolean | null }> | undefined) ?? [];
     if (producers.length > 0) {
       // Report the stripped symbol name (federation.to), not the raw selector, so
       // `to:"name:greet"` reads as `"greet" is not defined…` rather than echoing
@@ -291,13 +293,56 @@ export async function handleFindPath(
         : producers.every(p => p.exported === false)
           ? 'it is defined in another federated repo, but not exported there, so another repo cannot call it directly'
           : 'it is defined in another federated repo; whether that repo exports it was not assessed';
-      const note = hasBridge
-        ? `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home path reaches it at the external call site(s) named in federation.bridge.fromHomeCallers.`
-        : `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo has no call site that bridges to it, so there is no cross-repo path from "${from}".`;
+      if (!hasBridge) {
+        return withFed({
+          from, to, resolvedFrom, resolvedTo, path: null,
+          crossRepo: true,
+          note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo has no call site that bridges to it, so there is no cross-repo path from "${from}".`,
+        });
+      }
+      // The home leg: the cheapest home path from `from` to a bridge caller, the same search
+      // as a home-only query. A `from` that is itself a bridge caller is a zero-hop leg.
+      const useCallDistance = opts.useCallDistance !== false;
+      const fromIdList = fromRes.nodes.map(n => n.id);
+      const startsAtBridge = fromIdList.find(id => bridgeCallerIds.includes(id));
+      const homeLeg = startsAtBridge
+        ? { ids: [startsAtBridge], hops: 0, distance: 0 }
+        : (() => {
+          const r = findCheapestPath(cg, fromIdList, bridgeCallerIds, { useCallDistance, traversal, filter: filtered });
+          return r.found ? r.best : undefined;
+        })();
+      if (!homeLeg) {
+        return withFed({
+          from, to, resolvedFrom, resolvedTo, path: null,
+          crossRepo: true,
+          note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo calls it from federation.bridge.fromHomeCallers, but no home path from "${from}" reaches those callers. ${noPathHint(from, toLabel, fromRes.nodes.length, 0, useCallDistance)}`,
+        });
+      }
+      const homeFile = (filePath: string): string => (isAbsolute(filePath) ? relative(absDir, filePath) : filePath);
+      // The cross-repo hop. Its file is the producer's, relative to that repo: the `repo` field
+      // says so, and the cited-file freshness check skips it. With producers in several repos the
+      // name alone cannot say which one the call reaches, so the hop names them all and no file.
+      const crossHop = producers.length === 1
+        ? { name: toLabel, repo: producers[0].repo, file: producers[0].file, via: 'cross-repo' }
+        : { name: toLabel, repos: [...new Set(producers.map(p => p.repo))].sort(), via: 'cross-repo' };
       return withFed({
-        from, to, resolvedFrom, resolvedTo, path: null,
+        from, to, resolvedFrom, resolvedTo,
+        path: {
+          chain: [
+            ...homeLeg.ids.map((id, i) => {
+              const n = nodeMap.get(id);
+              const via = i > 0 ? hopVia(pairIndex.get(homeLeg.ids[i - 1] + '\x00' + id)) : undefined;
+              return { name: n?.name ?? id, file: n ? homeFile(n.filePath) : '', ...(via ? { via } : {}) };
+            }),
+            crossHop,
+          ],
+          hops: homeLeg.hops + 1,
+          // The cross-repo hop has no call-distance weight; this is the home leg's distance.
+          distance: useCallDistance ? homeLeg.distance : undefined,
+        },
         crossRepo: true,
-        note,
+        note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The path runs in the home repo to the external call site in "${nodeMap.get(homeLeg.ids[homeLeg.ids.length - 1])?.name ?? homeLeg.ids[homeLeg.ids.length - 1]}", then crosses to the producer. The cross-repo hop is matched by name; its distance is not weighted.`,
+        confidenceBoundary: assembleBoundary({ basis: edgeBasisForChains([homeLeg.ids], pairIndex), staleness, integrity: ctx?.integrity }),
       });
     }
     return withFed({ error: await notFoundMessage(absDir, [to], `"${to}" resolved to no functions.`) });
