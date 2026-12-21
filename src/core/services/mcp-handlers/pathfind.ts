@@ -16,12 +16,12 @@ import { resolveQualifiedSymbol } from './symbol-query.js';
 import { relative, isAbsolute } from 'node:path';
 import { isProjectedLanguage } from '../../analyzer/projected-language.js';
 import { validateDirectory, readCachedContext, notReadyResult } from './utils.js';
-import { resolveFederationScope, locateSymbolProducers } from '../../federation/resolver.js';
+import { resolveFederationScope, locateSymbolProducers, type SymbolProducer } from '../../federation/resolver.js';
 import { buildWeightedAdjacency, weightedBfs } from './graph.js';
 import { loadTraversalIndex, traversalIndexFor } from './traversal.js';
 import type { TraversalIndex, TraversalFilter } from '../../analyzer/condensation.js';
 import type { WeightedReach } from './graph.js';
-import { assembleBoundary, buildPairEdgeIndex, computeStaleness, edgeBasisForChains, hopVia } from './confidence-boundary.js';
+import { assembleBoundary, buildPairEdgeIndex, computeStaleness, edgeBasis, edgeBasisForChains, hopVia, type BoundaryEdge } from './confidence-boundary.js';
 import { SUBGRAPH_MAX_DEPTH_LIMIT } from '../../../constants.js';
 import type { SerializedCallGraph, FunctionNode } from '../../analyzer/call-graph.js';
 import { notFoundMessage } from '../../analyzer/skipped-source.js';
@@ -179,6 +179,103 @@ export function noPathHint(
     : tail;
 }
 
+/** The edges along one chain of node ids, looked up in its own graph's pair index. */
+function edgesOnChain(ids: string[], pairIndex: Map<string, BoundaryEdge>): BoundaryEdge[] {
+  const out: BoundaryEdge[] = [];
+  for (let i = 0; i + 1 < ids.length; i++) {
+    const e = pairIndex.get(ids[i] + '\x00' + ids[i + 1]);
+    if (e) out.push(e);
+  }
+  return out;
+}
+
+/** Unit-cost adjacency in one direction, straight from a graph's call edges. */
+function unitCallAdjacency(cg: SerializedCallGraph, direction: 'forward' | 'backward'): Map<string, Array<{ to: string; cost: number }>> {
+  const out = new Map<string, Array<{ to: string; cost: number }>>();
+  for (const e of cg.edges) {
+    if (!e.calleeId || (e.kind && e.kind !== 'calls')) continue;
+    const [a, b] = direction === 'forward' ? [e.callerId, e.calleeId] : [e.calleeId, e.callerId];
+    (out.get(a) ?? out.set(a, []).get(a)!).push({ to: b, cost: 1 });
+  }
+  return out;
+}
+
+/** One cross-repo route: a home leg, a by-name hop, a producer leg ending at `to`. */
+export interface CrossRepoRoute {
+  repo: string;
+  /** Home ids, `from` … the home function that calls `entry` as an external reference. */
+  homeIds: string[];
+  /** Producer ids, `entry` … `to`. */
+  producerIds: string[];
+  producerGraph: SerializedCallGraph;
+  hops: number;
+  distance: number;
+  /** Other scoped repos where the same entry name also leads to `to`: the by-name hop is ambiguous. */
+  alsoIn: string[];
+}
+
+/**
+ * The cheapest cross-repo route from `fromIds` (home) to the producer's `to`. The home repo's
+ * external calls name what it can reach in another repo. A backward search from `to` in each
+ * producer's graph finds every producer function that leads to `to`; one the home repo calls by
+ * name is an entry. The direct case (the home repo calls `to` itself) is the zero-length producer
+ * leg. Graphs are never merged: each side is searched in its own index.
+ */
+export async function findCrossRepoRoute(
+  cg: SerializedCallGraph,
+  fromIds: string[],
+  producers: SymbolProducer[],
+  opts: { useCallDistance: boolean; directResolvedOnly?: boolean; homeAdjacency: Map<string, Array<{ to: string; cost: number }>> },
+): Promise<CrossRepoRoute | undefined> {
+  const maxDistance = opts.useCallDistance ? PATH_MAX_DISTANCE : SUBGRAPH_MAX_DEPTH_LIMIT;
+  const homeReach = weightedBfs(fromIds, opts.homeAdjacency, maxDistance);
+  // Home functions that call each name as an external reference, kept only if `from` reaches them.
+  const homeCallersOf = new Map<string, string[]>();
+  for (const e of cg.edges) {
+    if (e.confidence !== 'external' || (e.kind && e.kind !== 'calls') || !homeReach.has(e.callerId)) continue;
+    const list = homeCallersOf.get(e.calleeName) ?? homeCallersOf.set(e.calleeName, []).get(e.calleeName)!;
+    if (!list.includes(e.callerId)) list.push(e.callerId);
+  }
+  if (homeCallersOf.size === 0) return undefined;
+
+  const byRepo = new Map<string, SymbolProducer[]>();
+  for (const p of producers) (byRepo.get(p.repo) ?? byRepo.set(p.repo, []).get(p.repo)!).push(p);
+  type Candidate = Omit<CrossRepoRoute, 'alsoIn'> & { entryName: string; key: string };
+  const candidates: Candidate[] = [];
+  for (const [repo, list] of [...byRepo].sort(([a], [b]) => a.localeCompare(b))) {
+    const pctx = await readCachedContext(list[0].repoPath).catch(() => null);
+    const raw = pctx?.callGraph as SerializedCallGraph | undefined;
+    if (!raw) continue;
+    const pcg = opts.directResolvedOnly ? { ...raw, edges: raw.edges.filter(e => e.confidence !== 'synthesized') } : raw;
+    const pNodes = new Map(pcg.nodes.map(n => [n.id, n]));
+    const backward = opts.useCallDistance ? buildWeightedAdjacency(pcg).backward : unitCallAdjacency(pcg, 'backward');
+    const pReach = weightedBfs(list.map(p => p.node.id), backward, maxDistance);
+    for (const [entryId, r] of pReach) {
+      const entry = pNodes.get(entryId);
+      if (!entry || entry.isExternal || entry.isTest) continue;
+      for (const callerId of homeCallersOf.get(entry.name) ?? []) {
+        const h = homeReach.get(callerId)!;
+        if (h.distance + r.distance > maxDistance) continue;
+        const homeIds = reconstruct(homeReach, callerId).ids;
+        const producerIds = reconstruct(pReach, entryId).ids.reverse();
+        candidates.push({
+          repo, homeIds, producerIds, producerGraph: pcg, entryName: entry.name,
+          hops: h.hops + 1 + r.hops, distance: h.distance + r.distance,
+          key: `${homeIds.join()}\0${repo}\0${producerIds.join()}`,
+        });
+      }
+    }
+  }
+  if (candidates.length === 0) return undefined;
+  candidates.sort((a, b) => a.distance - b.distance || a.hops - b.hops || a.key.localeCompare(b.key));
+  const best = candidates[0];
+  const alsoIn = [...new Set(candidates.filter(c => c.repo !== best.repo && c.entryName === best.entryName).map(c => c.repo))].sort();
+  return {
+    repo: best.repo, homeIds: best.homeIds, producerIds: best.producerIds, producerGraph: best.producerGraph,
+    hops: best.hops, distance: best.distance, alsoIn,
+  };
+}
+
 export async function handleFindPath(
   directory: string,
   from: string,
@@ -230,8 +327,8 @@ export async function handleFindPath(
   // graphs, and lets a `to` that lives in ANOTHER repo resolve at all.
   // (change: add-multi-repo-federation)
   let federationBlock: Record<string, unknown> | undefined;
-  /** Home functions that call the cross-repo `to` symbol as an external reference. */
-  let bridgeCallerIds: string[] = [];
+  /** The scoped repos that define the cross-repo `to` symbol. */
+  let locatedProducers: SymbolProducer[] = [];
   const fedScope = resolveFederationScope(absDir, { federation: opts.federation, federationRepos: opts.federationRepos });
   if (fedScope.active) {
     // Determine the single symbol name (if any) the `to` selector denotes, for the
@@ -251,11 +348,12 @@ export async function handleFindPath(
     } else {
       toName = to.replace(/^name:/, '');
     }
-    bridgeCallerIds = toName && ctx.edgeStore
+    const bridgeCallers = toName && ctx.edgeStore
       ? [...new Set(ctx.edgeStore.getExternalConsumers(toName).map(e => e.callerId))]
+          .map(id => ctx.edgeStore!.getNode(id)?.name ?? id)
       : [];
-    const bridgeCallers = bridgeCallerIds.map(id => ctx.edgeStore!.getNode(id)?.name ?? id);
     const located = toName ? await locateSymbolProducers(fedScope, toName) : { producers: [], coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] } };
+    locatedProducers = located.producers;
     federationBlock = {
       to: toName ?? to,
       producers: located.producers.map(p => ({ repo: p.repo, file: p.node.file, stableId: p.node.stableId, exported: p.exported })),
@@ -293,56 +391,63 @@ export async function handleFindPath(
         : producers.every(p => p.exported === false)
           ? 'it is defined in another federated repo, but not exported there, so another repo cannot call it directly'
           : 'it is defined in another federated repo; whether that repo exports it was not assessed';
-      if (!hasBridge) {
-        return withFed({
-          from, to, resolvedFrom, resolvedTo, path: null,
-          crossRepo: true,
-          note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo has no call site that bridges to it, so there is no cross-repo path from "${from}".`,
-        });
-      }
-      // The home leg: the cheapest home path from `from` to a bridge caller, the same search
-      // as a home-only query. A `from` that is itself a bridge caller is a zero-hop leg.
       const useCallDistance = opts.useCallDistance !== false;
-      const fromIdList = fromRes.nodes.map(n => n.id);
-      const startsAtBridge = fromIdList.find(id => bridgeCallerIds.includes(id));
-      const homeLeg = startsAtBridge
-        ? { ids: [startsAtBridge], hops: 0, distance: 0 }
-        : (() => {
-          const r = findCheapestPath(cg, fromIdList, bridgeCallerIds, { useCallDistance, traversal, filter: filtered });
-          return r.found ? r.best : undefined;
-        })();
-      if (!homeLeg) {
+      const route = await findCrossRepoRoute(cg, fromRes.nodes.map(n => n.id), locatedProducers, {
+        useCallDistance,
+        directResolvedOnly: opts.directResolvedOnly,
+        homeAdjacency: useCallDistance ? buildWeightedAdjacency(cg).forward : unitAdjacency(traversal, filtered),
+      });
+      if (!route) {
+        const why = hasBridge
+          ? `The home repo calls it from federation.bridge.fromHomeCallers, but no home path from "${from}" reaches those callers.`
+          : `"${from}" reaches no home call to a function of ${[...new Set(producers.map(p => p.repo))].sort().join(', ')} that leads to it, so there is no cross-repo path.`;
         return withFed({
           from, to, resolvedFrom, resolvedTo, path: null,
           crossRepo: true,
-          note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo calls it from federation.bridge.fromHomeCallers, but no home path from "${from}" reaches those callers. ${noPathHint(from, toLabel, fromRes.nodes.length, 0, useCallDistance)}`,
+          note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). ${why} ${noPathHint(from, toLabel, fromRes.nodes.length, 0, useCallDistance)}`,
         });
       }
       const homeFile = (filePath: string): string => (isAbsolute(filePath) ? relative(absDir, filePath) : filePath);
-      // The cross-repo hop. Its file is the producer's, relative to that repo: the `repo` field
-      // says so, and the cited-file freshness check skips it. With producers in several repos the
-      // name alone cannot say which one the call reaches, so the hop names them all and no file.
-      const crossHop = producers.length === 1
-        ? { name: toLabel, repo: producers[0].repo, file: producers[0].file, via: 'cross-repo' }
-        : { name: toLabel, repos: [...new Set(producers.map(p => p.repo))].sort(), via: 'cross-repo' };
+      const pNodes = new Map(route.producerGraph.nodes.map(n => [n.id, n]));
+      const pPairs = buildPairEdgeIndex(route.producerGraph.edges);
+      // Producer steps carry `repo`: their file is relative to that repo, and the cited-file
+      // freshness check skips it. The first one is the by-name cross-repo hop.
+      const producerChain = route.producerIds.map((id, i) => {
+        const n = pNodes.get(id);
+        const via = i === 0 ? 'cross-repo' : hopVia(pPairs.get(route.producerIds[i - 1] + '\x00' + id));
+        return { name: n?.name ?? id, repo: route.repo, file: n?.filePath ?? '', ...(via ? { via } : {}) };
+      });
+      const entry = producerChain[0].name;
+      const caller = nodeMap.get(route.homeIds[route.homeIds.length - 1])?.name ?? route.homeIds[route.homeIds.length - 1];
+      const ambiguity = route.alsoIn.length > 0
+        ? ` "${entry}" is also defined in ${route.alsoIn.join(', ')}, with a path to "${toLabel}" there too: the name alone does not say which one the call reaches.`
+        : '';
       return withFed({
         from, to, resolvedFrom, resolvedTo,
         path: {
           chain: [
-            ...homeLeg.ids.map((id, i) => {
+            ...route.homeIds.map((id, i) => {
               const n = nodeMap.get(id);
-              const via = i > 0 ? hopVia(pairIndex.get(homeLeg.ids[i - 1] + '\x00' + id)) : undefined;
+              const via = i > 0 ? hopVia(pairIndex.get(route.homeIds[i - 1] + '\x00' + id)) : undefined;
               return { name: n?.name ?? id, file: n ? homeFile(n.filePath) : '', ...(via ? { via } : {}) };
             }),
-            crossHop,
+            ...producerChain,
           ],
-          hops: homeLeg.hops + 1,
-          // The cross-repo hop has no call-distance weight; this is the home leg's distance.
-          distance: useCallDistance ? homeLeg.distance : undefined,
+          hops: route.hops,
+          // The cross-repo hop has no call-distance weight: this is the sum of the two legs.
+          distance: useCallDistance ? route.distance : undefined,
+          ...(route.alsoIn.length > 0 ? { entryAlsoDefinedIn: route.alsoIn } : {}),
         },
         crossRepo: true,
-        note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The path runs in the home repo to the external call site in "${nodeMap.get(homeLeg.ids[homeLeg.ids.length - 1])?.name ?? homeLeg.ids[homeLeg.ids.length - 1]}", then crosses to the producer. The cross-repo hop is matched by name; its distance is not weighted.`,
-        confidenceBoundary: assembleBoundary({ basis: edgeBasisForChains([homeLeg.ids], pairIndex), staleness, integrity: ctx?.integrity }),
+        note: `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The path runs in the home repo to "${caller}", crosses to ${route.repo} at "${entry}"${route.producerIds.length > 1 ? `, then runs in ${route.repo} to "${toLabel}"` : ''}. The cross-repo hop is matched by name and its distance is not weighted.${ambiguity}`,
+        confidenceBoundary: assembleBoundary({
+          basis: edgeBasis([
+            ...edgesOnChain(route.homeIds, pairIndex),
+            ...edgesOnChain(route.producerIds, pPairs),
+          ]),
+          staleness,
+          integrity: ctx?.integrity,
+        }),
       });
     }
     return withFed({ error: await notFoundMessage(absDir, [to], `"${to}" resolved to no functions.`) });
