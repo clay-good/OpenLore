@@ -3,6 +3,22 @@
 All notable changes to OpenLore are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.1] - 2026-12-21
+
+This release fixes two federation issues: peer repository files are no longer reported as stale in the home index, and cross-repository call sites now show whether the producer is exported. It also updates dependencies and fixes from the latest CI checks.
+
+### Fixed
+
+- Federation freshness checks no longer flag files from peer repositories as stale.
+- Cross-repository call sites now report whether the producer is exported, and test files are listed once.
+
+### Changed
+
+- Updated production and development dependencies, including `web-tree-sitter` and `fast-check`.
+- Updated GitHub Actions dependencies.
+
+**Full Changelog**: https://github.com/clay-good/OpenLore/compare/v3.11.0...v3.11.1
+
 ## [3.11.0] - 2026-12-15
 
 **Security fixes for untrusted repositories: update before you use OpenLore in a repository you did
