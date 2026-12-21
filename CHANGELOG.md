@@ -5,7 +5,7 @@ All notable changes to OpenLore are documented here. This project adheres to
 
 ## [3.11.1] - 2026-12-21
 
-This release fixes two federation issues: peer repository files are no longer reported as stale in the home index, and cross-repository call sites now show whether the producer is exported. It also updates dependencies and fixes from the latest CI checks.
+Federation results are more accurate across repositories. OpenLore no longer marks peer repository files as stale in the home index, and call site details now show whether the called function is exported. Test files appear once in the results.
 
 ### Fixed
 
