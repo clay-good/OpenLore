@@ -4,7 +4,7 @@
  * text and must not let it break out of the context it is embedded in (a RegExp,
  * a Graphviz DOT string, a JSON blob) or crash the process.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { escapeRegExp, escapeDotString, parseJSON, isProtoPollutingKey } from '../utils/misc.js';
 
