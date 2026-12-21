@@ -232,6 +232,19 @@ describe('collectCitedSourceFiles', () => {
     });
   });
 
+  it('skips files that a federated result attributes to a peer repository', () => {
+    // Shape of analyze_impact / find_dead_code / select_tests / find_path with federation: true.
+    const payload = {
+      file: 'src/service.ts',
+      federation: {
+        consumers: [{ repo: 'shop', caller: 'cancelOrder', file: 'src/checkout.ts' }],
+        liveViaFederation: [{ name: 'refund', file: 'src/service.ts', consumers: [{ repo: 'crm', file: 'src/tickets.ts' }] }],
+        producers: [{ repo: 'billing', filePath: 'src/producer.ts' }],
+      },
+    };
+    expect(collectCitedSourceFiles(payload)).toEqual({ files: ['src/service.ts'], truncated: false });
+  });
+
   it('caps returned citations and terminates safely on cycles', () => {
     const cyclic: { file: string; children?: unknown[] } = { file: 'src/a.ts' };
     cyclic.children = [cyclic, { filePath: 'src/b.ts' }, { file: 'src/c.ts' }];
