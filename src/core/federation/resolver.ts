@@ -21,7 +21,8 @@ import { readCachedContext } from '../services/mcp-handlers/utils.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import type { SerializedCallGraph, FunctionNode } from '../analyzer/call-graph.js';
 import { MODULE_CALLER_NAME, testFileLabel } from '../analyzer/call-graph-types.js';
-import { extractsExports } from '../analyzer/import-parser.js';
+import { extractsExports, parseJSImports, type ImportInfo } from '../analyzer/import-parser.js';
+import { readFileConfined } from '../../utils/path-confinement.js';
 import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
 import { ARTIFACT_DEPENDENCY_GRAPH, OPENLORE_ANALYSIS_REL_PATH } from '../../constants.js';
 import { extractHttpCalls, buildHttpEdges, type RouteDefinition } from '../analyzer/http-route-parser.js';
@@ -42,6 +43,8 @@ export interface FederationScope {
   repos: FederationRepoEntry[];
   /** Names requested via federationRepos that aren't in the registry. */
   unknownNames: string[];
+  /** The home repo the query runs from, when known: the producer side of a consumer lookup. */
+  homeDir?: string;
 }
 
 /**
@@ -58,7 +61,7 @@ export function resolveFederationScope(
 
   const all = listRepos(homeDir);
   if (requested.length === 0) {
-    return { active: true, repos: all, unknownNames: [] };
+    return { active: true, repos: all, unknownNames: [], homeDir };
   }
   const byName = new Map(all.map(r => [r.name, r]));
   const repos: FederationRepoEntry[] = [];
@@ -68,7 +71,7 @@ export function resolveFederationScope(
     if (entry) repos.push(entry);
     else unknownNames.push(name);
   }
-  return { active: true, repos, unknownNames };
+  return { active: true, repos, unknownNames, homeDir };
 }
 
 /** A consuming call site in a federated repo. */
@@ -80,6 +83,81 @@ export interface CrossRepoConsumer {
   caller: { id: string; name: string; file: string };
   /** The published symbol name it references. */
   symbol: string;
+  /**
+   * Whether the consuming file imports the symbol from the home repo's package. Present when
+   * the home repo's package name is known. `mismatch` means the file imports that name from a
+   * different package: the call is not a call to the home symbol.
+   */
+  importSource?: ImportSourceVerdict;
+}
+
+/**
+ * The import check of one cross-repo consumer (see {@link CrossRepoConsumer.importSource}).
+ * `not-assessed` never reads as a match or a mismatch: the call site is kept, with the reason.
+ */
+export type ImportSourceVerdict =
+  | { verdict: 'matched'; source: string }
+  | { verdict: 'mismatch'; source: string }
+  | { verdict: 'not-assessed'; reason: string };
+
+/** JS/TS source extensions whose imports the consumer import check reads. */
+const IMPORT_CHECK_EXTS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
+/** A consumer file larger than this is not read for the import check. */
+const IMPORT_CHECK_MAX_BYTES = 2 * 1024 * 1024;
+
+/** The package name the home repo publishes (package.json `name`), or undefined. */
+async function homePackageName(homeDir: string): Promise<string | undefined> {
+  try {
+    const pkg = JSON.parse(await readFileConfined(homeDir, 'package.json', 1024 * 1024)) as { name?: unknown };
+    return typeof pkg.name === 'string' && pkg.name.length > 0 ? pkg.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether an import specifier names the package `pkg` or one of its subpaths. */
+function importsPackage(source: string, pkg: string): boolean {
+  return source === pkg || source.startsWith(`${pkg}/`);
+}
+
+/**
+ * Check, from a consumer file's own imports, whether its call to `symbol` can reach the home
+ * package `pkg`. Reads only what the file states: a binding of `symbol` imported from a bare
+ * package specifier other than `pkg` is a mismatch; a relative or otherwise unprovable source is
+ * not assessed. A namespace or default import of `pkg` itself counts as matched (`pkg.symbol()`).
+ */
+export function importSourceVerdict(imports: ImportInfo[], symbol: string, pkg: string): ImportSourceVerdict {
+  const binding = imports.filter(i => !i.isTypeOnly && (i.importedSourceNames ?? []).includes(symbol));
+  const fromPkg = binding.find(i => importsPackage(i.source, pkg));
+  if (fromPkg) return { verdict: 'matched', source: fromPkg.source };
+  if (binding.length > 0) {
+    const other = binding.find(i => i.isPackage && !i.isRelative && !i.isBuiltin && !i.isDynamic);
+    if (other && binding.every(i => i.isPackage && !i.isRelative)) return { verdict: 'mismatch', source: other.source };
+    return { verdict: 'not-assessed', reason: `"${symbol}" is imported from "${binding[0].source}", which this check cannot map to a package` };
+  }
+  const whole = imports.find(i => !i.isTypeOnly && (i.hasNamespace || i.hasDefault) && importsPackage(i.source, pkg));
+  if (whole) return { verdict: 'matched', source: whole.source };
+  return { verdict: 'not-assessed', reason: `no import in the file binds "${symbol}" by name` };
+}
+
+/** Per-repo cache of parsed consumer-file imports (or why they could not be read). */
+type ImportCache = Map<string, ImportInfo[] | { reason: string }>;
+
+async function consumerImports(repoPath: string, file: string, cache: ImportCache): Promise<ImportInfo[] | { reason: string }> {
+  const cached = cache.get(file);
+  if (cached) return cached;
+  let out: ImportInfo[] | { reason: string };
+  if (!IMPORT_CHECK_EXTS.has(extname(file).toLowerCase())) {
+    out = { reason: `imports of "${extname(file) || file}" files are not read by this check` };
+  } else {
+    try {
+      out = parseJSImports(await readFileConfined(resolve(repoPath), file, IMPORT_CHECK_MAX_BYTES));
+    } catch {
+      out = { reason: 'the consuming file could not be read' };
+    }
+  }
+  cache.set(file, out);
+  return out;
 }
 
 export interface CrossRepoConsumerResult {
@@ -107,9 +185,12 @@ export interface CrossRepoConsumerBatch {
 export async function findCrossRepoConsumersBatch(
   scope: FederationScope,
   symbols: string[],
-  opts: { maxConsumers?: number } = {},
+  opts: { maxConsumers?: number; checkImportSource?: boolean } = {},
 ): Promise<CrossRepoConsumerBatch> {
   const cap = Math.max(1, opts.maxConsumers ?? DEFAULT_MAX_CONSUMERS);
+  // The import check reads each consuming file, so it runs only for a caller that asks, and
+  // only when the home repo publishes a package name to compare against.
+  const homePkg = opts.checkImportSource && scope.homeDir ? await homePackageName(scope.homeDir) : undefined;
   const wanted = [...new Set(symbols.filter(Boolean))];
   const bySymbol = new Map<string, CrossRepoConsumer[]>(wanted.map(s => [s, []]));
   const reposConsulted: ConsultedRepo[] = [];
@@ -141,6 +222,7 @@ export async function findCrossRepoConsumersBatch(
         });
         continue;
       }
+      const importCache: ImportCache = new Map();
       for (const symbol of wanted) {
         const edges = ctx.edgeStore.getExternalConsumers(symbol);
         const seenCallers = new Set<string>();
@@ -162,15 +244,24 @@ export async function findCrossRepoConsumersBatch(
           }
           total++;
           const node = ctx.edgeStore.getNode(edge.callerId);
+          const file = node?.filePath ?? edge.callerId.split('::')[0] ?? '';
+          let importSource: ImportSourceVerdict | undefined;
+          if (homePkg) {
+            const imports = await consumerImports(entry.path, file, importCache);
+            importSource = Array.isArray(imports)
+              ? importSourceVerdict(imports, symbol, homePkg)
+              : { verdict: 'not-assessed', reason: imports.reason };
+          }
           list.push({
             repo: entry.name,
             repoPath: entry.path,
             caller: {
               id: edge.callerId,
               name: node?.name ?? edge.callerId.split('::').pop() ?? edge.callerId,
-              file: node?.filePath ?? edge.callerId.split('::')[0] ?? '',
+              file,
             },
             symbol,
+            ...(importSource ? { importSource } : {}),
           });
         }
       }
@@ -207,7 +298,7 @@ export async function findCrossRepoConsumersBatch(
 export async function findCrossRepoConsumers(
   scope: FederationScope,
   symbol: string,
-  opts: { maxConsumers?: number } = {},
+  opts: { maxConsumers?: number; checkImportSource?: boolean } = {},
 ): Promise<CrossRepoConsumerResult> {
   const batch = await findCrossRepoConsumersBatch(scope, [symbol], opts);
   return {

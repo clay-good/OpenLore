@@ -90,12 +90,12 @@ Once peers are registered, four conclusion tools accept an opt-in `federation` (
 
 | Tool | Cross-repo conclusion |
 |------|------------------------|
-| `analyze_impact` | who across the fleet *consumes* a published symbol |
+| `analyze_impact` | who across the fleet *consumes* a published symbol; with a home `package.json` name, each JS/TS consumer's `importSource` says whether its file imports the name from that package, and a call to a same-named function of another package is listed apart in `callsToOtherPackages` |
 | `find_dead_code` | whether an export is dead *everywhere*, or kept **live-via-federation** by a consumer |
 | `select_tests` | which consumer-repo tests a change to a published symbol touches |
-| `find_path` | when the goal symbol isn't local, the cross-repo *producer* (with `exported`: whether its file exports it, `null` when exports are not read for its language) + the home **bridge** call site |
+| `find_path` | when the goal symbol isn't local, the cross-repo *producer* (with `exported`: whether its file exports it, `null` when exports are not read for its language) + the home **bridge** call site, and the `path`: the home leg to the bridge caller, then one `cross-repo` hop to the producer |
 
-Cross-repo resolution is deterministic: a consumer's external call site is matched to a producer symbol by the **stable-ID name descriptor** (content-addressed stable symbol IDs, the same key SCIP/Kythe monikers use). It is exact on the name and honest in `caveats` that a call site carries no signature, so arity is unconfirmed and a bare exported-name collision across packages is possible.
+Cross-repo resolution is deterministic: a consumer's external call site is matched to a producer symbol by the **stable-ID name descriptor** (content-addressed stable symbol IDs, the same key SCIP/Kythe monikers use). It is exact on the name and honest in `caveats` that a call site carries no signature, so arity is unconfirmed and a bare exported-name collision across packages is possible. `analyze_impact` narrows that collision for JS/TS: it reads the consumer file's imports and compares their source with the home repo's `package.json` name (see `importSource`).
 
 The capability is **opt-in**: the registry-status tool `federation_status` and the federation scope are exposed only under `openlore mcp --preset federation`. The default and `minimal` surfaces register no federation capability. See [docs/cli-reference.md](cli-reference.md#federation-multi-repo) for the full CLI and index-state semantics.
 
@@ -116,6 +116,7 @@ openlore spec-store status --json     # stable finding codes for an orchestrator
 
 - **Staleness is only as fresh as each peer's last real `analyze`.** A peer is flagged `stale` by comparing its registered fingerprint against the one written to `.openlore/analysis/fingerprint.json` — which only changes when `openlore analyze` actually rebuilds. If you edit a peer and re-run `analyze` inside its recency window (the analyze TTL short-circuits the rebuild), the fingerprint does not move and the peer still reads as `indexed`. Run `openlore analyze --force` in a peer to be certain its index — and therefore its federation freshness — is current.
 - **Cross-repo resolution matches on `external`-confidence call edges.** If a consumer repo *both* imports a peer's symbol *and* defines its own local symbol of the same name, the analyzer resolves the call to the local node, so that consumer will not appear as a cross-repo consumer (a quiet false-negative, the inverse of the disclosed cross-package name-collision risk).
+- **The import check reads only what the consumer file states, and only in `analyze_impact`.** It needs the home repo's `package.json` `name` and reads JS/TS files only; any other language, a relative import, or a file with no import of the name is `not-assessed` and stays a consumer. A `tsconfig` `paths` alias that points at the producer reads as another package. `find_dead_code` and `select_tests` do not run it: for them a kept false consumer is the safe direction (an export kept alive, a test run in excess).
 
 ## What's next (forward-looking)
 
