@@ -1215,8 +1215,16 @@ export async function handleAnalyzeImpact(
   let federationBlock: Record<string, unknown> | undefined;
   if (fedScope.active) {
     const seedNames = [...new Set(seeds.map(s => s.name))];
-    const batch = await findCrossRepoConsumersBatch(fedScope, seedNames);
-    const consumers = seedNames.flatMap(n => batch.bySymbol.get(n) ?? []);
+    const batch = await findCrossRepoConsumersBatch(fedScope, seedNames, { checkImportSource: true });
+    const all = seedNames.flatMap(n => batch.bySymbol.get(n) ?? []);
+    // A call site whose file imports the name from another package is not a consumer of this
+    // symbol: it is listed apart and counted, never dropped in silence. An unassessed call site
+    // stays a consumer, with the reason.
+    const consumers = all.filter(c => c.importSource?.verdict !== 'mismatch');
+    const otherPackage = all.flatMap(c => (c.importSource?.verdict === 'mismatch' ? [{ ...c, importedFrom: c.importSource.source }] : []));
+    const importCheck = (c: typeof all[number]) => (c.importSource
+      ? { importSource: c.importSource.verdict === 'not-assessed' ? { verdict: 'not-assessed', reason: c.importSource.reason } : { verdict: c.importSource.verdict, source: c.importSource.source } }
+      : {});
 
     // Cross-service: if a seed is a route handler, surface client call sites in OTHER
     // repos that target its endpoint — the cross-repo blast radius of an API change.
@@ -1228,8 +1236,12 @@ export async function handleAnalyzeImpact(
       : undefined;
 
     federationBlock = {
-      consumers: consumers.map(c => ({ repo: c.repo, caller: c.caller.name, file: c.caller.file, symbol: c.symbol })),
+      consumers: consumers.map(c => ({ repo: c.repo, caller: c.caller.name, file: c.caller.file, symbol: c.symbol, ...importCheck(c) })),
       consumerCount: consumers.length,
+      ...(otherPackage.length > 0 ? {
+        callsToOtherPackages: otherPackage.map(c => ({ repo: c.repo, caller: c.caller.name, file: c.caller.file, symbol: c.symbol, importedFrom: c.importedFrom })),
+        callsToOtherPackagesCount: otherPackage.length,
+      } : {}),
       ...(crossSvc && crossSvc.callers.length > 0 ? {
         crossServiceConsumers: crossSvc.callers.map(c => ({
           repo: c.repo, caller: c.caller.name, file: c.caller.file, method: c.method, path: c.path,

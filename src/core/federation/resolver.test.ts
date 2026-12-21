@@ -16,8 +16,10 @@ import {
   findCrossRepoConsumersBatch,
   locateSymbolProducers,
   findCrossRepoTests,
+  importSourceVerdict,
 } from './resolver.js';
 import type { FunctionNode, CallEdge } from '../analyzer/call-graph.js';
+import type { ImportInfo } from '../analyzer/import-parser.js';
 
 function node(id: string, name: string, filePath: string, extra: Partial<FunctionNode> = {}): FunctionNode {
   return { id, name, filePath, isAsync: false, language: 'typescript', startIndex: 0, endIndex: 1, fanIn: 0, fanOut: 0, ...extra };
@@ -206,6 +208,70 @@ describe('findCrossRepoConsumers', () => {
     expect(batch.bySymbol.get('farewell')).toHaveLength(2);
     expect(batch.bySymbol.get('greet')).toHaveLength(1); // liveness preserved, not zeroed
     expect(batch.truncated).toBeGreaterThanOrEqual(1);    // the dropped farewell consumer is disclosed
+  });
+});
+
+describe('importSourceVerdict', () => {
+  const imp = (source: string, extra: Partial<ImportInfo> = {}): ImportInfo => ({
+    source, isRelative: source.startsWith('.'), isPackage: !source.startsWith('.'), isBuiltin: false,
+    importedNames: [], hasDefault: false, hasNamespace: false, isTypeOnly: false, isDynamic: false, line: 1, ...extra,
+  });
+
+  it('matches a named import from the home package or one of its subpaths', () => {
+    expect(importSourceVerdict([imp('billing', { importedSourceNames: ['refund'] })], 'refund', 'billing')).toEqual({ verdict: 'matched', source: 'billing' });
+    expect(importSourceVerdict([imp('billing/v2', { importedSourceNames: ['refund'] })], 'refund', 'billing')).toEqual({ verdict: 'matched', source: 'billing/v2' });
+  });
+
+  it('is a mismatch when the name is imported from another package only', () => {
+    expect(importSourceVerdict([imp('paypal-lite', { importedSourceNames: ['refund'] })], 'refund', 'billing')).toEqual({ verdict: 'mismatch', source: 'paypal-lite' });
+    // A prefix that is not a path boundary is another package.
+    expect(importSourceVerdict([imp('billing-legacy', { importedSourceNames: ['refund'] })], 'refund', 'billing').verdict).toBe('mismatch');
+  });
+
+  it('matches a namespace or default import of the home package (pkg.refund())', () => {
+    expect(importSourceVerdict([imp('billing', { hasNamespace: true, importedNames: ['b'] })], 'refund', 'billing').verdict).toBe('matched');
+  });
+
+  it('never reads a relative import or a file with no binding as a mismatch', () => {
+    expect(importSourceVerdict([imp('./local', { importedSourceNames: ['refund'] })], 'refund', 'billing').verdict).toBe('not-assessed');
+    expect(importSourceVerdict([], 'refund', 'billing').verdict).toBe('not-assessed');
+  });
+});
+
+describe('findCrossRepoConsumersBatch import check', () => {
+  it('marks each consumer by what its file imports, and only when asked', async () => {
+    writeFileSync(join(producer, 'package.json'), JSON.stringify({ name: 'greeter' }));
+    // Two consumer files call greet: one imports it from the producer package, one from another.
+    const own = node('src/own.ts::useOwn', 'useOwn', 'src/own.ts');
+    const other = node('src/other.ts::useOther', 'useOther', 'src/other.ts');
+    const greetExt = node('external::greet', 'greet', 'external', { isExternal: true });
+    const prodEdges = [
+      edge('src/own.ts::useOwn', 'external::greet', 'greet', 'external'),
+      edge('src/other.ts::useOther', 'external::greet', 'greet', 'external'),
+    ];
+    const repo = makeRepoIndex('imports', [own, other], prodEdges, { nodes: [own, other, greetExt], edges: prodEdges });
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    writeFileSync(join(repo, 'src/own.ts'), "import { greet } from 'greeter';\nexport function useOwn() { greet(); }\n");
+    writeFileSync(join(repo, 'src/other.ts'), "import { greet } from 'hello-lib';\nexport function useOther() { greet(); }\n");
+    addRepo(producer, repo, { name: 'imports' });
+    const scope = resolveFederationScope(producer, { federationRepos: ['imports'] });
+
+    const checked = await findCrossRepoConsumersBatch(scope, ['greet'], { checkImportSource: true });
+    const byCaller = Object.fromEntries((checked.bySymbol.get('greet') ?? []).map(c => [c.caller.name, c.importSource]));
+    expect(byCaller).toEqual({
+      useOwn: { verdict: 'matched', source: 'greeter' },
+      useOther: { verdict: 'mismatch', source: 'hello-lib' },
+    });
+
+    const unchecked = await findCrossRepoConsumersBatch(scope, ['greet']);
+    expect((unchecked.bySymbol.get('greet') ?? []).every(c => c.importSource === undefined)).toBe(true);
+  });
+
+  it('does not check imports when the home repo publishes no package name', async () => {
+    addRepo(producer, consumer, { name: 'consumer-b' });
+    const scope = resolveFederationScope(producer, { federation: true });
+    const res = await findCrossRepoConsumersBatch(scope, ['greet'], { checkImportSource: true });
+    expect(res.bySymbol.get('greet')?.[0].importSource).toBeUndefined();
   });
 });
 
