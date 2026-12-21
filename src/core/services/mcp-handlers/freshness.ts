@@ -169,6 +169,11 @@ export function collectCitedSourceFiles(value: unknown, max = MAX_CITED_FILES): 
       continue;
     }
 
+    // A federated result names the peer repository that owns its file in a
+    // string `repo` field. That path is relative to the peer, not to this
+    // root, so checking it here would report a file this root does not have
+    // as stale and ask this root's host to repair it.
+    const peerAttributed = typeof (current as Record<string, unknown>).repo === 'string';
     const children: unknown[] = [];
     for (const key in current as Record<string, unknown>) {
       if (!Object.hasOwn(current as object, key)) continue;
@@ -178,6 +183,7 @@ export function collectCitedSourceFiles(value: unknown, max = MAX_CITED_FILES): 
       }
       const child = (current as Record<string, unknown>)[key];
       if ((key === 'file' || key === 'filePath') && typeof child === 'string') {
+        if (peerAttributed) continue;
         const normalized = normalizeCitation(child);
         if (normalized === null) unsafeCitation = true;
         if (

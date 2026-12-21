@@ -83,6 +83,11 @@ export interface NamedUse {
   line?: number;
   /** Why it is incompatible, or why it could not be checked. */
   detail: string;
+  /**
+   * The federated sibling repository the use is in, when it is not in this one. `file` is then
+   * relative to that repository, and the cited-file freshness check skips it.
+   */
+  repo?: string;
 }
 
 /**

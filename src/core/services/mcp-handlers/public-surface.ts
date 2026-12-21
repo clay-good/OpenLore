@@ -2100,7 +2100,7 @@ function withUnlisted(verdict: UseCompatibility, c: WeightedBreakingChange, unde
   // the declaration by its repository path, and the two spellings sat in one sentence.
   const own = underRoot(c.file);
   if (c.consumersTruncated) extra.push({ file: own, detail: `${c.consumersTruncated} further consumer(s) were past the census cap and were not checked` });
-  for (const x of c.crossRepoConsumers ?? []) extra.push({ file: x.file, detail: `used in the sibling repository ${x.repo} (${x.name}), which is outside this working tree and was not checked` });
+  for (const x of c.crossRepoConsumers ?? []) extra.push({ file: x.file, repo: x.repo, detail: `used in the sibling repository ${x.repo} (${x.name}), which is outside this working tree and was not checked` });
   if (c.crossRepoConsumersTruncated) extra.push({ file: own, detail: `${c.crossRepoConsumersTruncated} further consumer(s) in sibling repositories were past the cap and were not checked` });
   if (!extra.length) return verdict;
   // The true total first, then the same display cap the verdict itself keeps. Appending past the
