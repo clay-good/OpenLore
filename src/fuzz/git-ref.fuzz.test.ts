@@ -9,7 +9,7 @@
  * assert that contract over arbitrary input — legitimate refs pass, flag-shaped
  * and metacharacter-shaped refs are rejected, and the linear regex never hangs.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { validateGitRef } from '../core/drift/git-diff.js';
 

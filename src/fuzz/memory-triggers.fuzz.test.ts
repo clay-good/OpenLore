@@ -7,7 +7,7 @@
  * orphaned; the output does not depend on store order; the small glob matcher and the shared hop
  * walk agree with brute-force references; the trigger validator accepts exactly the closed union.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import {
   validateMemoryTrigger, matchGlob, makeHopProbe, selectInjectedMemories, injectionFields,

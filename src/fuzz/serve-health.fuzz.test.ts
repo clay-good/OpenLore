@@ -11,7 +11,7 @@
  * properties assert that over arbitrary input: it never throws, and acceptance
  * (a non-null result) implies the validated INPUT satisfied every identity guard.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { SERVE_PROTOCOL_VERSION, validateServeHealth, canonicalServeRoot } from '../cli/commands/serve-descriptor.js';
 

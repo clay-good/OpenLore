@@ -7,7 +7,7 @@
  * (SECURITY.md). These properties assert the invariant over ~thousands of
  * control-character-heavy inputs, not a handful of hand-picked cases.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it } from 'vitest';
 import { sanitizeForTerminal } from '../utils/misc.js';
 

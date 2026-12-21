@@ -8,7 +8,7 @@
  * that over arbitrary input, including DNS-rebinding look-alikes that CodeQL's
  * js/file-access-to-http alert (dismissed as a false positive) cannot see through.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { SERVE_PROTOCOL_VERSION, validateServeDescriptor } from '../cli/commands/serve-descriptor.js';
 import { isLoopbackHost } from '../utils/loopback.js';

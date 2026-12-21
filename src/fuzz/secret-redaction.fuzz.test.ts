@@ -13,7 +13,7 @@
  * guaranteed (asserting a shorter-than-minimum value gets redacted would be
  * asserting a guarantee the module does not make).
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { redactSecretString, redactSecrets } from '../core/services/secret-redaction.js';
 
