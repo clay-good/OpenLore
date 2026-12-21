@@ -256,7 +256,7 @@ export async function handleFindPath(
     const located = toName ? await locateSymbolProducers(fedScope, toName) : { producers: [], coverage: { applied: true, reposConsulted: [], reposSkipped: [], caveats: [] } };
     federationBlock = {
       to: toName ?? to,
-      producers: located.producers.map(p => ({ repo: p.repo, file: p.node.file, stableId: p.node.stableId })),
+      producers: located.producers.map(p => ({ repo: p.repo, file: p.node.file, stableId: p.node.stableId, exported: p.exported })),
       bridge: { present: bridgeCallers.length > 0, fromHomeCallers: bridgeCallers },
       reposConsulted: located.coverage.reposConsulted.map(r => r.name),
       reposSkipped: located.coverage.reposSkipped.map(r => ({ name: r.name, state: r.state, reason: r.reason })),
@@ -273,7 +273,7 @@ export async function handleFindPath(
   if (toRes.nodes.length === 0) {
     // `to` isn't in the home graph. When federation locates it in another repo,
     // answer with the cross-repo location + bridge instead of a bare error.
-    const producers = (federationBlock?.producers as unknown[] | undefined) ?? [];
+    const producers = (federationBlock?.producers as Array<{ exported: boolean | null }> | undefined) ?? [];
     if (producers.length > 0) {
       // Report the stripped symbol name (federation.to), not the raw selector, so
       // `to:"name:greet"` reads as `"greet" is not defined…` rather than echoing
@@ -283,9 +283,17 @@ export async function handleFindPath(
       // the cross-repo symbol (no external call site), in which case bridge.present
       // is false — asserting "the home path reaches it" would be a false statement.
       const hasBridge = (federationBlock?.bridge as { present?: boolean } | undefined)?.present === true;
+      // Say "published" only when a producer's file exports it. A helper its file does not export
+      // cannot be called from another repo; when exports are not read for the producer's language,
+      // say that instead of guessing.
+      const where = producers.some(p => p.exported === true)
+        ? 'it is published by another federated repo'
+        : producers.every(p => p.exported === false)
+          ? 'it is defined in another federated repo, but not exported there, so another repo cannot call it directly'
+          : 'it is defined in another federated repo; whether that repo exports it was not assessed';
       const note = hasBridge
-        ? `"${toLabel}" is not defined in the home repo; it is published by another federated repo (see federation.producers). The home path reaches it at the external call site(s) named in federation.bridge.fromHomeCallers.`
-        : `"${toLabel}" is not defined in the home repo; it is published by another federated repo (see federation.producers). The home repo has no call site that bridges to it, so there is no cross-repo path from "${from}".`;
+        ? `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home path reaches it at the external call site(s) named in federation.bridge.fromHomeCallers.`
+        : `"${toLabel}" is not defined in the home repo; ${where} (see federation.producers). The home repo has no call site that bridges to it, so there is no cross-repo path from "${from}".`;
       return withFed({
         from, to, resolvedFrom, resolvedTo, path: null,
         crossRepo: true,

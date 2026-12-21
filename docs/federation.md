@@ -93,7 +93,7 @@ Once peers are registered, four conclusion tools accept an opt-in `federation` (
 | `analyze_impact` | who across the fleet *consumes* a published symbol |
 | `find_dead_code` | whether an export is dead *everywhere*, or kept **live-via-federation** by a consumer |
 | `select_tests` | which consumer-repo tests a change to a published symbol touches |
-| `find_path` | when the goal symbol isn't local, the cross-repo *producer* + the home **bridge** call site |
+| `find_path` | when the goal symbol isn't local, the cross-repo *producer* (with `exported`: whether its file exports it, `null` when exports are not read for its language) + the home **bridge** call site |
 
 Cross-repo resolution is deterministic: a consumer's external call site is matched to a producer symbol by the **stable-ID name descriptor** (content-addressed stable symbol IDs, the same key SCIP/Kythe monikers use). It is exact on the name and honest in `caveats` that a call site carries no signature, so arity is unconfirmed and a bare exported-name collision across packages is possible.
 

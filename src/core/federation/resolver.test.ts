@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EdgeStore } from '../services/edge-store.js';
-import { OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_LLM_CONTEXT } from '../../constants.js';
+import { OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_LLM_CONTEXT, ARTIFACT_DEPENDENCY_GRAPH } from '../../constants.js';
 import { addRepo } from './registry.js';
 import {
   resolveFederationScope,
@@ -216,6 +216,31 @@ describe('locateSymbolProducers', () => {
     const res = await locateSymbolProducers(scope, 'greet');
     expect(res.producers).toHaveLength(1);
     expect(res.producers[0]).toMatchObject({ repo: 'producer-a', node: { name: 'greet', stableId: 'sid:greet(name: string)' } });
+    // No dependency graph in this fixture: whether greet is exported is not assessed, not "no".
+    expect(res.producers[0].exported).toBeNull();
+  });
+
+  it('says whether the producer file exports the symbol (a method: its class)', async () => {
+    const greet = node('src/index.ts::greet', 'greet', 'src/index.ts');
+    const audit = node('src/index.ts::audit', 'audit', 'src/index.ts');
+    const refund = node('src/billing.ts::BillingService.refund', 'refund', 'src/billing.ts', { className: 'BillingService' });
+    const helper = node('src/lib.go::helper', 'helper', 'src/lib.go', { language: 'go' });
+    const repo = makeRepoIndex('exports', [greet, audit, refund, helper], [], { nodes: [greet, audit, refund, helper], edges: [] });
+    writeFileSync(join(repo, OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_DEPENDENCY_GRAPH), JSON.stringify({
+      nodes: [
+        { file: { path: 'src/index.ts' }, exports: [{ name: 'greet' }] },
+        { file: { path: 'src/billing.ts' }, exports: [{ name: 'BillingService' }] },
+        // Exports are not extracted for Go: an empty list there is not evidence.
+        { file: { path: 'src/lib.go' }, exports: [] },
+      ],
+    }));
+    addRepo(consumer, repo, { name: 'exports' });
+    const scope = resolveFederationScope(consumer, { federation: true });
+    const exported = async (name: string) => (await locateSymbolProducers(scope, name)).producers.find(p => p.repo === 'exports')?.exported;
+    expect(await exported('greet')).toBe(true);
+    expect(await exported('audit')).toBe(false);
+    expect(await exported('refund')).toBe(true);
+    expect(await exported('helper')).toBeNull();
   });
 });
 
@@ -226,6 +251,31 @@ describe('findCrossRepoTests', () => {
     const res = await findCrossRepoTests(scope, ['greet']);
     expect(res.tests).toHaveLength(1);
     expect(res.tests[0]).toMatchObject({ repo: 'consumer-b', test: { name: 'testWelcome' }, viaSymbol: 'greet' });
+  });
+
+  it('lists a test file once when it is reached as its module caller and by a tested_by link', async () => {
+    // shop: cancelOrder → refund (external); handleCancelRequest → cancelOrder; the test file's
+    // module code calls handleCancelRequest, and the analyzer also links it as tested_by.
+    const cancel = node('src/checkout.ts::cancelOrder', 'cancelOrder', 'src/checkout.ts');
+    const handle = node('src/checkout.ts::handleCancelRequest', 'handleCancelRequest', 'src/checkout.ts');
+    const refundExt = node('external::refund', 'refund', 'external', { isExternal: true });
+    const mod = node('test/checkout.test.ts::<module>', '<module>', 'test/checkout.test.ts', { isTest: true, isModule: true });
+    const prodEdges = [edge('src/checkout.ts::cancelOrder', 'external::refund', 'refund', 'external')];
+    const shop = makeRepoIndex('shop', [cancel, handle], prodEdges, {
+      nodes: [cancel, handle, refundExt, mod],
+      edges: [
+        ...prodEdges,
+        edge('src/checkout.ts::handleCancelRequest', 'src/checkout.ts::cancelOrder', 'cancelOrder', 'same_file'),
+        edge('test/checkout.test.ts::<module>', 'src/checkout.ts::handleCancelRequest', 'handleCancelRequest', 'import'),
+        { kind: 'tested_by', callerId: 'src/checkout.ts::handleCancelRequest', calleeId: 'test/checkout.test.ts::*', calleeName: 'checkout.test', confidence: 'import' } as CallEdge,
+      ],
+    });
+    addRepo(producer, shop, { name: 'shop' });
+    const scope = resolveFederationScope(producer, { federation: true, federationRepos: ['shop'] });
+    const res = await findCrossRepoTests(scope, ['refund']);
+    expect(res.tests.map(t => ({ name: t.test.name, file: t.test.file }))).toEqual([
+      { name: 'checkout.test', file: 'test/checkout.test.ts' },
+    ]);
   });
 
   it('selects nothing when the changed symbol has no consumer', async () => {

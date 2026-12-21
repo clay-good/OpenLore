@@ -165,6 +165,14 @@ export interface FunctionCallArity {
 export const MODULE_CALLER_NAME = '<module>';
 
 /**
+ * The label of a whole test file: the name a file-level `tested_by` link carries, and the name a
+ * test file's module caller is listed under, so one test file is never listed twice.
+ */
+export function testFileLabel(filePath: string): string {
+  return filePath.split('/').pop()!.replace(/\.[tj]sx?$/, '');
+}
+
+/**
  * The languages whose extractor gives a call outside every named function to its file's module
  * caller (change: record-every-call-site). In any other language such a call is not recorded: a
  * quiet caller list there does not mean nothing calls the function. The language-support registry

@@ -16,10 +16,14 @@
  * See decisions bf5aff2d (registry) + 67ca60fe (resolution contract).
  */
 
-import { resolve, isAbsolute, extname } from 'node:path';
+import { resolve, isAbsolute, extname, join } from 'node:path';
 import { readCachedContext } from '../services/mcp-handlers/utils.js';
 import { isTestFile } from '../analyzer/test-file.js';
 import type { SerializedCallGraph, FunctionNode } from '../analyzer/call-graph.js';
+import { MODULE_CALLER_NAME, testFileLabel } from '../analyzer/call-graph-types.js';
+import { extractsExports } from '../analyzer/import-parser.js';
+import { ANALYSIS_ARTIFACT_MAX_BYTES, readArtifactBounded } from '../../utils/bounded-artifact-read.js';
+import { ARTIFACT_DEPENDENCY_GRAPH, OPENLORE_ANALYSIS_REL_PATH } from '../../constants.js';
 import { extractHttpCalls, buildHttpEdges, type RouteDefinition } from '../analyzer/http-route-parser.js';
 import { listRepos, repoStatus } from './registry.js';
 import type { ConsultedRepo, FederationCoverage, FederationRepoEntry } from './types.js';
@@ -219,12 +223,55 @@ export interface SymbolProducer {
   repo: string;
   repoPath: string;
   node: { id: string; name: string; file: string; stableId?: string };
+  /**
+   * Whether the producer's file exports it (a method: whether its file exports its class), so
+   * another repo can call it. `null` when not assessed: exports are not extracted for the
+   * file's language, or the repo's dependency graph is missing or unreadable.
+   */
+  exported: boolean | null;
+}
+
+/**
+ * The names each file of an indexed repo exports, from its persisted dependency graph. `null`
+ * when the artifact is missing or unreadable. The read is bounded: a peer repository is not
+ * trusted, and a committed FIFO or symlink at this path must not hang or redirect the query.
+ */
+async function loadExportedNames(repoPath: string): Promise<Map<string, Set<string>> | null> {
+  const raw = await readArtifactBounded(
+    join(resolve(repoPath), OPENLORE_ANALYSIS_REL_PATH, ARTIFACT_DEPENDENCY_GRAPH),
+    ANALYSIS_ARTIFACT_MAX_BYTES,
+  );
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw.text) as { nodes?: Array<{ file?: { path?: string }; exports?: Array<{ name?: string }> }> };
+    const byFile = new Map<string, Set<string>>();
+    for (const node of data.nodes ?? []) {
+      const path = node.file?.path;
+      if (!path || !Array.isArray(node.exports)) continue;
+      byFile.set(path, new Set(node.exports.map(e => e.name).filter((n): n is string => typeof n === 'string')));
+    }
+    return byFile;
+  } catch {
+    return null;
+  }
+}
+
+/** See {@link SymbolProducer.exported}. */
+function producerExported(
+  exportsByFile: Map<string, Set<string>> | null,
+  node: { name: string; filePath: string; className?: string | null },
+): boolean | null {
+  if (!exportsByFile || !extractsExports(node.filePath)) return null;
+  const names = exportsByFile.get(node.filePath);
+  if (!names) return null;
+  return names.has(node.className || node.name);
 }
 
 /**
  * Locate which scoped repos *define* a symbol of this exact name (an internal,
- * non-test node). Used by federated find_path to name the repo that publishes a
- * `to` endpoint that doesn't live in the home repo.
+ * non-test node). Used by federated find_path to name the repo that defines a
+ * `to` endpoint that doesn't live in the home repo, and whether that repo
+ * exports it ({@link SymbolProducer.exported}).
  */
 export async function locateSymbolProducers(
   scope: FederationScope,
@@ -243,12 +290,15 @@ export async function locateSymbolProducers(
         reposSkipped.push({ ...status, consulted: false, reason: 'no edge store — re-run "openlore analyze"' });
         continue;
       }
+      let exportsByFile: Map<string, Set<string>> | null | undefined;
       for (const node of ctx.edgeStore.searchNodes(symbolName, 50)) {
         if (node.name === symbolName && !node.isExternal && !node.isTest) {
+          if (exportsByFile === undefined) exportsByFile = await loadExportedNames(entry.path);
           producers.push({
             repo: entry.name,
             repoPath: entry.path,
             node: { id: node.id, name: node.name, file: node.filePath, stableId: node.stableId },
+            exported: producerExported(exportsByFile, node),
           });
         }
       }
@@ -448,6 +498,9 @@ export function findReachingTests(
   // tested_by target is reported once.
   const seenTest = new Set<string>();
   const emit = (name: string, file: string, depth: number): void => {
+    // Module code in a test file is the test file itself: list it under the label a whole-file
+    // `tested_by` link uses, as single-repo select_tests does, so the file is listed once.
+    if (name === MODULE_CALLER_NAME) name = testFileLabel(file);
     const key = `${file}\0${name}`;
     if (seenTest.has(key)) return;
     seenTest.add(key);
