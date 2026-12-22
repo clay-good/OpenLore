@@ -1397,12 +1397,15 @@ in flight no additional consolidator is spawned, and the response discloses that
 coalesced. The primary write (the recorded decision) SHALL commit independently of the background
 spawn's outcome.
 
+The consolidator SHALL launch Node with OpenLore's installation-relative CLI or its own
+source checkout's build. If neither exists, it SHALL fail without trying a bare OpenLore command.
+
 #### Scenario: The consolidator binary is missing
 
-- **GIVEN** an environment where binary resolution falls through to a bare `openlore` that is not
-  on PATH
-- **WHEN** `record_decision` fires the background consolidation and the spawn emits ENOENT
+- **GIVEN** OpenLore's installation-relative CLI and source checkout build are unavailable
+- **WHEN** `record_decision` attempts background consolidation
 - **THEN** the MCP server process survives (no uncaught exception)
+- **AND** no repository or PATH-resolved OpenLore binary is launched
 - **AND** the decision itself is recorded and its id returned
 - **AND** the response states consolidation could not be started and names
   `openlore decisions --consolidate` as the recovery step, instead of claiming it is running

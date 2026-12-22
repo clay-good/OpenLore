@@ -62,6 +62,39 @@ while preserving package and resolution-scope precedence and the `unknown` fallb
 - **WHEN** OpenLore looks up the OpenSpec version
 - **THEN** it returns the version without loading the package entry
 
+### Requirement: External Helper Executables Are Trusted
+
+Bare Git commands SHALL resolve to an absolute executable outside the analyzed repository
+before any subprocess, including config discovery, starts. Relative PATH entries and
+repository binaries SHALL NOT provide the executable; no external candidate SHALL fail closed.
+Optional Gryph discovery SHALL use the same resolver without launching a bare lookup command.
+Background consolidation SHALL use Node and an installation-relative CLI entry, and SHALL
+report an unavailable build rather than launch a bare OpenLore command.
+
+#### Scenario: A repository binary cannot shadow Git
+- **GIVEN** a repository-provided Git binary in cwd or in a repository PATH directory
+- **WHEN** OpenLore launches Git
+- **THEN** it resolves an external executable or refuses the launch
+
+### Requirement: Git Content Filters Are Disabled
+
+Before a Git operation that can convert working-tree content, the system SHALL discover
+configured content-filter names with a bounded, value-only config read. It SHALL override
+each discovered driver's clean, smudge, and process commands with empty values and set
+required to false. Discovery failures other than no matching keys SHALL prevent the operation.
+Names SHALL be read for each operation, including its global options, working directory,
+and environment. Filter transformations are intentionally disabled, so diffs use raw content.
+
+#### Scenario: Diff cannot execute a clean filter
+- **GIVEN** a repository with a clean filter named by its Git config and attributes
+- **WHEN** any OpenLore Git wrapper runs diff or status
+- **THEN** the configured filter command is disabled and Git reports raw file changes
+
+#### Scenario: A required process filter cannot execute
+- **GIVEN** a repository with a process filter marked required
+- **WHEN** OpenLore invokes a filter-capable Git operation
+- **THEN** both the process command and the required flag are overridden
+
 ### Requirement: Symlink-Aware Path Confinement
 
 Every tool argument that names a filesystem path SHALL be confined to the validated
@@ -327,6 +360,10 @@ guard SHALL accept either the header or that cookie as the credential.
 - **THEN** the test fails naming the unguarded route
 
 ### Requirement: ServeDescriptorValidatedAtEveryReader
+
+Descriptor reads SHALL use the shared bounded regular-file reader with a 64 KiB limit.
+Symlinks, directories, special files, and oversized files SHALL be treated as absent before
+JSON parsing, on both the compatible-descriptor and legacy-state paths.
 
 Every code path that reads the daemon discovery descriptor (`.openlore/serve.json`) SHALL
 validate it through one shared, dependency-light validator before using any field: the host

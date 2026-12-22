@@ -42,6 +42,7 @@ import {
   type ExecFileSyncOptions,
 } from 'node:child_process';
 import { basename } from 'node:path';
+import { resolveExternalExecutable } from './external-executable.js';
 import { promisify } from 'node:util';
 
 const rawExecFileAsync = promisify(execFile);
@@ -74,10 +75,9 @@ const rawExecFileAsync = promisify(execFile);
  * breaking every diff. The documented off-switch is the `--no-ext-diff` flag, so external
  * diff and attribute-driven textconv are handled by {@link DIFF_DRIVER_OFF} below instead.
  *
- * RESIDUAL, stated honestly: `filter.<name>.clean/smudge` is also a command string and
- * cannot be turned off centrally, because the driver NAME is chosen by the repository and
- * `-c` has no wildcard. It needs an attribute opt-in plus a checkout-ish operation, which
- * nothing here performs. Everything git will run without an attribute opt-in is covered.
+ * Content filters have repository-chosen names, so filter-capable operations additionally
+ * discover those names with a value-only config read and disable each driver below. Even
+ * read-only `diff` and `status` can run a clean or process filter on working-tree files.
  */
 export const GIT_UNTRUSTED_CONFIG_OFF: readonly string[] = [
   // Runs on `git status` / `git diff` to speed up dirty-file detection. The verified vector.
@@ -130,6 +130,48 @@ const HOOK_RUNNING_SUBCOMMANDS = new Set([
   'commit', 'merge', 'rebase', 'checkout', 'switch', 'am', 'pull', 'push',
   'cherry-pick', 'revert', 'stash', 'clone', 'worktree', 'gc',
 ]);
+
+/** Operations that may convert working-tree content through Git's filter drivers. */
+const FILTER_SUBCOMMANDS = new Set([
+  'add', 'am', 'apply', 'cat-file', 'checkout', 'checkout-index', 'cherry-pick', 'clone',
+  'commit', 'diff', 'diff-files', 'diff-index', 'grep', 'hash-object', 'merge', 'pull',
+  'read-tree', 'rebase', 'reset', 'restore', 'revert', 'stash', 'status', 'switch',
+  'update-index', 'worktree',
+]);
+
+/**
+ * Git has no wildcard override for filter.<name>.command. Discover names without running
+ * filters, then override every command and required=true. Do not cache: repository config,
+ * includes, and global config can change between two calls in a long-lived MCP process.
+ */
+function contentFilterOverrides(
+  file: string,
+  globals: readonly string[],
+  options?: Pick<ExecFileOptions, 'cwd' | 'env' | 'timeout'>,
+): string[] {
+  let names: string;
+  try {
+    names = execFileSync(file, [
+      ...GIT_UNTRUSTED_CONFIG_OFF, ...globals,
+      'config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$',
+    ], {
+      cwd: options?.cwd, env: hardenedEnv('git', options?.env), encoding: 'utf8',
+      timeout: Math.min(options?.timeout && options.timeout > 0 ? options.timeout : 5000, 5000),
+      maxBuffer: 1024 * 1024, windowsHide: true, stdio: 'pipe',
+    });
+  } catch (error) {
+    // Exit 1 with no output means no matching keys. Every other failure must prevent
+    // the filter-capable operation from running with unknown executable settings.
+    const failure = error as { status?: number; stdout?: string };
+    if (failure.status === 1 && failure.stdout === '') return [];
+    throw new Error('Cannot safely inspect Git content filters', { cause: error });
+  }
+  const drivers = new Set(names.split('\0').filter(Boolean).map(name => name.slice(0, name.lastIndexOf('.'))));
+  return [...drivers].flatMap(driver => [
+    '-c', `${driver}.clean=`, '-c', `${driver}.smudge=`,
+    '-c', `${driver}.process=`, '-c', `${driver}.required=false`,
+  ]);
+}
 
 /**
  * Subcommands that accept {@link DIFF_DRIVER_OFF}. Verified against git 2.50.
@@ -285,7 +327,12 @@ function isGitBinary(file: string): boolean {
  * A non-git binary routed through these helpers (for the `windowsHide` discipline alone)
  * is passed through untouched — git's `-c` flags would be meaningless or hostile there.
  */
-function hardenedArgs(file: string, args?: readonly string[]): string[] | undefined {
+function hardenedArgs(
+  file: string,
+  args?: readonly string[],
+  options?: Pick<ExecFileOptions, 'cwd' | 'env' | 'timeout'>,
+  executable = file,
+): string[] | undefined {
   if (!isGitBinary(file)) return args as string[] | undefined;
   const rest = [...(args ?? [])];
   // Find the subcommand rather than assume it leads: see {@link subcommandIndex}. The driver
@@ -293,9 +340,13 @@ function hardenedArgs(file: string, args?: readonly string[]): string[] | undefi
   // the subcommands that accept them. `HOOKS_OFF` is a `-c`, so it stays at the front.
   const at = subcommandIndex(rest);
   const subcommand = at === -1 ? undefined : rest[at];
+  const filtersOff = subcommand !== undefined && FILTER_SUBCOMMANDS.has(subcommand)
+    ? contentFilterOverrides(executable, rest.slice(0, at), options) : [];
   if (subcommand !== undefined && DIFF_DRIVER_SUBCOMMANDS.has(subcommand)) {
     rest.splice(at + 1, 0, ...DIFF_DRIVER_OFF);
   }
+  // After the caller's global options, so these overrides have final precedence.
+  if (filtersOff.length > 0) rest.splice(at, 0, ...filtersOff);
   const hooksOff = subcommand !== undefined && HOOK_RUNNING_SUBCOMMANDS.has(subcommand) ? HOOKS_OFF : [];
   return [...GIT_UNTRUSTED_CONFIG_OFF, ...hooksOff, ...rest];
 }
@@ -341,7 +392,8 @@ export function execFileGit(
   options?: ExecFileOptions,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- implementation signature for the overloads above
 ): Promise<any> {
-  return rawExecFileAsync(file, hardenedArgs(file, args) as string[], {
+  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  return rawExecFileAsync(executable, hardenedArgs(file, args, options, executable) as string[], {
     ...options, env: hardenedEnv(file, options?.env), windowsHide: true,
   });
 }
@@ -369,7 +421,8 @@ export function execFileGitSync(
   options?: ExecFileSyncOptions,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- implementation signature for the overloads above
 ): any {
-  return execFileSync(file, hardenedArgs(file, args), {
+  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  return execFileSync(executable, hardenedArgs(file, args, options, executable), {
     encoding: 'utf-8', ...options, env: hardenedEnv(file, options?.env), windowsHide: true,
   });
 }
@@ -387,9 +440,12 @@ export const spawnGit: typeof spawn = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- transparent pass-through to the overloads above
   file: any, args?: any, options?: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ditto
-): any => spawn(file, hardenedArgs(file, args), {
-  ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
-});
+): any => {
+  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  return spawn(executable, hardenedArgs(file, args, options, executable), {
+    ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
+  });
+};
 
 /**
  * `spawnSync`, `windowsHide: true` always applied — for the synchronous shapes `execFileSync`
@@ -402,6 +458,9 @@ export const spawnGitSync: typeof spawnSync = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- transparent pass-through to the overloads above
   file: any, args?: any, options?: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ditto
-): any => spawnSync(file, hardenedArgs(file, args), {
-  ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
-});
+): any => {
+  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  return spawnSync(executable, hardenedArgs(file, args, options, executable), {
+    ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
+  });
+};

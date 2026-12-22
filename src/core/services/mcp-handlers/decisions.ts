@@ -81,17 +81,16 @@ async function spawnConsolidateBackground(
   // process.execPath and this module's own path are both fixed by how OpenLore itself was
   // launched, so neither is reachable from tool input. Local-build dogfooding is preserved
   // in the setup that matters: running the repo's own dist resolves ownCli to that dist.
-  const ownCli = fileURLToPath(new URL('../../../cli/index.js', import.meta.url));
+  let ownCli = fileURLToPath(new URL('../../../cli/index.js', import.meta.url));
   const { existsSync } = await import('node:fs');
-  let cmd: string;
-  let args: string[];
-  if (existsSync(ownCli)) {
-    cmd = process.execPath; args = [ownCli, 'decisions', job];
-  } else {
-    // Running from TypeScript source (vitest/tsx): no built sibling. PATH resolution is the
-    // operator's own environment, still never rootPath's.
-    cmd = 'openlore'; args = ['decisions', job];
+  if (!existsSync(ownCli)) {
+    // TypeScript source mode: use this installation's build, never a bare command
+    // whose Windows cwd lookup or repository PATH entry can supply the executable.
+    ownCli = fileURLToPath(new URL('../../../../dist/cli/index.js', import.meta.url));
   }
+  if (!existsSync(ownCli)) return { outcome: 'failed', detail: 'OpenLore CLI build is unavailable' };
+  const cmd = process.execPath;
+  const args = [ownCli, 'decisions', job];
 
   return await new Promise<ConsolidateSpawnOutcome>((resolve) => {
     let settled = false;

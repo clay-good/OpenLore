@@ -21,14 +21,16 @@
  *
  * Dependency-light by contract (mcp-security ServeDescriptorValidatedAtEveryReader
  * + the MCP↔Pi parity doctrine): it imports only node builtins and the loopback
- * predicate it shares with the HTTP guard, so the Pi host can import it without
+ * predicate and bounded-file reader, so the Pi host can import it without
  * pulling in the analyzer.
  */
 
-import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isLoopbackHost } from './local-http-guard.js';
+import { readArtifactBounded } from '../../utils/bounded-artifact-read.js';
+
+const MAX_DESCRIPTOR_BYTES = 64 * 1024;
 
 /** Increment only when the daemon HTTP tool/health contract becomes incompatible. */
 export const SERVE_PROTOCOL_VERSION = 1;
@@ -185,7 +187,9 @@ export async function readServeDescriptor(
 ): Promise<ServeDescriptor | null> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readFile(descriptorPath, 'utf-8'));
+    const read = await readArtifactBounded(descriptorPath, MAX_DESCRIPTOR_BYTES);
+    if (!read) return null;
+    parsed = JSON.parse(read.text);
   } catch {
     return null;
   }
@@ -199,7 +203,11 @@ export async function readServeDescriptorState(
   options: { includeDraining?: boolean } = {},
 ): Promise<ServeDescriptorRead> {
   let parsed: unknown;
-  try { parsed = JSON.parse(await readFile(descriptorPath, 'utf-8')); } catch { return { kind: 'absent' }; }
+  try {
+    const read = await readArtifactBounded(descriptorPath, MAX_DESCRIPTOR_BYTES);
+    if (!read) return { kind: 'absent' };
+    parsed = JSON.parse(read.text);
+  } catch { return { kind: 'absent' }; }
   const descriptor = validateServeDescriptor(parsed);
   if (descriptor) {
     if (descriptor.state === 'draining' && !options.includeDraining) return { kind: 'absent' };
