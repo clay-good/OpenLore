@@ -74,6 +74,7 @@ New here? Start with [install.md](install.md) — one command wires your agent a
 | Core algorithms | [ALGORITHMS.md](ALGORITHMS.md) |
 | Design philosophy | [PHILOSOPHY.md](PHILOSOPHY.md) |
 | Local provenance (git/PR metadata) | [provenance.md](provenance.md) |
+| Repository execution security review for v3.11.2 | [security/repository-execution-review.md](security/repository-execution-review.md) |
 | SCIP export | [scip-export.md](scip-export.md) |
 | Shareable graph bundle | [shareable-bundle.md](shareable-bundle.md) |
 | Multi-repo federation | [federation.md](federation.md) |

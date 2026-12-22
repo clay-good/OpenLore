@@ -20,6 +20,9 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawnSync: vi.fn(() => ({ stdout: 'deadbeef1234\n', status: 0 })),
 }));
 
+// Git itself is mocked, including calls against virtual directories such as /fake/repo.
+vi.mock('../../../utils/external-executable.js', () => ({ resolveExternalExecutable: (file: string) => file }));
+
 // Spy on telemetry emit so we can assert the freshness path never emits panic-domain events.
 vi.mock('../telemetry.js', () => ({ emit: vi.fn() }));
 

@@ -43,6 +43,7 @@ import {
 } from 'node:child_process';
 import { basename } from 'node:path';
 import { resolveExternalExecutable } from './external-executable.js';
+import { gitPathArgs } from './git-args.js';
 import { promisify } from 'node:util';
 
 const rawExecFileAsync = promisify(execFile);
@@ -151,10 +152,10 @@ function contentFilterOverrides(
 ): string[] {
   let names: string;
   try {
-    names = execFileSync(file, [
+    names = execFileSync(file, gitPathArgs(
       ...GIT_UNTRUSTED_CONFIG_OFF, ...globals,
       'config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$',
-    ], {
+    ), {
       cwd: options?.cwd, env: hardenedEnv('git', options?.env), encoding: 'utf8',
       timeout: Math.min(options?.timeout && options.timeout > 0 ? options.timeout : 5000, 5000),
       maxBuffer: 1024 * 1024, windowsHide: true, stdio: 'pipe',

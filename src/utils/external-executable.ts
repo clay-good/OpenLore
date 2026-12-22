@@ -25,7 +25,7 @@ export function resolveExternalExecutable(
     ?? (process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin') ?? '';
   const name = process.platform === 'win32' && !file.toLowerCase().endsWith('.exe') ? `${file}.exe` : file;
   for (const entry of pathValue.split(delimiter)) {
-    const dir = entry.replace(/^"(.*)"$/, '$1');
+    const dir = process.platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
     if (!isAbsolute(dir) || inside(dir)) continue;
     try {
       const candidate = realpathSync(join(dir, name));
