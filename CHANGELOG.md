@@ -3,6 +3,22 @@
 All notable changes to OpenLore are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.11.2] - 2026-12-22
+
+Security fixes for untrusted repositories. Upgrade before using OpenLore on repositories you do not trust.
+
+### Security
+
+- Fix [GHSA-f8qr-hvhc-wv25](https://github.com/clay-good/OpenLore/security/advisories/GHSA-f8qr-hvhc-wv25): OpenSpec version detection reads a confined JSON manifest instead of loading repository code. This protects spec generation, preparation, repair, and the public generation APIs.
+- Disable repository-configured Git clean, smudge, and process filters. Git operations use raw content instead of executing these commands.
+- Resolve Git and Gryph helpers outside the analyzed repository, and launch background consolidation only through OpenLore's own CLI build.
+- Bound daemon descriptor reads to 64 KiB and refuse symlinks, directories, and special files before parsing JSON.
+
+Thanks to @gistrec for reporting the OpenSpec version lookup vulnerability.
+
+**Full Changelog**: https://github.com/clay-good/OpenLore/compare/v3.11.1...v3.11.2
+
+
 ## [3.11.1] - 2026-12-21
 
 Federation results are more accurate across repositories. OpenLore no longer marks peer repository files as stale in the home index, and call site details now show whether the called function is exported. Test files appear once in the results.
