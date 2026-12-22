@@ -39,6 +39,29 @@ rather than obscuring it.
 
 ## Requirements
 
+### Requirement: OpenSpec Version Discovery Reads Data Only
+
+The system SHALL read repository-resolved OpenSpec version manifests as JSON through
+a confined regular-file read of at most 1 MiB. It SHALL NOT load those paths as modules.
+This applies to spec generation, generation preparation, and repair preparation through
+`src/core/runtime/package-versions.ts`. Invalid or unsafe manifests SHALL be skipped
+while preserving package and resolution-scope precedence and the `unknown` fallback.
+
+#### Scenario: JavaScript fallback cannot run
+- **GIVEN** a repository whose resolved OpenSpec entry leads to a missing manifest or a directory named `package.json`
+- **WHEN** OpenLore looks up the OpenSpec version
+- **THEN** it does not execute a sibling `package.json.js` or a `package.json/index.js`
+
+#### Scenario: Manifest symlink escapes its directory
+- **GIVEN** a candidate manifest symlink targeting a file outside its containing directory
+- **WHEN** OpenLore looks up the OpenSpec version
+- **THEN** it skips that candidate
+
+#### Scenario: Valid manifest supplies the version
+- **GIVEN** a regular JSON manifest containing a nonempty string version
+- **WHEN** OpenLore looks up the OpenSpec version
+- **THEN** it returns the version without loading the package entry
+
 ### Requirement: Symlink-Aware Path Confinement
 
 Every tool argument that names a filesystem path SHALL be confined to the validated

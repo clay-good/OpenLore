@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { readFileConfined } from '../../utils/path-confinement.js';
 
 const packageRequire = createRequire(import.meta.url);
 export const OPENLORE_PACKAGE_VERSION = (packageRequire('../../../package.json') as { version: string }).version;
@@ -12,8 +13,11 @@ export async function detectOpenSpecPackageVersion(rootPath: string): Promise<st
       try {
         const entry = resolver.resolve(name);
         const packagePath = join(dirname(dirname(entry)), 'package.json');
-        const parsed = resolver(packagePath) as { version?: unknown };
-        if (typeof parsed.version === 'string' && parsed.version.length > 0) return parsed.version;
+        // This path belongs to an untrusted repository. Never require() it: Node
+        // can fall back to package.json.js or package.json/index.js and execute it.
+        const parsed: unknown = JSON.parse(await readFileConfined(dirname(packagePath), packagePath, 1024 * 1024));
+        if (parsed && typeof parsed === 'object' && 'version' in parsed
+          && typeof parsed.version === 'string' && parsed.version.length > 0) return parsed.version;
       } catch {
         // Try the next package/resolution scope.
       }
