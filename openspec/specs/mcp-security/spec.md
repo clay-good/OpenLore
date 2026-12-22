@@ -76,6 +76,9 @@ report an unavailable build rather than launch a bare OpenLore command.
 - **WHEN** OpenLore launches Git
 - **THEN** it resolves an external executable or refuses the launch
 
+**Implementation**: `src/utils/external-executable.ts`, `src/utils/git-exec.ts`,
+`src/core/services/mcp-handlers/gryph-bridge.ts`, `src/core/services/mcp-handlers/decisions.ts`.
+
 ### Requirement: Git Content Filters Are Disabled
 
 Before a Git operation that can convert working-tree content, the system SHALL discover
