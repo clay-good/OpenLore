@@ -21,6 +21,7 @@
 
 import { spawnSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { resolveExternalExecutable } from '../../../utils/external-executable.js';
 import { emit } from '../telemetry.js';
 import { readPanicState, casWritePanicState, applyPanicHysteresis, LOCK_ATTEMPTS_DAEMON } from './panic-response.js';
 import type { PanicState, PanicLevel } from './panic-response.js';
@@ -114,7 +115,6 @@ function envInt(name: string, def: number, min: number): number {
 }
 
 const GRYPH_TIMEOUT_MS        = envInt('OPENLORE_GRYPH_TIMEOUT_MS', 150, 50);
-const GRYPH_DETECT_TIMEOUT_MS = 50;
 
 // ============================================================================
 // ENTROPY COMPUTATION
@@ -152,19 +152,11 @@ export function _resetGryphAvailabilityForTesting(available = false): void {
 
 function isGryphAvailable(): boolean {
   if (_gryphAvailable !== undefined) return _gryphAvailable;
-  // Try PATH-resolution first (fast, works in interactive shells)
-  const result = spawnSync('which', ['gryph'], {
-    timeout: GRYPH_DETECT_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'ignore'],
-    // Runs from the MCP daemon, which has no console of its own on Windows.
-    windowsHide: true,
-  });
-  const fromPath = result.status === 0 ? result.stdout?.toString().trim() : '';
-  if (fromPath) {
-    _gryphBin = fromPath;
+  try {
+    _gryphBin = resolveExternalExecutable('gryph');
     _gryphAvailable = true;
     return true;
-  }
+  } catch { /* Try the operator's known installation locations. */ }
   // Fallback: check common install locations (hook environments often have restricted PATH)
   const home = process.env['HOME'] ?? '';
   const candidates = [

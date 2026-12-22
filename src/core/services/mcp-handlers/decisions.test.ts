@@ -352,6 +352,7 @@ describe('handleRecordDecision', () => {
 
     expect(spawn).toHaveBeenCalledTimes(1);
     const [cmd, args] = vi.mocked(spawn).mock.calls[0] as unknown as [string, string[]];
+    expect(cmd).toBe(process.execPath);
     for (const token of [cmd, ...args]) {
       expect(token).not.toContain(tmpDir);
     }

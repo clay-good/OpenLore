@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdtemp, rm, writeFile, mkdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ import {
   validateServeDescriptor,
   validateServeHealth,
   readServeDescriptor,
+  readServeDescriptorState,
   serveHttpBaseUrl,
   canonicalServeRoot,
   SERVE_PROTOCOL_VERSION,
@@ -238,6 +240,56 @@ describe('readServeDescriptor', () => {
 });
 
 // ── No fourth door: every serve.json reader routes through the validator ───────
+
+describe('untrusted descriptor file reads', () => {
+  it.runIf(process.platform !== 'win32')('refuses a FIFO without waiting for a writer', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openlore-desc-pipe-'));
+    try {
+      const path = join(dir, 'serve.json');
+      execFileSync('mkfifo', [path]);
+      expect(await readServeDescriptor(path)).toBeNull();
+      expect(await readServeDescriptorState(path)).toEqual({ kind: 'absent' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a directory instead of reading it as a descriptor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openlore-desc-dir-'));
+    try {
+      expect(await readServeDescriptor(dir)).toBeNull();
+      expect(await readServeDescriptorState(dir)).toEqual({ kind: 'absent' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses oversized JSON before projecting compatible or legacy state', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openlore-desc-large-'));
+    const path = join(dir, 'serve.json');
+    try {
+      await writeFile(path, JSON.stringify({ ...HEALTHY, version: 'x'.repeat(64 * 1024) }));
+      expect(await readServeDescriptor(path)).toBeNull();
+      expect(await readServeDescriptorState(path)).toEqual({ kind: 'absent' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a descriptor symlink instead of following its target', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'openlore-desc-link-'));
+    try {
+      const target = join(dir, 'target.json');
+      const path = join(dir, 'serve.json');
+      await writeFile(target, JSON.stringify(HEALTHY));
+      await symlink(target, path);
+      expect(await readServeDescriptor(path)).toBeNull();
+      expect(await readServeDescriptorState(path)).toEqual({ kind: 'absent' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 /** Recursively collect production .ts files (excluding tests) under `root`. */
 function productionTsFiles(root: string): string[] {

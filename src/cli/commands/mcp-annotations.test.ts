@@ -67,6 +67,7 @@ const READ_ONLY_TOOL_MAY_WRITE: Record<string, string> = {
   // rev-parse) and `gh` reads through it. A tool that issues a state-changing git command is a writer.
   // The trace cannot tell a read subcommand from a write, so this entry is a reviewed trust boundary.
   'execFileGit@src/utils/git-exec.ts': 'git and gh read subcommands through the hardened runner',
+  'contentFilterOverrides@src/utils/git-exec.ts': 'bounded value-only Git config lookup through an external executable; no config writes or filters run',
   // Same reviewed trust boundary as execFileGit, streaming shape: certify_merge and the
   // phantom-reference check read blobs with `git cat-file --batch` (stdin-fed specs,
   // stdout-streamed content) through the hardened spawnGit runner. spawnGit is typed `typeof

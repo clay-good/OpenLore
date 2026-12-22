@@ -835,6 +835,24 @@ rules:
   });
 
   describe('Generation Report', () => {
+    it('writes specs without executing repository code during version detection', async () => {
+      const marker = join(tempDir, 'executed');
+      await writeFile(join(tempDir, 'package.json'), JSON.stringify({
+        name: '@fission-ai/openspec', exports: './tools/cli/main.js',
+      }));
+      await mkdir(join(tempDir, 'tools', 'cli'), { recursive: true });
+      await writeFile(join(tempDir, 'tools', 'cli', 'main.js'), 'module.exports = {};');
+      await writeFile(join(tempDir, 'tools', 'package.json.js'),
+        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); module.exports = { version: '9.9.9' };`);
+
+      const writer = new OpenSpecWriter({ rootPath: tempDir, updateConfig: false });
+      const report = await writer.writeSpecs(createMockSpecs(), createMockSurvey());
+
+      expect(report.filesWritten.length).toBeGreaterThan(0);
+      expect(await fileExists(marker)).toBe(false);
+      expect(report.openspecVersion).not.toBe('9.9.9');
+    });
+
     it('should include all required fields', async () => {
       const writer = new OpenSpecWriter({
         rootPath: tempDir,

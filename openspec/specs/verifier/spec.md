@@ -329,6 +329,9 @@ building failed), the resulting decisions SHALL be marked with absent verificati
 (a distinct status or an explicit `verificationEvidence: 'none'`), surfaced at the approval
 gate/TUI — they SHALL NOT be labeled "verified" identically to diff-verified decisions.
 
+A failure to start background consolidation SHALL be reported as not started, rather than
+claiming verification is running. See the installation-only launch rule in `mcp-security`.
+
 #### Scenario: A non-git consolidation does not claim verification
 
 - **GIVEN** decision consolidation in a workspace that is not a git repository

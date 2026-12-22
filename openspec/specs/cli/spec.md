@@ -4817,3 +4817,13 @@ Clean ancestor bundle imports must apply Git changes through the same closure, r
 The after-read hook fires on every Read; the CLI cold start is about 0.3 s, so a repeat read of a briefed file must not pay it. dist/cli/hook-read.js does not load the CLI or the graph (it reads the session record and the config), settles a repeat read (marks use, records the run) and hands a first touch to the CLI with the stdin it read. A second entry name is accepted by isOpenloreCliEntryPath so the guard, doctor and uninstall treat it as OpenLore's own.
 
 **Consequences:** `openlore install` wires the `after-read` hook to `dist/cli/hook-read.js`, not `dist/cli/index.js`. A repeat read costs one Node start; without a built entry (an `npx` install) the read hook is not wired.
+
+### Bound reads of untrusted daemon descriptors
+
+**Status:** Auto-accepted (unreviewed)
+**Date:** 2026-12-22
+**ID:** 033b4e99
+
+All daemon clients read repository-controlled serve.json before validating fields. Reuse the existing bounded nonblocking regular-file reader to refuse symlinks, special files, and oversized data before JSON parsing.
+
+**Consequences:** Descriptors larger than 64 KiB or stored through a symlink are treated as absent. Healthy regular descriptors and compatibility checks retain their behavior.

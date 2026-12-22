@@ -153,7 +153,7 @@ describe('spawnGit / spawnGitSync', () => {
 describe('untrusted-repository config hardening', () => {
   /** The argv the wrapper handed to the real child_process function. */
   function argvOfFirstCall(fn: unknown): string[] {
-    return (fn as Mock).mock.calls[0][1] as string[];
+    return (fn as Mock).mock.calls.find(call => !(call[1] as string[]).includes('--get-regexp'))![1] as string[];
   }
 
   it('prepends the config-off prefix on every helper', async () => {
@@ -336,7 +336,7 @@ describe('untrusted-repository config hardening', () => {
 describe('the subcommand is found, not assumed to lead', () => {
   /** The argv the wrapper handed to the real child_process function. */
   function argvOfFirstCall(fn: unknown): string[] {
-    return (fn as Mock).mock.calls[0][1] as string[];
+    return (fn as Mock).mock.calls.find(call => !(call[1] as string[]).includes('--get-regexp'))![1] as string[];
   }
 
   /**

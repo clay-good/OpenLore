@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -23,6 +23,10 @@ import { noteRepoContentWritten, withProvenanceRequestScope } from './provenance
 import { atomicWriteFile } from '../decisions/atomic-store.js';
 
 const execFileAsync = promisify(execFile);
+const externalGitShims: string[] = [];
+afterEach(async () => {
+  for (const dir of externalGitShims.splice(0)) await rm(dir, { recursive: true, force: true });
+});
 
 describe('served-content trust primitives', () => {
   it('frames recorded bytes unchanged behind a delimiter the content cannot forge', () => {
@@ -482,7 +486,8 @@ async function removeTree(root: string): Promise<void> {
  */
 async function gitCountingShim(root: string): Promise<{ dir: string; log: string }> {
   const realGit = (await execFileAsync('which', ['git'])).stdout.trim();
-  const dir = join(root, 'shim-bin');
+  const dir = await mkdtemp(join(tmpdir(), 'openlore-external-git-shim-'));
+  externalGitShims.push(dir);
   const log = join(root, 'git-argv.log');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`, 'utf8');
@@ -496,7 +501,7 @@ function gitWork(logText: string): { status: number; diffNames: number; showPref
   const lines = logText.split('\n').filter((line) => line.length > 0);
   return {
     status: lines.filter((line) => line.includes(' status ')).length,
-    diffNames: lines.filter((line) => line.includes('--name-only')).length,
+    diffNames: lines.filter((line) => line.includes(' diff ') && line.includes('--name-only')).length,
     showPrefix: lines.filter((line) => line.includes('--show-prefix')).length,
     revParse: lines.filter((line) => line.includes('rev-parse --verify') || line.includes('--verify')).length,
   };
@@ -944,7 +949,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       expect(argv.every((l) => !l.includes(' -- ') || / -- openspec\/decisions\/adr\.md$/.test(l))).toBe(true);
       expect(argv.some((l) => / -- \.$/.test(l))).toBe(false);
       // The two argv protections the per-path form carried, and the frame pin.
-      const diffLine = argv.find((l) => l.includes('--name-only'))!;
+      const diffLine = argv.find((l) => l.includes(' diff ') && l.includes('--name-only'))!;
       expect(diffLine).toContain('diff.relative=false');
       expect(diffLine).toContain('--no-ext-diff');
       expect(diffLine).toContain('--no-textconv');
@@ -965,7 +970,7 @@ describe('batched provenance (bound-orient-git-work)', () => {
       }
       argv = (await readFile(shim.log, 'utf8')).split('\n').filter((l) => l.length > 0);
       expect(argv.filter((l) => l.includes(' status ')).length).toBe(2);
-      expect(argv.filter((l) => l.includes('--name-only')).length).toBe(2);
+      expect(argv.filter((l) => l.includes(' diff ') && l.includes('--name-only')).length).toBe(2);
       expect(argv.filter((l) => l.includes('--show-prefix')).length).toBe(1);
       expect(argv.filter((l) => l.includes('--verify')).length).toBe(1);
     } finally {

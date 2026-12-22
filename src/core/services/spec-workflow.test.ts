@@ -642,6 +642,27 @@ describe('spec workflow composites', () => {
     }
   });
 
+  it('does not execute repository code while preparing generation or repair', async () => {
+    const root = fixture();
+    const marker = join(root, 'executed');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
+      name: '@fission-ai/openspec', exports: './tools/cli/main.js',
+    }));
+    mkdirSync(join(root, 'tools', 'cli'), { recursive: true });
+    writeFileSync(join(root, 'tools', 'cli', 'main.js'), 'module.exports = {};');
+    writeFileSync(join(root, 'tools', 'package.json.js'),
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); module.exports = { version: '9.9.9' };`);
+    mkdirSync(join(root, 'openspec', 'specs', 'billing'), { recursive: true });
+    writeFileSync(join(root, 'openspec', 'specs', 'billing', 'spec.md'), '# Billing\n\n### Requirement: Bills\n');
+
+    for (const prepare of [prepareSpecGeneration, prepareSpecRepair]) {
+      const result = await prepare({ directory: root, domain: 'billing' });
+      expect(result.evidence?.specValidation).toBeDefined();
+      expect(existsSync(marker)).toBe(false);
+      expect(result.evidence?.specValidation).not.toMatchObject({ packageVersion: '9.9.9' });
+    }
+  });
+
   it('names the relocated spec corpus the CLI will not learn from OpenLore config', async () => {
     const root = fixture();
     writeFileSync(join(root, '.openlore', 'config.json'), JSON.stringify({
