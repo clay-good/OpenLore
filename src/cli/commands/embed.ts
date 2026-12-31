@@ -9,9 +9,9 @@
  * (which would mix dimensions).
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { globalOpenLoreConfigPath, readConfigObject } from '../../utils/config-layers.js';
+import { confinedMkdir, confinedWriteFile, UnconfinedWrite } from '../../utils/path-confinement.js';
 import { Command } from 'commander';
 import { logger } from '../../utils/logger.js';
 import { openLoreConfigUnavailableMessage, readProjectOpenLoreConfig, writeOpenLoreConfig } from '../../core/services/config-manager.js';
@@ -66,8 +66,9 @@ Notes:
       // Refuse to overwrite malformed existing settings; preserve unrelated preferences.
       const cfg = await readConfigObject(path) ?? {};
       cfg.embedding = options.off ? null : { provider: 'local', model: options.model || DEFAULT_LOCAL_MODEL };
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+      const writeRoot = new UnconfinedWrite('the user-wide OpenLore configuration');
+      await confinedMkdir(writeRoot, dirname(path), { recursive: true });
+      await confinedWriteFile(writeRoot, path, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
       logger.success(`User-wide embeddings ${options.off ? 'disabled' : 'set to local'} (${path}).`);
       logger.info('Next step', 'Restart the plugin MCP server after its background install; run "openlore analyze --force" to rebuild existing project indexes. Project settings take precedence.');
       return;
