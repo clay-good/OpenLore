@@ -41,7 +41,7 @@ Examples:
 
 Notes:
   • The local model is downloaded and cached under ~/.openlore/models on first use
-    (one-time, ~23 MB) — no API key, no endpoint, CPU only.
+    (one-time, ~90 MB) — no API key, no endpoint, CPU only.
   • Keyword (BM25) search is the first-class default and keeps working without this.
   • For a remote OpenAI-compatible endpoint instead, set EMBED_BASE_URL/EMBED_MODEL
     or an "embedding" block in .openlore/config.json, then run "openlore analyze".

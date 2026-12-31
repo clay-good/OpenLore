@@ -7,7 +7,7 @@ description: Enable or disable user-wide local semantic embeddings for the OpenL
 
 Explain the choice before enabling it: the plugin normally uses keyword search. Local embeddings
 add Transformers.js and its CPU runtime (hundreds of MB, potentially about 1 GB depending on the
-platform), plus a one-time model download of about 23 MB from Hugging Face on first use. Code and
+platform), plus a one-time model download of about 90 MB from Hugging Face on first use. Code and
 index data stay on the machine. The choice applies to all projects; project settings take precedence.
 
 Ask for confirmation before enabling unless the user has already explicitly approved that download.

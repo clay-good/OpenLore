@@ -77,7 +77,7 @@ index in a repository starts one detached `node` process that rebuilds the index
 package and its dependencies from the npm registry (your npm configuration applies). With user-wide
 local embeddings enabled, it also downloads Transformers.js and its CPU dependencies (hundreds of MB,
 potentially about 1 GB depending on the platform). The local embedder downloads its model from
-Hugging Face on first use (about 23 MB for the default model).
+Hugging Face on first use (about 90 MB for the default model).
 
 **Writes:**
 
