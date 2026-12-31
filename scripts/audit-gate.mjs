@@ -2,7 +2,7 @@
 /**
  * Dependency audit gate.
  *
- * Wraps `npm audit` so CI can keep gating the FULL tree (prod + dev) at high
+ * Wraps `npm audit` so CI can keep gating the FULL tree (prod + dev) at every
  * severity while carrying an explicit, self-expiring exception list. Plain
  * `npm audit --audit-level=high` has no way to say "this one advisory has no
  * reachable fix", so the alternative would be to drop the gate to prod-only
@@ -36,7 +36,7 @@ const TREES = [
 /** Advisories with no applicable fix. Each needs a reason and a clearing condition. */
 const ALLOWLIST = {};
 
-const GATED = new Set(['high', 'critical']);
+const GATED = new Set(['info', 'low', 'moderate', 'high', 'critical']);
 
 function runAudit(dir) {
   try {
@@ -141,15 +141,15 @@ for (const { label, dir } of TREES) {
     }
   }
 
-  const reportedGated = severityCounts.high + severityCounts.critical;
+  const reportedGated = [...GATED].reduce((total, severity) => total + severityCounts[severity], 0);
   if (gatedVulnerabilities !== reportedGated) {
     malformed.push(
-      `${label}: metadata reports ${reportedGated} high/critical vulnerabilities, ` +
+      `${label}: metadata reports ${reportedGated} gated vulnerabilities, ` +
       `but the vulnerabilities map contains ${gatedVulnerabilities}`
     );
   }
   if (reportedGated > 0 && gatedVulnerabilities > 0 && found.size === 0) {
-    malformed.push(`${label}: high/critical vulnerabilities were reported but no identifiable root advisory was found`);
+    malformed.push(`${label}: gated vulnerabilities were reported but no identifiable root advisory was found`);
   }
 }
 
@@ -182,5 +182,5 @@ if (unexpected.length || stale.length || malformed.length) {
 }
 
 console.log(
-  `\naudit-gate: OK — no unallowed high/critical advisories in ${TREES.map(t => t.label).join(', ')}.`
+  `\naudit-gate: OK — no unallowed gated advisories in ${TREES.map(t => t.label).join(', ')}.`
 );
