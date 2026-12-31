@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { embedCommand } from './embed.js';
@@ -70,5 +70,43 @@ describe('openlore embed — unreadable configuration', () => {
     expect(process.exitCode).toBe(1);
     expect(printed).toContain('exists but could not be read');
     expect(printed).not.toContain('openlore init');
+  });
+});
+
+describe('openlore embed — user-wide preference', () => {
+  let dir: string;
+  let configPath: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'ol-embed-global-'));
+    configPath = join(dir, 'user/config.json');
+    vi.stubEnv('OPENLORE_GLOBAL_CONFIG', configPath);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+  afterEach(async () => {
+    process.exitCode = 0;
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('creates user settings without requiring a project or running analysis', async () => {
+    await embedCommand.parseAsync(['--local', '--global'], { from: 'user' });
+    expect(JSON.parse(await readFile(configPath, 'utf8')).embedding.provider).toBe('local');
+    expect(process.exitCode).not.toBe(1);
+  });
+
+  it('disables the user default and preserves unrelated settings', async () => {
+    await mkdir(join(dir, 'user'));
+    await writeFile(configPath, JSON.stringify({ generation: { provider: 'claude' }, embedding: { provider: 'local' } }));
+    await embedCommand.parseAsync(['--off', '--global'], { from: 'user' });
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ generation: { provider: 'claude' }, embedding: null });
+  });
+
+  it('refuses to overwrite malformed user settings', async () => {
+    await mkdir(join(dir, 'user'));
+    await writeFile(configPath, '{broken');
+    await expect(embedCommand.parseAsync(['--local', '--global'], { from: 'user' })).rejects.toThrow('Invalid JSON');
+    expect(await readFile(configPath, 'utf8')).toBe('{broken');
   });
 });

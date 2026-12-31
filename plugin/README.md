@@ -44,10 +44,28 @@ The MCP server (`openlore`) exposes 15 read-only tools, such as `orient`, `searc
 
 Every hook fails open: if OpenLore cannot answer, the agent continues without it.
 
-Five skills ship with the plugin, each 80 lines or fewer and naming only tools the plugin exposes:
+Six skills ship with the plugin, each 80 lines or fewer and naming only tools the plugin exposes:
 `openlore-orient`, `openlore-debug`, `openlore-review-changes`, `openlore-write-tests`, and
-`openlore-implement-story`. Each ends with one action per finding: fix it, record a decision with
+`openlore-implement-story`. The five code workflows each end with one action per finding: fix it, record a decision with
 the proof, or raise it to a human when the evidence warrants it.
+
+## Optional local semantic search
+
+Run `/openlore:openlore-embeddings` to enable or disable local embeddings, even without the CLI.
+The skill explains the download and asks for confirmation. With the CLI, use
+`openlore embed --local --global` or `openlore embed --off --global`.
+Both save the choice in `~/.openlore/config.json` (`OPENLORE_GLOBAL_CONFIG` can override this path).
+
+Only a user-wide `embedding.provider: "local"` authorizes the extra package download. A project's
+`embedding: null` or a different provider disables local runtime selection for that project;
+a repository alone cannot trigger installation. Project settings still take precedence.
+
+On the next invocation, the launcher installs a separate local runtime in the background at the
+plugin lockfile's package versions. An existing lean runtime keeps serving keyword search. After
+`install.log` reports completion, reconnect the MCP server or restart Claude Code to use it.
+Existing indexes built with `openlore embed --local` can then be queried semantically. To build or
+replace an index through the plugin, run `node "${CLAUDE_PLUGIN_ROOT}/runtime/openlore.mjs" analyze --force`.
+Disabling the default also takes effect after reconnecting; cached packages and models remain.
 
 ## What it runs, writes, and sends
 
@@ -56,12 +74,16 @@ On first use of a version it runs `npm install` once, in a detached process. A f
 index in a repository starts one detached `node` process that rebuilds the index and then exits.
 
 **Fetches:** on first use of each plugin version, `npm install` downloads the pinned `openlore`
-package and its dependencies from the npm registry (your npm configuration applies). Nothing else.
+package and its dependencies from the npm registry (your npm configuration applies). With user-wide
+local embeddings enabled, it also downloads Transformers.js and its CPU dependencies (hundreds of MB,
+potentially about 1 GB depending on the platform). The local embedder downloads its model from
+Hugging Face on first use (about 23 MB for the default model).
 
 **Writes:**
 
 - In Claude Code's data folder for this plugin (`${CLAUDE_PLUGIN_DATA}`, removed on uninstall):
-  `runtime/<version>/` (the npm packages, about 820 MB) and `install.log`.
+  `runtime/<version>/` (the npm packages, about 820 MB), an optional `runtime/<version>-local/`, and `install.log`.
+- User-wide opt-in writes `~/.openlore/config.json`; downloaded models are cached in `~/.openlore/models/`.
 - In each repository you use it in:
   - `.openlore/`: the index, analysis files, session records, and `config.json`;
   - `.gitignore`: one `.openlore/` line, added when it is missing;
@@ -70,7 +92,7 @@ package and its dependencies from the npm registry (your npm configuration appli
 **Sends:** nothing. No telemetry, and no code or index data leaves your machine.
 
 - The npm update notifier does not run: it only prints in an interactive terminal.
-- Semantic embeddings are off, and the plugin does not install their packages.
+- Semantic embeddings are off by default. Their packages are installed only after user-wide opt-in.
 - Spec generation, chat, and the graph viewer call an LLM provider. They are separate `openlore`
   CLI commands that you start yourself; this plugin never starts them.
 

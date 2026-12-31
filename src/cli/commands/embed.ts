@@ -9,12 +9,16 @@
  * (which would mix dimensions).
  */
 
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { globalOpenLoreConfigPath, readConfigObject } from '../../utils/config-layers.js';
 import { Command } from 'commander';
 import { logger } from '../../utils/logger.js';
 import { openLoreConfigUnavailableMessage, readProjectOpenLoreConfig, writeOpenLoreConfig } from '../../core/services/config-manager.js';
 import { DEFAULT_LOCAL_MODEL } from '../../core/analyzer/local-embedding-service.js';
 
 interface EmbedOptions {
+  global?: boolean;
   local?: boolean;
   off?: boolean;
   model?: string;
@@ -22,6 +26,7 @@ interface EmbedOptions {
 
 export const embedCommand = new Command('embed')
   .description('Switch the semantic embedding provider and rebuild the index')
+  .option('--global', 'Save the user-wide default without rebuilding this project', false)
   .option('--local', 'Use the on-device local embedder — no endpoint, no API key', false)
   .option('--off', 'Revert to the first-class keyword (BM25) default (no embeddings)', false)
   .option('--model <id>', 'Override the local embedding model (advanced; default is a pinned small model)')
@@ -30,6 +35,8 @@ export const embedCommand = new Command('embed')
     `
 Examples:
   $ openlore embed --local           Turn on on-device semantic search and rebuild the index
+  $ openlore embed --local --global  Set the user-wide default (also opts the plugin into its local runtime)
+  $ openlore embed --off --global    Disable the user-wide default
   $ openlore embed --off             Revert to the keyword (BM25) default and rebuild
 
 Notes:
@@ -51,6 +58,18 @@ Notes:
     if (!options.local && !options.off) {
       logger.error('Specify what to do: "openlore embed --local" (on-device semantic) or "openlore embed --off" (keyword default).');
       process.exitCode = 1;
+      return;
+    }
+
+    if (options.global) {
+      const path = globalOpenLoreConfigPath();
+      // Refuse to overwrite malformed existing settings; preserve unrelated preferences.
+      const cfg = await readConfigObject(path) ?? {};
+      cfg.embedding = options.off ? null : { provider: 'local', model: options.model || DEFAULT_LOCAL_MODEL };
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+      logger.success(`User-wide embeddings ${options.off ? 'disabled' : 'set to local'} (${path}).`);
+      logger.info('Next step', 'Restart the plugin MCP server after its background install; run "openlore analyze --force" to rebuild existing project indexes. Project settings take precedence.');
       return;
     }
 
