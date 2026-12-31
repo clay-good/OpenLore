@@ -8,6 +8,20 @@ wiring that `openlore install` writes.
 
 ## Requirements
 
+### Requirement: User-wide local embedding opt-in
+
+`openlore embed --local --global` SHALL save the local embedding default in the user-wide
+configuration without requiring a project or rebuilding its index. `--off --global` SHALL
+write `embedding: null`. Both SHALL preserve unrelated settings and refuse malformed settings.
+
+#### Scenario: Enable a user default
+- **GIVEN** no initialized project and an existing user configuration
+- **WHEN** the user runs `openlore embed --local --global`
+- **THEN** only the user embedding preference is replaced and project configuration is unchanged
+
+**Implementation**: `src/cli/commands/embed.ts`.
+
+
 ### Requirement: Start
 
 The system SHALL starts a new spinner with a message.
@@ -4827,16 +4841,3 @@ The after-read hook fires on every Read; the CLI cold start is about 0.3 s, so a
 All daemon clients read repository-controlled serve.json before validating fields. Reuse the existing bounded nonblocking regular-file reader to refuse symlinks, special files, and oversized data before JSON parsing.
 
 **Consequences:** Descriptors larger than 64 KiB or stored through a symlink are treated as absent. Healthy regular descriptors and compatibility checks retain their behavior.
-
-### Requirement: User-wide local embedding opt-in
-
-`openlore embed --local --global` SHALL save the local embedding default in the user-wide
-configuration without requiring a project or rebuilding its index. `--off --global` SHALL
-write `embedding: null`. Both SHALL preserve unrelated settings and refuse malformed settings.
-
-#### Scenario: Enable a user default
-- **GIVEN** no initialized project and an existing user configuration
-- **WHEN** the user runs `openlore embed --local --global`
-- **THEN** only the user embedding preference is replaced and project configuration is unchanged
-
-**Implementation**: `src/cli/commands/embed.ts`.

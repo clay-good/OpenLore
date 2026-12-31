@@ -21,7 +21,7 @@ const SH = resolve(REPO_ROOT, 'skills/openlore-orient/scripts/orient.sh');
 const PS1 = resolve(REPO_ROOT, 'skills/openlore-orient/scripts/orient.ps1');
 const SKILL_MD = resolve(REPO_ROOT, 'skills/openlore-orient/SKILL.md');
 
-/** The five skills the Claude Code plugin ships (change: adopt-agent-context-interop). */
+/** The five code workflow skills the Claude Code plugin ships (change: adopt-agent-context-interop). */
 const PLUGIN_SKILLS = [
   'openlore-debug',
   'openlore-implement-story',
@@ -117,10 +117,10 @@ describe('plugin skills (change: adopt-agent-context-interop)', () => {
     return { known: TOOL_DEFINITIONS.map((d: { name: string }) => d.name), allowed };
   }
 
-  it('the plugin ships exactly the five skills', async () => {
+  it('the plugin ships the five workflows and the embedding configuration skill', async () => {
     const dirs = (await readdir(resolve(REPO_ROOT, 'plugin/skills'), { withFileTypes: true }))
       .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-    expect(dirs).toEqual(PLUGIN_SKILLS);
+    expect(dirs).toEqual([...PLUGIN_SKILLS, 'openlore-embeddings'].sort());
   });
 
   it.each(PLUGIN_SKILLS)('%s is short, has portable frontmatter, and ends with the three actions', async (name) => {
@@ -137,9 +137,9 @@ describe('plugin skills (change: adopt-agent-context-interop)', () => {
     }
   });
 
-  it.each(PLUGIN_SKILLS)('%s names only tools the plugin can call', async (name) => {
+  it.each([...PLUGIN_SKILLS, 'openlore-embeddings'])('%s names only tools the plugin can call', async (name) => {
     const { known, allowed } = await callableInPlugin();
-    expect(uncallableTools(await read(`skills/${name}/SKILL.md`), known, allowed)).toEqual([]);
+    expect(uncallableTools(await read(`plugin/skills/${name}/SKILL.md`), known, allowed)).toEqual([]);
   });
 
   it('the tool check catches a tool the plugin does not expose', async () => {
