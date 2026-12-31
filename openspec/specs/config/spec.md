@@ -7,6 +7,35 @@ Handles reading, writing, and managing configuration files for both `.openlore/c
 
 ## Requirements
 
+### Requirement: Plugin local embedding runtime
+
+The plugin launcher SHALL authorize installation of local embedding packages only when the
+user-wide configuration selects the local provider. A project SHALL be able to disable inherited
+embeddings with `embedding: null` or select a different provider. The launcher SHALL install
+Transformers.js and platform-specific Sharp dependencies at the plugin lockfile versions in a
+separate runtime, preserving an existing lean runtime during installation. A later launcher
+invocation SHALL select the local runtime once ready. The plugin embedding skill SHALL explain
+the package and model downloads and require consent before enabling them unless already authorized.
+
+#### Scenario: Repository configuration alone does not authorize installation
+- **GIVEN** a project selects local embeddings and the user-wide configuration does not
+- **WHEN** the plugin launches
+- **THEN** it uses the lean runtime without downloading the local embedding packages
+
+#### Scenario: Keyword tools remain available during installation
+- **GIVEN** user-wide local embeddings are enabled and the lean runtime is ready
+- **WHEN** the local runtime is not yet installed
+- **THEN** installation starts in the background while the lean runtime continues serving tools
+
+#### Scenario: Project opts out
+- **GIVEN** user-wide local embeddings are enabled and the project sets `embedding: null`
+- **WHEN** the plugin launches
+- **THEN** it selects the lean runtime without starting the local runtime installation
+
+**Implementation**: `src/cli/commands/embed.ts`, `plugin/runtime/openlore.mjs`,
+`plugin/skills/openlore-embeddings/SKILL.md`.
+
+
 ### Requirement: Readopenloreconfig
 
 The system SHALL read the `.openlore/config.json` file from the specified root path and return its
