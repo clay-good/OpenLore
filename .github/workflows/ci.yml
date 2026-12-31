@@ -57,7 +57,7 @@ jobs:
 
       - name: Audit dependencies
         # Gate ALL dependencies (prod + dev) in EVERY lockfile — the root tree,
-        # plugin/runtime, and bench/container — at high severity. Most transitive
+        # plugin/runtime, and bench/container — at every severity. Most transitive
         # advisories are pinned to patched versions via `overrides`; the few with no
         # applicable fix are listed, with a reason and a clearing condition, in the
         # gate's ALLOWLIST. The gate also fails on a stale allowlist entry, so an

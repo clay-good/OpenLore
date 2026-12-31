@@ -80,13 +80,36 @@ describe.skipIf(process.platform === 'win32')('audit-gate malformed report handl
     expect(result.output).toContain('has no stable URL-derived id');
   });
 
+  it.each(['info', 'low', 'moderate', 'high', 'critical'])('blocks a %s advisory', async severity => {
+    const result = await runGate({
+      vulnerabilities: {
+        unsafe: {
+          severity,
+          via: [{ severity, title: 'unsafe', url: 'https://github.com/advisories/GHSA-test-0000-0000' }],
+        },
+      },
+      metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, [severity]: 1 } },
+    });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain('BLOCKING');
+    expect(result.output).toContain('GHSA-test-0000-0000');
+  });
+
+  it.each(['info', 'low', 'moderate'])('fails closed when the %s count is missing', async severity => {
+    const counts: Record<string, number> = { info: 0, low: 0, moderate: 0, high: 0, critical: 0 };
+    delete counts[severity];
+    const result = await runGate({ vulnerabilities: {}, metadata: { vulnerabilities: counts } });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`invalid metadata count for ${severity}`);
+  });
+
   it('fails closed when metadata and the vulnerability map disagree', async () => {
     const result = await runGate({
       vulnerabilities: {},
       metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 1, critical: 0 } },
     });
     expect(result.code).toBe(1);
-    expect(result.output).toContain('metadata reports 1 high/critical vulnerabilities');
+    expect(result.output).toContain('metadata reports 1 gated vulnerabilities');
   });
 });
 
