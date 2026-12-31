@@ -71,6 +71,7 @@ const UNCONFINED: Record<string, number> = {
   'core/runtime/guarded-config-write.ts': 1, // the private runtime folder in the user home
   'core/services/update-notifier.ts': 1, // the update cache in the user home
   'pi/extension.ts': 1, // the user-wide configuration
+  'cli/commands/embed.ts': 1, // the user-wide embedding preference
 };
 
 const FS_MODULE = /^(node:)?fs(\/promises)?$/;

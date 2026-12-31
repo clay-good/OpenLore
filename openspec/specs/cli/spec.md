@@ -8,6 +8,20 @@ wiring that `openlore install` writes.
 
 ## Requirements
 
+### Requirement: User-wide local embedding opt-in
+
+`openlore embed --local --global` SHALL save the local embedding default in the user-wide
+configuration without requiring a project or rebuilding its index. `--off --global` SHALL
+write `embedding: null`. Both SHALL preserve unrelated settings and refuse malformed settings.
+
+#### Scenario: Enable a user default
+- **GIVEN** no initialized project and an existing user configuration
+- **WHEN** the user runs `openlore embed --local --global`
+- **THEN** only the user embedding preference is replaced and project configuration is unchanged
+
+**Implementation**: `src/cli/commands/embed.ts`.
+
+
 ### Requirement: Start
 
 The system SHALL starts a new spinner with a message.

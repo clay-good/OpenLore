@@ -9,8 +9,8 @@
  * version) and then runs the CLI from there, in this process.
  *
  * Why not the plugin's own package.json: Claude Code then installs every optional dependency
- * (1.6 GB) under a 60 s limit, which fails on Windows. Here the embeddings and viewer packages,
- * which the plugin never uses, are left out, and no time limit applies.
+ * (1.6 GB) under a 60 s limit, which fails on Windows. Here the viewer packages are left out,
+ * and local embeddings require user-wide opt-in. No time limit applies.
  *
  * Rules: a hook never fails and never waits for the install (it exits 0, silent or with one
  * line); only the MCP server waits. Node built-ins only; this file runs before any install.
@@ -21,13 +21,13 @@ import {
   rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NODE_FLOOR = [22, 22];
-/** openlore's optional packages the plugin never uses: local embeddings and the graph viewer. */
-const NOT_INSTALLED = new Set(['@huggingface/transformers', '@vitejs/plugin-react', 'react', 'react-dom', 'vite']);
+/** Viewer packages are never needed by the plugin. */
+const NOT_INSTALLED = new Set(['@vitejs/plugin-react', 'react', 'react-dom', 'vite']);
 const LOCK_STALE_MS = 15 * 60 * 1000;
 const RETRY_AFTER_FAILURE_MS = 10 * 60 * 1000;
 const MCP_WAIT_MS = 10 * 60 * 1000;
@@ -41,11 +41,35 @@ const speaksToAgent = args[0] === 'orient';
 const pin = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8')).dependencies.openlore;
 const dataDir = process.env.CLAUDE_PLUGIN_DATA;
 const runtimeRoot = dataDir ? join(dataDir, 'runtime') : undefined;
-const runtimeDir = runtimeRoot ? join(runtimeRoot, pin) : undefined;
+const userConfigPath = process.env.OPENLORE_GLOBAL_CONFIG
+  ? resolve(process.env.OPENLORE_GLOBAL_CONFIG) : join(homedir(), '.openlore', 'config.json');
+function readConfig(path) {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid config: ${path}`);
+    return value;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+// Only the user's own setting can authorize a package download. A project may opt out.
+function wantsLocalEmbeddings() {
+  try {
+    if (readConfig(userConfigPath).embedding?.provider !== 'local') return false;
+    const project = readConfig(join(process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), '.openlore', 'config.json'));
+    return project.embedding !== null
+      && (project.embedding?.provider === undefined || project.embedding.provider === 'local');
+  } catch { return false; }
+}
+const localEmbeddings = wantsLocalEmbeddings();
+const runtimeName = pin + (localEmbeddings ? '-local' : '');
+const leanDir = runtimeRoot ? join(runtimeRoot, pin) : undefined;
+const runtimeDir = runtimeRoot ? join(runtimeRoot, runtimeName) : undefined;
 const lockDir = runtimeDir ? `${runtimeDir}.lock` : undefined;
 const failureFile = runtimeDir ? `${runtimeDir}.failed` : undefined;
 const logFile = dataDir ? join(dataDir, 'install.log') : undefined;
-const cliPath = runtimeDir ? join(runtimeDir, 'node_modules', 'openlore', 'dist', 'cli', 'index.js') : undefined;
+let cliPath = runtimeDir ? join(runtimeDir, 'node_modules', 'openlore', 'dist', 'cli', 'index.js') : undefined;
 
 const isReady = () => existsSync(join(runtimeDir, '.ready'));
 const say = (line) => { if (speaksToAgent) process.stdout.write(`[OpenLore] ${line}\n`); };
@@ -113,7 +137,7 @@ function extraPackages() {
   const { packages } = JSON.parse(readFileSync(join(HERE, 'package-lock.json'), 'utf8'));
   const versionOf = (name) => (packages[`node_modules/openlore/node_modules/${name}`] ?? packages[`node_modules/${name}`])?.version;
   const extras = Object.keys(packages['node_modules/openlore'].optionalDependencies ?? {})
-    .filter((name) => !NOT_INSTALLED.has(name) && versionOf(name))
+    .filter((name) => !NOT_INSTALLED.has(name) && (name !== '@huggingface/transformers' || localEmbeddings) && versionOf(name))
     .map((name) => `${name}@${versionOf(name)}`);
   // LanceDB's native binding is an optional package per platform; take the one for this machine.
   const libc = process.platform === 'linux'
@@ -121,7 +145,8 @@ function extraPackages() {
     : undefined;
   for (const [path, entry] of Object.entries(packages)) {
     const name = path.slice('node_modules/'.length);
-    if (!name.startsWith('@lancedb/lancedb-')) continue;
+    if (!name.startsWith('@lancedb/lancedb-')
+      && !(localEmbeddings && name.startsWith('@img/sharp-'))) continue;
     if (!entry.os?.includes(process.platform) || !entry.cpu?.includes(process.arch)) continue;
     if (entry.libc && libc && !entry.libc.includes(libc)) continue;
     extras.push(`${name}@${entry.version}`);
@@ -167,9 +192,9 @@ function install() {
       }
     }
     rmSync(failureFile, { force: true });
-    // Older runtime versions, and what a stopped install left behind.
+    // Remove older versions; preserve both current variants and their concurrent installs.
     for (const entry of readdirSync(runtimeRoot)) {
-      if (entry !== pin && entry !== `${pin}.lock`) rmSync(join(runtimeRoot, entry), { recursive: true, force: true });
+      if (entry !== pin && !entry.startsWith(`${pin}.`) && !entry.startsWith(`${pin}-local`)) rmSync(join(runtimeRoot, entry), { recursive: true, force: true });
     }
     console.log(`[${new Date().toISOString()}] installed in ${((Date.now() - started) / 1000).toFixed(1)} s`);
   } catch (error) {
@@ -182,6 +207,21 @@ function install() {
 }
 
 async function main() {
+  // Handled here so plugin-only users need no separately installed CLI or newer runtime pin.
+  if (args[0] === 'embed' && args.includes('--global')) {
+    const local = args.includes('--local');
+    const off = args.includes('--off');
+    if (local === off || args.some((arg) => !['embed', '--global', '--local', '--off'].includes(arg))) {
+      throw new Error('Use embed --global with exactly one of --local or --off.');
+    }
+    const cfg = readConfig(userConfigPath);
+    cfg.embedding = off ? null : { provider: 'local' };
+    mkdirSync(dirname(userConfigPath), { recursive: true });
+    writeFileSync(userConfigPath, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+    console.log(`[OpenLore] User-wide local embeddings ${off ? 'disabled' : 'enabled'}. Restart the MCP server after installation; rebuild existing indexes with openlore analyze --force. Project settings take precedence.`);
+    // The preference was read before this write. The next hook starts the detached install.
+    return;
+  }
   if (!runtimeDir) return; // Not started by Claude Code as a plugin: nothing to run from.
   if (isInstall) return install();
   if (!isMcp && cliWiringPresent()) return;
@@ -191,6 +231,12 @@ async function main() {
     return say(`Not running: Node.js ${process.versions.node} is older than ${NODE_FLOOR.join('.')}. Update Node.js to use OpenLore.`);
   }
   const started = startInstall();
+  // Keep serving the installed keyword runtime while its local variant is prepared.
+  // Never mutate a live node_modules tree. A later invocation selects the ready variant.
+  if (localEmbeddings && existsSync(join(leanDir, '.ready'))) {
+    cliPath = join(leanDir, 'node_modules', 'openlore', 'dist', 'cli', 'index.js');
+    return runCli();
+  }
   if (!isMcp) {
     const failure = started || existsSync(lockDir) ? undefined : lastFailure();
     return say(failure
@@ -217,5 +263,5 @@ try {
 } catch (error) {
   // A hook must never break the agent's turn. The MCP server may fail visibly.
   process.stderr.write(`[OpenLore] ${error?.message ?? error}\n`);
-  if (isMcp) process.exit(1);
+  if (isMcp || args[0] === 'embed') process.exit(1);
 }
