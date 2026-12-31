@@ -706,5 +706,5 @@ the package and model downloads and require consent before enabling them unless 
 - **WHEN** the plugin launches
 - **THEN** it selects the lean runtime without starting the local runtime installation
 
-Implementation: `src/cli/commands/embed.ts`, `plugin/runtime/openlore.mjs`,
+**Implementation**: `src/cli/commands/embed.ts`, `plugin/runtime/openlore.mjs`,
 `plugin/skills/openlore-embeddings/SKILL.md`.

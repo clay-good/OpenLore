@@ -4839,4 +4839,4 @@ write `embedding: null`. Both SHALL preserve unrelated settings and refuse malfo
 - **WHEN** the user runs `openlore embed --local --global`
 - **THEN** only the user embedding preference is replaced and project configuration is unchanged
 
-Implementation: `src/cli/commands/embed.ts`.
+**Implementation**: `src/cli/commands/embed.ts`.
