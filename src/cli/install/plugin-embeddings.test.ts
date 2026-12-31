@@ -10,7 +10,7 @@ const pin = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), 'packag
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
-function fixture(user?: unknown, project?: unknown, args = ['mcp']) {
+function fixture(user?: unknown, project?: unknown, args = ['mcp'], crlf = false) {
   const dir = fs.mkdtempSync(path.join(tmpdir(), 'ol-plugin-embed-'));
   dirs.push(dir);
   const userPath = path.join(dir, 'user.json');
@@ -20,7 +20,9 @@ function fixture(user?: unknown, project?: unknown, args = ['mcp']) {
   const runs: string[] = [];
   const installs: string[] = [];
   const npmCalls: string[][] = [];
-  const source = fs.readFileSync(launcher, 'utf8')
+  const contents = fs.readFileSync(launcher, 'utf8');
+  const source = (crlf ? contents.replace(/\r?\n/g, '\r\n') : contents)
+    .replaceAll('\r\n', '\n')
     .replace(/^import[\s\S]*?from ['"]node:[^'"]+['"];$/gm, '')
     .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(launcher).href))
     .replace(/try \{\n {2}await main\(\);[\s\S]*$/, '');
@@ -67,6 +69,13 @@ describe('plugin local embedding consent and runtime selection', () => {
     const lock = JSON.parse(fs.readFileSync(path.join(path.dirname(launcher), 'package-lock.json'), 'utf8'));
     expect(f.api.extraPackages()).toContain(`@huggingface/transformers@${lock.packages['node_modules/@huggingface/transformers'].version}`);
     expect(f.api.extraPackages()).toContainEqual(expect.stringMatching(/^@img\/sharp-/));
+  });
+
+  it('loads a Windows CRLF checkout of the launcher', async () => {
+    const f = fixture({ embedding: { provider: 'local' } }, undefined, ['mcp'], true);
+    const local = f.ready(true);
+    await f.api.main();
+    expect(f.runs).toEqual([path.join(local, 'node_modules/openlore/dist/cli/index.js')]);
   });
 
   it('uses an already prepared local runtime', async () => {
