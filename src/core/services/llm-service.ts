@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
 import { redactSecretsWithReport, redactSecretTextWithKnownValues } from './secret-redaction.js';
 import { protectPrompt } from '../../utils/prompt-boundary.js';
+import { externalExecutableEnv, resolveExternalExecutable } from '../../utils/external-executable.js';
 import { LLM_TLS_ENV, announceInsecureTls, envTlsOptOut, withRelaxedTls } from './tls-scope.js';
 import {
   confinedMkdir, confinedOpen, confinedUnlink, confinedWriteFileSync, makeTempDirSync, outputWriteRoot,
@@ -188,10 +189,18 @@ function redactProviderDetail(text: string, heldCredential?: string): string {
   return redactSecretTextWithKnownValues(text, known).value;
 }
 
-function withIsolatedCliCwd<T>(run: (cwd: string) => T): T {
+function withIsolatedCliCwd<T>(
+  file: string,
+  run: (cwd: string, executable: string, env: NodeJS.ProcessEnv) => T,
+  env = process.env,
+): T {
+  // Resolve against the analyzed working tree before replacing cwd: absolute
+  // repository PATH entries remain dangerous even in a private temp directory.
+  const executable = resolveExternalExecutable(file, { env });
+  const externalEnv = externalExecutableEnv({ env });
   const cwd = makeTempDirSync('openlore-llm-');
   try {
-    return run(cwd);
+    return run(cwd, executable, externalEnv);
   } finally {
     removeTempDirSync(cwd);
   }
@@ -248,14 +257,14 @@ export class ClaudeCodeProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync('claude', args, {
+      raw = withIsolatedCliCwd('claude', (cwd, executable, externalEnv) => execFileSync(executable, args, {
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
         timeout: LLM_CLI_TIMEOUT_MS,
-        env,
+        env: externalEnv,
         cwd,
-      }));
+      }), env);
     } catch (err: unknown) {
       const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string; status?: number };
       const detail = redactProviderDetail(e.stderr || e.stdout || e.message || String(err));
@@ -312,7 +321,7 @@ export class CodexCLIProvider implements LLMProvider {
 
     let content: string;
     try {
-      content = withIsolatedCliCwd((cwd) => {
+      content = withIsolatedCliCwd(bin, (cwd, executable, env) => {
         const outputPath = join(cwd, 'response.txt');
         const args = [
           'exec',
@@ -327,7 +336,8 @@ export class CodexCLIProvider implements LLMProvider {
         ];
         if (this.model) args.push('--model', this.model);
         args.push(sanitizeCliPrompt(fullPrompt));
-        execFileSync(bin, args, {
+        execFileSync(executable, args, {
+          env,
           encoding: 'utf8',
           windowsHide: true, // MCP/Pi daemons have no console: never open one
           maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -397,7 +407,8 @@ export class MistralVibeProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync(mistralVibeBin, args, {
+      raw = withIsolatedCliCwd(mistralVibeBin, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -1470,7 +1481,7 @@ export class GeminiCLIProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => {
+      raw = withIsolatedCliCwd(geminiCLIBin, (cwd, executable, env) => {
         const policyPath = join(cwd, 'deny-all-tools.toml');
         confinedWriteFileSync(cwd, policyPath, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
         const args = [
@@ -1481,7 +1492,8 @@ export class GeminiCLIProvider implements LLMProvider {
           '--extensions', 'none',
         ];
         if (this.model) args.push('-m', this.model);
-        return execFileSync(geminiCLIBin, args, {
+        return execFileSync(executable, args, {
+          env,
           encoding: 'utf8',
           windowsHide: true, // MCP/Pi daemons have no console: never open one
           maxBuffer: 50 * 1024 * 1024,
@@ -1564,7 +1576,8 @@ export class AntigravityCLIProvider implements LLMProvider {
 
     let content: string;
     try {
-      content = withIsolatedCliCwd((cwd) => execFileSync(bin, args, {
+      content = withIsolatedCliCwd(bin, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -1630,7 +1643,8 @@ export class CursorAgentProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync(bin, args, {
+      raw = withIsolatedCliCwd(bin, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,

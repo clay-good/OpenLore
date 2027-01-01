@@ -112,18 +112,29 @@ export function maskComments(source: string, strings: boolean): string {
 /** Local identifiers in this file bound to a process-starting `node:child_process` export. */
 export function childProcessBindings(commentMasked: string): Set<string> {
   const locals = new Set<string>();
-  const re = /import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*['"]node:child_process['"]/g;
+  const re = /import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*['"](?:node:)?child_process['"]|(?:const|let)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?import\(['"](?:node:)?child_process['"]\)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(commentMasked)) !== null) {
-    for (const clause of m[1].split(',')) {
+    for (const clause of (m[1] ?? m[2]).split(',')) {
       const trimmed = clause.trim();
       if (!trimmed) continue;
-      const [importedRaw, localRaw] = trimmed.split(/\s+as\s+/);
+      const [importedRaw, localRaw] = trimmed.split(m[1] ? /\s+as\s+/ : /\s*:\s*/);
       const imported = importedRaw.replace(/^type\s+/, '').trim();
       if (SPAWNING_EXPORTS.has(imported)) locals.add((localRaw ?? importedRaw).trim());
     }
   }
+  // A promisified child_process binding is still a process-starting binding.
+  const wrapped = /(?:const|let)\s+(\w+)\s*=\s*promisify\(\s*(\w+)\s*\)/g;
+  while ((m = wrapped.exec(commentMasked)) !== null) {
+    if (locals.has(m[2])) locals.add(m[1]);
+  }
   return locals;
+}
+
+function spawnCallPattern(local: string): RegExp {
+  // Include the immediate `promisify(execFile)('git', ...)` form that bypassed
+  // both invariants in the decision ledger.
+  return new RegExp(`(^|[^.\\w$])(?:${local}\\s*|promisify\\(\\s*${local}\\s*\\)\\s*)\\(`, 'g');
 }
 
 /** The argument-list text of the call whose `(` sits at `openIdx`, scanned over masked source. */
@@ -150,7 +161,7 @@ export function unhiddenSpawns(relPath: string, source: string): Violation[] {
   const found: Violation[] = [];
   for (const local of locals) {
     // Not preceded by `.`, a word char or `$` — so `regex.exec(...)` and `db.exec(...)` never match.
-    const re = new RegExp(`(^|[^.\\w$])${local}\\s*\\(`, 'g');
+    const re = spawnCallPattern(local);
     let m: RegExpExecArray | null;
     while ((m = re.exec(masked)) !== null) {
       const openIdx = m.index + m[0].length - 1;
@@ -190,7 +201,7 @@ export function unroutedGitSpawns(relPath: string, source: string): Violation[] 
 
   const found: Violation[] = [];
   for (const local of locals) {
-    const re = new RegExp(`(^|[^.\\w$])${local}\\s*\\(`, 'g');
+    const re = spawnCallPattern(local);
     let m: RegExpExecArray | null;
     while ((m = re.exec(masked)) !== null) {
       const openIdx = m.index + m[0].length - 1;
@@ -309,5 +320,13 @@ describe('git spawns route through git-exec (structural invariant)', () => {
   it('does not flag a spawn of something else', () => {
     const other = `import { spawnSync } from 'node:child_process';\nspawnSync('gh', ['pr', 'list'], { cwd });`;
     expect(unroutedGitSpawns('x.ts', other)).toEqual([]);
+  });
+
+  it.each([
+    `const { execFile } = await import('node:child_process');\npromisify(execFile)('git', ['rev-parse', 'HEAD'], { cwd });`,
+    `const { execFile: run } = await import('child_process');\nconst runAsync = promisify(run);\nrunAsync('git', ['status'], { cwd });`,
+  ])('flags dynamic and promisified subprocess calls', source => {
+    expect(unroutedGitSpawns('x.ts', source)).toHaveLength(1);
+    expect(unhiddenSpawns('x.ts', source)).toHaveLength(1);
   });
 });

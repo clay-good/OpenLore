@@ -68,6 +68,10 @@ Bare Git commands SHALL resolve to an absolute executable outside the analyzed r
 before any subprocess, including config discovery, starts. Relative PATH entries and
 repository binaries SHALL NOT provide the executable; no external candidate SHALL fail closed.
 Optional Gryph discovery SHALL use the same resolver without launching a bare lookup command.
+Decision-ledger commit lookup SHALL use the hardened Git helper. Analysis CLI providers SHALL
+resolve bare executable names against the analyzed working tree before entering their isolated
+working directories, and SHALL remove relative and repository-owned PATH directories from the
+child environment. Explicit operator-selected executable paths SHALL remain supported.
 Background consolidation SHALL use Node and an installation-relative CLI entry, and SHALL
 report an unavailable build rather than launch a bare OpenLore command.
 
@@ -76,8 +80,24 @@ report an unavailable build rather than launch a bare OpenLore command.
 - **WHEN** OpenLore launches Git
 - **THEN** it resolves an external executable or refuses the launch
 
+#### Scenario: A repository CLI cannot shadow the installed provider
+- **GIVEN** a repository executable precedes an external provider CLI on PATH
+- **WHEN** OpenLore requests a completion through any analysis CLI provider
+- **THEN** it invokes the external CLI from its isolated working directory
+
+#### Scenario: A provider shebang cannot select a repository interpreter
+- **GIVEN** an external CLI uses an env-based interpreter and the repository supplies that interpreter on PATH
+- **WHEN** OpenLore launches the provider
+- **THEN** the child PATH excludes the repository and the external interpreter runs
+
+#### Scenario: An operator explicitly selects a provider executable
+- **GIVEN** an operator sets a provider's executable override to an explicit path
+- **WHEN** OpenLore requests a completion
+- **THEN** it honors that executable path while filtering the child PATH
+
 **Implementation**: `src/utils/external-executable.ts`, `src/utils/git-exec.ts`,
-`src/core/services/mcp-handlers/gryph-bridge.ts`, `src/core/services/mcp-handlers/decisions.ts`.
+`src/core/services/mcp-handlers/gryph-bridge.ts`, `src/core/services/mcp-handlers/decisions.ts`,
+`src/core/decisions/ledger.ts`, `src/core/services/llm-service.ts`.
 
 ### Requirement: Git Content Filters Are Disabled
 

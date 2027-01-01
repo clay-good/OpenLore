@@ -381,7 +381,11 @@ restricted permission mode — these calls require only text in and structured t
 provider whose current interface offers no such flag SHALL be refused with a disclosed
 message rather than run under the user's tool allowlist. The subprocess SHALL also run
 outside the analyzed repository with provider-specific project configuration, hooks, and
-instruction discovery disabled. Restricted modes MAY retain provider-supported read-only
+instruction discovery disabled. Bare provider executables SHALL resolve outside the repository
+before cwd isolation, and the child PATH SHALL exclude relative and repository-owned directories
+so interpreter and helper lookup cannot re-enter the project. Explicit executable overrides
+SHALL remain supported, as specified in [mcp-security/spec.md](../mcp-security/spec.md).
+Restricted modes MAY retain provider-supported read-only
 or search capabilities; OpenLore SHALL disclose that residual capability rather than claim
 the provider is tool-free.
 

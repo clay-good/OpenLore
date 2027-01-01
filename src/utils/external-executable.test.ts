@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { resolveExternalExecutable } from './external-executable.js';
+import { externalExecutableEnv, resolveExternalExecutable } from './external-executable.js';
 
 const roots: string[] = [];
 function directory(): string {
@@ -16,6 +16,18 @@ afterEach(() => {
 });
 
 describe('external executable resolution', () => {
+  it('filters repository, relative, missing, and redirected PATH directories from the child environment', () => {
+    const root = directory();
+    const outside = directory();
+    const alias = join(outside, 'repo-alias');
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const env = { PATH: ['', '.', root, alias, join(outside, 'missing'), outside].join(delimiter), API_KEY: 'preserved' };
+    expect(externalExecutableEnv({ cwd: root, env })).toEqual({
+      PATH: realpathSync(outside), API_KEY: 'preserved',
+    });
+    expect(env.PATH.split(delimiter)).toContain(root);
+  });
+
   it.each(['git', 'gryph'])('skips a repository-provided %s and selects an external installation', name => {
     const root = directory();
     const outside = directory();
