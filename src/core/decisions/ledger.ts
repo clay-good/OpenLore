@@ -19,7 +19,6 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { promisify } from 'node:util';
 import { join, resolve } from 'node:path';
 import { DECISIONS_LEDGER_FILE, OPENLORE_DIR, OPENLORE_DECISIONS_SUBDIR } from '../../constants.js';
 import { fileExists } from '../../utils/command-helpers.js';
@@ -62,8 +61,8 @@ export async function currentHeadCommit(rootPath: string): Promise<string | unde
   try {
     // Imported lazily so this module stays loadable under tests that partially
     // mock node:child_process (several decision suites mock only `spawn`).
-    const { execFile } = await import('node:child_process');
-    const { stdout } = await promisify(execFile)('git', ['rev-parse', '--short', 'HEAD'], { cwd: rootPath });
+    const { execFileGit } = await import('../../utils/git-exec.js');
+    const { stdout } = await execFileGit('git', ['rev-parse', '--short', 'HEAD'], { cwd: rootPath });
     const sha = String(stdout).trim();
     return sha || undefined;
   } catch {

@@ -64,20 +64,51 @@ while preserving package and resolution-scope precedence and the `unknown` fallb
 
 ### Requirement: External Helper Executables Are Trusted
 
-Bare Git commands SHALL resolve to an absolute executable outside the analyzed repository
+Bare helper commands, including Git, SHALL resolve to an absolute executable outside the analyzed repository
 before any subprocess, including config discovery, starts. Relative PATH entries and
-repository binaries SHALL NOT provide the executable; no external candidate SHALL fail closed.
+repository binaries SHALL NOT provide the executable. If no external candidate exists, the
+system SHALL refuse the launch.
+Native canonical paths SHALL identify Windows long and short names of the repository as
+the same directory for executable lookup and child-PATH filtering.
 Optional Gryph discovery SHALL use the same resolver without launching a bare lookup command.
+Decision-ledger commit lookup SHALL use the hardened Git helper. Analysis CLI providers SHALL
+resolve bare executable names against the analyzed working tree before entering their isolated
+working directories, and SHALL remove relative and repository-owned PATH directories from the
+child environment. Explicit operator-selected executable paths SHALL remain supported.
 Background consolidation SHALL use Node and an installation-relative CLI entry, and SHALL
-report an unavailable build rather than launch a bare OpenLore command.
+report an unavailable build rather than launch a bare OpenLore command. Diagnostic probes,
+integration helpers, the browser launcher, and the updater SHALL use the same external
+executable and child-PATH boundary. A missing safe executable SHALL retain the command's
+unavailable-tool behavior rather than execute a repository-provided fallback.
 
 #### Scenario: A repository binary cannot shadow Git
 - **GIVEN** a repository-provided Git binary in cwd or in a repository PATH directory
 - **WHEN** OpenLore launches Git
 - **THEN** it resolves an external executable or refuses the launch
 
+#### Scenario: A Windows short name cannot hide a repository executable
+- **GIVEN** cwd uses a Windows short name and PATH uses the repository's long name
+- **WHEN** OpenLore resolves a helper or filters its child PATH
+- **THEN** both names identify the repository and its binaries remain excluded
+
+#### Scenario: A repository CLI cannot shadow the installed provider
+- **GIVEN** a repository executable precedes an external provider CLI on PATH
+- **WHEN** OpenLore requests a completion through any analysis CLI provider
+- **THEN** it invokes the external CLI from its isolated working directory
+
+#### Scenario: A provider shebang cannot select a repository interpreter
+- **GIVEN** an external CLI uses an env-based interpreter and the repository supplies that interpreter on PATH
+- **WHEN** OpenLore launches the provider
+- **THEN** the child PATH excludes the repository and the external interpreter runs
+
+#### Scenario: An operator explicitly selects a provider executable
+- **GIVEN** an operator sets a provider's executable override to an explicit path
+- **WHEN** OpenLore requests a completion
+- **THEN** it honors that executable path while filtering the child PATH
+
 **Implementation**: `src/utils/external-executable.ts`, `src/utils/git-exec.ts`,
-`src/core/services/mcp-handlers/gryph-bridge.ts`, `src/core/services/mcp-handlers/decisions.ts`.
+`src/core/services/mcp-handlers/gryph-bridge.ts`, `src/core/services/mcp-handlers/decisions.ts`,
+`src/core/decisions/ledger.ts`, `src/core/services/llm-service.ts`.
 
 ### Requirement: Git Content Filters Are Disabled
 
@@ -1008,3 +1039,15 @@ transport logic.
 **Consequences:** The four source-carrying tools are redacted by default with typed,
 counted disclosure. Trusted operators may opt out through configuration; existing error
 and telemetry redaction APIs remain compatible.
+
+> Decision pointer: e8a8b597 — "Carry the analyzed project root into local CLI provider execution" is recorded in `openspec/specs/llm/spec.md`; it also affects this domain.
+
+### Confine implicit external helper lookup across subprocess wrappers
+
+**Status:** Auto-accepted (unreviewed)
+**Date:** 2027-01-01
+**ID:** 2040ad69
+
+The shared subprocess wrappers harden Git but leave bare diagnostic and integration helpers such as df, gh, and openspec subject to repository PATH shadowing. Browser and update launchers need the same boundary.
+
+**Consequences:** Resolve bare helper names outside the analyzed repository and filter child PATH; preserve explicitly selected executable paths, Git-specific flags, and normal external installations.

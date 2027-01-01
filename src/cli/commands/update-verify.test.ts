@@ -27,6 +27,13 @@ vi.mock('node:child_process', async () => {
   };
 });
 
+// These subprocesses are test doubles; real PATH confinement is exercised by
+// executable-boundary.test.ts. Keep the mocked commands independent of the host.
+vi.mock('../../utils/external-executable.js', () => ({
+  resolveExternalExecutable: (file: string) => file,
+  externalExecutableEnv: ({ env }: { env?: NodeJS.ProcessEnv }) => env ?? process.env,
+}));
+
 vi.mock('node:url', async () => {
   const actual = await vi.importActual<typeof import('node:url')>('node:url');
   return {

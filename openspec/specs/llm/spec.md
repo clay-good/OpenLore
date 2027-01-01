@@ -1,6 +1,6 @@
 # Llm Specification
 
-> Source files: src/core/services/llm-service.ts, docs/providers.md, src/types/index.ts, src/api/types.ts, src/utils/command-helpers.ts, openspec/specs/llm/spec.md, src/core/services/tls-scope.ts, src/core/services/repo-config-trust.ts, src/core/services/chat-agent.ts, src/core/analyzer/embedding-service.ts, src/core/analyzer/embedder.ts, src/cli/commands/doctor.ts, src/cli/commands/view.ts
+> Source files: src/core/services/llm-service.ts, docs/providers.md, src/types/index.ts, src/api/types.ts, src/utils/command-helpers.ts, openspec/specs/llm/spec.md, src/core/services/tls-scope.ts, src/core/services/repo-config-trust.ts, src/core/services/chat-agent.ts, src/core/analyzer/embedding-service.ts, src/core/analyzer/embedder.ts, src/cli/commands/doctor.ts, src/cli/commands/view.ts, src/api/generate.ts, src/api/decisions.ts, src/api/drift.ts, src/api/verify.ts
 > Source files: src/utils/prompt-boundary.ts, src/core/decisions/extractor.ts, src/core/decisions/consolidator.ts, src/core/decisions/verifier.ts, src/core/drift/drift-detector.ts, src/core/verifier/verification-engine.ts, src/core/generator/spec-pipeline.ts, src/core/generator/prompts.ts, src/core/generator/stages/stage1-survey.ts, src/core/generator/stages/stage2-entities.ts, src/core/generator/stages/stage3-services.ts, src/core/generator/stages/stage4-api.ts, src/core/generator/stages/stage5-architecture.ts, src/core/generator/stages/stage6-adr.ts, src/core/test-generator/coverage-analyzer.ts, src/core/test-generator/test-generator.ts
 
 ## Purpose
@@ -381,7 +381,11 @@ restricted permission mode — these calls require only text in and structured t
 provider whose current interface offers no such flag SHALL be refused with a disclosed
 message rather than run under the user's tool allowlist. The subprocess SHALL also run
 outside the analyzed repository with provider-specific project configuration, hooks, and
-instruction discovery disabled. Restricted modes MAY retain provider-supported read-only
+instruction discovery disabled. Bare provider executables SHALL resolve outside the repository
+before cwd isolation, and the child PATH SHALL exclude relative and repository-owned directories
+so interpreter and helper lookup cannot re-enter the project. Explicit executable overrides
+SHALL remain supported, as specified in [mcp-security/spec.md](../mcp-security/spec.md).
+Restricted modes MAY retain provider-supported read-only
 or search capabilities; OpenLore SHALL disclose that residual capability rather than claim
 the provider is tool-free.
 
@@ -701,3 +705,15 @@ Corollary enforced in code: every relaxable request site must consult a surface 
 The repo-config trust boundary is unchanged: llm.sslVerify:false and embedding.skipSslVerify:true stay refused, because a clone must not disable certificate verification on the machine analyzing it. Only the operator's flags and environment can. This strengthens, and does not contradict, the existing api requirement ApiGenerateDoesNotMutateProcessTls.
 
 **Consequences:** Two scoped env keys (EMBED_SKIP_SSL_VERIFY, LLM_SKIP_SSL_VERIFY) and no union key. A new outbound surface must add its own scoped key plus a surface helper, not reuse another surface's. Docs lead with NODE_EXTRA_CA_CERTS as the preferred fix. A policy test (src/tls-opt-out-policy.test.ts) fails if a union key is reintroduced or a variable stops being documented as surface-scoped.
+
+### Carry the analyzed project root into local CLI provider execution
+
+**Status:** Auto-accepted (unreviewed)
+**Date:** 2027-01-01
+**ID:** e8a8b597
+
+Embedded APIs and directory-targeted commands may analyze a repository outside process.cwd; executable and PATH confinement must use that repository rather than the host working directory.
+
+**Consequences:** Add an optional projectRoot to LLM service options and CLI provider constructors; existing callers retain the cwd default, while repository entry points pass their validated root.
+
+> Decision pointer: 2040ad69 — "Confine implicit external helper lookup across subprocess wrappers" is recorded in `openspec/specs/mcp-security/spec.md`; it also affects this domain.

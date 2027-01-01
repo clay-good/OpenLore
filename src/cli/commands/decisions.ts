@@ -1014,6 +1014,7 @@ the ledger. Review the trail with: openlore decisions review
       }
 
       const llm = createLLMService({
+        projectRoot: rootPath,
         provider: resolved.provider,
         model: openloreConfig.generation?.model,
         openaiCompatBaseUrl: resolved.openaiCompatBaseUrl,

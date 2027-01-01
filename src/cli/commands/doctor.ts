@@ -1075,7 +1075,7 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
   if (provider in CLI_PROVIDERS) {
     const bin = CLI_PROVIDERS[provider]();
     try {
-      await execFileAsync(bin, ['--version']);
+      await execFileAsync(bin, ['--version'], { cwd: rootPath });
       return { name: 'LLM connection', status: 'ok', detail: `${provider} · ${bin} CLI detected` };
     } catch {
       return {
@@ -1102,6 +1102,7 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
   let llm;
   try {
     llm = createLLMService({
+      projectRoot: rootPath,
       provider: provider as ProviderName,
       model,
       openaiCompatBaseUrl: baseUrl,
@@ -1311,7 +1312,7 @@ async function checkEmbeddingConnection(rootPath: string): Promise<CheckResult |
 async function checkDiskSpace(rootPath: string): Promise<CheckResult> {
   // Use df to check available space — best-effort, skip on unsupported platforms
   try {
-    const { stdout } = await execFileAsync('df', ['-k', rootPath]);
+    const { stdout } = await execFileAsync('df', ['-k', rootPath], { cwd: rootPath });
     const lines = stdout.trim().split('\n');
     const dataLine = lines[lines.length - 1];
     const parts = dataLine.trim().split(/\s+/);

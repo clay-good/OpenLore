@@ -51,6 +51,12 @@ import {
 
 // Mock child_process for CLI provider tests (hoisted before module load)
 vi.mock('child_process', () => ({ execFileSync: vi.fn() }));
+// These tests mock execution; real executable selection is exercised separately
+// in executable-boundary.test.ts with actual child processes.
+vi.mock('../../utils/external-executable.js', () => ({
+  resolveExternalExecutable: (file: string) => file,
+  externalExecutableEnv: ({ env }: { env: NodeJS.ProcessEnv }) => env,
+}));
 
 // ── fetch mock helpers ────────────────────────────────────────────────────
 

@@ -864,3 +864,5 @@ Benchmark-cleared. The DefaultSurfaceRevealsAllFaces gate ran all three quantiti
 **Consequences:** The out-of-box default install now exposes the substrate preset (navigation core + recall + verify_claim + blast_radius, 13 tools) instead of navigation (10). No tool removed; navigation stays a named preset and is a one-flag reversible escape (--preset navigation). Reverses ADR-0022 (a6c916ed). Lean-default payload budget rises ~13.2KB to ~17.7KB. The BREADTH_POINTER now describes the substrate default and points to full/federation/navigation. Docs/guards updated to the 13-tool default.
 
 > Decision pointer: 84eb98ed — "Scope cold-read repair to active repository hosts" is recorded in `openspec/specs/mcp-handlers/spec.md`; it also affects this domain.
+
+> Decision pointer: e8a8b597 — "Carry the analyzed project root into local CLI provider execution" is recorded in `openspec/specs/llm/spec.md`; it also affects this domain.

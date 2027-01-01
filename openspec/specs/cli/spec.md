@@ -4841,3 +4841,5 @@ The after-read hook fires on every Read; the CLI cold start is about 0.3 s, so a
 All daemon clients read repository-controlled serve.json before validating fields. Reuse the existing bounded nonblocking regular-file reader to refuse symlinks, special files, and oversized data before JSON parsing.
 
 **Consequences:** Descriptors larger than 64 KiB or stored through a symlink are treated as absent. Healthy regular descriptors and compatibility checks retain their behavior.
+
+> Decision pointer: 2040ad69 — "Confine implicit external helper lookup across subprocess wrappers" is recorded in `openspec/specs/mcp-security/spec.md`; it also affects this domain.

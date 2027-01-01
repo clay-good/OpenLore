@@ -456,3 +456,7 @@ blockquote carrying normative text SHALL remain the description.
 
 - **Implementation**: `src/core/verifier/verification-engine.ts`, `src/core/decisions/verifier.ts`, `src/api/decisions.ts`, `src/cli/commands/decisions.ts`, `src/cli/tui-approval.ts`, `src/core/services/mcp-handlers/decisions.ts`
 - **Dependencies**: LLMService, DependencyGraphResult, DependencyNode, ImportExportParser
+
+## Decisions
+
+> Decision pointer: e8a8b597 — "Carry the analyzed project root into local CLI provider execution" is recorded in `openspec/specs/llm/spec.md`; it also affects this domain.

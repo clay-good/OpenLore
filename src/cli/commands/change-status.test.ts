@@ -316,7 +316,7 @@ describe('change evidence audit', () => {
 
   it.skipIf(process.platform === 'win32')('delegates to a real openspec subprocess with the change name', async () => {
     const root = await fixture();
-    const binDir = join(root, 'fake-bin');
+    const binDir = join(await fixture(), 'fake-bin');
     const bin = join(binDir, 'openspec');
     const argvLog = join(root, 'argv.json');
     await mkdir(binDir);

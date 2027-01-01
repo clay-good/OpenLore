@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import logger from '../../utils/logger.js';
 import { redactSecretsWithReport, redactSecretTextWithKnownValues } from './secret-redaction.js';
 import { protectPrompt } from '../../utils/prompt-boundary.js';
+import { externalExecutableEnv, resolveExternalExecutable } from '../../utils/external-executable.js';
 import { LLM_TLS_ENV, announceInsecureTls, envTlsOptOut, withRelaxedTls } from './tls-scope.js';
 import {
   confinedMkdir, confinedOpen, confinedUnlink, confinedWriteFileSync, makeTempDirSync, outputWriteRoot,
@@ -188,10 +189,19 @@ function redactProviderDetail(text: string, heldCredential?: string): string {
   return redactSecretTextWithKnownValues(text, known).value;
 }
 
-function withIsolatedCliCwd<T>(run: (cwd: string) => T): T {
+function withIsolatedCliCwd<T>(
+  file: string,
+  projectRoot: string | undefined,
+  run: (cwd: string, executable: string, env: NodeJS.ProcessEnv) => T,
+  env = process.env,
+): T {
+  // Resolve against the analyzed working tree before replacing cwd: absolute
+  // repository PATH entries remain dangerous even in a private temp directory.
+  const executable = resolveExternalExecutable(file, { cwd: projectRoot, env });
+  const externalEnv = externalExecutableEnv({ cwd: projectRoot, env });
   const cwd = makeTempDirSync('openlore-llm-');
   try {
-    return run(cwd);
+    return run(cwd, executable, externalEnv);
   } finally {
     removeTempDirSync(cwd);
   }
@@ -214,7 +224,7 @@ export class ClaudeCodeProvider implements LLMProvider {
   maxOutputTokens = CLAUDE_MAX_OUTPUT_TOKENS;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     // Only pass --model if it looks like a Claude model name.
     // Ignore the sentinel 'claude-code' string and non-Claude model names
     // (e.g. 'mistral-large-latest' from a shared config).
@@ -248,14 +258,14 @@ export class ClaudeCodeProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync('claude', args, {
+      raw = withIsolatedCliCwd('claude', this.projectRoot, (cwd, executable, externalEnv) => execFileSync(executable, args, {
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
         timeout: LLM_CLI_TIMEOUT_MS,
-        env,
+        env: externalEnv,
         cwd,
-      }));
+      }), env);
     } catch (err: unknown) {
       const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string; status?: number };
       const detail = redactProviderDetail(e.stderr || e.stdout || e.message || String(err));
@@ -299,7 +309,7 @@ export class CodexCLIProvider implements LLMProvider {
   maxOutputTokens = 8_192;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     this.model = model && model !== 'codex-cli' ? model : undefined;
   }
 
@@ -312,7 +322,7 @@ export class CodexCLIProvider implements LLMProvider {
 
     let content: string;
     try {
-      content = withIsolatedCliCwd((cwd) => {
+      content = withIsolatedCliCwd(bin, this.projectRoot, (cwd, executable, env) => {
         const outputPath = join(cwd, 'response.txt');
         const args = [
           'exec',
@@ -327,7 +337,8 @@ export class CodexCLIProvider implements LLMProvider {
         ];
         if (this.model) args.push('--model', this.model);
         args.push(sanitizeCliPrompt(fullPrompt));
-        execFileSync(bin, args, {
+        execFileSync(executable, args, {
+          env,
           encoding: 'utf8',
           windowsHide: true, // MCP/Pi daemons have no console: never open one
           maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -375,7 +386,7 @@ export class MistralVibeProvider implements LLMProvider {
   maxOutputTokens = MISTRAL_VIBE_MAX_OUTPUT_TOKENS;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     // Ignore the sentinel 'mistral-vibe' string — let the CLI pick the default
     this.model = model && model !== 'mistral-vibe' ? model : undefined;
   }
@@ -397,7 +408,8 @@ export class MistralVibeProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync(mistralVibeBin, args, {
+      raw = withIsolatedCliCwd(mistralVibeBin, this.projectRoot, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -532,6 +544,8 @@ export interface CostTracking {
  * LLM service options
  */
 export interface LLMServiceOptions {
+  /** Analyzed repository for CLI executable confinement; defaults to the process cwd. */
+  projectRoot?: string;
   /** Primary provider to use */
   provider?: ProviderName;
   /** Model override */
@@ -1452,7 +1466,7 @@ export class GeminiCLIProvider implements LLMProvider {
   maxOutputTokens = 8_192;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     this.model = model && model !== 'gemini-cli' ? model : undefined;
   }
 
@@ -1470,7 +1484,7 @@ export class GeminiCLIProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => {
+      raw = withIsolatedCliCwd(geminiCLIBin, this.projectRoot, (cwd, executable, env) => {
         const policyPath = join(cwd, 'deny-all-tools.toml');
         confinedWriteFileSync(cwd, policyPath, '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
         const args = [
@@ -1481,7 +1495,8 @@ export class GeminiCLIProvider implements LLMProvider {
           '--extensions', 'none',
         ];
         if (this.model) args.push('-m', this.model);
-        return execFileSync(geminiCLIBin, args, {
+        return execFileSync(executable, args, {
+          env,
           encoding: 'utf8',
           windowsHide: true, // MCP/Pi daemons have no console: never open one
           maxBuffer: 50 * 1024 * 1024,
@@ -1549,7 +1564,7 @@ export class AntigravityCLIProvider implements LLMProvider {
   maxOutputTokens = 8_192;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     this.model = model && model !== 'antigravity-cli' ? model : undefined;
   }
 
@@ -1564,7 +1579,8 @@ export class AntigravityCLIProvider implements LLMProvider {
 
     let content: string;
     try {
-      content = withIsolatedCliCwd((cwd) => execFileSync(bin, args, {
+      content = withIsolatedCliCwd(bin, this.projectRoot, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -1610,7 +1626,7 @@ export class CursorAgentProvider implements LLMProvider {
   maxOutputTokens = 8192;
   private model: string | undefined;
 
-  constructor(model?: string) {
+  constructor(model?: string, private readonly projectRoot?: string) {
     this.model = model && model !== 'cursor-agent' ? model : undefined;
   }
 
@@ -1630,7 +1646,8 @@ export class CursorAgentProvider implements LLMProvider {
 
     let raw: string;
     try {
-      raw = withIsolatedCliCwd((cwd) => execFileSync(bin, args, {
+      raw = withIsolatedCliCwd(bin, this.projectRoot, (cwd, executable, env) => execFileSync(executable, args, {
+        env,
         encoding: 'utf8',
         windowsHide: true, // MCP/Pi daemons have no console: never open one
         maxBuffer: LLM_CLI_MAX_BUFFER_BYTES,
@@ -1892,6 +1909,7 @@ export class LLMService {
     }
     this.provider = provider;
     this.options = {
+      projectRoot: options.projectRoot ?? process.cwd(),
       provider: options.provider ?? 'anthropic',
       model: options.model ?? '',
       apiBase: options.apiBase ?? '',
@@ -2415,17 +2433,17 @@ export function createLLMService(options: LLMServiceOptions = {}): LLMService {
     }
     provider = new GeminiProvider(apiKey, options.model ?? DEFAULT_GEMINI_MODEL, sslVerify);
   } else if (providerName === 'claude-code') {
-    provider = new ClaudeCodeProvider(options.model);
+    provider = new ClaudeCodeProvider(options.model, options.projectRoot);
   } else if (providerName === 'codex-cli') {
-    provider = new CodexCLIProvider(options.model);
+    provider = new CodexCLIProvider(options.model, options.projectRoot);
   } else if (providerName === 'mistral-vibe') {
-    provider = new MistralVibeProvider(options.model);
+    provider = new MistralVibeProvider(options.model, options.projectRoot);
   } else if (providerName === 'gemini-cli') {
-    provider = new GeminiCLIProvider(options.model);
+    provider = new GeminiCLIProvider(options.model, options.projectRoot);
   } else if (providerName === 'antigravity-cli') {
-    provider = new AntigravityCLIProvider(options.model);
+    provider = new AntigravityCLIProvider(options.model, options.projectRoot);
   } else if (providerName === 'cursor-agent') {
-    provider = new CursorAgentProvider(options.model);
+    provider = new CursorAgentProvider(options.model, options.projectRoot);
   } else {
     throw new Error(`Unknown provider: ${providerName}. Supported: anthropic, openai, openai-compat, copilot, gemini, gemini-cli, antigravity-cli, claude-code, codex-cli, mistral-vibe, cursor-agent`);
   }

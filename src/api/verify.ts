@@ -94,6 +94,7 @@ async function verify(options: VerifyApiOptions): Promise<VerifyResult> {
   let llm: LLMService;
   try {
     llm = createLLMService({
+      projectRoot: rootPath,
       provider: resolved.provider,
       model: resolved.model,
       apiBase: resolveTrustedApiBase(options.apiBase, openloreConfig.llm?.apiBase),
