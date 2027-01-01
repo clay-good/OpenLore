@@ -68,6 +68,8 @@ Bare helper commands, including Git, SHALL resolve to an absolute executable out
 before any subprocess, including config discovery, starts. Relative PATH entries and
 repository binaries SHALL NOT provide the executable. If no external candidate exists, the
 system SHALL refuse the launch.
+Native canonical paths SHALL identify Windows long and short names of the repository as
+the same directory for executable lookup and child-PATH filtering.
 Optional Gryph discovery SHALL use the same resolver without launching a bare lookup command.
 Decision-ledger commit lookup SHALL use the hardened Git helper. Analysis CLI providers SHALL
 resolve bare executable names against the analyzed working tree before entering their isolated
@@ -83,6 +85,11 @@ unavailable-tool behavior rather than execute a repository-provided fallback.
 - **GIVEN** a repository-provided Git binary in cwd or in a repository PATH directory
 - **WHEN** OpenLore launches Git
 - **THEN** it resolves an external executable or refuses the launch
+
+#### Scenario: A Windows short name cannot hide a repository executable
+- **GIVEN** cwd uses a Windows short name and PATH uses the repository's long name
+- **WHEN** OpenLore resolves a helper or filters its child PATH
+- **THEN** both names identify the repository and its binaries remain excluded
 
 #### Scenario: A repository CLI cannot shadow the installed provider
 - **GIVEN** a repository executable precedes an external provider CLI on PATH

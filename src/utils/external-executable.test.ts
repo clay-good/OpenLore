@@ -1,8 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { externalExecutableEnv, resolveExternalExecutable } from './external-executable.js';
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: actual.realpathSync.native }),
+  };
+});
 
 const roots: string[] = [];
 function directory(): string {
@@ -16,6 +25,41 @@ afterEach(() => {
 });
 
 describe('external executable resolution', () => {
+  it.runIf(process.platform === 'win32')('rejects a real Windows short-name cwd with the long repository name on PATH', context => {
+    const root = realpathSync.native(directory());
+    const short = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.GetFolder($env:OPENLORE_TEST_SHORT_ROOT).ShortPath',
+    ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, OPENLORE_TEST_SHORT_ROOT: root } }).trim();
+    if (short.toLowerCase() === root.toLowerCase()) {
+      context.skip('DOS 8.3 name creation is disabled on this filesystem');
+      return;
+    }
+    expect(realpathSync.native(short)).toBe(root);
+    writeFileSync(join(root, 'git.exe'), '', { mode: 0o755 });
+    expect(() => resolveExternalExecutable('git', { cwd: short, env: { PATH: root } }))
+      .toThrow('Executable must resolve outside the analyzed repository');
+    expect(externalExecutableEnv({ cwd: short, env: { PATH: root } }).PATH).toBe('');
+  });
+
+  it('rejects a repository executable when JS realpath retains an alias for cwd', () => {
+    const root = directory();
+    const aliases = directory();
+    const alias = join(aliases, 'short-name');
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    writeFileSync(join(root, filename('git')), '', { mode: 0o755 });
+    const original = vi.mocked(realpathSync).getMockImplementation()!;
+    // Windows JS realpath can retain an 8.3 name. Model that alias-preserving
+    // result; native realpath still resolves both names to the same directory.
+    vi.mocked(realpathSync).mockImplementation(((path) => String(path)) as typeof realpathSync);
+    try {
+      expect(() => resolveExternalExecutable('git', { cwd: alias, env: { PATH: root } }))
+        .toThrow('Executable must resolve outside the analyzed repository');
+      expect(externalExecutableEnv({ cwd: alias, env: { PATH: root } }).PATH).toBe('');
+    } finally {
+      vi.mocked(realpathSync).mockImplementation(original);
+    }
+  });
+
   it('filters repository, relative, missing, and redirected PATH directories from the child environment', () => {
     const root = directory();
     const outside = directory();
@@ -23,7 +67,7 @@ describe('external executable resolution', () => {
     symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const env = { PATH: ['', '.', root, alias, join(outside, 'missing'), outside].join(delimiter), API_KEY: 'preserved' };
     expect(externalExecutableEnv({ cwd: root, env })).toEqual({
-      PATH: realpathSync(outside), API_KEY: 'preserved',
+      PATH: realpathSync.native(outside), API_KEY: 'preserved',
     });
     expect(env.PATH.split(delimiter)).toContain(root);
   });
@@ -35,7 +79,7 @@ describe('external executable resolution', () => {
     const expected = join(outside, filename(name));
     writeFileSync(expected, '', { mode: 0o755 });
     expect(resolveExternalExecutable(name, { cwd: root, env: { PATH: [root, outside].join(delimiter) } }))
-      .toBe(realpathSync(expected));
+      .toBe(realpathSync.native(expected));
   });
 
   it('does not let a nested Git marker shrink the excluded repository', () => {
@@ -48,7 +92,7 @@ describe('external executable resolution', () => {
     const expected = join(outside, filename('gryph'));
     writeFileSync(expected, '', { mode: 0o755 });
     expect(resolveExternalExecutable('gryph', { cwd: child, env: { PATH: [root, outside].join(delimiter) } }))
-      .toBe(realpathSync(expected));
+      .toBe(realpathSync.native(expected));
   });
 
   it('refuses an external PATH symlink whose executable belongs to the repository', () => {

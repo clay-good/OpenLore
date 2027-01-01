@@ -7,7 +7,9 @@ interface ExecutableOptions { cwd?: string | URL; env?: NodeJS.ProcessEnv }
 /** The external PATH shared by entry-point lookup and subprocess interpreter lookup. */
 function externalPath(options?: ExecutableOptions) {
   const cwd = options?.cwd instanceof URL ? fileURLToPath(options.cwd) : options?.cwd ?? process.cwd();
-  let root = realpathSync(cwd);
+  // Native canonicalization expands Windows 8.3 names; the JS implementation
+  // can retain an alias and make two names of the repository look unrelated.
+  let root = realpathSync.native(cwd);
   for (let dir = root; ; dir = dirname(dir)) {
     if (existsSync(join(dir, '.git'))) root = dir;
     if (dirname(dir) === dir) break;
@@ -25,7 +27,7 @@ function externalPath(options?: ExecutableOptions) {
     const dir = process.platform === 'win32' ? entry.replace(/^"(.*)"$/, '$1') : entry;
     if (!isAbsolute(dir) || inside(dir)) continue;
     try {
-      const canonical = realpathSync(dir);
+      const canonical = realpathSync.native(dir);
       if (!inside(canonical)) directories.push(canonical);
     } catch { /* Missing or inaccessible PATH entry. */ }
   }
@@ -46,7 +48,7 @@ export function resolveExternalExecutable(file: string, options?: ExecutableOpti
   const name = process.platform === 'win32' && !file.toLowerCase().endsWith('.exe') ? `${file}.exe` : file;
   for (const dir of directories) {
     try {
-      const candidate = realpathSync(join(dir, name));
+      const candidate = realpathSync.native(join(dir, name));
       if (inside(candidate) || !statSync(candidate).isFile()) continue;
       accessSync(candidate, constants.X_OK);
       return candidate;
