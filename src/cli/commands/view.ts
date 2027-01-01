@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { fileExists } from '../../utils/command-helpers.js';
 import { join, resolve } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawnGit as spawn } from '../../utils/git-exec.js';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../../utils/logger.js';
 import { confinedUnlink, safeJoin } from '../../utils/path-confinement.js';
@@ -108,8 +108,11 @@ function openBrowser(url: string): void {
   const args = platform === 'win32' ? ['/c', 'start', '', url] : [url];
 
   // windowsHide: without it, the `cmd /c start` launcher itself flashes a console window.
-  const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
-  child.unref();
+  try {
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    child.on('error', () => {}); // A missing browser helper must not stop the viewer.
+    child.unref();
+  } catch { /* No safe external browser helper; the viewer URL remains available. */ }
 }
 
 /** The spec directory to view: `--spec` when given, else `<openspecPath>/specs` (repo-relative). */

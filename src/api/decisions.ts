@@ -193,6 +193,7 @@ async function consolidateDecisions(
   if (!resolved) throw errors.apiNoApiKey();
 
   const llm = createLLMService({
+    projectRoot: rootPath,
     provider: resolved.provider,
     model: resolved.model,
     apiBase: resolveTrustedApiBase(options.apiBase, openloreConfig.llm?.apiBase),

@@ -87,6 +87,7 @@ async function drift(options: DriftApiOptions): Promise<DriftResult> {
     });
     if (!resolved) throw errors.apiNoApiKey();
     llm = createLLMService({
+      projectRoot: rootPath,
       provider: resolved.provider,
       model: resolved.model,
       apiBase: resolveTrustedApiBase(options.apiBase, openloreConfig.llm?.apiBase),

@@ -660,6 +660,7 @@ Exit codes:
 
         try {
           llm = createLLMService({
+            projectRoot: rootPath,
             provider: resolved.provider,
             model: openloreConfig.generation?.model,
             openaiCompatBaseUrl: resolved.openaiCompatBaseUrl,

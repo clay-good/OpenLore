@@ -238,6 +238,7 @@ async function generateCore(options: GenerateApiOptions): Promise<GenerateResult
   let llm: LLMService;
   try {
     llm = createLLMService({
+      projectRoot: rootPath,
       provider: effectiveProvider,
       model: effectiveModel,
       openaiCompatBaseUrl: effectiveBaseUrl,

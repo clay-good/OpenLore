@@ -2273,3 +2273,7 @@ not appear in diagnostics, shareable plans or receipts.
 - **WHEN** application returns
 - **THEN** the receipt separately reports the published revision and pending or failed runtime effect
 - **AND** it neither claims verified success nor silently restores an earlier whole-file snapshot
+
+## Decisions
+
+> Decision pointer: e8a8b597 — "Carry the analyzed project root into local CLI provider execution" is recorded in `openspec/specs/llm/spec.md`; it also affects this domain.

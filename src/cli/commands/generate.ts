@@ -722,6 +722,7 @@ Each spec.md follows OpenSpec conventions:
       let llm: LLMService;
       try {
         llm = createLLMService({
+          projectRoot: rootPath,
           provider: effectiveProvider,
           model: effectiveModel,
           openaiCompatBaseUrl: effectiveBaseUrl,

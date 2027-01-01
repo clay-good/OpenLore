@@ -42,7 +42,7 @@ import {
   type ExecFileSyncOptions,
 } from 'node:child_process';
 import { basename } from 'node:path';
-import { resolveExternalExecutable } from './external-executable.js';
+import { externalExecutableEnv, resolveExternalExecutable } from './external-executable.js';
 import { gitPathArgs } from './git-args.js';
 import { promisify } from 'node:util';
 
@@ -156,7 +156,7 @@ function contentFilterOverrides(
       ...GIT_UNTRUSTED_CONFIG_OFF, ...globals,
       'config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$',
     ), {
-      cwd: options?.cwd, env: hardenedEnv('git', options?.env), encoding: 'utf8',
+      cwd: options?.cwd, env: hardenedEnv('git', options?.env, options?.cwd), encoding: 'utf8',
       timeout: Math.min(options?.timeout && options.timeout > 0 ? options.timeout : 5000, 5000),
       maxBuffer: 1024 * 1024, windowsHide: true, stdio: 'pipe',
     });
@@ -361,11 +361,12 @@ function hardenedArgs(
  * {@link GIT_UNTRUSTED_CONFIG_OFF} can target it. `GIT_NO_LAZY_FETCH` (git 2.45+) makes a
  * missing object a read failure instead. RESIDUAL: older git ignores the variable.
  */
-function hardenedEnv(file: string, env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
-  if (!isGitBinary(file)) return env;
+function hardenedEnv(file: string, env: NodeJS.ProcessEnv | undefined, cwd?: string | URL): NodeJS.ProcessEnv {
+  const externalEnv = externalExecutableEnv({ cwd, env });
+  if (!isGitBinary(file)) return externalEnv;
   // Only an explicit caller env may opt out ({@link trustedLazyFetchEnv}); an inherited value may not.
-  if (env && env.GIT_NO_LAZY_FETCH === '0') return env;
-  return { ...(env ?? process.env), GIT_NO_LAZY_FETCH: '1' };
+  if (env && env.GIT_NO_LAZY_FETCH === '0') return externalEnv;
+  return { ...externalEnv, GIT_NO_LAZY_FETCH: '1' };
 }
 
 /**
@@ -393,9 +394,9 @@ export function execFileGit(
   options?: ExecFileOptions,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- implementation signature for the overloads above
 ): Promise<any> {
-  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  const executable = resolveExternalExecutable(file, options);
   return rawExecFileAsync(executable, hardenedArgs(file, args, options, executable) as string[], {
-    ...options, env: hardenedEnv(file, options?.env), windowsHide: true,
+    ...options, env: hardenedEnv(file, options?.env, options?.cwd), windowsHide: true,
   });
 }
 
@@ -422,9 +423,9 @@ export function execFileGitSync(
   options?: ExecFileSyncOptions,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- implementation signature for the overloads above
 ): any {
-  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  const executable = resolveExternalExecutable(file, options);
   return execFileSync(executable, hardenedArgs(file, args, options, executable), {
-    encoding: 'utf-8', ...options, env: hardenedEnv(file, options?.env), windowsHide: true,
+    encoding: 'utf-8', ...options, env: hardenedEnv(file, options?.env, options?.cwd), windowsHide: true,
   });
 }
 
@@ -442,9 +443,9 @@ export const spawnGit: typeof spawn = (
   file: any, args?: any, options?: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ditto
 ): any => {
-  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  const executable = resolveExternalExecutable(file, options);
   return spawn(executable, hardenedArgs(file, args, options, executable), {
-    ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
+    ...(options ?? {}), env: hardenedEnv(file, options?.env, options?.cwd), windowsHide: true,
   });
 };
 
@@ -460,8 +461,8 @@ export const spawnGitSync: typeof spawnSync = (
   file: any, args?: any, options?: any,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ditto
 ): any => {
-  const executable = isGitBinary(file) ? resolveExternalExecutable(file, options) : file;
+  const executable = resolveExternalExecutable(file, options);
   return spawnSync(executable, hardenedArgs(file, args, options, executable), {
-    ...(options ?? {}), env: hardenedEnv(file, options?.env), windowsHide: true,
+    ...(options ?? {}), env: hardenedEnv(file, options?.env, options?.cwd), windowsHide: true,
   });
 };

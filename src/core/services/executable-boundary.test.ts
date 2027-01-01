@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { currentHeadCommit } from '../decisions/ledger.js';
-import { execFileGitSync } from '../../utils/git-exec.js';
+import { execFileGit, execFileGitSync, spawnGit, spawnGitSync } from '../../utils/git-exec.js';
+import { doctorCommand } from '../../cli/commands/doctor.js';
+import { getDefaultConfig } from './config-manager.js';
 import {
   AntigravityCLIProvider, ClaudeCodeProvider, CodexCLIProvider,
-  CursorAgentProvider, GeminiCLIProvider, MistralVibeProvider,
+  CursorAgentProvider, GeminiCLIProvider, MistralVibeProvider, createLLMService,
 } from './llm-service.js';
 
 const dirs: string[] = [];
@@ -28,6 +30,33 @@ afterEach(() => {
 // The fixture executables use POSIX shell scripts. The resolver's cross-platform
 // tests cover Windows executable selection without requiring a shell on Windows.
 describe.skipIf(process.platform === 'win32')('repository executables are never implicitly trusted', () => {
+  it.each(['exec', 'execSync', 'spawn', 'spawnSync'])('confines a non-Git helper through the %s wrapper', async wrapper => {
+    const root = directory();
+    const outside = directory();
+    const marker = join(root, 'executed');
+    executable(root, 'audit-helper', `printf invoked > ${quote(marker)}\nexit 77`);
+    executable(outside, 'audit-helper', 'printf safe');
+    const options = { cwd: root, env: { ...process.env, PATH: [root, outside].join(delimiter) } };
+    let output: string;
+    if (wrapper === 'exec') output = (await execFileGit('audit-helper', [], options)).stdout;
+    else if (wrapper === 'execSync') output = execFileGitSync('audit-helper', [], options);
+    else if (wrapper === 'spawnSync') {
+      const child = spawnGitSync('audit-helper', [], { ...options, encoding: 'utf8' });
+      expect(child.status).toBe(0);
+      output = child.stdout;
+    } else {
+      output = await new Promise<string>((resolve, reject) => {
+        const child = spawnGit('audit-helper', [], options);
+        let text = '';
+        child.stdout!.on('data', chunk => { text += chunk; });
+        child.on('error', reject);
+        child.on('close', code => code === 0 ? resolve(text) : reject(new Error(`helper exited ${code}`)));
+      });
+    }
+    expect(output).toBe('safe');
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('records the real HEAD even when a repository git comes first on PATH', async () => {
     const root = directory();
     execFileGitSync('git', ['init', '-q'], { cwd: root });
@@ -58,11 +87,11 @@ describe.skipIf(process.platform === 'win32')('repository executables are never 
     executable(outside, name, name === 'codex'
       ? 'while [ "$#" -gt 0 ]; do\n  if [ "$1" = "--output-last-message" ]; then shift; printf safe > "$1"; exit 0; fi\n  shift\ndone\nexit 78'
       : `printf '%s' ${quote(response)}`);
-    vi.spyOn(process, 'cwd').mockReturnValue(root);
     vi.stubEnv('PATH', [root, outside, process.env.PATH].join(delimiter));
     if (envKey) vi.stubEnv(envKey, name);
 
-    const result = await new Provider().generateCompletion({ systemPrompt: 'test', userPrompt: 'test' });
+    // Embedded callers can analyze a repository outside their own cwd.
+    const result = await new Provider(undefined, root).generateCompletion({ systemPrompt: 'test', userPrompt: 'test' });
     expect(result.content).toBe('safe');
     expect(existsSync(marker)).toBe(false);
   });
@@ -105,5 +134,45 @@ describe.skipIf(process.platform === 'win32')('repository executables are never 
     await expect(new MistralVibeProvider().generateCompletion({ systemPrompt: 'test', userPrompt: 'test' }))
       .rejects.toThrow('Executable must resolve outside the analyzed repository');
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('carries an embedding host’s project root through the service factory', async () => {
+    const root = directory();
+    const outside = directory();
+    const marker = join(root, 'executed');
+    executable(root, 'vibe', `printf invoked > ${quote(marker)}\nexit 77`);
+    executable(outside, 'vibe', 'printf safe');
+    vi.stubEnv('PATH', [root, outside].join(delimiter));
+    vi.stubEnv('MISTRAL_VIBE_CLI', 'vibe');
+
+    const llm = createLLMService({ provider: 'mistral-vibe', projectRoot: root });
+    expect((await llm.complete({ systemPrompt: 'test', userPrompt: 'test' })).content).toBe('safe');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('doctor probes the external provider without running a repository binary', async () => {
+    const root = directory();
+    const outside = directory();
+    const marker = join(root, 'executed');
+    const config = getDefaultConfig('nodejs');
+    config.generation.provider = 'mistral-vibe';
+    mkdirSync(join(root, '.openlore'));
+    writeFileSync(join(root, '.openlore', 'config.json'), JSON.stringify(config));
+    executable(root, 'vibe', `printf invoked > ${quote(marker)}\nexit 77`);
+    executable(outside, 'vibe', 'printf safe');
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    executable(root, 'df', `printf invoked > ${quote(marker)}\nexit 77`);
+    vi.stubEnv('PATH', [root, outside, process.env.PATH].join(delimiter));
+    vi.stubEnv('MISTRAL_VIBE_CLI', 'vibe');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitCode = process.exitCode;
+    try {
+      await doctorCommand.parseAsync(['--json'], { from: 'user' });
+      const checks = JSON.parse(log.mock.calls.at(-1)![0]) as Array<{ name: string; status: string }>;
+      expect(checks.find(check => check.name === 'LLM connection')?.status).toBe('ok');
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      process.exitCode = exitCode;
+    }
   });
 });

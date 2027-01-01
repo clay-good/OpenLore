@@ -52,5 +52,5 @@ export function resolveExternalExecutable(file: string, options?: ExecutableOpti
       return candidate;
     } catch { /* Try the next external PATH entry. */ }
   }
-  throw new Error(`Executable must resolve outside the analyzed repository: ${file}`);
+  throw Object.assign(new Error(`Executable must resolve outside the analyzed repository: ${file}`), { code: 'ENOENT' });
 }

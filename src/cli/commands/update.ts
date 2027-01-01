@@ -10,7 +10,6 @@
  */
 
 import { Command } from 'commander';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
@@ -23,7 +22,7 @@ import {
   type PlatformCommandRuntime,
 } from '../../utils/platform-command.js';
 import { fetchLatestVersion, isNewer } from '../../core/services/update-notifier.js';
-import { execFileGit as execFileAsync } from '../../utils/git-exec.js';
+import { execFileGit as execFileAsync, spawnGit as spawn } from '../../utils/git-exec.js';
 import { assessWiring } from '../install/wiring-scope.js';
 
 const require = createRequire(import.meta.url);
@@ -203,9 +202,13 @@ async function versionOnPath(platform: NodeJS.Platform): Promise<string | null> 
 
 function runCommand(cmd: string, args: string[]): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: 'inherit', windowsHide: hideConsoleWindow() });
-    child.on('error', () => resolve(127));
-    child.on('close', (code) => resolve(code ?? 1));
+    try {
+      const child = spawn(cmd, args, { stdio: 'inherit', windowsHide: hideConsoleWindow() });
+      child.on('error', () => resolve(127));
+      child.on('close', (code) => resolve(code ?? 1));
+    } catch {
+      resolve(127); // No safe external executable is the same unavailable-command result.
+    }
   });
 }
 

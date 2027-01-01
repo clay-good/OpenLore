@@ -168,6 +168,7 @@ To write tests, use the openlore-write-tests skill:
 
       try {
         llm = createLLMService({
+          projectRoot: rootPath,
           provider: resolved.provider,
           openaiCompatBaseUrl: resolved.openaiCompatBaseUrl,
           apiBase: resolveTrustedApiBase(globalOpts.apiBase, config?.llm?.apiBase),
