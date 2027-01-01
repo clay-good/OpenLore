@@ -12,10 +12,12 @@ const haveCli = existsSync(CLI);
 
 describe.skipIf(!haveCli || process.platform === 'win32')('change-status CLI — built binary', () => {
   let root = '';
+  let externalBin = '';
   let env: NodeJS.ProcessEnv;
 
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'openlore-change-status-e2e-'));
+    externalBin = mkdtempSync(join(tmpdir(), 'openlore-change-status-bin-'));
     mkdirSync(join(root, 'src'), { recursive: true });
     mkdirSync(join(root, 'openspec', 'changes', 'example', 'specs', 'cli'), { recursive: true });
     mkdirSync(join(root, 'openspec', 'specs', 'cli'), { recursive: true });
@@ -26,16 +28,22 @@ describe.skipIf(!haveCli || process.platform === 'win32')('change-status CLI —
     writeFileSync(join(root, 'openspec', 'changes', 'example', 'specs', 'cli', 'spec.md'),
       '# delta\n\n## ADDED Requirements\n\n### Requirement: Example\n');
     writeFileSync(join(root, 'openspec', 'changes', 'example', 'tasks.md'), '- [x] implemented\n');
-    const validator = join(root, 'bin', 'openspec');
+    const plantedValidator = join(root, 'bin', 'openspec');
+    writeFileSync(plantedValidator, `#!/bin/sh\nprintf invoked > "${join(root, 'executed')}"\nexit 77\n`);
+    chmodSync(plantedValidator, 0o755);
+    const validator = join(externalBin, 'openspec');
     writeFileSync(
       validator,
       '#!/bin/sh\n[ "$1" = "validate" ] && [ "$2" = "example" ] && [ "$3" = "--type" ] && [ "$4" = "change" ] && [ "$5" = "--no-interactive" ]\n',
     );
     chmodSync(validator, 0o755);
-    env = { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH ?? ''}` };
+    env = { ...process.env, PATH: `${join(root, 'bin')}:${externalBin}:${process.env.PATH ?? ''}` };
   });
 
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(externalBin, { recursive: true, force: true });
+  });
 
   it('is registered and emits a pure, fully evidenced JSON verdict', () => {
     const stdout = execFileSync('node', [CLI, 'change-status', 'example', '--json'], {
@@ -45,6 +53,7 @@ describe.skipIf(!haveCli || process.platform === 'win32')('change-status CLI —
     });
     const payload = JSON.parse(stdout) as { changes: Array<{ verdict: string; archivableCandidate: boolean }> };
     expect(payload.changes).toEqual([expect.objectContaining({ verdict: 'built', archivableCandidate: true })]);
+    expect(existsSync(join(root, 'executed'))).toBe(false);
   });
 
   it('emits pasteable two-column table rows and rejects conflicting output modes', () => {
