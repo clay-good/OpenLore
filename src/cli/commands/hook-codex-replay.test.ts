@@ -53,3 +53,15 @@ describe('Codex replay (documented payloads; no live session)', () => {
     expect(c.additionalContext).toContain('Uncommitted: 0 staged, 1 unstaged');
   });
 });
+
+describe('Gemini replay (documented payloads; no live session)', () => {
+  it('Gemini AfterTool replace: states a skipped test through the shared findings', async () => {
+    const test = "import { f } from './f';\nit('b', () => { expect(f()).toBe(2); });\n";
+    const root = repo({ 'src/f.ts': 'export function f() { return 1; }\n', 'src/f.test.ts': test });
+    writeFileSync(join(root, 'src/f.test.ts'), test.replace("it('b'", "it.skip('b'"));
+    const r = await runHook('after-tools', JSON.stringify({ session_id: 'gm-after', cwd: root, hook_event_name: 'AfterTool', tool_name: 'replace', tool_input: { file_path: join(root, 'src/f.test.ts'), old_string: "it('b'", new_string: "it.skip('b'" }, tool_response: { llmContent: 'File modified.', returnDisplay: 'File modified.' } }), { harness: 'gemini' });
+    const c = context(r.stdout);
+    expect(c.hookEventName).toBeUndefined();
+    expect(c.additionalContext).toContain('`it.skip` was added to test `b`');
+  });
+});

@@ -54,6 +54,7 @@ interface OrientCliOptions {
   json?: boolean;
   metrics?: boolean;
   inject?: boolean;
+  harness?: string;
   proposalOnly?: boolean;
   backgroundBuild?: boolean;
   backgroundCatchUp?: boolean;
@@ -519,6 +520,7 @@ export const orientCommand = new Command('orient')
   .option('--lean', 'Return only the navigation core — drop provenance/change-coupling/insertion-points/specs/decisions enrichment (Spec 27)', false)
   .option('--json', 'Emit the full result as JSON instead of a human-readable summary', false)
   .option('--metrics', 'Report wall time and output size to stderr (opt-in; off by default)', false)
+  .option('--harness <name>', 'Hook client (gemini emits the Gemini JSON context envelope)')
   .option('--inject', 'Emit a bounded, ignorable task-scoped orientation block for a pre-turn agent hook (reads the task from --task or stdin); always exits 0', false)
   .option('--proposal-only', 'Emit the concise OpenSpec proposal instruction only when the submitted prompt invokes propose; always exits 0', false)
   .option('--scope <scope>', 'the install scope that wired this hook; `user` stands down where the repository wires the same hook itself')
@@ -579,7 +581,7 @@ prints a short session-start primer (used by the install SessionStart hook).
     if (opts.inject) {
       // A moment turned off still ran: its hook is recorded, as `openlore hook` records its own.
       if (promptSubmittedOff(root)) {
-        await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness: hookHarness(undefined) });
+        await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness: hookHarness(opts.harness) });
         return;
       }
       const run: { outcome: HookOutcome; reason?: string } = { outcome: 'ok' };
@@ -596,9 +598,12 @@ prints a short session-start primer (used by the install SessionStart hook).
         }
       }, PROMPT_SUBMITTED_LIMIT_MS);
       if (out === TIMED_OUT) run.outcome = 'overrun';
-      await printPromptOutput(directory, out, delivery);
+      await printPromptOutput(directory, out, delivery, opts.harness === 'gemini'
+        ? text => console.log(jsonOutput({ hookSpecificOutput: { additionalContext: text } }))
+        : undefined);
+      if (opts.harness === 'gemini' && (out === TIMED_OUT || !out)) console.log('{}');
       // Hook health (change: hook-reliability, task 6.1): whole-process time, after the output.
-      await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, harness: hookHarness(undefined), ...(run.reason ? { reason: run.reason } : {}) });
+      await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: run.outcome, shown: 0, harness: hookHarness(opts.harness), ...(run.reason ? { reason: run.reason } : {}) });
       // Past the limit: stop the work still running.
       if (out === TIMED_OUT) process.exit(0);
       return;

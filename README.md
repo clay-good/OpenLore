@@ -17,18 +17,18 @@
 
 ## Install
 
-Works with Claude Code, Codex, Pi, Cursor, Cline, Continue, and any MCP client. Needs Node.js 22.22+.
+Works with Codex, Gemini CLI, Claude Code, Pi, Cursor, Cline, Continue, and any MCP client. Needs Node.js 22.22+.
 
 ```bash
 npm install -g openlore && openlore install
 ```
 
-`openlore install` finds the agents on your machine, wires each one, and builds the index. A new
-repository indexes itself the first time you work in it. `openlore doctor` checks the setup.
+`openlore install` finds and wires your agents, then builds the index; new repositories index
+themselves as you work. `openlore doctor` checks the setup.
 
-- **Claude Code plugin:** `claude plugin marketplace add clay-good/OpenLore`, then
-  `claude plugin install openlore@openlore`. See [the plugin README](plugin/README.md).
-- **Pi:** `pi install npm:openlore`. See [the Pi guide](docs/install.md#pi-pidev).
+One installer configures every supported agent, using its existing model and login.
+No marketplace is needed; [optional generation](docs/providers.md#quick-setup) supports local models and routers.
+
 - **Any MCP client:**
   `{ "mcpServers": { "openlore": { "command": "npx", "args": ["-y", "openlore", "mcp"] } } }`
 
@@ -73,7 +73,7 @@ architecture checks. See [the tool reference](docs/mcp-tools.md).
 ## Limits and cost
 
 - **Moments depend on the client.** No moment has a saved live run yet, so none is listed as
-  supported. Replay-tested with documented payloads: Claude Code (7 moments), Codex (4), Pi (2).
+  supported. Replay-tested with documented payloads: Claude Code (7 moments), Codex (4), Pi (2), Gemini CLI (4).
   See [client support](docs/install.md#client-support). Every MCP client gets the tools.
 - **Static analysis only.** A call made through reflection or a computed name may not be in the
   graph. OpenLore says "not assessed" and why; it does not guess.

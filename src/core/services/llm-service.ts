@@ -5,6 +5,7 @@
  * retry logic, token management, and cost tracking.
  */
 
+import { compatibleEndpoint } from '../runtime/compatible-endpoint.js';
 import { readdir, stat, realpath, open } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -164,6 +165,7 @@ const PROVIDER_CREDENTIAL_ENV_VARS = [
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_COMPAT_API_KEY',
+  'OPENROUTER_API_KEY',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'COPILOT_API_KEY',
@@ -1185,7 +1187,7 @@ export class OpenAIProvider implements LLMProvider {
  * Mistral AI, Groq, Together AI, Ollama, LM Studio, etc.
  *
  * Required env vars:
- *   OPENAI_COMPAT_API_KEY   — API key (use "ollama" for local setups without auth)
+ *   OPENAI_COMPAT_API_KEY   — API key (optional for loopback servers)
  *   OPENAI_COMPAT_BASE_URL  — Base URL, e.g. https://api.mistral.ai/v1
  */
 export class OpenAICompatibleProvider implements LLMProvider {
@@ -1244,7 +1246,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.apiKey}`,
+        ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
       },
       // INTENTIONAL EGRESS: this provider sends the request to the operator-selected LLM.
       // codeql[js/file-access-to-http]
@@ -2413,10 +2415,9 @@ export function createLLMService(options: LLMServiceOptions = {}): LLMService {
     const apiBase = options.apiBase ?? process.env.OPENAI_API_BASE ?? undefined;
     provider = new OpenAIProvider(apiKey, options.model ?? DEFAULT_OPENAI_MODEL, apiBase, sslVerify);
   } else if (providerName === 'openai-compat') {
-    const apiKey = process.env.OPENAI_COMPAT_API_KEY;
-    const baseUrl = options.openaiCompatBaseUrl ?? options.apiBase ?? process.env.OPENAI_COMPAT_BASE_URL;
-    if (!apiKey) {
-      throw new Error('OPENAI_COMPAT_API_KEY environment variable is not set');
+    const { apiKey, baseUrl } = compatibleEndpoint(options.openaiCompatBaseUrl ?? options.apiBase);
+    if (apiKey === undefined) {
+      throw new Error('Set OPENAI_COMPAT_API_KEY for a remote endpoint; loopback servers need no key');
     }
     if (!baseUrl) {
       throw new Error('openaiCompatBaseUrl must be set in config or OPENAI_COMPAT_BASE_URL env var (e.g. https://api.mistral.ai/v1)');

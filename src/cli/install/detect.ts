@@ -7,11 +7,12 @@
  */
 
 import { access, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { readRegularFile } from '../../utils/regular-file.js';
 
-export type AgentName = 'claude-code' | 'cursor' | 'cline' | 'continue' | 'pi' | 'codex' | 'agents-md';
+export type AgentName = 'claude-code' | 'cursor' | 'cline' | 'continue' | 'pi' | 'codex' | 'gemini' | 'agents-md';
 
 export const ALL_AGENTS: AgentName[] = [
   'claude-code',
@@ -20,6 +21,7 @@ export const ALL_AGENTS: AgentName[] = [
   'continue',
   'pi',
   'codex',
+  'gemini',
   'agents-md',
 ];
 
@@ -110,6 +112,11 @@ async function detectInDir(dir: string): Promise<DetectedSurface[]> {
     if (markers.length) found.push({ agent: 'codex', root: dir, markers });
   }
 
+  const geminiMarkers = [];
+  if (await isDir(join(dir, '.gemini'))) geminiMarkers.push('.gemini/');
+  if (await exists(join(dir, 'GEMINI.md'))) geminiMarkers.push('GEMINI.md');
+  if (geminiMarkers.length) found.push({ agent: 'gemini', root: dir, markers: geminiMarkers });
+
   return found;
 }
 
@@ -118,7 +125,7 @@ async function detectInDir(dir: string): Promise<DetectedSurface[]> {
  * Each surface is reported at most once, anchored at the deepest dir where its
  * marker was found. `agents-md` is always appended last as a universal fallback.
  */
-export async function detect(startDir: string): Promise<DetectedSurface[]> {
+export async function detect(startDir: string, home = process.env.OPENLORE_HOME ?? homedir(), pathValue = process.env.PATH ?? ''): Promise<DetectedSurface[]> {
   const seen = new Set<AgentName>();
   const out: DetectedSurface[] = [];
   let dir = resolve(startDir);
@@ -132,20 +139,36 @@ export async function detect(startDir: string): Promise<DetectedSurface[]> {
     if (parent === dir) break;
     dir = parent;
   }
-  // No in-tree markers at all: bias toward the agent homes the user actually has
-  // (~/.claude — the headline audience; ~/.pi — a global Pi install writes no
-  // project marker) rather than silently targeting only AGENTS.md and mis-wiring
-  // a clean repo (Spec 26 B6B).
-  if (out.length === 0) {
-    const homes: Array<[AgentName, string]> = [
-      ['claude-code', '.claude'],
-      ['pi', '.pi'],
-      ['codex', '.codex'],
-    ];
-    for (const [agent, homeDir] of homes) {
-      if (await isDir(join(homedir(), homeDir))) {
-        out.push({ agent, root: resolve(startDir), markers: [`(~/${homeDir} present)`] });
+  // Project markers and installed agents are independent signals: finding one never hides another.
+  const installed: Array<[AgentName, string, string]> = [
+    ['claude-code', '.claude', 'claude'],
+    ['codex', '.codex', 'codex'],
+    ['gemini', '.gemini', 'gemini'],
+    ['pi', '.pi', 'pi'],
+    ['cursor', '.cursor', 'cursor'],
+    ['continue', '.continue', 'cn'],
+  ];
+  for (const [agent, homeDir, binary] of installed) {
+    if (seen.has(agent)) continue;
+    const markers: string[] = [];
+    if (await isDir(join(home, homeDir))) markers.push(`(~/${homeDir} present)`);
+    // Inspect PATH without running an agent, loading its instructions, or starting authentication.
+    for (const directory of pathValue.split(delimiter).filter(Boolean)) {
+      const names = process.platform === 'win32' ? [binary + '.exe', binary + '.cmd', binary] : [binary];
+      for (const name of names) {
+        try {
+          const candidate = join(directory, name);
+          if (!(await stat(candidate)).isFile()) continue;
+          await access(candidate, constants.X_OK);
+          markers.push(`(${binary} on PATH)`);
+          break;
+        } catch { /* absent or not executable */ }
       }
+      if (markers.some(marker => marker.includes('on PATH'))) break;
+    }
+    if (markers.length) {
+      seen.add(agent);
+      out.push({ agent, root: resolve(startDir), markers });
     }
   }
 

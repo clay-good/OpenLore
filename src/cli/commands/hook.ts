@@ -553,7 +553,15 @@ export async function runHook(
   // The last line of the fail-open contract: a check module that does not load, or a throw on any
   // path outside a moment's own guard, still ends in silence (change: hook-reliability).
   try {
+    if (opts.harness === 'gemini') raw = normalizeGeminiPayload(raw);
     const r = await runHookUnscreened(moment, raw, opts, report);
+    if (opts.harness === 'gemini' && r.stdout) {
+      const output = JSON.parse(r.stdout);
+      // Gemini's AfterAgent uses deny for retry; AfterTool accepts context without a Claude event name.
+      if (output.decision === 'block') output.decision = 'deny';
+      if (output.hookSpecificOutput) delete output.hookSpecificOutput.hookEventName;
+      r.stdout = JSON.stringify(output);
+    }
     return r.stdout ? { ...r, stdout: screenJsonText(r.stdout) } : r;
   } catch (error) {
     report.outcome = 'error';
@@ -562,6 +570,18 @@ export async function runHook(
   } finally {
     opts.onRun?.(report);
   }
+}
+
+/** Normalize only Gemini's documented tool names and response fields; the findings stay shared. */
+export function normalizeGeminiPayload(raw: string): string {
+  const payload = JSON.parse(raw);
+  const tools: Record<string, string> = { read_file: 'Read', write_file: 'Write', replace: 'Edit', run_shell_command: 'Bash' };
+  payload.tool_name = tools[payload.tool_name] ?? payload.tool_name;
+  if (payload.tool_response && typeof payload.tool_response === 'object') {
+    const response = payload.tool_response;
+    payload.tool_response = { ...response, ...(typeof response.llmContent === 'string' ? { output: response.llmContent } : {}) };
+  }
+  return JSON.stringify(payload);
 }
 
 async function runHookUnscreened(moment: HookMoment, raw: string, opts: { cwd?: string; timeoutMs?: number; userScope?: boolean; harness?: string; startedAt?: number }, report: HookRunReport): Promise<HookRunResult> {
@@ -897,7 +917,7 @@ additionalContext. Prints nothing when there is nothing new; always exits 0. Tur
     // string literals, so the harness still parses one object.
     if (r.stdout) write(sanitizeForTerminal(r.stdout, { keepNewlines: true }) + '\n');
     // Codex expects JSON from a Stop hook that exits 0; an empty object says nothing.
-    else if (options.harness === 'codex' && moment === 'before-stop') write('{}\n');
+    else if (options.harness === 'gemini' || (options.harness === 'codex' && moment === 'before-stop')) write('{}\n');
     // Whole-process time, as the p95 targets are; after the output, so it never delays the agent.
     if (report?.root) await recordHookRun(report.root, { moment, ms: process.uptime() * 1000, outcome: report.outcome, shown: report.shown, harness: hookHarness(options.harness), ...(report.reason ? { reason: report.reason } : {}) });
     process.exit(0);

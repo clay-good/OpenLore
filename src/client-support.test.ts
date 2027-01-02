@@ -92,7 +92,7 @@ describe('a moment is live only through a saved run that passes every check', ()
     const cells = supportCells(runs, REPLAY_TESTS);
     expect(cells.filter(c => c.status === 'live').map(c => `${c.client}/${c.moment}`)).toEqual(['codex/before-edit']);
     expect(renderSupportTable(cells)).toContain('| Before an edit (`before-edit`) | replayed | live (0.63.0, 2026-12-20) | not supported |');
-    expect(renderReadmeClaim(cells)).toBe('Supported, with a saved live run: Codex (1 moment). Replay-tested with documented payloads: Claude Code (7 moments), Codex (3), Pi (2).');
+    expect(renderReadmeClaim(cells)).toBe('Supported, with a saved live run: Codex (1 moment). Replay-tested with documented payloads: Claude Code (7 moments), Codex (3), Pi (2), Gemini CLI (4).');
   });
 
   it('without a saved run the same moment is replayed; without its replay test, not supported', () => {

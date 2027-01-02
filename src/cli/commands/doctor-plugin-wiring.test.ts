@@ -50,7 +50,7 @@ describe('doctor: plugin and CLI double wiring', () => {
     expect(result?.detail).toContain('hooks in ~/.claude/settings.json');
     expect(result?.detail).toContain('the plugin keeps its own hooks silent');
     expect(result?.detail).not.toContain('MCP');
-    expect(result?.fix).toContain('openlore install --uninstall');
+    expect(result?.fix).toContain('claude plugin uninstall openlore@openlore');
     // Removing an install is the user's decision: `--fix` must not do it.
     expect(result?.remediation).toBeUndefined();
   });
@@ -75,14 +75,15 @@ describe('doctor: plugin and CLI double wiring', () => {
     expect(result?.detail).not.toContain('hooks');
   });
 
-  it('is ok with only the plugin', async () => {
+  it('offers migration when only the legacy plugin is installed', async () => {
     installPlugin();
     // The user's own hook and another MCP server are not CLI wiring.
     write(join(home, '.claude', 'settings.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } });
     write(join(repo, '.mcp.json'), { mcpServers: { other: { command: 'x' } } });
     const result = await check();
-    expect(result?.status).toBe('ok');
-    expect(result?.fix).toBeUndefined();
+    expect(result?.status).toBe('warn');
+    expect(result?.fix).toContain('openlore install');
+    expect(result?.fix).toContain('claude plugin uninstall');
   });
 
   it('says nothing with only the CLI wiring', async () => {

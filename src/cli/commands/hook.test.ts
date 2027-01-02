@@ -253,6 +253,17 @@ describe('before-stop', () => {
     expect(JSON.parse((await runHook('before-stop', bare())).stdout).decision).toBe('block');
   });
 
+  it('Gemini AfterAgent: hands back a finding once using deny and honors retry state', async () => {
+    const root = repo();
+    verify.result = { items: [{ subject: finding.message, check: 'check_weakening', severity: 'error', nextAction: 'The test no longer runs.', finding: { code: finding.code, subject: finding.subject, location: { path: 'src/f.test.ts' } } }], findings: [{ ...finding, enforcementClass: 'advisory' }], gated: false };
+    await priorHook(root);
+    const raw = (active: boolean) => JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: 'AfterAgent', prompt: 'fix tests', prompt_response: 'fixed', stop_hook_active: active });
+    const out = JSON.parse((await runHook('before-stop', raw(false), { harness: 'gemini' })).stdout);
+    expect(out.decision).toBe('deny');
+    expect(out.reason).toContain('proof: src/f.test.ts');
+    expect((await runHook('before-stop', raw(true), { harness: 'gemini' })).stdout).toBe('');
+  });
+
   it('hooks.before-stop: false turns the hand-back off', async () => {
     const root = repo();
     write(root, '.openlore/config.json', JSON.stringify({ hooks: { 'before-stop': false } }));
@@ -897,9 +908,7 @@ describe('time limits (change: hook-reliability, task 5.1)', () => {
       expect(TIMEOUT_MS[def.moment as keyof typeof TIMEOUT_MS], def.moment).toBeLessThan(def.timeout * 1000);
     }
     expect(TIMEOUT_MS).toMatchObject({ 'before-edit': 3_000, 'after-tools': 6_000, 'before-stop': 20_000 });
-    // The plugin's prompt hook sets the tightest harness timeout for the prompt moment.
-    const plugin = JSON.parse(readFileSync(join(__dirname, '../../../plugin/hooks/hooks.json'), 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ timeout?: number }> }>> };
-    const promptTimeout = plugin.hooks.UserPromptSubmit[0].hooks[0].timeout!;
+    const promptTimeout = MANAGED_HOOKS.find(def => def.key === 'UserPromptSubmit')!.timeout ?? 30;
     expect(PROMPT_SUBMITTED_LIMIT_MS).toBe(3_000);
     expect(PROMPT_SUBMITTED_LIMIT_MS).toBeLessThan(promptTimeout * 1000);
   });
@@ -1342,6 +1351,15 @@ describe('after-read: the first-touch briefing (change: add-first-touch-file-bri
     expect(readSession(root, sid).briefed).toEqual(['src/config.ts']);
     // Another session is briefed again.
     expect(context((await runHook('after-read', read('src/config.ts', session()))).stdout)?.additionalContext).toContain('parseConfig: 4');
+  });
+
+  it('Gemini AfterTool read_file: injects the first-touch briefing once', async () => {
+    const sid = session();
+    const raw = read('src/config.ts', sid, { hook_event_name: 'AfterTool', tool_name: 'read_file', tool_response: { llmContent: 'contents', returnDisplay: '' } });
+    const output = JSON.parse((await runHook('after-read', raw, { harness: 'gemini' })).stdout);
+    expect(output.hookSpecificOutput.additionalContext).toContain('parseConfig: 4');
+    expect(output.hookSpecificOutput).not.toHaveProperty('hookEventName');
+    expect((await runHook('after-read', raw, { harness: 'gemini' })).stdout).toBe('');
   });
 
   it('a file with nothing to say prints nothing, and is not computed twice', async () => {

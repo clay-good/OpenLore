@@ -50,6 +50,10 @@ export const REPLAY_TESTS: readonly ReplayTest[] = [
   { client: 'codex', moment: 'after-compact', file: 'src/cli/commands/hook-codex-replay.test.ts', title: 'Codex after-compact: a SessionStart with source compact gets the handoff of the work in flight' },
   { client: 'pi', moment: 'after-tools', file: 'src/pi/loop-receipts.test.ts', title: 'an edit of a generated file gets the after-tools receipt appended, via the real hook' },
   { client: 'pi', moment: 'after-compact', file: 'src/pi/loop-receipts.test.ts', title: 'compaction is not held open; the next turn carries the latest briefing once, hidden in the transcript' },
+  { client: 'gemini', moment: 'prompt-submitted', file: 'src/cli/commands/orient.test.ts', title: 'Gemini BeforeAgent: emits JSON context for a documented prompt payload' },
+  { client: 'gemini', moment: 'after-read', file: 'src/cli/commands/hook.test.ts', title: 'Gemini AfterTool read_file: injects the first-touch briefing once' },
+  { client: 'gemini', moment: 'after-tools', file: 'src/cli/commands/hook-codex-replay.test.ts', title: 'Gemini AfterTool replace: states a skipped test through the shared findings' },
+  { client: 'gemini', moment: 'before-stop', file: 'src/cli/commands/hook.test.ts', title: 'Gemini AfterAgent: hands back a finding once using deny and honors retry state' },
 ];
 
 /** Where saved live runs are committed, from the repository root. */

@@ -7,6 +7,7 @@ import {
 } from '../../constants.js';
 import { resolveTrustedCompatBase } from '../services/repo-config-trust.js';
 import { isUserConfiguredValue } from '../../utils/config-layers.js';
+import { compatibleEndpoint } from './compatible-endpoint.js';
 import { logger } from '../../utils/logger.js';
 
 export type ProviderName = 'anthropic' | 'openai' | 'openai-compat' | 'gemini'
@@ -100,15 +101,24 @@ export function resolveGenerationProvider(
   config?: GenerationProviderConfig,
   overrides: GenerationProviderOverrides = {},
 ): ResolvedGenerationProvider | null {
-  const configured = overrides.provider ?? resolveConfiguredProvider(config?.generation?.provider);
+  const configured = overrides.provider ?? (process.env[GENERATION_PROVIDER_ENV] as ProviderName | undefined)
+    ?? resolveConfiguredProvider(config?.generation?.provider);
+  const compatBase = configured && configured !== 'openai-compat' ? undefined : resolveTrustedCompatBase(
+    compatibleEndpoint(overrides.openaiCompatBaseUrl).baseUrl,
+    config?.generation?.openaiCompatBaseUrl,
+  );
+  const compat = compatibleEndpoint(compatBase);
 
   const provider = configured
-    ?? (process.env.ANTHROPIC_API_KEY ? 'anthropic'
+    ?? (compat.baseUrl ? 'openai-compat'
+      : process.env.ANTHROPIC_API_KEY ? 'anthropic'
       : process.env.GEMINI_API_KEY ? 'gemini'
       : process.env.OPENAI_COMPAT_API_KEY ? 'openai-compat'
       : 'openai');
 
-  if (!NO_KEY_PROVIDERS.has(provider)) {
+  if (provider === 'openai-compat') {
+    if (!compat.baseUrl || compat.apiKey === undefined) return null;
+  } else if (!NO_KEY_PROVIDERS.has(provider)) {
     const credentialName = KEY_ENV_BY_PROVIDER[provider];
     if (!credentialName || !process.env[credentialName]) return null;
   }
@@ -119,12 +129,9 @@ export function resolveGenerationProvider(
 
   return {
     provider,
-    model: overrides.model ?? configuredModel ?? DEFAULT_MODELS[provider],
-    openaiCompatBaseUrl: provider === 'openai-compat'
-      ? resolveTrustedCompatBase(
-        overrides.openaiCompatBaseUrl ?? process.env.OPENAI_COMPAT_BASE_URL,
-        config?.generation?.openaiCompatBaseUrl,
-      )
-      : undefined,
+    model: overrides.model ?? process.env.OPENLORE_MODEL ?? configuredModel
+      ?? (provider === 'openai-compat' ? process.env.OPENAI_COMPAT_MODEL ?? process.env.OPENAI_MODEL : undefined)
+      ?? DEFAULT_MODELS[provider],
+    openaiCompatBaseUrl: provider === 'openai-compat' ? compat.baseUrl : undefined,
   };
 }

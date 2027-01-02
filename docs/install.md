@@ -10,8 +10,8 @@ cd your-project
 openlore install
 ```
 
-Once, ever. That auto-detects which agent surfaces are present (Claude Code, Cursor, Cline,
-Continue, Pi, Codex, plus the universal `AGENTS.md` fallback) and writes the minimal config needed for
+The installer detects project markers, configured agent homes, and agent executables on PATH
+(Codex, Gemini CLI, Claude Code, Pi, Cursor, Cline, Continue, plus the universal `AGENTS.md` fallback) and writes the minimal config needed for
 each agent to call `orient()` before reading source files — **for this repository and for your
 user account**. Every git repository you open afterwards with a user-scope-wired agent reaches
 the OpenLore MCP server and builds its own index in the background, with no further command.
@@ -28,20 +28,20 @@ and LLM/embedding setup, and prints the exact command to fix anything that is mi
 
 ## Scopes: user and repository
 
-| Scope | Files (Claude Code, Codex) | Effect |
+| Scope | Files | Effect |
 |-------|---------------------|--------|
-| **user** (default) | Claude: `~/.claude.json` (`mcpServers.openlore`), `~/.claude/settings.json` (hooks + status line + `Bash(openlore:*)`), `~/.claude/CLAUDE.md`; Codex: `~/.codex/config.toml`, `~/.codex/hooks.json` | every repository you open reaches OpenLore |
+| **user** (default) | Claude: `~/.claude.json` (`mcpServers.openlore`), `~/.claude/settings.json` (hooks + status line + `Bash(openlore:*)`), `~/.claude/CLAUDE.md`; Codex: `~/.codex/config.toml`, `~/.codex/hooks.json`; Gemini: `~/.gemini/settings.json`, `~/.gemini/GEMINI.md`; Pi: `~/.pi/agent/extensions/openlore.js` | every repository you open reaches OpenLore |
 | **repo** (always, when you run install inside one) | Claude: `.mcp.json`, `.claude/settings.json` (hooks), `.claude/settings.local.json`, `CLAUDE.md`; Codex: `.codex/config.toml`, `.codex/hooks.json` | this repository, wired and indexed immediately |
 
-The user scope is written for every adapter that *has* one, not only for adapters detected in the
-current directory — that is what makes "install once" true in a repository whose markers belong to
-some other agent. The practical consequence: a bare `openlore install` creates `~/.claude/` even if
-you do not use Claude Code. `--repo-only`, or `--agent <name>`, avoids that.
+User-scope wiring follows detection across both the project and the user's machine, so a project
+marker for one agent does not hide another installed agent. Only detected or explicitly selected
+agents are wired; installing OpenLore does not create configuration directories for unused agents.
+Use `--agent <name>` to select one surface, or rerun `openlore install` after adding an agent.
 
 `OPENLORE_HOME` and `OPENLORE_SETTINGS_RUNTIME_DIR` relocate the user scope and its lock/journal
 directory respectively.
 
-Adapters with no user-scope surface (`cursor`, `cline`, `continue`, `pi`, `agents-md`) are wired
+Adapters with no user-scope surface (`cursor`, `cline`, `continue`, `agents-md`) are wired
 per repository and named as such in the summary — an honest note, never a failure.
 `openlore connect list` shows both scopes; `openlore install --uninstall` removes OpenLore-managed
 entries from both, and never deletes `~/.claude.json` or `~/.claude/settings.json` themselves.
@@ -86,16 +86,6 @@ one already say they are partial. The progress record is `.openlore/build-progre
 at most once a second and removed when the build ends; one whose process is gone, or that has not
 moved for 2 minutes, is ignored.
 
-**With the Claude Code plugin,** OpenLore cannot set your status line (plugins have no way to). To
-see build progress, wire it yourself in `~/.claude/settings.json`:
-
-```json
-{ "statusLine": { "type": "command", "command": "openlore statusline" } }
-```
-
-This needs the `openlore` CLI on your `PATH` (`npm install -g openlore`). Without it, a plugin user
-sees no progress; the briefings start once the build finishes.
-
 Claude Code documents custom shell-command status lines and ANSI color output in its
 [status-line guide](https://code.claude.com/docs/en/statusline). Codex CLI's
 [`/statusline` command](https://learn.chatgpt.com/docs/developer-commands#configure-footer-items-with-statusline)
@@ -134,8 +124,8 @@ The happy path needs no flags and never touches your repo on `npm install`:
 
 | Flag | Effect |
 |------|--------|
-| `--agent <name>` | Install only for one surface. Names: `claude-code`, `cursor`, `cline`, `continue`, `pi`, `agents-md`. |
-| `--preset <name>` | Wire the MCP server to a tool preset: `substrate` (the default — the navigation core, governance reads `recall` + `verify_claim` + `blast_radius`, and `prepare_spec_generation` + `prepare_spec_repair`; the write face `remember`/`record_decision` stays opt-in), `navigation` (the lean navigate-only escape), `minimal`, `memory`, `verify`, `federation`, `coordination`, `plugin` (the Claude Code plugin's evidence set, with `verify_change`), or `full`. Every tool keeps its name and stays available through `--preset full` and Pi. Omit it for the `substrate` default; pass `--preset navigation` for the lean core, or `--preset full` to wire all 84 tools. |
+| `--agent <name>` | Install only for one surface. Names: `claude-code`, `cursor`, `cline`, `continue`, `pi`, `codex`, `gemini`, `agents-md`. |
+| `--preset <name>` | Wire the MCP server to a tool preset: `substrate` (the default — the navigation core, governance reads `recall` + `verify_claim` + `blast_radius`, and `prepare_spec_generation` + `prepare_spec_repair`; the write face `remember`/`record_decision` stays opt-in), `navigation` (the lean navigate-only escape), `minimal`, `memory`, `verify`, `federation`, `coordination`, `plugin` (legacy name for the evidence workflow set, with `verify_change`), or `full`. Every tool keeps its name and stays available through `--preset full` and Pi. Omit it for the `substrate` default; pass `--preset navigation` for the lean core, or `--preset full` to wire all 84 tools. |
 | `--repo-only` | Wire this repository only — write no user-scope entries. |
 | `--dry-run` | Print the planned changes; write nothing. Previews show only the changed hunks, in a bounded context window, with secrets redacted — an untouched key in your private configuration is never printed. |
 | `--force` | Overwrite OpenLore-managed blocks even when hand-edited. |
@@ -168,8 +158,9 @@ the block we refuse to overwrite unless you pass `--force`.
 | `cursor` | `.cursor/` or `.cursorrules` | append block to `.cursorrules`; write `.cursor/rules/openlore.mdc`; `mcpServers.openlore` in `.cursor/mcp.json` |
 | `cline` | `.clinerules` or `.vscode/settings.json` (`cline.*`) | append block to `.clinerules` |
 | `continue` | `.continue/` | add `/orient` entry to `.continue/config.json` (MCP server registration is TODO — see below) |
-| `pi` | `.pi/` (or `~/.pi/` when the tree has no marker at all) | write `.pi/extensions/openlore.js` — a fingerprinted re-export shim pointing at the extension inside the openlore package. No markdown block or MCP entry; the extension starts `openlore serve` on demand. See [Pi](#pi-pidev). |
+| `pi` | `.pi/`, `~/.pi/`, or `pi` on PATH | write `~/.pi/agent/extensions/openlore.js` (or `.pi/extensions/openlore.js` with `--repo-only`) — a fingerprinted re-export shim pointing at the extension inside the openlore package. No markdown block or MCP entry; the extension starts `openlore serve` on demand. See [Pi](#pi-pidev). |
 | `codex` | `.codex/` | add OpenLore MCP server to `.codex/config.toml` and proposal hook to `.codex/hooks.json` (or `config.toml` when it already defines hooks); in repository scope, the [agent-loop moments](#agent-loop-hooks) in `.codex/hooks.json`; user scope uses `~/.codex/`. See [Codex](#codex). |
+| `gemini` | `.gemini/`, `GEMINI.md`, `~/.gemini/`, or `gemini` on PATH | MCP and `BeforeAgent` / `AfterTool` / `AfterAgent` hooks in `.gemini/settings.json` (or `~/.gemini/settings.json`); managed guidance in `GEMINI.md` / `~/.gemini/GEMINI.md` |
 | `agents-md` | always applies | append block to `AGENTS.md` (creates if absent) |
 
 Plus, in any git repository, `openlore install` writes `.git/hooks/pre-commit` (the decisions gate,
@@ -181,6 +172,22 @@ When it builds the index, install also creates `.openlore/` (configuration and i
 line, `.openlore/`, to `.gitignore`. It adds nothing when git already ignores the folder. Install
 creates no spec folder: OpenLore reads the [spec sources](spec-sources.md) a repository already
 has, and works with none.
+
+## Gemini CLI
+
+`openlore install` detects Gemini alongside the other agents; `--agent gemini` selects it explicitly.
+It registers the same MCP tool preset, adds guidance to `GEMINI.md`, and wires prompt context,
+first-read context, post-edit findings, and final-response review through Gemini's
+[documented hooks](https://geminicli.com/docs/hooks/reference/). Settings comments, unrelated
+servers, and user hooks are preserved. User and project installations share one hook registration.
+Gemini does not offer Claude's after-compaction context hook or before-tool context injection, so
+those events are not wired. See the measured support table below for replay and live-run evidence.
+
+### Migrating from the legacy Claude plugin
+
+Run `openlore install`, then `claude plugin uninstall openlore@openlore` to remove the old copy.
+`openlore doctor` reports a remaining plugin and points to migration. All agents now use the same
+npm package, installer, and release; there is no marketplace step.
 
 ## Codex
 
@@ -201,10 +208,11 @@ hook again. OpenLore never trusts a hook for you. The proposal hook is not in th
 ## Pi (pi.dev)
 
 [Pi](https://pi.dev) loads JavaScript extensions rather than MCP servers, so its footprint is a
-single file. Three equivalent routes, pick one:
+single file. Use the shared installer:
 
 ```bash
-openlore install --agent pi          # .pi/extensions/openlore.js (this project)
+openlore install --agent pi          # ~/.pi/agent/extensions/openlore.js (every project)
+openlore install --agent pi --repo-only # .pi/extensions/openlore.js (this project)
 pi install npm:openlore              # Pi's own package route — reads the "pi" field in package.json
 openlore setup --tools pi --global   # ~/.pi/agent/extensions/openlore.js (every project)
 ```
@@ -217,7 +225,7 @@ agent calls `openlore_orient` when it has a task. Set `"pi": { "contextMode": "f
 `openlore analyze` beforehand. Full detail in
 [`examples/pi/README.md`](../examples/pi/README.md).
 
-A Pi session starts with the lean tool set Claude Code gets by default (the `substrate`
+A Pi session starts with the same lean tool set as the other agents (the `substrate`
 preset), plus `openlore_configure` and `openlore_activate_tools`. When Pi's native `tool_search`
 is already enabled by the user, OpenLore keeps only `openlore_orient` and `openlore_search_code`
 directly visible and exposes specialist tools through Pi's deferred tool search. Enable it in Pi
@@ -555,15 +563,15 @@ live runs in `bench/client-runs/` and from the replay tests named in
 `src/core/services/client-support.ts`; a test fails when it is out of date.
 
 <!-- client-support:start (generated by `npm run docs:client-support`; do not edit) -->
-| Moment | Claude Code | Codex | Pi |
-|---|---|---|---|
-| You send a prompt (`prompt-submitted`) | replayed | not supported | not supported |
-| It first reads a file (`after-read`) | replayed | not supported | not supported |
-| Before an edit (`before-edit`) | replayed | replayed | not supported |
-| After an edit or a shell command (`after-tools`) | replayed | replayed | replayed |
-| Before it stops (`before-stop`) | replayed | replayed | not supported |
-| After a compaction (`after-compact`) | replayed | replayed | replayed |
-| A sub-agent starts (`subagent-start`) | replayed | not supported | not supported |
+| Moment | Claude Code | Codex | Pi | Gemini CLI |
+|---|---|---|---|---|
+| You send a prompt (`prompt-submitted`) | replayed | not supported | not supported | replayed |
+| It first reads a file (`after-read`) | replayed | not supported | not supported | replayed |
+| Before an edit (`before-edit`) | replayed | replayed | not supported | not supported |
+| After an edit or a shell command (`after-tools`) | replayed | replayed | replayed | replayed |
+| Before it stops (`before-stop`) | replayed | replayed | not supported | replayed |
+| After a compaction (`after-compact`) | replayed | replayed | replayed | not supported |
+| A sub-agent starts (`subagent-start`) | replayed | not supported | not supported | not supported |
 
 - `live`: a saved run of the real client, with its version, shows the model received the text. Only `live` is called supported.
 - `replayed`: a test runs the real hook on the client's documented payload. No saved run of a real session exists.

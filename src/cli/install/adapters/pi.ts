@@ -7,12 +7,12 @@
  * nothing else — no markdown block, no MCP registration, no hook.
  *
  * What that file is, and why it is a re-export shim rather than a copy, is
- * documented in `../pi-extension.ts`. `--global` (~/.pi, every project) stays a
- * flag on `openlore setup --tools pi`.
+ * documented in `../pi-extension.ts`. The shared installer also wires the user scope at
+ * `~/.pi/agent/extensions/` so every project can use it.
  */
 
 import { readFile } from 'node:fs/promises';
-import { dirname, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import {
   PI_EXTENSION_REL,
@@ -24,6 +24,17 @@ import {
   renderPiShim,
 } from '../pi-extension.js';
 import type { Adapter, ApplyContext, ApplyResult, PlannedChange } from './types.js';
+
+function extensionPath(ctx: Pick<ApplyContext, 'scope'>, legacy = false): string {
+  return ctx.scope === 'user' ? join('.pi', 'agent', 'extensions', legacy ? 'openlore.ts' : 'openlore.js')
+    : legacy ? PI_EXTENSION_LEGACY_REL : PI_EXTENSION_REL;
+}
+
+async function connected(root: string, scope?: 'user'): Promise<boolean> {
+  const existing = await readIfExists(safeJoin(root, extensionPath({ scope })));
+  const state = classifyPiFile(existing, renderPiShim());
+  return state.kind === 'current' || state.kind === 'stale';
+}
 
 async function readIfExists(p: string): Promise<string | null> {
   try {
@@ -46,7 +57,7 @@ async function planLegacyRemoval(
   changes: PlannedChange[],
   warnings: string[]
 ): Promise<void> {
-  const legacy = safeJoin(ctx.root, PI_EXTENSION_LEGACY_REL);
+  const legacy = safeJoin(ctx.root, extensionPath(ctx, true));
   const content = await readIfExists(legacy);
   if (content === null) return;
   if (!looksLikeOpenLoreExtension(content) && !ctx.force) {
@@ -67,6 +78,8 @@ async function planLegacyRemoval(
 
 export const piAdapter: Adapter = {
   name: 'pi',
+  supportsGlobal: true,
+  isConnectedUserScope: root => connected(root, 'user'),
 
   /**
    * Marker-based, per the Adapter contract: a shim we wrote counts as connected
@@ -74,17 +87,16 @@ export const piAdapter: Adapter = {
    * or the broken bundle copy an older version installed, does NOT — otherwise
    * the picker would leave Pi unchecked and never offer to repair it.
    */
-  async isConnected(root) {
-    const existing = await readIfExists(safeJoin(root, PI_EXTENSION_REL));
-    if (existing === null) return false;
-    const state = classifyPiFile(existing, renderPiShim());
-    return state.kind === 'current' || state.kind === 'stale';
-  },
+  isConnected: root => connected(root),
 
   async apply(ctx: ApplyContext): Promise<ApplyResult> {
+    if (ctx.scope !== 'user' && ctx.userScopeRoot && await connected(ctx.userScopeRoot, 'user')) {
+      // Two shims register the same tools twice. Migrate only OpenLore-owned project files.
+      return piAdapter.uninstall({ ...ctx, force: false });
+    }
     const changes: PlannedChange[] = [];
     const warnings: string[] = [];
-    const dest = safeJoin(ctx.root, PI_EXTENSION_REL);
+    const dest = safeJoin(ctx.root, extensionPath(ctx));
 
     // The shim re-exports the compiled extension by absolute path, so refuse to
     // point Pi at a path that does not exist rather than writing a shim that
@@ -159,8 +171,8 @@ export const piAdapter: Adapter = {
   async uninstall(ctx: ApplyContext): Promise<ApplyResult> {
     const changes: PlannedChange[] = [];
     const warnings: string[] = [];
-    const dest = safeJoin(ctx.root, PI_EXTENSION_REL);
-    const legacy = safeJoin(ctx.root, PI_EXTENSION_LEGACY_REL);
+    const dest = safeJoin(ctx.root, extensionPath(ctx));
+    const legacy = safeJoin(ctx.root, extensionPath(ctx, true));
 
     const existing = await readIfExists(dest);
     if (existing !== null) {

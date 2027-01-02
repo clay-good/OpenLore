@@ -165,19 +165,19 @@ describe('user-scope wiring', () => {
     expect(await exists(join(dir, '.mcp.json'))).toBe(false);
   });
 
-  it('bare install (no --agent) writes the user scope even when only another agent is detected', async () => {
-    // The promise is "install once, every repository works", so the user-scope
-    // candidate set is CAPABILITY-driven. Detection answers a different question:
-    // a repo containing a `.cursor/` marker short-circuits detect()'s ~/.claude
-    // probe, and a detection-driven set would silently skip the user scope here.
+  it('combines repository and home detection without creating unused agent homes', async () => {
     await mkdir(join(dir, '.cursor'), { recursive: true });
-
-    expect(await runInstall({ cwd: dir, analyze: false, home })).toBe(0);
-
-    const mcp = await readJson(join(home, '.claude.json'));
-    expect((mcp.mcpServers as Record<string, unknown>).openlore).toBeDefined();
-    // …and the detected agent is still wired for this repository.
-    expect(await exists(join(dir, '.cursor', 'mcp.json'))).toBe(true);
+    await mkdir(join(home, '.codex'), { recursive: true });
+    const previous = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      expect(await runInstall({ cwd: dir, analyze: false, home })).toBe(0);
+      expect(await exists(join(home, '.codex/config.toml'))).toBe(true);
+      expect(await exists(join(home, '.claude.json'))).toBe(false);
+      expect(await exists(join(home, '.gemini'))).toBe(false);
+      expect(await exists(join(home, '.pi'))).toBe(false);
+      expect(await exists(join(dir, '.cursor/mcp.json'))).toBe(true);
+    } finally { process.env.PATH = previous; }
   });
 
   it('an adapter with no user scope is wired per-repo only, and the command still exits 0', async () => {

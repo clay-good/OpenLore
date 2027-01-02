@@ -20,6 +20,7 @@
  * change: harden-chat-agent-surface
  */
 
+import { compatibleEndpoint } from '../runtime/compatible-endpoint.js';
 import { CHAT_TOOLS, toChatToolDefinitions } from './chat-tools.js';
 import { withProvenanceRequestScope } from './provenance-request.js';
 import { llmTlsRelaxed, withRelaxedTls } from './tls-scope.js';
@@ -122,7 +123,7 @@ interface ProviderConfig {
 export async function resolveProviderConfig(directory: string): Promise<ProviderConfig> {
   const geminiKey     = process.env.GEMINI_API_KEY ?? '';
   const anthropicKey  = process.env.ANTHROPIC_API_KEY ?? '';
-  const compatBase    = process.env.OPENAI_COMPAT_BASE_URL ?? '';
+  const compatBase    = compatibleEndpoint().baseUrl ?? '';
   const compatKey     = process.env.OPENAI_COMPAT_API_KEY ?? '';
   const openaiKey     = process.env.OPENAI_API_KEY ?? '';
   const envModel      = process.env.OPENAI_COMPAT_MODEL ?? '';
@@ -157,7 +158,7 @@ export async function resolveProviderConfig(directory: string): Promise<Provider
 
   // Priority: explicit config provider > env key signals > fallback openai-compat
   // Explicit config always wins so users can override a globally-set env key.
-  if (cfgProvider === 'gemini' || (!cfgProvider && geminiKey)) {
+  if (cfgProvider === 'gemini' || (!cfgProvider && !compatBase && geminiKey)) {
     return {
       kind:    'gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
@@ -167,7 +168,7 @@ export async function resolveProviderConfig(directory: string): Promise<Provider
     };
   }
 
-  if (cfgProvider === 'anthropic' || (!cfgProvider && anthropicKey)) {
+  if (cfgProvider === 'anthropic' || (!cfgProvider && !compatBase && anthropicKey)) {
     return {
       kind:    'anthropic',
       baseUrl: 'https://api.anthropic.com/v1',
@@ -183,16 +184,18 @@ export async function resolveProviderConfig(directory: string): Promise<Provider
   const trustedCompatBase = resolveTrustedCompatBase(compatBase || undefined, cfgBase);
   const usesCompatEndpoint = trustedCompatBase !== undefined;
   const base = trustedCompatBase || 'https://api.openai.com/v1';
-  const key = usesCompatEndpoint ? (compatKey || openaiKey) : openaiKey;
+  const endpoint = compatibleEndpoint(trustedCompatBase);
+  const key = usesCompatEndpoint ? (endpoint.apiKey ?? (compatKey || openaiKey)) : openaiKey;
   return {
     kind:    'openai-compat',
     baseUrl: base.replace(/\/$/, ''),
     apiKey:  key,
-    model:   (usesCompatEndpoint ? envModel || configModelFor('openai-compat') : undefined)
+    model:   (usesCompatEndpoint ? envModel || process.env.OPENAI_MODEL || configModelFor('openai-compat') : undefined)
       || (!cfgProvider || cfgProvider === 'openai' ? configModelFor('openai-compat') : undefined)
       || DEFAULT_CHAT_OPENAI_MODEL,
-    requiredApiKeyEnv: usesCompatEndpoint
-      ? 'OPENAI_COMPAT_API_KEY (or OPENAI_API_KEY)'
+    requiredApiKeyEnv: usesCompatEndpoint && endpoint.apiKey !== undefined
+      ? undefined
+      : usesCompatEndpoint ? 'OPENAI_COMPAT_API_KEY (or OPENAI_API_KEY)'
       : 'OPENAI_API_KEY',
   };
 }

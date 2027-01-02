@@ -2621,9 +2621,8 @@ The system SHALL apply clean ancestor bundle catch-up changes through the same r
 ### Requirement: InstallWiresEveryFutureRepoByDefault
 
 Bare `openlore install` SHALL, by default and with no flags, register the MCP server, the
-orientation hooks, and the agent-instruction block at the *user* scope for every adapter that
-supports one — selected by that CAPABILITY, not by whether the adapter's markers happen to be
-present in the current directory — using the same managed, marker-identified entries as
+orientation hooks, and the agent-instruction block at the *user* scope for every detected or explicitly selected adapter that
+supports one — combining repository, home, and PATH evidence — using the same managed, marker-identified entries as
 per-repo install; an explicit `--agent` SHALL narrow both scopes, on install and on
 uninstall alike. When run inside a git repository it SHALL additionally wire and index that
 repository immediately. After one install, opening any git repository with a wired agent SHALL reach
@@ -3967,21 +3966,16 @@ SHALL keep its name and content.
 
 ### Requirement: PluginSkillsAreFewShortAndCallable
 
-The Claude Code plugin SHALL ship exactly five skills: `openlore-orient`, `openlore-debug`,
-`openlore-review-changes`, `openlore-write-tests`, and `openlore-implement-story`. Each `SKILL.md`
-SHALL be 80 lines or fewer, SHALL name only OpenLore tools that both the `plugin` preset and the
-preset the plugin's `.mcp.json` wires expose, and SHALL be byte-identical to the canonical file
-under `skills/`.
+The npm package SHALL ship the canonical workflow skills in `skills/`, including orientation,
+debugging, implementation, review, test writing, and embedding setup. The workflow skills SHALL
+remain portable and name only tools in their documented preset. The project SHALL NOT distribute
+a separate Claude Code plugin, marketplace, runtime lockfile, or plugin release script.
 
-#### Scenario: A skill names a tool the plugin does not expose
+#### Scenario: One release for every agent
+- **GIVEN** a new OpenLore npm release
+- **WHEN** a user runs the shared installer
+- **THEN** every supported agent uses that package without a marketplace install or plugin version pin
 
-- **WHEN** a plugin skill names a tool outside the `plugin` preset
-- **THEN** the skill guard test fails
-
-#### Scenario: The plugin copy drifts from the canonical skill
-
-- **WHEN** `plugin/skills/openlore-debug/SKILL.md` differs from `skills/openlore-debug/SKILL.md`
-- **THEN** the skill guard test fails
 
 ### Requirement: SlimDigestIsExactOrAbsent
 
@@ -4527,6 +4521,33 @@ SHALL be named once in the first-run output.
 - **GIVEN** a repository whose `.gitignore` already ignores `.openlore/`
 - **WHEN** first run completes
 - **THEN** `.gitignore` is not changed
+
+### Requirement: Agent-neutral detection and Gemini onboarding
+
+The installer SHALL combine project markers, configured agent homes, and executable presence on
+PATH without invoking an agent. Finding one agent SHALL NOT hide another. Gemini CLI SHALL use
+the shared tool preset, managed `GEMINI.md` guidance, and documented `BeforeAgent`, `AfterTool`,
+and `AfterAgent` events. Gemini settings edits SHALL preserve comments and unrelated configuration;
+malformed settings and unowned server registrations SHALL be preserved and reported.
+
+#### Scenario: Multiple agents on one machine
+- **GIVEN** a repository with `CLAUDE.md` and a user with Gemini, Codex, and Pi configured
+- **WHEN** the user runs `openlore install`
+- **THEN** detection includes all four agents and wires the supported surfaces through the shared installer
+
+#### Scenario: Gemini hooks share the core
+- **GIVEN** Gemini fires a documented prompt, read, edit, or final-response hook
+- **WHEN** OpenLore processes its payload
+- **THEN** the shared core produces context in Gemini's JSON envelope and uses `deny` for a retry
+
+#### Scenario: Pi loads one extension
+- **GIVEN** an OpenLore-owned project shim and a successful user-scope Pi install
+- **WHEN** installation runs
+- **THEN** the global shim is installed under `.pi/agent/extensions/` and the duplicate project shim is removed
+
+Implementation: `src/cli/install/detect.ts`, `src/cli/install/index.ts`,
+`src/cli/install/adapters/gemini.ts`, `src/cli/install/adapters/pi.ts`,
+`src/cli/commands/hook.ts`, `src/cli/commands/orient.ts`, `src/cli/install/wiring-scope.ts`.
 
 ## Technical Notes
 

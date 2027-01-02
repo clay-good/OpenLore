@@ -95,7 +95,13 @@ repository's own symbol/doc-comment pairs; it is not an agent-cost benchmark.
 | `OPENAI_API_KEY` | `openai` | OpenAI API key |
 | `OPENAI_API_BASE` | `openai` | Custom base URL (Azure, proxy...) |
 | `OPENAI_COMPAT_API_KEY` | `openai-compat` | API key for OpenAI-compatible server |
-| `OPENAI_COMPAT_BASE_URL` | `openai-compat` | Base URL, e.g. `https://api.mistral.ai/v1` |
+| `OPENAI_COMPAT_BASE_URL` | `openai-compat` | Endpoint; loopback servers need no key |
+| `OPENAI_BASE_URL` | `openai-compat` | Standard endpoint alias; uses `OPENAI_API_KEY` |
+| `OLLAMA_HOST` | `openai-compat` | Ollama host; appends `/v1` |
+| `OPENROUTER_API_KEY` | `openai-compat` | Selects OpenRouter's HTTPS endpoint |
+| `OPENAI_COMPAT_MODEL` / `OPENAI_MODEL` | `openai-compat` | Model ID for the selected server or router |
+| `OPENLORE_MODEL` | any | Overrides the configured generation model |
+| `OPENLORE_GENERATION_PROVIDER` | any | Explicit generation provider selection |
 | `GEMINI_API_KEY` | `gemini` | Google Gemini API key |
 | `COPILOT_API_BASE_URL` | `copilot` | Base URL of the copilot-api proxy (default: `http://localhost:4141/v1`) |
 | `COPILOT_API_KEY` | `copilot` | API key if the proxy requires auth (default: `copilot`) |

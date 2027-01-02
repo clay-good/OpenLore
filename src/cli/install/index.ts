@@ -23,6 +23,7 @@ import { cursorAdapter } from './adapters/cursor.js';
 import { clineAdapter } from './adapters/cline.js';
 import { continueAdapter } from './adapters/continue.js';
 import { piAdapter } from './adapters/pi.js';
+import { geminiAdapter } from './adapters/gemini.js';
 import { codexAdapter } from './adapters/codex.js';
 import type { ProveEligibility } from '../../core/agent-eval/tasks.js';
 import { presetToolNames } from '../../core/services/wired-preset.js';
@@ -35,6 +36,7 @@ const ADAPTERS: Record<AgentName, Adapter> = {
   continue: continueAdapter,
   pi: piAdapter,
   codex: codexAdapter,
+  gemini: geminiAdapter,
 };
 
 async function loadTemplate(): Promise<string> {
@@ -407,7 +409,7 @@ export interface SurfaceStatus {
  */
 export async function surfaceStatus(cwd?: string, home?: string): Promise<SurfaceStatus[]> {
   const root = cwd ?? process.cwd();
-  const detected = new Set((await detect(root)).map((s) => s.agent));
+  const detected = new Set((await detect(root, home)).map((s) => s.agent));
   const out: SurfaceStatus[] = [];
   for (const agent of ALL_AGENTS) {
     const adapter = ADAPTERS[agent];
@@ -477,9 +479,8 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
     }
     surfaces = [{ agent: opts.agent, root: cwd, markers: ['(explicit --agent)'] }];
   } else {
-    surfaces = await detect(cwd);
+    surfaces = await detect(cwd, opts.home);
   }
-  if (opts.userOnly) surfaces = [];
 
   logger.discovery(
     opts.userOnly
@@ -578,18 +579,11 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
   // in the same summary; Claude Code resolves project scope over user scope, so
   // the repo entry written below still wins where both exist.
   //
-  // The user-scope candidate set is CAPABILITY-driven, not detection-driven.
-  //
-  // Detection answers "which agents does this repository use", which is the right
-  // question for the repo pass and the wrong one for the user pass: the promise is
-  // "install once, and every repository you open works", and a repo that happens to
-  // contain a `.cursor/` marker (which short-circuits the `~/.claude` fallback in
-  // detect()) would silently not get it. An explicit `--agent` / `--agents` still
-  // narrows both passes — including on uninstall, where honoring it matters more,
-  // not less (change: unify-onboarding-entrypoint).
+  // Project markers, configured homes, and PATH are combined by detection. Wire only detected
+  // agents unless the operator selected one explicitly; never create a phantom agent home.
   const detectedAgents = [...new Set(surfaces.map(surface => surface.agent))];
   const explicitlySelected = opts.agents?.length ? opts.agents : opts.agent ? [opts.agent] : null;
-  const userScopeCandidates = explicitlySelected ?? ALL_AGENTS;
+  const userScopeCandidates = explicitlySelected ?? detectedAgents;
   const globalAgents = userScopeCandidates.filter(agent => ADAPTERS[agent]?.supportsGlobal === true);
   const repoOnlyAgents = detectedAgents.filter(agent => ADAPTERS[agent].supportsGlobal !== true);
   let wiringUserScope = !opts.repoOnly && globalAgents.length > 0;
@@ -616,7 +610,7 @@ export async function runInstall(opts: InstallOptions): Promise<number> {
     }
   }
 
-  for (const surface of surfaces) {
+  for (const surface of opts.userOnly ? [] : surfaces) {
     await runAdapter(ADAPTERS[surface.agent], contextFor(surface.root, 'repo', ADAPTERS[surface.agent]));
   }
 
@@ -912,7 +906,7 @@ export const installCommand = new Command('install')
     'One-command setup: configure agent surfaces (Claude Code, Cursor, Cline, Continue, Pi, Codex, AGENTS.md) ' +
     'to call orient(), then build the index so orient works on your first session.'
   )
-  .option('--agent <name>', 'Install only for a specific surface (claude-code, cursor, cline, continue, pi, codex, agents-md)')
+  .option('--agent <name>', 'Install only for a specific surface (claude-code, cursor, cline, continue, pi, codex, gemini, agents-md)')
   .option('--preset <name>', `Wire the registered MCP server to a tool preset (navigation, substrate, minimal, memory, verify, federation, coordination, or full). Default (no preset) wires the "${LEAN_DEFAULT_PRESET}" surface — the navigation core, prepare_spec_generation + prepare_spec_repair, and the governance reads recall + verify_claim + blast_radius; "navigation" is the lean navigate-only escape; pass "full" to wire the full surface (the prior default).`)
   .option('--all-tools', 'Wire the full surface (alias of --preset full). Matches `openlore mcp --all-tools`.')
   .option('--dry-run', 'Print the planned changes without writing any files', false)

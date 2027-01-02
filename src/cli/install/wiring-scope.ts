@@ -104,7 +104,18 @@ export async function assessWiring(
   }
 
   const servers = (await readJsonObject(join(home, '.claude.json')))?.mcpServers as Record<string, unknown> | undefined;
-  const userEntry = !!servers?.openlore;
+  let userEntry = !!servers?.openlore;
+  if (!userEntry) {
+    const [{ codexAdapter }, { geminiAdapter }, { piAdapter }] = await Promise.all([
+      import('./adapters/codex.js'), import('./adapters/gemini.js'), import('./adapters/pi.js'),
+    ]);
+    for (const [adapter, path] of [[codexAdapter, '.codex/config.toml'], [geminiAdapter, 'GEMINI.md'], [piAdapter, '.pi/extensions/openlore.js']] as const) {
+      try {
+        if (await adapter.isConnectedUserScope?.(home)) userEntry = true;
+        if (await adapter.isConnected(rootPath)) repoFiles.push(path);
+      } catch { /* An unreadable agent config is not evidence of a connected surface. */ }
+    }
+  }
   const missingLaunchers = await missingLauncherPaths(servers);
   const userOutdated = missingLaunchers.length > 0
     ? 'missing-launcher'

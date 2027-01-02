@@ -12,9 +12,7 @@
  * it does not matter. If an allowlisted advisory disappears from the tree the
  * gate FAILS, so a stale exception cannot outlive its cause.
  *
- * Every lockfile in the repo is audited, not just the root one. `plugin/runtime` has its
- * own tree (it pins the published `openlore` tarball), so a root-only audit leaves it
- * ungated — which is how a batch of high `tar` advisories accumulated there unseen.
+ * Every independent dependency tree is audited, including the benchmark container.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -29,7 +27,6 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 const TREES = [
   { label: 'root', dir: repoRoot },
-  { label: 'plugin/runtime', dir: join(repoRoot, 'plugin', 'runtime') },
   { label: 'bench/container', dir: join(repoRoot, 'bench', 'container') },
 ];
 

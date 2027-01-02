@@ -5,6 +5,8 @@
  * fixes when something is misconfigured or missing.
  */
 
+import { compatibleEndpoint } from '../../core/runtime/compatible-endpoint.js';
+import { resolveGenerationProvider } from '../../core/runtime/llm-provider-resolution.js';
 import { Command } from 'commander';
 import { anchorOnlyState, anchorOnlyStateText } from '../../core/spec-sources/anchor-state.js';
 import { sanitizeForTerminal as safe } from '../../utils/misc.js';
@@ -969,7 +971,7 @@ export async function checkPluginDoubleWiring(rootPath: string, home: string): P
   if (cli.hookFiles.length + cli.mcpFiles.length === 0) {
     // With no CLI wiring there is no double wiring, whatever an unread registry holds.
     return plugin.state === 'installed'
-      ? { name, status: 'ok', detail: "the Claude Code plugin is installed; no 'openlore install' wiring is beside it" }
+      ? { name, status: 'warn', detail: "legacy Claude Code plugin installed; migrate to the shared installer", fix: "Run 'openlore install', then 'claude plugin uninstall openlore@openlore'" }
       : null;
   }
   if (plugin.state === 'not-assessed') {
@@ -987,7 +989,7 @@ export async function checkPluginDoubleWiring(rootPath: string, home: string): P
     name,
     status: 'warn',
     detail: `the Claude Code plugin and 'openlore install' wiring are both present (${where}): ${effect}`,
-    fix: "Run 'openlore install --uninstall' to remove the CLI wiring and keep only the plugin",
+    fix: "Run 'claude plugin uninstall openlore@openlore' to remove the legacy plugin and keep the shared install",
   };
 }
 
@@ -1007,7 +1009,9 @@ export async function checkHookState(rootPath: string, home: string): Promise<Ch
   if (!isOpenloreProject(rootPath)) return null;
   const claude = [...wiredOpenloreSteps(claudeSettingsFiles(rootPath, home))].flatMap(step => momentOfStep(step) ?? []);
   const codex = await readCodexLoopHooks(rootPath);
-  if (!claude.length && !codex?.hooks.length) return null;
+  const { geminiHookMoments } = await import('../install/adapters/gemini.js');
+  const gemini = [...new Set([...(await geminiHookMoments(rootPath)), ...(await geminiHookMoments(home))])];
+  if (!claude.length && !codex?.hooks.length && !gemini.length) return null;
   const runs = readHookRuns(rootPath);
   const recorded = readCodexHookCommands(rootPath);
   const changedAt = new Map((codex?.hooks ?? []).flatMap(h => {
@@ -1017,7 +1021,7 @@ export async function checkHookState(rootPath: string, home: string): Promise<Ch
   return {
     name: 'Hook state',
     ...describeHookState(
-      [clientHookState('claude-code', claude, runs), clientHookState('codex', (codex?.hooks ?? []).map(h => h.moment), runs, changedAt)],
+      [clientHookState('claude-code', claude, runs), clientHookState('codex', (codex?.hooks ?? []).map(h => h.moment), runs, changedAt), clientHookState('gemini', gemini.flatMap(m => momentOfStep(m === 'prompt-submitted' ? 'orient --inject' : `hook ${m}`) ?? []), runs)],
       new Set(runs.filter(r => !r.harness).map(r => r.moment)),
     ),
   };
@@ -1041,18 +1045,20 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
   const gen = config?.generation;
 
   // Detect provider (mirrors generate.ts logic)
-  const configuredProvider = gen?.provider;
+  const resolved = resolveGenerationProvider(config ?? undefined);
+  const configuredProvider = process.env.OPENLORE_GENERATION_PROVIDER ?? gen?.provider;
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
   const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   const openaiCompatKey = process.env.OPENAI_COMPAT_API_KEY;
-  const envDetectedProvider = anthropicKey ? 'anthropic'
+  const compatBase = compatibleEndpoint().baseUrl;
+  const envDetectedProvider = compatBase ? 'openai-compat' : anthropicKey ? 'anthropic'
     : geminiKey ? 'gemini'
     : openaiCompatKey ? 'openai-compat'
     : 'openai';
-  const provider = configuredProvider ?? envDetectedProvider;
+  const provider = resolved?.provider ?? configuredProvider ?? envDetectedProvider;
   // Nothing asks for an LLM (no provider configured, no provider key set): that is the normal state
   // of a fresh repository, not a problem. Only `openlore generate` uses one (trust bar).
-  if (!configuredProvider && !anthropicKey && !geminiKey && !openaiCompatKey && !process.env.OPENAI_API_KEY) {
+  if (!configuredProvider && !anthropicKey && !geminiKey && !openaiCompatKey && !process.env.OPENAI_API_KEY && !compatBase) {
     return { name: 'LLM connection', status: 'ok', detail: 'not set up (optional: only `openlore generate` uses an LLM)' };
   }
 
@@ -1069,7 +1075,7 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
     'antigravity-cli': 'antigravity-cli',
     'cursor-agent': 'cursor-agent',
   };
-  const model = gen?.model ?? defaultModels[provider] ?? provider;
+  const model = resolved?.model ?? gen?.model ?? defaultModels[provider] ?? provider;
 
   // CLI-based providers: just check binary availability
   if (provider in CLI_PROVIDERS) {
@@ -1093,8 +1099,8 @@ async function checkLLMConnection(rootPath: string): Promise<CheckResult> {
   rejectRepoConfiguredTlsOptOut('generation.skipSslVerify', gen?.skipSslVerify);
 
   const baseUrl = provider === 'openai-compat'
-    ? resolveTrustedCompatBase(
-        process.env.OPENAI_COMPAT_BASE_URL,
+    ? resolved?.openaiCompatBaseUrl ?? resolveTrustedCompatBase(
+        compatBase,
         gen?.openaiCompatBaseUrl,
       )
     : undefined;

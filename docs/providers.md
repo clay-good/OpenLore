@@ -4,11 +4,35 @@
 > (including where these provider values go), see [configuration.md](configuration.md). An LLM is
 > optional — `analyze`/`orient`/the graph tools need no API key.
 
-openlore supports eleven provider IDs. The default is Anthropic Claude.
+OpenLore's agent tools work with the model and login your agent already uses. Installation and
+analysis need no generation provider. The eleven provider IDs below are for optional generation.
+
+### Quick setup
+
+Use your existing agent setup with `openlore install`; Pi can use its configured local models or
+routers without copying credentials into OpenLore. For OpenLore's own generation commands:
+
+| Setup | Environment | Example command |
+|---|---|---|
+| Ollama | `OLLAMA_HOST=http://localhost:11434` | `openlore generate --model llama3.2` |
+| LM Studio / vLLM | `OPENAI_BASE_URL=http://localhost:1234/v1` | `openlore generate --model your-model-id` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openlore generate --model vendor/model-id` |
+| Other compatible router | `OPENAI_COMPAT_BASE_URL` and `OPENAI_COMPAT_API_KEY` | `openlore generate --model your-model-id` |
+| Existing CLI login | `OPENLORE_GENERATION_PROVIDER=codex-cli` (or another CLI provider below) | `openlore generate` |
+
+Endpoints select the compatible provider automatically. Loopback servers need no dummy key;
+remote servers need their own credential. Standard `OPENAI_BASE_URL` + `OPENAI_API_KEY` also works.
+Set `OPENAI_COMPAT_MODEL` or `OPENAI_MODEL` for a persistent compatible-model choice, or
+`OPENLORE_MODEL` to override the configured model; `--model` wins over both. OpenRouter credentials
+are used only for its HTTPS endpoint. No local server is started and no model is downloaded.
+
+Compatibility requires the endpoint's chat-completions API and the model's ability to produce the
+requested output; it is not a claim that every model supports tools or structured JSON. The agent
+must support tools to call OpenLore, and hooks follow the capabilities of the agent itself.
 
 | Provider | `provider` value | API key env var | Default model |
 |----------|-----------------|-----------------|---------------|
-| Anthropic Claude | `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
+| Anthropic Claude | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
 | OpenAI | `openai` | `OPENAI_API_KEY` | `gpt-6-luna` |
 | OpenAI-compatible *(Mistral, Groq, Ollama...)* | `openai-compat` | `OPENAI_COMPAT_API_KEY` | `mistral-large-latest` |
 | GitHub Copilot *(via copilot-api proxy)* | `copilot` | *(none)* | `gpt-4o` [^copilot] |
@@ -41,13 +65,13 @@ openlore generate --model claude-opus-4-20250514
 
 ### OpenAI-compatible servers (Ollama, Mistral, Groq, LM Studio, vLLM...)
 
-Use `provider: "openai-compat"` with a base URL and API key:
+Use an OpenAI-compatible base URL and a model ID; cloud endpoints also need an API key:
 
 **Environment variables:**
 ```bash
 export OPENAI_COMPAT_BASE_URL=http://localhost:11434/v1   # Ollama, LM Studio, local servers
-export OPENAI_COMPAT_API_KEY=ollama                       # any non-empty value for local servers
-                                                          # use your real API key for cloud providers (Mistral, Groq...)
+export OPENAI_COMPAT_MODEL=llama3.2                       # model installed on that server
+# Cloud providers also need OPENAI_COMPAT_API_KEY; loopback servers do not.
 ```
 
 **Config file** (per-project, loopback endpoints only):

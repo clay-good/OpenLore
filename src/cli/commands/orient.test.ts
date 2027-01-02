@@ -62,7 +62,7 @@ describe('orient command', () => {
     // orientCommand is a module-level singleton; commander retains option
     // values between parseAsync() calls, so reset them so one test's flags
     // (e.g. --limit 0) don't bleed into the next.
-    for (const opt of ['task', 'directory', 'limit', 'json', 'lean', 'tokenBudget', 'metrics', 'inject']) {
+    for (const opt of ['task', 'directory', 'limit', 'json', 'lean', 'tokenBudget', 'metrics', 'inject', 'harness']) {
       orientCommand.setOptionValue(opt, undefined);
     }
   });
@@ -171,6 +171,23 @@ describe('orient command', () => {
       expect(output()).not.toContain('Spec domains');
       expect(mockHandleOrient).toHaveBeenCalledWith('/fake/proj', 'authMiddleware', 8, undefined, true, 'distance', expect.objectContaining({ repoWideParseHealth: false }));
       expect(process.exitCode).toBeUndefined();
+    });
+
+    it('Gemini BeforeAgent: emits JSON context for a documented prompt payload', async () => {
+      mockExistsSync.mockImplementation((p: unknown) => String(p).endsWith('llm-context.json'));
+      mockHandleOrient.mockResolvedValue({ coverage: { verdict: 'covered', questionKind: 'where-is' },
+        relevantFiles: ['src/auth.ts'], relevantFunctions: [{ name: 'authMiddleware', filePath: 'src/auth.ts', score: 0.8, fanIn: 5 }],
+        specDomains: [], callPaths: [], suggestedTools: ['orient'],
+      });
+      const stdin = new PassThrough();
+      const input = vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
+      stdin.end(JSON.stringify({ session_id: 'gemini-prompt', cwd: '/fake/proj', hook_event_name: 'BeforeAgent', prompt: 'why does `authMiddleware` reject this?' }));
+      try {
+        await orientCommand.parseAsync(['--inject', '--harness', 'gemini'], { from: 'user' });
+        const parsed = JSON.parse(output());
+        expect(parsed.hookSpecificOutput.additionalContext).toContain('authMiddleware — src/auth.ts');
+        expect(parsed.hookSpecificOutput).not.toHaveProperty('hookEventName');
+      } finally { input.mockRestore(); }
     });
 
     it('prints nothing (never throws) when handleOrient returns an error result', async () => {

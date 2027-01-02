@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve } from 'node:path';
@@ -103,25 +103,13 @@ describe('openlore-orient skill bundle', () => {
   });
 });
 
-describe('plugin skills (change: adopt-agent-context-interop)', () => {
+describe('portable skills (change: adopt-agent-context-interop)', () => {
   const read = async (rel: string) => (await readFile(resolve(REPO_ROOT, rel), 'utf8')).split('\r\n').join('\n');
 
-  /** Tools a plugin skill may name: those the `plugin` preset exposes AND the preset `plugin/.mcp.json` wires. */
   async function callableInPlugin(): Promise<{ known: string[]; allowed: Set<string> }> {
     const { TOOL_DEFINITIONS, TOOL_PRESETS } = await import('../commands/mcp.js');
-    const mcp = JSON.parse(await read('plugin/.mcp.json')) as { mcpServers: { openlore: { args: string[] } } };
-    const args = mcp.mcpServers.openlore.args;
-    const wired = args[args.indexOf('--preset') + 1];
-    expect(TOOL_PRESETS[wired], `plugin/.mcp.json wires unknown preset "${wired}"`).toBeDefined();
-    const allowed = new Set([...TOOL_PRESETS.plugin].filter((t) => TOOL_PRESETS[wired].has(t)));
-    return { known: TOOL_DEFINITIONS.map((d: { name: string }) => d.name), allowed };
+    return { known: TOOL_DEFINITIONS.map((d: { name: string }) => d.name), allowed: TOOL_PRESETS.plugin };
   }
-
-  it('the plugin ships the five workflows and the embedding configuration skill', async () => {
-    const dirs = (await readdir(resolve(REPO_ROOT, 'plugin/skills'), { withFileTypes: true }))
-      .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-    expect(dirs).toEqual([...PLUGIN_SKILLS, 'openlore-embeddings'].sort());
-  });
 
   it.each(PLUGIN_SKILLS)('%s is short, has portable frontmatter, and ends with the three actions', async (name) => {
     const text = await read(`skills/${name}/SKILL.md`);
@@ -137,9 +125,9 @@ describe('plugin skills (change: adopt-agent-context-interop)', () => {
     }
   });
 
-  it.each([...PLUGIN_SKILLS, 'openlore-embeddings'])('%s names only tools the plugin can call', async (name) => {
+  it.each([...PLUGIN_SKILLS, 'openlore-embeddings'])('%s names only tools in the workflow preset', async (name) => {
     const { known, allowed } = await callableInPlugin();
-    expect(uncallableTools(await read(`plugin/skills/${name}/SKILL.md`), known, allowed)).toEqual([]);
+    expect(uncallableTools(await read(`skills/${name}/SKILL.md`), known, allowed)).toEqual([]);
   });
 
   it('the tool check catches a tool the plugin does not expose', async () => {
@@ -152,9 +140,4 @@ describe('plugin skills (change: adopt-agent-context-interop)', () => {
     expect(uncallableTools('call `mcp__openlore__get_change_coupling`', known, allowed)).toEqual(['get_change_coupling']);
   });
 
-  it.each(PLUGIN_SKILLS)('plugin/skills/%s/SKILL.md is byte-identical to skills/', async (name) => {
-    const canonical = await readFile(resolve(REPO_ROOT, `skills/${name}/SKILL.md`));
-    const copy = await readFile(resolve(REPO_ROOT, `plugin/skills/${name}/SKILL.md`));
-    expect(copy.equals(canonical)).toBe(true);
-  });
 });
