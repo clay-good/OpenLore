@@ -4545,7 +4545,7 @@ malformed settings and unowned server registrations SHALL be preserved and repor
 - **WHEN** installation runs
 - **THEN** the global shim is installed under `.pi/agent/extensions/` and the duplicate project shim is removed
 
-Implementation: `src/cli/install/detect.ts`, `src/cli/install/index.ts`,
+**Implementation**: `scripts/agent-install-smoke.mjs`, `skills/openlore-embeddings/SKILL.md`, `src/cli/install/detect.ts`, `src/cli/install/index.ts`,
 `src/cli/install/adapters/gemini.ts`, `src/cli/install/adapters/pi.ts`,
 `src/cli/commands/hook.ts`, `src/cli/commands/orient.ts`, `src/cli/install/wiring-scope.ts`.
 

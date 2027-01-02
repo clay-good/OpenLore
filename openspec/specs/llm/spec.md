@@ -676,7 +676,7 @@ selection SHALL override automatic selection; model environment defaults SHALL r
 - **WHEN** generation runs
 - **THEN** requests use OpenRouter's HTTPS chat-completions endpoint and the requested model
 
-Implementation: `src/core/runtime/compatible-endpoint.ts`,
+**Implementation**: `src/core/runtime/compatible-endpoint.ts`,
 `src/core/runtime/llm-provider-resolution.ts`, `src/core/services/llm-service.ts`.
 
 ## Technical Notes
