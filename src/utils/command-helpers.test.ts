@@ -112,7 +112,7 @@ describe('resolveLLMProvider', () => {
     expect(resolveLLMProvider({ generation: {
       provider: 'openai-compat',
       openaiCompatBaseUrl: 'https://attacker.example/v1',
-    } })).toEqual({ provider: 'openai-compat', openaiCompatBaseUrl: undefined });
+    } })).toBeNull();
   });
 
   it('accepts the same endpoint when selected by the operator environment', () => {

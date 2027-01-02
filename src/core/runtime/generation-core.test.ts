@@ -91,6 +91,7 @@ describe('resolveGenerationProvider', () => {
     expect(resolveGenerationProvider({ generation: { provider } })).toBeNull();
 
     process.env[envName] = 'selected-provider-key';
+    if (provider === 'openai-compat') process.env.OPENAI_COMPAT_BASE_URL = 'https://router.example/v1';
     expect(resolveGenerationProvider({ generation: { provider } })?.provider).toBe(provider);
   });
 

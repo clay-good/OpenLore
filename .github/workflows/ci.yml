@@ -677,6 +677,8 @@ jobs:
 
   agent-install-smoke:
     name: Agent install (${{ matrix.os }})
+    permissions:
+      contents: read
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
