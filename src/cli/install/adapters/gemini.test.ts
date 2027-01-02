@@ -25,7 +25,7 @@ describe('Gemini shared install', () => {
     const hooks = Object.values(doc.hooks).flatMap(groups => (groups as Array<{ hooks: Array<{ command: string; timeout: number }> }>).flatMap(g => g.hooks));
     expect(hooks).toHaveLength(4);
     for (const hook of hooks) {
-      expect(hook.command).toContain('--harness gemini');
+      expect(hook.command).toMatch(/['"]?--harness['"]?\s+['"]?gemini['"]?/);
       expect(hook.timeout).toBeGreaterThanOrEqual(10_000);
     }
     await expect(readFile(settings(repo), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
