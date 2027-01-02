@@ -208,7 +208,8 @@ hook again. OpenLore never trusts a hook for you. The proposal hook is not in th
 ## Pi (pi.dev)
 
 [Pi](https://pi.dev) loads JavaScript extensions rather than MCP servers, so its footprint is a
-single file. Use the shared installer:
+single file. The installer recognizes an existing unfiltered `npm:openlore` package registration
+and avoids adding a second copy of its tools. Use the shared installer:
 
 ```bash
 openlore install --agent pi          # ~/.pi/agent/extensions/openlore.js (every project)

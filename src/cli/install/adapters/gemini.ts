@@ -7,7 +7,7 @@ import { readRegularFile } from '../../../utils/regular-file.js';
 import { confinedAtomicWriteFile, confinedMkdir, safeJoin } from '../../../utils/path-confinement.js';
 import { formatPlatformCommand, resolveOpenloreCommand } from '../../../utils/platform-command.js';
 import { isGuardedWriteFailure, withGuardedConfigWrite } from '../guarded-config-write.js';
-import { editJsonPreservingFormat, isHandEdited, mergeEntries, readMeta, removeManaged } from '../json-managed.js';
+import { editJsonPreservingFormat, isHandEdited, mergeEntries, readMeta, removeManaged, type JsonPathEdit } from '../json-managed.js';
 import { applyMarkdownBlock, hasManagedBlock, uninstallMarkdownBlock } from './markdown-block.js';
 import type { Adapter, ApplyContext, ApplyResult } from './types.js';
 
@@ -63,9 +63,15 @@ async function settings(ctx: ApplyContext, remove: boolean): Promise<ApplyResult
     const entry = resolveOpenloreCommand(['mcp', '--preset', ctx.preset ?? LEAN_DEFAULT_PRESET], ctx.platform, ctx.platformCommandRuntime);
     const next = remove ? removeManaged(doc).next : mergeEntries(doc, [{ path: 'mcpServers.openlore', value: entry }]).next;
     const hooks = { ...object(doc.hooks) };
+    const edits: JsonPathEdit[] = [
+      { path: ['mcpServers', 'openlore'], value: object(next.mcpServers)?.openlore },
+      { path: ['_openlore'], value: next._openlore },
+    ];
     for (const event of new Set(HOOKS.map(def => def.event))) {
       if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error(`${SETTINGS} hooks.${event} is not a list; preserved it`);
-      const groups = withoutOurs((hooks[event] ?? []) as unknown[]);
+      const original = (hooks[event] ?? []) as unknown[];
+      const groups = withoutOurs(original);
+      const keptCount = groups.length;
       if (!remove) for (const def of HOOKS.filter(def => def.event === event)) {
         const invocation = resolveOpenloreCommand(def.args, ctx.platform, ctx.platformCommandRuntime);
         // Gemini runs Windows hooks in PowerShell, which needs the call operator for quoted paths.
@@ -77,14 +83,23 @@ async function settings(ctx: ApplyContext, remove: boolean): Promise<ApplyResult
           command,
         }] });
       }
-      if (groups.length) hooks[event] = groups;
-      else delete hooks[event];
+      if (JSON.stringify(groups) === JSON.stringify(original)) continue;
+      // Remove only our array elements, backwards so existing indices remain valid. Editing the
+      // entire hooks object would discard comments inside the user's other hooks and servers.
+      for (let g = original.length - 1; g >= 0; g--) {
+        const groupHooks = object(original[g])?.hooks;
+        if (!Array.isArray(groupHooks)) continue;
+        const ours = groupHooks.flatMap((hook, i) => HOOKS.some(def => object(hook)?.name === def.name) ? [i] : []);
+        if (ours.length === groupHooks.length && ours.length) edits.push({ path: ['hooks', event, g], value: undefined });
+        else for (const i of ours.reverse()) edits.push({ path: ['hooks', event, g, 'hooks', i], value: undefined });
+      }
+      if (!original.length && hooks[event] === undefined) {
+        if (groups.length) edits.push({ path: ['hooks', event], value: groups });
+      } else {
+        for (let i = keptCount; i < groups.length; i++) edits.push({ path: ['hooks', event, i], value: groups[i] });
+      }
     }
-    const text = editJsonPreservingFormat(raw, [
-      { path: ['mcpServers'], value: next.mcpServers },
-      { path: ['_openlore'], value: next._openlore },
-      { path: ['hooks'], value: Object.keys(hooks).length ? hooks : undefined },
-    ]);
+    const text = editJsonPreservingFormat(raw, edits);
     const changed = text !== raw;
     if (changed && !ctx.dryRun) await confinedAtomicWriteFile(ctx.root, path, text, {
       preserveMode: true, mode: 0o600, expectedIdentity: identity,

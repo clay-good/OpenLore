@@ -13,6 +13,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
+import { readRegularFile } from '../../../utils/regular-file.js';
 import { confinedAtomicWriteFile, confinedMkdir, confinedUnlink, safeJoin } from '../../../utils/path-confinement.js';
 import {
   PI_EXTENSION_REL,
@@ -30,7 +31,21 @@ function extensionPath(ctx: Pick<ApplyContext, 'scope'>, legacy = false): string
     : legacy ? PI_EXTENSION_LEGACY_REL : PI_EXTENSION_REL;
 }
 
+/** Pi's own package route already loads the same npm package; a second shim duplicates its tools. */
+async function packageRegistered(root: string, scope?: 'user' | 'repo'): Promise<boolean> {
+  try {
+    const path = scope === 'user' ? '.pi/agent/settings.json' : '.pi/settings.json';
+    const settings = JSON.parse(await readRegularFile(safeJoin(root, path)));
+    return Array.isArray(settings?.packages) && settings.packages.some((entry: unknown) => {
+      const pkg = typeof entry === 'string' ? { source: entry } : entry as { source?: unknown; extensions?: unknown } | null;
+      return typeof pkg?.source === 'string' && /^npm:openlore(?:@[^\s]+)?$/.test(pkg.source)
+        && pkg.extensions === undefined;
+    });
+  } catch { return false; }
+}
+
 async function connected(root: string, scope?: 'user'): Promise<boolean> {
+  if (await packageRegistered(root, scope)) return true;
   const existing = await readIfExists(safeJoin(root, extensionPath({ scope })));
   const state = classifyPiFile(existing, renderPiShim());
   return state.kind === 'current' || state.kind === 'stale';
@@ -90,6 +105,11 @@ export const piAdapter: Adapter = {
   isConnected: root => connected(root),
 
   async apply(ctx: ApplyContext): Promise<ApplyResult> {
+    if (await packageRegistered(ctx.root, ctx.scope)) {
+      const result = await piAdapter.uninstall({ ...ctx, force: false });
+      result.warnings.push('pi: OpenLore already loads through Pi package settings; kept that registration and removed only duplicate managed shims.');
+      return result;
+    }
     if (ctx.scope !== 'user' && ctx.userScopeRoot && await connected(ctx.userScopeRoot, 'user')) {
       // Two shims register the same tools twice. Migrate only OpenLore-owned project files.
       return piAdapter.uninstall({ ...ctx, force: false });

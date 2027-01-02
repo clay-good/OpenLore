@@ -38,12 +38,14 @@ describe('Gemini shared install', () => {
 
   it('preserves JSONC, unrelated servers and user hooks on install and uninstall', async () => {
     await mkdir(join(repo, '.gemini'));
-    await writeFile(settings(repo), '{\n  // user settings\n  "theme": "dark",\n  "mcpServers": {"other": {"command": "other"}},\n  "hooks": {"BeforeAgent": [{"hooks": [{"name": "mine", "type": "command", "command": "echo ok"}]}]},\n}\n');
+    await writeFile(settings(repo), '{\n  // user settings\n  "theme": "dark",\n  "mcpServers": {\n    // other server\n    "other": {"command": "other"}},\n  "hooks": {"BeforeAgent": [\n    // my own hook\n    {"hooks": [{"name": "mine", "type": "command", "command": "echo ok"}]}]},\n}\n');
     expect(await install({ repoOnly: true })).toBe(0);
     expect(await readFile(settings(repo), 'utf8')).toContain('// user settings');
     expect(await install({ repoOnly: true, uninstall: true })).toBe(0);
     const text = await readFile(settings(repo), 'utf8');
     expect(text).toContain('// user settings');
+    expect(text).toContain('// other server');
+    expect(text).toContain('// my own hook');
     expect(text).toContain('"mine"');
     expect(text).toContain('"other"');
     expect(text).not.toContain('openlore');

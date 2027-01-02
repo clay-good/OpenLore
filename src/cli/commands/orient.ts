@@ -581,6 +581,7 @@ prints a short session-start primer (used by the install SessionStart hook).
     if (opts.inject) {
       // A moment turned off still ran: its hook is recorded, as `openlore hook` records its own.
       if (promptSubmittedOff(root)) {
+        if (opts.harness === 'gemini') console.log('{}');
         await recordHookRun(root, { moment: 'prompt-submitted', ms: process.uptime() * 1000, outcome: 'ok', shown: 0, harness: hookHarness(opts.harness) });
         return;
       }
