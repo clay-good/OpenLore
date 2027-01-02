@@ -10,7 +10,8 @@
  * writes nothing. Only an explicit, human-run command writes the user scope.
  */
 
-import { readSettingsJson } from '../../core/services/hook-session.js';
+import { parse, type ParseError } from 'jsonc-parser';
+import { readSmallRegularFile, readSettingsJson } from '../../core/services/hook-session.js';
 import { access } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { isAbsolute, join, win32 } from 'node:path';
@@ -84,6 +85,24 @@ function launchesThroughNpx(entry: unknown): boolean {
   return tokens.some(token => /^npx(\.cmd|\.exe)?$/i.test(win32.basename(token)));
 }
 
+/** Read-only footprint checks: status-line hooks must never import the installer or its writers. */
+function otherAgentWiring(root: string, userScope = false): string[] {
+  const files: string[] = [];
+  const read = (path: string) => readSmallRegularFile(join(root, path), 1024 * 1024);
+  const codex = '.codex/config.toml';
+  if (read(codex)?.includes('# >>> openlore managed mcp server')) files.push(codex);
+  const gemini = '.gemini/settings.json';
+  const raw = read(gemini);
+  if (raw) {
+    const errors: ParseError[] = [];
+    const doc = parse(raw, errors, { allowTrailingComma: true });
+    if (!errors.length && doc?.mcpServers?.openlore) files.push(gemini);
+  }
+  const pi = userScope ? '.pi/agent/extensions/openlore.js' : '.pi/extensions/openlore.js';
+  if (read(pi)?.includes('// openlore-managed')) files.push(pi);
+  return files;
+}
+
 /**
  * Assess both scopes.
  *
@@ -104,7 +123,12 @@ export async function assessWiring(
   }
 
   const servers = (await readJsonObject(join(home, '.claude.json')))?.mcpServers as Record<string, unknown> | undefined;
-  const userEntry = !!servers?.openlore;
+  let userEntry = !!servers?.openlore;
+  if (!userEntry) {
+    userEntry = otherAgentWiring(home, true).length > 0;
+    repoFiles.push(...otherAgentWiring(rootPath));
+  }
+
   const missingLaunchers = await missingLauncherPaths(servers);
   const userOutdated = missingLaunchers.length > 0
     ? 'missing-launcher'

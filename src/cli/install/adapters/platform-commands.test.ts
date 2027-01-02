@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeCodeAdapter } from './claude-code.js';
 import { continueAdapter } from './continue.js';
+import { geminiAdapter } from './gemini.js';
 import { cursorAdapter } from './cursor.js';
 import type { ApplyContext } from './types.js';
 
@@ -43,6 +44,16 @@ afterEach(async () => {
 });
 
 describe('Windows-generated agent launch commands', () => {
+  it('formats Gemini hooks for PowerShell rather than a cmd or Bash command', async () => {
+    const ctx = await context('win32');
+    ctx.platformCommandRuntime.nodeExecutable = "C:\\Users\\a$b O'Brien\\node.exe";
+    expect((await geminiAdapter.apply(ctx)).conflict).toBe(false);
+    const settings = JSON.parse(await readFile(join(ctx.root, '.gemini/settings.json'), 'utf8'));
+    expect(settings.hooks.BeforeAgent[0].hooks[0].command)
+      .toContain("& 'C:\\Users\\a$b O''Brien\\node.exe'");
+    expect(settings.hooks.BeforeAgent[0].hooks[0].command).toContain("'--harness' 'gemini'");
+  });
+
   it('wraps the Claude Code MCP entry and both managed hooks', async () => {
     const ctx = await context('win32');
     expect((await claudeCodeAdapter.apply(ctx)).conflict).toBe(false);

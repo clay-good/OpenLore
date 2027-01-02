@@ -650,12 +650,13 @@ Each spec.md follows OpenSpec conventions:
       // Resolve provider from env vars + config
       const resolved = resolveGenerationProvider(openloreConfig, { model: opts.model || undefined });
       if (!resolved) {
-        logger.error('No LLM API key found.');
+        logger.error('No generation provider is configured.');
         logger.discovery('Set one of the following environment variables:');
         logger.discovery('  ANTHROPIC_API_KEY    → https://console.anthropic.com/');
         logger.discovery('  OPENAI_API_KEY       → https://platform.openai.com/');
         logger.discovery('  GEMINI_API_KEY       → https://aistudio.google.com/');
-        logger.discovery('  OPENAI_COMPAT_API_KEY + OPENAI_COMPAT_BASE_URL  → Mistral, Groq, Ollama...');
+        logger.discovery('  OPENAI_COMPAT_BASE_URL + OPENAI_COMPAT_MODEL → compatible servers (loopback needs no key)');
+        logger.discovery('  OPENROUTER_API_KEY + OPENAI_COMPAT_MODEL → OpenRouter');
         logger.discovery('  Or set provider to "codex-cli", "claude-code", "gemini-cli", "antigravity-cli", "cursor-agent", "mistral-vibe", or "copilot" (no API key needed).');
         process.exitCode = 1;
         return;

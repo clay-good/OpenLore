@@ -48,6 +48,7 @@ const ENV_KEYS = [
   'OPENAI_COMPAT_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_COMPAT_MODEL',
+  'OPENAI_BASE_URL', 'OPENROUTER_API_KEY', 'OLLAMA_HOST', 'OPENAI_MODEL',
 ] as const;
 
 let savedEnv: Record<string, string | undefined>;
@@ -169,6 +170,25 @@ describe('resolveProviderConfig', () => {
     process.env.OPENAI_COMPAT_BASE_URL = 'http://localhost:11434/v1/';
     const cfg = await resolveProviderConfig('/tmp');
     expect(cfg.baseUrl).toBe('http://localhost:11434/v1');
+  });
+
+  it('uses local endpoints without an API key requirement', async () => {
+    process.env.OPENAI_BASE_URL = 'http://localhost:1234/v1';
+    process.env.OPENAI_MODEL = 'local-model';
+    const cfg = await resolveProviderConfig('/tmp');
+    expect(cfg.baseUrl).toBe('http://localhost:1234/v1');
+    expect(cfg.model).toBe('local-model');
+    expect(cfg.apiKey).toBe('');
+    expect(cfg.requiredApiKeyEnv).toBeUndefined();
+  });
+
+  it('uses an existing OpenRouter credential for its own endpoint', async () => {
+    process.env.OPENROUTER_API_KEY = 'router-key';
+    process.env.OPENAI_MODEL = 'vendor/model';
+    const cfg = await resolveProviderConfig('/tmp');
+    expect(cfg.baseUrl).toBe('https://openrouter.ai/api/v1');
+    expect(cfg.apiKey).toBe('router-key');
+    expect(cfg.model).toBe('vendor/model');
   });
 
   // ---------- Priority 4: Config-based openai-compat ----------
@@ -424,9 +444,9 @@ describe('runChatAgent', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('fails fast for a keyless OpenAI-compatible endpoint', async () => {
+    it('fails fast for a keyless remote OpenAI-compatible endpoint', async () => {
       delete process.env.OPENAI_API_KEY;
-      process.env.OPENAI_COMPAT_BASE_URL = 'http://127.0.0.1:11434/v1';
+      process.env.OPENAI_COMPAT_BASE_URL = 'https://router.example/v1';
 
       await expect(runChatAgent({
         directory: '/project',

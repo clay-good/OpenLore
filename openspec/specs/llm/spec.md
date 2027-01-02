@@ -657,6 +657,28 @@ The system SHALL provide scoped TLS opt-out capabilities for each network surfac
 - **WHEN** the configuration surface is enumerated
 - **THEN** it offers one opt-out per network surface and none that relaxes both at once
 
+### Requirement: Compatible local models and routers
+
+Optional generation SHALL recognize operator-selected `OPENAI_COMPAT_BASE_URL`, `OPENAI_BASE_URL`,
+`OLLAMA_HOST`, and `OPENROUTER_API_KEY`. A loopback chat-completions endpoint SHALL work without
+a dummy API key and SHALL receive no Authorization header when unauthenticated. Remote endpoints
+SHALL require credentials, and repository configuration SHALL NOT redirect them to a remote host.
+An OpenRouter credential SHALL be sent only to its HTTPS endpoint. Explicit provider and model
+selection SHALL override automatic selection; model environment defaults SHALL remain provider-scoped.
+
+#### Scenario: A local model is already running
+- **GIVEN** an operator selects a loopback endpoint and a model ID
+- **WHEN** optional generation starts
+- **THEN** OpenLore selects the compatible provider without requiring a dummy key or downloading a model
+
+#### Scenario: An existing router setup
+- **GIVEN** an operator has `OPENROUTER_API_KEY` and names a router model
+- **WHEN** generation runs
+- **THEN** requests use OpenRouter's HTTPS chat-completions endpoint and the requested model
+
+**Implementation**: `src/core/runtime/compatible-endpoint.ts`,
+`src/core/runtime/llm-provider-resolution.ts`, `src/core/services/llm-service.ts`.
+
 ## Technical Notes
 
 - Generation and embedding settings may inherit user-wide defaults through

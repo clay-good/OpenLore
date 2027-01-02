@@ -144,7 +144,7 @@ describe('audit-gate tree coverage', () => {
       metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: allowlistedIds.length, critical: 0 } },
     });
     expect(result.code).toBe(0);
-    expect(result.output).toContain('root, plugin/runtime, bench/container');
+    expect(result.output).toContain('root, bench/container');
   });
 
   it.skipIf(process.platform === 'win32')('blocks a high advisory and says which tree it came from', async () => {
@@ -158,6 +158,6 @@ describe('audit-gate tree coverage', () => {
       metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 1, critical: 0 } },
     });
     expect(result.code).toBe(1);
-    expect(result.output).toContain('GHSA-test-0000-0000  [root, plugin/runtime, bench/container]');
+    expect(result.output).toContain('GHSA-test-0000-0000  [root, bench/container]');
   });
 });

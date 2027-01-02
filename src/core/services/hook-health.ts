@@ -19,10 +19,10 @@ export type HookOutcome = 'ok' | 'error' | 'overrun';
 const HOOK_OUTCOMES: readonly HookOutcome[] = ['ok', 'error', 'overrun'];
 
 /** The clients whose hooks name themselves in the run record (change: serve-every-client-from-one-core, task 4.2). */
-export const HOOK_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
+export const HOOK_HARNESSES = ['claude-code', 'codex', 'pi', 'gemini'] as const;
 export type HookHarness = typeof HOOK_HARNESSES[number];
 /** Each client's name as printed. */
-export const HARNESS_NAME: Record<HookHarness, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' };
+export const HARNESS_NAME: Record<HookHarness, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi', gemini: 'Gemini CLI' };
 
 /**
  * The client that ran this hook process. Codex and Pi say so (`--harness`). Claude Code's wired

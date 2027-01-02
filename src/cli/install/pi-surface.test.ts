@@ -43,14 +43,14 @@ describe('pi surface — install/connect parity', () => {
     expect(pi!.markers).toContain('.pi/');
   });
 
-  it('does not claim pi from an unrelated project tree', async () => {
+  it('does not claim pi without project, home, or PATH evidence', async () => {
     await writeFile(join(dir, 'CLAUDE.md'), '# project\n');
-    const surfaces = await detect(dir);
+    const surfaces = await detect(dir, join(dir, 'empty-home'), '');
     expect(surfaces.find((s) => s.agent === 'pi')).toBeUndefined();
   });
 
   it('--agent pi writes a re-export shim, not a copy of the bundle', async () => {
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(0);
     const written = await readFile(join(dir, EXT_REL), 'utf8');
     expect(written).toBe(renderPiShim());
@@ -64,14 +64,14 @@ describe('pi surface — install/connect parity', () => {
     // The bug this shim exists for: the compiled bundle's relative imports
     // ("../cli/commands/…") only resolve inside the package, so a copy throws
     // ERR_MODULE_NOT_FOUND the moment Pi loads it.
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     const mod = await import(pathToFileURL(join(dir, EXT_REL)).href);
     expect(typeof mod.default).toBe('function');
   });
 
   it('loads through Pi\'s own extension loader in a CommonJS project', async () => {
     await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
 
     const agentDir = join(dir, '.pi-agent-test');
     await mkdir(agentDir, { recursive: true });
@@ -85,11 +85,11 @@ describe('pi surface — install/connect parity', () => {
   it('refuses to overwrite a foreign openlore.js without --force', async () => {
     await mkdir(join(dir, '.pi', 'extensions'), { recursive: true });
     await writeFile(join(dir, EXT_REL), '// my own extension\n');
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(1);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe('// my own extension\n');
 
-    const forced = await runInstall({ cwd: dir, agent: 'pi', force: true, analyze: false });
+    const forced = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, force: true, analyze: false });
     expect(forced).toBe(0);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe(renderPiShim());
   });
@@ -97,7 +97,7 @@ describe('pi surface — install/connect parity', () => {
   it('replaces the broken copied bundle an older version installed', async () => {
     await mkdir(join(dir, '.pi', 'extensions'), { recursive: true });
     await writeFile(join(dir, EXT_REL), await readFile(PI_EXTENSION_SOURCE, 'utf8'));
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(0);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe(renderPiShim());
   });
@@ -112,13 +112,13 @@ describe('pi surface — install/connect parity', () => {
       "const DESCRIPTOR = '.openlore/serve.json';\n" +
       'export default function openlore(pi) { return renderInjectionBlock(pi); }\n';
     await writeFile(join(dir, EXT_REL), olderBundle);
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(0);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe(renderPiShim());
   });
 
   it('--dry-run plans the extension without writing it', async () => {
-    const code = await runInstall({ cwd: dir, agent: 'pi', dryRun: true });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, dryRun: true });
     expect(code).toBe(0);
     expect(await exists(join(dir, EXT_REL))).toBe(false);
   });
@@ -137,10 +137,10 @@ describe('pi surface — install/connect parity', () => {
 
   it('re-install is idempotent and surfaceStatus tracks connection', async () => {
     expect((await surfaceStatus(dir)).find((s) => s.agent === 'pi')!.connected).toBe(false);
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect((await surfaceStatus(dir)).find((s) => s.agent === 'pi')!.connected).toBe(true);
     const first = await readFile(join(dir, EXT_REL), 'utf8');
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe(first);
   });
 
@@ -150,7 +150,7 @@ describe('pi surface — install/connect parity', () => {
       join(dir, '.pi', 'extensions', 'openlore.ts'),
       '/**\n * openlore.ts — Pi extension (pi.dev)\n */\nexport default function openlore(pi) { return pi; }\n'
     );
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(await exists(join(dir, '.pi', 'extensions', 'openlore.ts'))).toBe(false);
     expect(await exists(join(dir, EXT_REL))).toBe(true);
   });
@@ -163,13 +163,13 @@ describe('pi surface — install/connect parity', () => {
       join(dir, '.pi', 'extensions', 'openlore.ts'),
       'export default function openlore(pi) { pi.call("openlore_orient", ".openlore/serve.json"); }\n'
     );
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(0);
     expect(await readFile(join(dir, '.pi', 'extensions', 'openlore.ts'), 'utf8')).toContain(
       'openlore_orient'
     );
 
-    await runInstall({ cwd: dir, agent: 'pi', force: true, analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, force: true, analyze: false });
     expect(await exists(join(dir, '.pi', 'extensions', 'openlore.ts'))).toBe(false);
   });
 
@@ -186,7 +186,7 @@ describe('pi surface — install/connect parity', () => {
       return true;
     }) as typeof process.stderr.write;
     try {
-      await runInstall({ cwd: dir, agent: 'pi', dryRun: true });
+      await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, dryRun: true });
     } finally {
       process.stderr.write = origWrite;
     }
@@ -196,8 +196,8 @@ describe('pi surface — install/connect parity', () => {
   });
 
   it('--uninstall deletes the extension', async () => {
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
-    const code = await runInstall({ cwd: dir, agent: 'pi', uninstall: true, analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, uninstall: true, analyze: false });
     expect(code).toBe(0);
     expect(await exists(join(dir, EXT_REL))).toBe(false);
   });
@@ -205,7 +205,7 @@ describe('pi surface — install/connect parity', () => {
   it('--uninstall leaves a foreign openlore.js alone', async () => {
     await mkdir(join(dir, '.pi', 'extensions'), { recursive: true });
     await writeFile(join(dir, EXT_REL), '// my own extension\n');
-    const code = await runInstall({ cwd: dir, agent: 'pi', uninstall: true, analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, uninstall: true, analyze: false });
     expect(code).toBe(0);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe('// my own extension\n');
   });
@@ -243,13 +243,13 @@ describe('pi surface — install/connect parity', () => {
   it('re-points a shim left by another openlore location', async () => {
     await mkdir(join(dir, '.pi', 'extensions'), { recursive: true });
     await writeFile(join(dir, EXT_REL), renderPiShim('/somewhere/else/openlore/dist/pi/extension.js'));
-    const code = await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    const code = await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(code).toBe(0);
     expect(await readFile(join(dir, EXT_REL), 'utf8')).toBe(renderPiShim());
   });
 
   it('writes no markdown block or MCP entry — Pi does not consume MCP', async () => {
-    await runInstall({ cwd: dir, agent: 'pi', analyze: false });
+    await runInstall({ cwd: dir, agent: 'pi', repoOnly: true, analyze: false });
     expect(await exists(join(dir, 'AGENTS.md'))).toBe(false);
     expect(await exists(join(dir, '.mcp.json'))).toBe(false);
   });

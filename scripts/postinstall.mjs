@@ -44,7 +44,7 @@ try {
     process.stdout.write(
       `\n${b('OpenLore')} installed. One command wires your coding agent and builds the index:\n\n` +
         `  ${b('cd your-project && openlore install')}\n\n` +
-        `${dim('It auto-detects your agent (Claude Code, Cursor, Cline, …), needs no API key,')}\n` +
+        `${dim('It auto-detects your agents (Codex, Gemini CLI, Claude Code, Pi, …), needs no API key,')}\n` +
         `${dim('and builds a local structural index. Then just code — your agent calls orient().')}\n\n`
     );
   }

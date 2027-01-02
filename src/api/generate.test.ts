@@ -208,6 +208,7 @@ describe('openloreGenerate', () => {
     delete process.env.OPENAI_API_KEY;
     delete process.env.GEMINI_API_KEY;
     delete process.env.OPENAI_COMPAT_API_KEY;
+    delete process.env.OPENAI_COMPAT_BASE_URL;
     delete process.env.OPENLORE_LLM_LOGS;
     delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   });
@@ -594,10 +595,11 @@ describe('openloreGenerate', () => {
       );
     });
 
-    it('uses openai-compat when only OPENAI_COMPAT_API_KEY is set', async () => {
+    it('uses openai-compat with its key and endpoint', async () => {
       delete process.env.ANTHROPIC_API_KEY;
       delete process.env.GEMINI_API_KEY;
       process.env.OPENAI_COMPAT_API_KEY = 'compat-key';
+      process.env.OPENAI_COMPAT_BASE_URL = 'https://router.example/v1';
       delete process.env.OPENAI_API_KEY;
 
       await openloreGenerate({ rootPath: ROOT });
